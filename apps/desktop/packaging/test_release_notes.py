@@ -81,7 +81,7 @@ class ReleaseNotesTest(unittest.TestCase):
         (extra / "install.sh").write_text("#!/bin/sh\n")
         (extra / "nexus-desktop-1.2.3.cdx.json").write_text("{}\n")
         text = release_notes.downloads("desktop", REPO, "v1.2.3", [self.folder, extra])
-        self.assertIn("install/install.sh | sh", text)
+        self.assertIn("curl -fsSL https://github.com/nexus-xyz/nexus/releases/latest/download/install.sh | sh", text)
         self.assertIn("CycloneDX SBOMs", text)
         self.assertNotIn("[nexus-desktop-1.2.3.cdx.json]", text)
 

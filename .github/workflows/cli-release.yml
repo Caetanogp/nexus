@@ -547,25 +547,31 @@ jobs:
           fi
 
       # Provenance: which workflow run built each binary. It names the workflow's commit on main; the release notes
-      # name the commit built. Before the upload, so a published binary always has one. SHA256SUMS and the SBOM
-      # have one too, and the SBOM is bound to the binaries (`--predicate-type https://cyclonedx.org/bom`).
-      - name: The attested files
-        if: env.PUBLISH == 'true' && steps.folder.outputs.state == 'new'
-        env:
-          SBOM: ${{ steps.sbom.outcome }}
-        run: |
-          set -euo pipefail
-          {
-            cat "$STAGE/SHA256SUMS"
-            (cd "$STAGE" && sha256sum SHA256SUMS)
-            if [[ "$SBOM" == success ]]; then (cd "$RUNNER_TEMP/sbom" && sha256sum -- *.cdx.json); fi
-          } > "$RUNNER_TEMP/attested.txt"
+      # name the commit built. Before the upload, so a published binary always has one.
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         if: env.PUBLISH == 'true' && steps.folder.outputs.state == 'new'
         with:
-          subject-checksums: ${{ runner.temp }}/attested.txt
-      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+          subject-checksums: ${{ runner.temp }}/stage/SHA256SUMS
+
+      # SHA256SUMS and the SBOM get provenance too, and the SBOM is bound to the binaries
+      # (`--predicate-type https://cyclonedx.org/bom`). Each is its own step, and a failure here never stops a release.
+      - name: Attest SHA256SUMS
+        if: env.PUBLISH == 'true' && steps.folder.outputs.state == 'new'
+        continue-on-error: true
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: ${{ runner.temp }}/stage/SHA256SUMS
+      - name: Attest the SBOM
+        id: attest-sbom
         if: env.PUBLISH == 'true' && steps.folder.outputs.state == 'new' && steps.sbom.outcome == 'success'
+        continue-on-error: true
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: ${{ runner.temp }}/sbom/nexus-cli-${{ env.VERSION }}.cdx.json
+      - name: Bind the SBOM to the binaries
+        if: steps.attest-sbom.outcome == 'success'
+        continue-on-error: true
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
           subject-checksums: ${{ runner.temp }}/stage/SHA256SUMS
           sbom-path: ${{ runner.temp }}/sbom/nexus-cli-${{ env.VERSION }}.cdx.json
@@ -666,13 +672,16 @@ jobs:
 
       # The GitHub release, last: the files and the pointer are out already, so a failure here says so and leaves them.
       # It carries the files the bucket serves, read back by name, so a run again on the version (which signs nothing)
-      # attaches the same files, and the CLI's CycloneDX SBOM. A release that exists already is kept. Its notes start
-      # with a Download table and how to verify each file (apps/desktop/packaging/release_notes.py).
+      # attaches the same files. It attaches the CLI's CycloneDX SBOM only when this run attested it: a run again builds
+      # a new SBOM, with another digest. A release that exists already is kept. Its notes start with a Download table
+      # and how to verify each file (apps/desktop/packaging/release_notes.py).
       - name: Create the GitHub release
         if: env.PUBLISH == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           SBOM: ${{ steps.sbom.outcome }}
+          SBOM_ATTESTED: ${{ steps.attest-sbom.outcome }}
+          STATE: ${{ steps.folder.outputs.state }}
         run: |
           set -euo pipefail
           if found="$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" 2>&1)"; then
@@ -699,8 +708,12 @@ jobs:
             echo "::error title=GitHub release not created::A file of $DEST/ does not match its SHA256SUMS. Nothing was attached."
             exit 1
           fi
-          if [[ "$SBOM" == success ]]; then
+          if [[ "$STATE" == new && "$SBOM_ATTESTED" == success ]]; then
             cp "$RUNNER_TEMP"/sbom/*.cdx.json "$files/"
+          elif [[ "$SBOM" != success ]]; then
+            echo "::warning title=No SBOM::The CLI's SBOM was not built. $TAG has no SBOM."
+          else
+            echo "::warning title=No SBOM::This run did not attest the CLI's SBOM. $TAG has no SBOM."
           fi
           flags=(--latest=false)
           [ "$CHANNEL" != beta ] || flags+=(--prerelease)

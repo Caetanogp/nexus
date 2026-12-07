@@ -53,8 +53,9 @@ GROUPS = [
     ("other", "Other changes"),
 ]
 OPEN = {"breaking", "feat", "fix"}
-# The one-line installer. It installs the latest stable release, so only a stable release's page offers it.
-INSTALL = "https://raw.githubusercontent.com/nexus-xyz/nexus/main/apps/desktop/packaging/install/install.sh"
+# The one-line installer. It installs the latest stable release, so only a stable release's page offers it. The
+# link is the copy that release attaches, not the one on main.
+INSTALL = "https://github.com/{repo}/releases/latest/download/install.sh"
 TYPE = re.compile(r"^\* (?P<type>[a-z]+)(?P<scope>\([^)]*\))?(?P<bang>!)?: ")
 
 
@@ -91,7 +92,7 @@ def downloads(app: str, repo: str, tag: str, folders: list[Path]) -> str:
             "Or install the latest stable release with one command. It checks the file's SHA-256.",
             "",
             "```sh",
-            f"curl -fsSL {INSTALL} | sh",
+            f"curl -fsSL {INSTALL.format(repo=repo)} | sh",
             "```",
             "",
         ]

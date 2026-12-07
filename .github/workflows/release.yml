@@ -1033,7 +1033,6 @@ jobs:
           } >> "$GITHUB_OUTPUT"
 
       # Provenance: which workflow run built each file, from which commit. A private repository cannot attest.
-      # SHA256SUMS too, so one `gh attestation verify SHA256SUMS` vouches for every checksum in it.
       - name: Attest the files
         if: needs.plan.outputs.publish == 'true' && !github.event.repository.private
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
@@ -1043,10 +1042,19 @@ jobs:
             ${{ runner.temp }}/out/nexus-desktop-*.dmg
             ${{ runner.temp }}/out/nexus-desktop-*.exe
             ${{ runner.temp }}/out/nexus-host_*.gz
-            ${{ runner.temp }}/out/SHA256SUMS
+
+      # SHA256SUMS too, so one `gh attestation verify SHA256SUMS` vouches for every checksum in it. Its own step: a
+      # failure here never stops a release.
+      - name: Attest SHA256SUMS
+        if: needs.plan.outputs.publish == 'true' && !github.event.repository.private
+        continue-on-error: true
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: ${{ runner.temp }}/out/SHA256SUMS
 
       # The `host` job's SBOMs, for the GitHub release only. A release without them goes on. Each one is attested,
       # then bound to the files it describes: `gh attestation verify <file> --predicate-type https://cyclonedx.org/bom`.
+      # The release attaches them only when their attestation succeeded.
       - name: Download the SBOMs
         id: sbom
         if: needs.plan.outputs.publish == 'true' && needs.plan.outputs.channel != 'internal'
@@ -1056,12 +1064,15 @@ jobs:
           name: sbom
           path: ${{ runner.temp }}/sbom
       - name: Attest the SBOMs
+        id: attest-sbom
         if: steps.sbom.outcome == 'success' && !github.event.repository.private
+        continue-on-error: true
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-path: ${{ runner.temp }}/sbom/*.cdx.json
       - name: Bind the app's SBOM to its packages
-        if: steps.sbom.outcome == 'success' && !github.event.repository.private
+        if: steps.attest-sbom.outcome == 'success'
+        continue-on-error: true
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
           subject-path: |
@@ -1070,7 +1081,8 @@ jobs:
             ${{ runner.temp }}/out/nexus-desktop-*.exe
           sbom-path: ${{ runner.temp }}/sbom/nexus-desktop-${{ needs.plan.outputs.version }}.cdx.json
       - name: Bind the host's SBOM to its binaries
-        if: steps.sbom.outcome == 'success' && !github.event.repository.private
+        if: steps.attest-sbom.outcome == 'success'
+        continue-on-error: true
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
           subject-path: ${{ runner.temp }}/out/nexus-host_*.gz
@@ -1201,6 +1213,8 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ needs.plan.outputs.tag }}
+          SBOM: ${{ steps.sbom.outcome }}
+          SBOM_ATTESTED: ${{ steps.attest-sbom.outcome }}
         run: |
           notes="$RUNNER_TEMP/notes.md"
           assets=("$OUT"/*)
@@ -1218,9 +1232,16 @@ jobs:
             assets+=(apps/desktop/packaging/install/install.sh)
             echo "Nexus $VERSION. Installed stable builds update to it." > "$notes"
           fi
-          for sbom in "$RUNNER_TEMP"/sbom/*.cdx.json; do
-            [[ ! -f "$sbom" ]] || assets+=("$sbom")
-          done
+          # The SBOMs, only when their attestation succeeded, so every SBOM the page offers verifies.
+          if [[ "$SBOM_ATTESTED" == success ]]; then
+            for sbom in "$RUNNER_TEMP"/sbom/*.cdx.json; do
+              [[ ! -f "$sbom" ]] || assets+=("$sbom")
+            done
+          elif [[ "$SBOM" != success ]]; then
+            echo "::warning title=No SBOM::The SBOMs were not built. $TAG has no SBOM."
+          else
+            echo "::warning title=No SBOM::The SBOMs were not attested. $TAG has no SBOM."
+          fi
           # The notes start from the app's previous release, never from a kit-<sha>, mobile or rehearsal tag, which
           # GitHub would pick as the newest release. With no previous one, GitHub picks. The pick never stops a
           # release: a tag on a commit older than the script, or a failed lookup, falls back to GitHub's pick.
@@ -1242,7 +1263,7 @@ jobs:
           section="$RUNNER_TEMP/notes-section.md"
           dirs=(--dir "$OUT")
           [[ "$CHANNEL" == beta ]] || dirs+=(--dir apps/desktop/packaging/install)
-          [[ ! -d "$RUNNER_TEMP/sbom" ]] || dirs+=(--dir "$RUNNER_TEMP/sbom")
+          [[ "$SBOM_ATTESTED" != success ]] || dirs+=(--dir "$RUNNER_TEMP/sbom")
           generate=(-f tag_name="$TAG")
           [[ -z "$previous" ]] || generate+=(-f previous_tag_name="$previous")
           if [[ -f "$renderer" ]] &&
