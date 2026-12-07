@@ -26,7 +26,9 @@
 #   1. `<folder>/<version>/` on the downloads bucket: the packages, the hosts, each file's `.sig`, that version's own
 #      `latest.json`, and `SHA256SUMS` last, which marks the folder complete. Each object is written only if it does
 #      not exist yet, so a version is never written twice.
-#   2. A GitHub release with the same files. Stable also includes install.sh. A beta is a prerelease.
+#   2. A GitHub release with the same files, and the CycloneDX SBOMs of the app and the host. Stable also includes
+#      install.sh. A beta is a prerelease. Its notes start with a Download table and how to verify each file
+#      (apps/desktop/packaging/release_notes.py); every file has build provenance (`gh attestation verify`).
 #   3. `<folder>/latest.json`, the feed. It moves last, only forward, and only over the generation it read, so an
 #      installed build never sees a version whose files are not there yet, nor an older one.
 #   4. On stable, after the feed: the Homebrew tap's `nexus-desktop` cask, when the environment holds the tap App's
@@ -494,6 +496,32 @@ jobs:
           if-no-files-found: error
           retention-days: 3
           compression-level: 0
+      # CycloneDX SBOMs of the app and the host: the crates each one links, for every target. The crates are fetched
+      # already, so this takes seconds. They go to the GitHub release only, not to the bucket or the feed, and a
+      # failure here never stops a release: its page then has no SBOM.
+      - uses: taiki-e/install-action@f7e5d7c961414b23f5b25b2da9294395d08513ad # v2.87.26
+        id: sbom-tool
+        continue-on-error: true
+        with:
+          tool: cargo-cyclonedx@0.5.9
+      - name: SBOMs
+        id: sbom
+        if: steps.sbom-tool.outcome == 'success'
+        continue-on-error: true
+        run: |
+          cargo cyclonedx --manifest-path apps/desktop/Cargo.toml --format json --spec-version 1.5 --target all \
+            --no-build-deps --quiet
+          mkdir -p "$RUNNER_TEMP/sbom"
+          cp apps/desktop/nexus-desktop-gpui.cdx.json "$RUNNER_TEMP/sbom/nexus-desktop-$NEXUS_DESKTOP_BUILD_VERSION.cdx.json"
+          cp crates/nexus-host/nexus-host.cdx.json "$RUNNER_TEMP/sbom/nexus-host_$NEXUS_DESKTOP_BUILD_VERSION.cdx.json"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: steps.sbom.outcome == 'success'
+        continue-on-error: true
+        with:
+          name: sbom
+          path: ${{ runner.temp }}/sbom/*
+          if-no-files-found: error
+          retention-days: 3
 
 
   # Moves a feed back to an older published version. It builds and signs nothing: the version's own manifest, which its
@@ -897,6 +925,15 @@ jobs:
           python3 -I apps/desktop/packaging/feed.py --dir "$OUT" --version "$VERSION" --channel "$CHANNEL" \
             --base "$BASE" --commit "$COMMIT" --date "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
           cat "$OUT/SHA256SUMS" >> "$GITHUB_STEP_SUMMARY"
+      # The release page's Download and Verify sections as a beta's would say them, for a rehearsal to check.
+      - name: Preview the release page (rehearsal)
+        if: needs.plan.outputs.publish != 'true'
+        continue-on-error: true
+        run: |
+          renderer=apps/desktop/packaging/release_notes.py
+          [[ -f "$renderer" ]] || exit 0
+          { echo; python3 -I "$renderer" --app desktop --repo "$GITHUB_REPOSITORY" --tag "v$VERSION" --dir "$OUT"; } \
+            >> "$GITHUB_STEP_SUMMARY"
       - name: Keep a rehearsal's files
         if: needs.plan.outputs.publish != 'true'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -996,6 +1033,7 @@ jobs:
           } >> "$GITHUB_OUTPUT"
 
       # Provenance: which workflow run built each file, from which commit. A private repository cannot attest.
+      # SHA256SUMS too, so one `gh attestation verify SHA256SUMS` vouches for every checksum in it.
       - name: Attest the files
         if: needs.plan.outputs.publish == 'true' && !github.event.repository.private
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
@@ -1005,6 +1043,38 @@ jobs:
             ${{ runner.temp }}/out/nexus-desktop-*.dmg
             ${{ runner.temp }}/out/nexus-desktop-*.exe
             ${{ runner.temp }}/out/nexus-host_*.gz
+            ${{ runner.temp }}/out/SHA256SUMS
+
+      # The `host` job's SBOMs, for the GitHub release only. A release without them goes on. Each one is attested,
+      # then bound to the files it describes: `gh attestation verify <file> --predicate-type https://cyclonedx.org/bom`.
+      - name: Download the SBOMs
+        id: sbom
+        if: needs.plan.outputs.publish == 'true' && needs.plan.outputs.channel != 'internal'
+        continue-on-error: true
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: sbom
+          path: ${{ runner.temp }}/sbom
+      - name: Attest the SBOMs
+        if: steps.sbom.outcome == 'success' && !github.event.repository.private
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: ${{ runner.temp }}/sbom/*.cdx.json
+      - name: Bind the app's SBOM to its packages
+        if: steps.sbom.outcome == 'success' && !github.event.repository.private
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: |
+            ${{ runner.temp }}/out/nexus-desktop-*.tar.xz
+            ${{ runner.temp }}/out/nexus-desktop-*.dmg
+            ${{ runner.temp }}/out/nexus-desktop-*.exe
+          sbom-path: ${{ runner.temp }}/sbom/nexus-desktop-${{ needs.plan.outputs.version }}.cdx.json
+      - name: Bind the host's SBOM to its binaries
+        if: steps.sbom.outcome == 'success' && !github.event.repository.private
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: ${{ runner.temp }}/out/nexus-host_*.gz
+          sbom-path: ${{ runner.temp }}/sbom/nexus-host_${{ needs.plan.outputs.version }}.cdx.json
 
       # The channel's own publisher: GCP_SERVICE_ACCOUNT writes `desktop-oss/` only, GCP_STABLE_SERVICE_ACCOUNT
       # `desktop/stable/` only. A rehearsal signs in too when the variables exist, and only reads.
@@ -1148,11 +1218,9 @@ jobs:
             assets+=(apps/desktop/packaging/install/install.sh)
             echo "Nexus $VERSION. Installed stable builds update to it." > "$notes"
           fi
-          {
-            echo
-            echo "The Windows installer is not signed yet: SmartScreen's \"More info\", then \"Run anyway\"."
-            echo "\`SHA256SUMS\` lists the build files' checksums; each \`.sig\` is the file's updater signature."
-          } >> "$notes"
+          for sbom in "$RUNNER_TEMP"/sbom/*.cdx.json; do
+            [[ ! -f "$sbom" ]] || assets+=("$sbom")
+          done
           # The notes start from the app's previous release, never from a kit-<sha>, mobile or rehearsal tag, which
           # GitHub would pick as the newest release. With no previous one, GitHub picks. The pick never stops a
           # release: a tag on a commit older than the script, or a failed lookup, falls back to GitHub's pick.
@@ -1165,12 +1233,35 @@ jobs:
             previous=""
             echo "::warning::The previous release tag was not found. GitHub picks where the release notes start."
           fi
-          if [[ -n "$previous" ]]; then
-            flags+=(--notes-start-tag "$previous")
-          fi
           echo "- Release notes start from ${previous:-the tag GitHub picks}." >> "$GITHUB_STEP_SUMMARY"
+          # Then what to download and how to verify it, and GitHub's generated notes grouped by type
+          # (apps/desktop/packaging/release_notes.py). A commit older than the script, or a failure, keeps the
+          # notes as they were: two lines, then GitHub's generated notes as GitHub writes them.
+          renderer=apps/desktop/packaging/release_notes.py
+          generated="$RUNNER_TEMP/generated.md"
+          section="$RUNNER_TEMP/notes-section.md"
+          dirs=(--dir "$OUT")
+          [[ "$CHANNEL" == beta ]] || dirs+=(--dir apps/desktop/packaging/install)
+          [[ ! -d "$RUNNER_TEMP/sbom" ]] || dirs+=(--dir "$RUNNER_TEMP/sbom")
+          generate=(-f tag_name="$TAG")
+          [[ -z "$previous" ]] || generate+=(-f previous_tag_name="$previous")
+          if [[ -f "$renderer" ]] &&
+            gh api "repos/$GITHUB_REPOSITORY/releases/generate-notes" "${generate[@]}" --jq .body > "$generated" &&
+            python3 -I "$renderer" --app desktop --repo "$GITHUB_REPOSITORY" --tag "$TAG" "${dirs[@]}" \
+              --changelog "$generated" > "$section"; then
+            { echo; cat "$section"; } >> "$notes"
+          else
+            echo "::warning::The release notes have no Download section. GitHub writes the changelog."
+            {
+              echo
+              echo "The Windows installer is not signed yet: SmartScreen's \"More info\", then \"Run anyway\"."
+              echo "\`SHA256SUMS\` lists the build files' checksums; each \`.sig\` is the file's updater signature."
+            } >> "$notes"
+            flags+=(--generate-notes)
+            [[ -z "$previous" ]] || flags+=(--notes-start-tag "$previous")
+          fi
           gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --verify-tag "${flags[@]}" \
-            --title "Nexus $VERSION" --notes-file "$notes" --generate-notes "${assets[@]}"
+            --title "Nexus $VERSION" --notes-file "$notes" "${assets[@]}"
 
       # Over the generation it reads here, so a pointer another run moved meanwhile is never overwritten.
       - name: Move the feed to this version

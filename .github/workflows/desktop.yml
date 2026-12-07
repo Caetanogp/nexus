@@ -127,11 +127,11 @@ jobs:
       - name: installer tests
         run: node --test apps/desktop/packaging/install/install.test.mjs
       # The release's feed script (packaging/feed.py), the notice script (packaging/notice.py) and the Homebrew cask
-      # (packaging/homebrew/render.py). The updater crate's tests read the same sample manifest and the same notice cases.
+      # (packaging/homebrew/render.py) and the release notes script (packaging/release_notes.py). The updater crate's tests read the same sample manifest and the same notice cases.
       # The Linux package recipes (packaging/linux/test_packages.py): each one depends on bubblewrap.
       - name: Feed and notice script tests
         if: runner.os == 'Linux'
-        run: python3 -m unittest apps/desktop/packaging/test_feed.py apps/desktop/packaging/test_notice.py apps/desktop/packaging/homebrew/test_render.py apps/desktop/packaging/linux/test_packages.py
+        run: python3 -m unittest apps/desktop/packaging/test_feed.py apps/desktop/packaging/test_notice.py apps/desktop/packaging/homebrew/test_render.py apps/desktop/packaging/linux/test_packages.py apps/desktop/packaging/test_release_notes.py
 
   # The one desktop check the main ruleset requires. A matrix job that `if:` skips reports one check under its
   # unexpanded name, so the three desktop (<os>) checks would never report on a change outside CI_PATHS. This job

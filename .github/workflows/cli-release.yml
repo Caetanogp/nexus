@@ -280,6 +280,32 @@ jobs:
           "$OUT/nexus-linux-x64" --version
           qemu-aarch64-static "$OUT/nexus-linux-arm64" --version
 
+      # The CLI's CycloneDX SBOM: the crates it links, for every target. For the GitHub release only, as the artifact
+      # `sbom-cli`, which the `cli-*` pattern below does not take. A failure here never stops a release.
+      - uses: taiki-e/install-action@f7e5d7c961414b23f5b25b2da9294395d08513ad # v2.87.26
+        id: sbom-tool
+        if: matrix.platform == 'linux'
+        continue-on-error: true
+        with:
+          tool: cargo-cyclonedx@0.5.9
+      - name: SBOM
+        id: sbom
+        if: steps.sbom-tool.outcome == 'success'
+        continue-on-error: true
+        run: |
+          cargo cyclonedx --manifest-path apps/cli/Cargo.toml --features plans --format json --spec-version 1.5 \
+            --target all --no-build-deps --quiet
+          mkdir -p "$RUNNER_TEMP/sbom"
+          cp apps/cli/nexus-cli.cdx.json "$RUNNER_TEMP/sbom/nexus-cli-$VERSION.cdx.json"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: steps.sbom.outcome == 'success'
+        continue-on-error: true
+        with:
+          name: sbom-cli
+          path: ${{ runner.temp }}/sbom/*
+          retention-days: 14
+          if-no-files-found: error
+
       - name: Windows, win32-x64
         if: matrix.platform == 'windows'
         run: |
@@ -320,7 +346,9 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           persist-credentials: false
-          sparse-checkout: apps/cli/release
+          sparse-checkout: |
+            apps/cli/release
+            apps/desktop/packaging
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           path: ${{ runner.temp }}/cli
@@ -335,6 +363,22 @@ jobs:
           node apps/cli/release/cli-sign.mjs self-test
           apps/cli/release/stage.sh "$RUNNER_TEMP/cli" "$RUNNER_TEMP/cli" "$VERSION" "$CHANNEL" "$COMMIT"
           echo "Dry run of $VERSION ($CHANNEL) at ${COMMIT::10}: staged, nothing published." >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        id: sbom
+        continue-on-error: true
+        with:
+          name: sbom-cli
+          path: ${{ runner.temp }}/sbom
+      # The GitHub release's Download and Verify sections, as a release of these files would say them.
+      - name: Preview the release page
+        continue-on-error: true
+        env:
+          VERSION: ${{ needs.plan.outputs.version }}
+        run: |
+          dirs=(--dir "$RUNNER_TEMP/cli")
+          [[ ! -d "$RUNNER_TEMP/sbom" ]] || dirs+=(--dir "$RUNNER_TEMP/sbom")
+          { echo; python3 -I apps/desktop/packaging/release_notes.py --app cli --repo "$GITHUB_REPOSITORY" \
+            --tag "cli-v$VERSION" "${dirs[@]}"; } >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: rehearsal
@@ -398,6 +442,7 @@ jobs:
           sparse-checkout: |
             apps/cli/release
             apps/cli/keys
+            apps/desktop/packaging
 
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -405,8 +450,20 @@ jobs:
           pattern: cli-*
           merge-multiple: true
 
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        id: sbom
+        continue-on-error: true
+        with:
+          name: sbom-cli
+          path: ${{ runner.temp }}/sbom
+
+      # The Windows build may fail alone. Say so here, where a release that lacks it is made.
       - name: Stage the files
-        run: apps/cli/release/stage.sh "$BINS" "$STAGE" "$VERSION" "$CHANNEL" "$COMMIT"
+        run: |
+          apps/cli/release/stage.sh "$BINS" "$STAGE" "$VERSION" "$CHANNEL" "$COMMIT"
+          if [[ ! -f "$BINS/nexus-win32-x64.exe" ]]; then
+            echo "::warning title=No Windows binary::The Windows build failed. $VERSION has no nexus-win32-x64.exe."
+          fi
 
       - uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3.0.0
         with:
@@ -490,11 +547,28 @@ jobs:
           fi
 
       # Provenance: which workflow run built each binary. It names the workflow's commit on main; the release notes
-      # name the commit built. Before the upload, so a published binary always has one.
+      # name the commit built. Before the upload, so a published binary always has one. SHA256SUMS and the SBOM
+      # have one too, and the SBOM is bound to the binaries (`--predicate-type https://cyclonedx.org/bom`).
+      - name: The attested files
+        if: env.PUBLISH == 'true' && steps.folder.outputs.state == 'new'
+        env:
+          SBOM: ${{ steps.sbom.outcome }}
+        run: |
+          set -euo pipefail
+          {
+            cat "$STAGE/SHA256SUMS"
+            (cd "$STAGE" && sha256sum SHA256SUMS)
+            if [[ "$SBOM" == success ]]; then (cd "$RUNNER_TEMP/sbom" && sha256sum -- *.cdx.json); fi
+          } > "$RUNNER_TEMP/attested.txt"
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         if: env.PUBLISH == 'true' && steps.folder.outputs.state == 'new'
         with:
+          subject-checksums: ${{ runner.temp }}/attested.txt
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        if: env.PUBLISH == 'true' && steps.folder.outputs.state == 'new' && steps.sbom.outcome == 'success'
+        with:
           subject-checksums: ${{ runner.temp }}/stage/SHA256SUMS
+          sbom-path: ${{ runner.temp }}/sbom/nexus-cli-${{ env.VERSION }}.cdx.json
 
       # In order, so a client never sees a name before its file: the binaries, their checksums and signatures, the
       # version's manifest, and SHA256SUMS last.
@@ -592,11 +666,13 @@ jobs:
 
       # The GitHub release, last: the files and the pointer are out already, so a failure here says so and leaves them.
       # It carries the files the bucket serves, read back by name, so a run again on the version (which signs nothing)
-      # attaches the same files. A release that exists already is kept.
+      # attaches the same files, and the CLI's CycloneDX SBOM. A release that exists already is kept. Its notes start
+      # with a Download table and how to verify each file (apps/desktop/packaging/release_notes.py).
       - name: Create the GitHub release
         if: env.PUBLISH == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
+          SBOM: ${{ steps.sbom.outcome }}
         run: |
           set -euo pipefail
           if found="$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" 2>&1)"; then
@@ -623,6 +699,9 @@ jobs:
             echo "::error title=GitHub release not created::A file of $DEST/ does not match its SHA256SUMS. Nothing was attached."
             exit 1
           fi
+          if [[ "$SBOM" == success ]]; then
+            cp "$RUNNER_TEMP"/sbom/*.cdx.json "$files/"
+          fi
           flags=(--latest=false)
           [ "$CHANNEL" != beta ] || flags+=(--prerelease)
           notes="$RUNNER_TEMP/github-release-notes.md"
@@ -630,9 +709,18 @@ jobs:
             echo "The \`nexus\` CLI $VERSION ($CHANNEL), built from ${COMMIT::10}."
             echo
             echo "Each Gateway's installer and \`nexus update\` read the same files from $DOWNLOADS_URL/cli/$CHANNEL/$VERSION/."
-            echo "\`SHA256SUMS\` lists the binaries' checksums. Each \`.sig\` is the binary's signature by the CLI release key,"
-            echo "which \`apps/cli/keys/\` holds the public half of."
           } > "$notes"
+          # What to download and how to verify it (apps/desktop/packaging/release_notes.py). Without it, two lines.
+          if section="$(python3 -I apps/desktop/packaging/release_notes.py --app cli --repo "$GITHUB_REPOSITORY" \
+            --tag "$TAG" --dir "$files")"; then
+            printf '\n%s\n' "$section" >> "$notes"
+          else
+            echo "::warning::The release notes have no Download section."
+            {
+              echo "\`SHA256SUMS\` lists the binaries' checksums. Each \`.sig\` is the binary's signature by the CLI release key,"
+              echo "which \`apps/cli/keys/\` holds the public half of."
+            } >> "$notes"
+          fi
           gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --verify-tag "${flags[@]}" \
             --title "Nexus CLI $VERSION" --notes-file "$notes" "$files"/*
           echo "GitHub release $TAG: ${#names[@]} binaries, their checksums and signatures." >> "$GITHUB_STEP_SUMMARY"
