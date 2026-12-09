@@ -846,6 +846,8 @@ pub(super) struct Adoption {
     pub(super) rows: Vec<AdoptionRow>,
     pub(super) active_days: usize,
     pub(super) supported: bool,
+    /// Distinct people with an agent call or a subscription session on any day of the range.
+    pub(super) people: usize,
 }
 
 impl Adoption {
@@ -857,7 +859,15 @@ impl Adoption {
         });
         let mut slugs: Vec<String> = Vec::new();
         let mut rows = Vec::new();
+        let mut people = HashSet::new();
         for day in days {
+            for key in ["people", "subscription"] {
+                for person in day.get(key).and_then(Value::as_array).into_iter().flatten() {
+                    if let Some(id) = text_of(person, "userId") {
+                        people.insert(id);
+                    }
+                }
+            }
             let mut by_product = HashMap::new();
             for product in day.get("products").and_then(Value::as_array).into_iter().flatten() {
                 if let Some(slug) = text_of(product, "product") {
@@ -899,6 +909,7 @@ impl Adoption {
             rows,
             active_days,
             supported,
+            people: people.len(),
         })
     }
 }
@@ -911,14 +922,21 @@ pub(super) enum Tab {
     Breakdown,
     Adoption,
     Calls,
+    CodingAgents,
+    Cloud,
+    Artifacts,
     Limits,
 }
 
-pub(super) const TABS: [(Tab, &str); 5] = [
+/// Every tab in order. Cloud and Artifacts show only to owners and admins (`org::tab_shown`).
+pub(super) const TABS: [(Tab, &str); 8] = [
     (Tab::Overview, "Overview"),
     (Tab::Breakdown, "Breakdown"),
     (Tab::Calls, "Calls"),
     (Tab::Adoption, "Adoption"),
+    (Tab::CodingAgents, "Coding agents"),
+    (Tab::Cloud, "Cloud"),
+    (Tab::Artifacts, "Artifacts"),
     (Tab::Limits, "Limits"),
 ];
 

@@ -30,6 +30,8 @@ pub(super) struct UsagePage {
     pub(super) everyone: bool,
     // Adoption.
     pub(super) adoption: Load<Adoption>,
+    // Coding agents, Cloud and Artifacts (`org.rs`).
+    pub(super) org: super::org::OrgReads,
     // Calls.
     pub(super) filters: CallFilters,
     pub(super) cursors: Vec<String>,
@@ -124,6 +126,7 @@ impl UsagePage {
             open_teams: HashMap::new(),
             everyone: false,
             adoption: Load::Loading,
+            org: Default::default(),
             filters: CallFilters::default(),
             cursors: Vec::new(),
             calls: Load::Loading,
@@ -232,6 +235,9 @@ impl UsagePage {
             Tab::Breakdown => self.load_breakdown(cx),
             Tab::Adoption => self.load_adoption(cx),
             Tab::Calls => self.load_calls(cx),
+            Tab::CodingAgents => self.load_coding_agents(cx),
+            Tab::Cloud => self.load_cloud(cx),
+            Tab::Artifacts => self.load_artifacts(cx),
             Tab::Limits => self.load_money(cx),
         }
     }
@@ -256,6 +262,7 @@ impl UsagePage {
         self.breakdown = Load::Loading;
         self.open_teams.clear();
         self.adoption = Load::Loading;
+        self.org = Default::default();
         self.cursors.clear();
         self.calls = Load::Loading;
         self.load_tab(cx);
@@ -877,8 +884,13 @@ impl Render for UsagePage {
         }
         let (outer, column) = parts::frame(palette);
         let head = self.render_head(palette, cx);
-        let tabs = parts::tab_row(palette).children(
-            TABS.iter()
+        let shown: Vec<_> = TABS
+            .iter()
+            .filter(|(tab, _)| super::org::tab_shown(*tab, |permission| self.can(permission)))
+            .collect();
+        let tabs = parts::tab_row(palette).flex_wrap().children(
+            shown
+                .into_iter()
                 .map(|(tab, label)| usage_tab(*tab, label, self.tab == *tab, palette, Some(cx))),
         );
         let exported = self.render_exported(palette, cx);
@@ -887,6 +899,9 @@ impl Render for UsagePage {
             Tab::Breakdown => self.render_breakdown(palette, cx).into_any_element(),
             Tab::Adoption => self.render_adoption(palette).into_any_element(),
             Tab::Calls => self.render_calls(palette, cx).into_any_element(),
+            Tab::CodingAgents => self.render_coding_agents(palette).into_any_element(),
+            Tab::Cloud => self.render_cloud(palette).into_any_element(),
+            Tab::Artifacts => self.render_artifacts(palette).into_any_element(),
             Tab::Limits => self.render_limits(palette, cx).into_any_element(),
         };
         outer
