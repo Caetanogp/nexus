@@ -18,6 +18,14 @@ pub const USAGE: &str = "/v1/analytics/usage";
 pub const USAGE_EXPORT: &str = "/v1/analytics/usage/export";
 /// `GET`: which agents were used. The caller adds `?from=...`.
 pub const AGENTS: &str = "/v1/analytics/agents";
+/// `GET`: agent sessions started per day, with their outcomes. The caller adds `?from=...&groupBy=...`.
+pub const AGENT_SESSIONS: &str = "/v1/analytics/agents/sessions";
+/// `GET`: agent usage on people's own plans, as the agents reported it. The caller adds `?from=...&groupBy=...`.
+pub const AGENT_SUBSCRIPTION: &str = "/v1/analytics/agents/subscription";
+/// `GET`: the organization's Nexus Cloud machines and hours (owners and admins). The caller adds `?from=...`.
+pub const CLOUD_USAGE: &str = "/v1/analytics/cloud";
+/// `GET`: what the organization shared, counted (owners and admins). The caller adds `?from=...`.
+pub const ARTIFACT_USAGE: &str = "/v1/analytics/artifacts";
 /// `GET`: the organization's budgets.
 pub const BUDGETS: &str = "/v1/budgets";
 /// `PUT`: the monthly limit every person gets (`monthlyUsdDecimal`, or `monthlyUsd: null` to clear it).
