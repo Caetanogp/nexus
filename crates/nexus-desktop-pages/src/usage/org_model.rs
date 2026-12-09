@@ -294,9 +294,9 @@ impl ArtifactUsage {
     pub(super) fn parse(value: &Value) -> Option<ArtifactUsage> {
         let published = value.get("published")?;
         let external = value.get("external")?;
-        let pairs = |key: &str, name: &str, count: &str| -> Option<Vec<(String, u64)>> {
+        let pairs = |field: &str, name: &str, count: &str| -> Option<Vec<(String, u64)>> {
             Some(
-                list(value, key)?
+                list(value, field)?
                     .iter()
                     .map(|row| Some((key(row, name)?, whole(row, count)?)))
                     .collect::<Option<_>>()?,

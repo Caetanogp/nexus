@@ -26,10 +26,13 @@ use crate::pages::Load;
 const MEMBER: &[&str] = &["spend.read_own"];
 const MANAGER: &[&str] = &["spend.read_own", "spend.read_all", "artifacts.manage_all"];
 
-const CLOUD: &str = "/v1/analytics/cloud?";
-const ARTIFACTS: &str = "/v1/analytics/artifacts?";
-const SESSIONS: &str = "/v1/analytics/agents/sessions?";
-const SUBSCRIPTION: &str = "/v1/analytics/agents/subscription?";
+const CLOUD: &str = nexus_client::spend::CLOUD_USAGE;
+const ARTIFACTS: &str = nexus_client::spend::ARTIFACT_USAGE;
+const SESSIONS: &str = nexus_client::spend::AGENT_SESSIONS;
+const SUBSCRIPTION: &str = nexus_client::spend::AGENT_SUBSCRIPTION;
+const ADOPTION: &str = nexus_client::spend::AGENTS;
+const MEMBERS: &str = nexus_client::account::MEMBERS;
+const TENANT: &str = nexus_client::account::TENANT;
 
 /* ------------------------------------------------------------------ bodies of the contract */
 
@@ -663,7 +666,8 @@ fn paths(gateway: &BackendFixture) -> Vec<String> {
 
 /// A path that starts with `prefix` and has `part` in its query.
 fn is(prefix: &'static str, part: &'static str) -> impl Fn(&str) -> bool {
-    move |path: &str| path.starts_with(prefix) && path.contains(part)
+    // The route itself, then its query: `/v1/analytics/agents?` is not `/v1/analytics/agents/sessions?`.
+    move |path: &str| path.strip_prefix(prefix).is_some_and(|rest| rest.starts_with('?')) && path.contains(part)
 }
 
 /// The page, with the account read answered for `permissions`. The page and Billing's limit card each read it.
@@ -672,7 +676,7 @@ fn signed_in(
     permissions: &[&str],
 ) -> (Entity<UsagePage>, Arc<BackendFixture>, AnyWindowHandle) {
     let (page, gateway, window) = fixture(cx);
-    let reads = take_all(&gateway, "/v1/tenants/me");
+    let reads = take_all(&gateway, TENANT);
     assert!(!reads.is_empty(), "the page reads the account");
     for read in reads {
         settle(read, Ok(me_body(permissions)), cx);
@@ -702,10 +706,10 @@ fn a_member_never_reads_cloud_or_artifacts_and_sees_neither_tab(cx: &mut TestApp
     }
     for path in paths(&gateway) {
         assert!(
-            !path.starts_with("/v1/analytics/cloud") && !path.starts_with("/v1/analytics/artifacts"),
+            !path.starts_with(CLOUD) && !path.starts_with(ARTIFACTS),
             "a member's page asked for {path}"
         );
-        assert_ne!(path, "/v1/orgs/members", "a member's page read the member list");
+        assert_ne!(path, MEMBERS, "a member's page read the member list");
     }
     page.read_with(cx, |p, _| {
         assert!(matches!(p.org.cloud, Load::Loading));
@@ -739,7 +743,7 @@ fn an_owner_reads_cloud_by_day_and_by_person_and_the_artifacts_of_the_range(cx: 
         let path = peek(&gateway, group, is(CLOUD, group));
         assert!(path.contains("from=") && path.contains("to="), "{path}");
     }
-    peek(&gateway, "the member list", |path| path == "/v1/orgs/members");
+    peek(&gateway, "the member list", |path| path == MEMBERS);
     draw(cx, window);
 
     page.update(cx, |p, cx| p.set_tab(Tab::Artifacts, cx));
@@ -812,7 +816,7 @@ fn cloud_with_people(people: nexus_client::Result<Value>, cx: &mut TestAppContex
         {"userId": "u1", "name": "Ada"}, {"userId": "u2", "email": "bo@example.test"}
     ]});
     settle(
-        take_where(&gateway, "the member list", |path| path == "/v1/orgs/members"),
+        take_where(&gateway, "the member list", |path| path == MEMBERS),
         Ok(members),
         cx,
     );
@@ -952,7 +956,7 @@ fn own_plan(gateway: &BackendFixture) -> Pending {
 }
 
 fn adoption(gateway: &BackendFixture) -> Pending {
-    take_where(gateway, "adoption", |path| path.starts_with("/v1/analytics/agents?"))
+    take_where(gateway, "adoption", is(ADOPTION, ""))
 }
 
 #[gpui_kit::test]

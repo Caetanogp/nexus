@@ -10,6 +10,7 @@ use super::org_model::{
     count_text, duration_text, estimate_text, hours_text, rate_text, route_label, served,
 };
 use super::*;
+use nexus_client::spend;
 
 /// Cloud's permission: the organization's spend (owners and admins).
 pub(super) const CLOUD_PERMISSION: &str = "spend.read_all";
@@ -78,7 +79,7 @@ impl UsagePage {
     }
 
     pub(super) fn load_coding_agents(&mut self, cx: &mut Context<Self>) {
-        let sessions = "/v1/analytics/agents/sessions";
+        let sessions = spend::AGENT_SESSIONS;
         self.read_org(
             self.range_path(sessions, &[("groupBy", "day")]),
             SessionStats::parse,
@@ -98,7 +99,7 @@ impl UsagePage {
             cx,
         );
         self.read_org(
-            self.range_path("/v1/analytics/agents/subscription", &[("groupBy", "agent")]),
+            self.range_path(spend::AGENT_SUBSCRIPTION, &[("groupBy", "agent")]),
             OwnPlanUsage::parse,
             |o| &mut o.own_plan,
             cx,
@@ -111,7 +112,7 @@ impl UsagePage {
         if !self.can(CLOUD_PERMISSION) {
             return;
         }
-        let cloud = "/v1/analytics/cloud";
+        let cloud = spend::CLOUD_USAGE;
         self.read_org(
             self.range_path(cloud, &[("groupBy", "day")]),
             CloudUsage::parse,
@@ -132,7 +133,7 @@ impl UsagePage {
             return;
         }
         self.read_org(
-            self.range_path("/v1/analytics/artifacts", &[]),
+            self.range_path(spend::ARTIFACT_USAGE, &[]),
             ArtifactUsage::parse,
             |o| &mut o.artifacts,
             cx,
@@ -143,7 +144,7 @@ impl UsagePage {
     /// Members' names, for the people rows: read once.
     fn load_names(&mut self, cx: &mut Context<Self>) {
         if self.names.is_empty() {
-            self.get("/v1/orgs/members".into(), cx, |this, a, _| {
+            self.get(nexus_client::account::MEMBERS.into(), cx, |this, a, _| {
                 if let Ok(value) = a {
                     this.names = members_of(&value);
                 }
@@ -279,14 +280,17 @@ impl UsagePage {
                 .child(right(120., count_text(figures.calls), color))
                 .child(right(
                     120.,
-                    figures.input_tokens.map(compact).unwrap_or_else(|| NOT_MEASURED.into()),
+                    figures
+                        .input_tokens
+                        .map(compact_with_billions)
+                        .unwrap_or_else(|| NOT_MEASURED.into()),
                     color,
                 ))
                 .child(right(
                     120.,
                     figures
                         .output_tokens
-                        .map(compact)
+                        .map(compact_with_billions)
                         .unwrap_or_else(|| NOT_MEASURED.into()),
                     color,
                 ))
