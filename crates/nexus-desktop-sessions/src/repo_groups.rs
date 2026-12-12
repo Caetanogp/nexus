@@ -7,7 +7,7 @@ use crate::cloud::CloudRepo;
 use crate::code::{CodeProject, CodeSession};
 
 /// The repository a project's remotes name, as `host/owner/name` in lower case: `origin` first, as the store lists them.
-pub(super) fn repo_key(remotes: &[String]) -> Option<String> {
+pub fn repo_key(remotes: &[String]) -> Option<String> {
     remotes.iter().find_map(|remote| {
         let repo = crate::links::repo_ref(remote)?;
         Some(format!("{}/{}", repo.host, repo.path).to_lowercase())
@@ -15,12 +15,12 @@ pub(super) fn repo_key(remotes: &[String]) -> Option<String> {
 }
 
 /// The key of a repository picked from GitHub, to match it with the projects.
-pub(super) fn cloud_repo_key(repo: &CloudRepo) -> Option<String> {
+pub fn cloud_repo_key(repo: &CloudRepo) -> Option<String> {
     repo_key(std::slice::from_ref(&repo.url))
 }
 
 /// The GitHub repository a project works on, for a cloud session on it. None for a folder with no GitHub remote.
-pub(super) fn cloud_repo_of(project: &CodeProject) -> Option<CloudRepo> {
+pub fn cloud_repo_of(project: &CodeProject) -> Option<CloudRepo> {
     project.remotes.iter().find_map(|remote| {
         let repo = crate::links::repo_ref(remote)?;
         (repo.host == "github.com").then(|| CloudRepo {
@@ -34,7 +34,7 @@ pub(super) fn cloud_repo_of(project: &CodeProject) -> Option<CloudRepo> {
 
 /// One project in the list: the Code projects of one repository. `lead` names it and takes its "+" and its fold: the
 /// one on this computer when there is one, else the first.
-pub(super) struct RepoGroup<'a, T> {
+pub struct RepoGroup<'a, T> {
     pub lead: &'a CodeProject,
     pub members: Vec<&'a CodeProject>,
     pub sessions: Vec<T>,
@@ -56,7 +56,7 @@ impl<'a, T> RepoGroup<'a, T> {
 
 /// `listed`'s projects, one per repository, in the order each repository first shows (`code::project_order`). A group
 /// of several takes all their sessions in `code::place_order`: what their agents do never moves one.
-pub(super) fn group<'a>(listed: Vec<(&'a CodeProject, Vec<&'a CodeSession>)>) -> Vec<RepoGroup<'a, &'a CodeSession>> {
+pub fn group<'a>(listed: Vec<(&'a CodeProject, Vec<&'a CodeSession>)>) -> Vec<RepoGroup<'a, &'a CodeSession>> {
     let mut groups: Vec<RepoGroup<'a, &'a CodeSession>> = Vec::new();
     let mut keys: Vec<Option<String>> = Vec::new();
     for (project, sessions) in listed {
@@ -96,7 +96,7 @@ pub(super) fn group<'a>(listed: Vec<(&'a CodeProject, Vec<&'a CodeSession>)>) ->
 
 /// All the projects, one per repository, with no sessions: the new session's project menu.
 /// The empty workspace (`CodeProject::empty_workspace`) is no project to pick, so it is left out.
-pub(super) fn group_projects(projects: &[CodeProject]) -> Vec<RepoGroup<'_, ()>> {
+pub fn group_projects(projects: &[CodeProject]) -> Vec<RepoGroup<'_, ()>> {
     group(
         projects
             .iter()
@@ -145,7 +145,14 @@ mod tests {
         let here = project("here", Some("https://github.com/acme/nexus"), None);
         let cloud = project("cloud", Some("https://github.com/acme/nexus"), Some("m1"));
         let session = |id: &str, acted_at: i64, updated_at: i64| {
-            let mut session = crate::workspace::session_keys::tests::session(id);
+            let mut session = CodeSession::of(
+                serde_json::from_value(serde_json::json!({
+                    "id": id, "projectId": "here", "title": id, "agent": "claude", "model": null,
+                    "permissionMode": "default", "via": "nexus", "status": "idle", "costUsd": 0.0, "nexusSessions": [],
+                    "contextTokens": null, "contextWindow": null, "createdAt": 0, "updatedAt": 1, "archived": false,
+                }))
+                .expect("thread"),
+            );
             (session.acted_at, session.updated_at) = (acted_at, updated_at);
             session
         };

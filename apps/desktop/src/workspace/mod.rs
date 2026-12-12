@@ -276,7 +276,7 @@ mod pull_card;
 mod pull_stack;
 mod pull_view;
 mod read_only;
-mod repo_groups;
+use nexus_desktop_sessions::repo_groups;
 mod review_pick;
 mod row_exit;
 mod runs;
