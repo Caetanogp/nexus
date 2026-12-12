@@ -3,7 +3,7 @@ use super::*;
 use crate::motion;
 use crate::palette::Palette;
 use crate::ui::buttons::glyph;
-use crate::workspace::MenuTrigger;
+use crate::ui::menu::MenuTrigger;
 use crate::workspace::answer_footer;
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::button::{Button, ButtonVariants};

@@ -50,7 +50,7 @@ pub(super) use crate::ui::dock_pieces::{action_button, effort_chip, queue_line, 
 
 use crate::models::effort::raw_id;
 pub(super) use crate::models::effort::{self, EFFORTS};
-pub(super) use nexus_desktop_composer::marks::{chip, menu_row_with_mark};
+pub(super) use nexus_desktop_composer::marks::chip;
 
 /// The canon's answers to a plan (`canon_transcript.py`, Claude's plan approval), each with the mode it sets. The first
 /// is the primary one.

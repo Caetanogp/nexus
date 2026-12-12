@@ -2,15 +2,16 @@
 //! composer's (`code_dock.rs`).
 use super::*;
 use crate::agents::agent_maker;
+use crate::models::effort;
 use crate::models::queued_edit::{Before, can_save, changed};
 use crate::palette::Palette;
 use crate::ui::menu::{menu_box, menu_label, menu_row};
 use crate::ui::queue_drag::{QueuedDrag, drop_before, grip};
 use crate::ui::queued_edit::{self as queued_edit_look, RESTING_OPACITY};
-use crate::workspace::code_dock::{self, effort};
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::*;
+use nexus_desktop_composer::marks::menu_row_with_mark;
 use nexus_workbench::event::{Effort, SessionAgent};
 use nexus_workbench::picker_values::Values;
 
@@ -378,7 +379,7 @@ impl SideChat {
         self.side_menu("side-model-menu", 280., p, cx)
             .child(menu_label("Model", p))
             .child(
-                code_dock::menu_row_with_mark(
+                menu_row_with_mark(
                     "side-model-default",
                     "Default".into(),
                     None,
@@ -390,7 +391,7 @@ impl SideChat {
             )
             .children(self.models.iter().map(|model| {
                 let id = model.id.clone();
-                code_dock::menu_row_with_mark(
+                menu_row_with_mark(
                     SharedString::from(format!("side-model-{id}")),
                     model.name.clone().into(),
                     None,

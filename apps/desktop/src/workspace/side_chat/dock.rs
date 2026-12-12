@@ -199,7 +199,7 @@ impl SideChat {
             .render_queued(p, cx)
             .map(|queued| div().w_full().pt(px(8.)).px(px(8.)).child(queued).into_any_element());
         let shown = queued.is_some();
-        let tray = crate::workspace::composer::composer_tray(false, p).children(queued);
+        let tray = crate::ui::composer_parts::composer_tray(false, p).children(queued);
         v_flex()
             .w_full()
             .child(crate::motion::reveal(

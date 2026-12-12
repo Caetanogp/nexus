@@ -4,20 +4,21 @@
 use super::composer::Section;
 use super::*;
 use crate::i18n::tr;
+use crate::models::effort::EFFORTS;
 use crate::motion;
 use crate::palette::Palette;
-use crate::ui::menu::menu_box;
-use crate::workspace::MenuTrigger;
-use crate::workspace::code_dock::{self, EFFORTS, menu_layer};
-use crate::workspace::composer::{
+use crate::ui::composer_parts::{
     LINE_TOOL_LIFT, attach_ring, classic_input, classic_toolbar, composer_frame, composer_line, composer_line_input,
     composer_line_tools, composer_shell, queue_pill, send_circle, stop_ring, toolbar_slot,
 };
+use crate::ui::menu::menu_box;
+use crate::ui::menu::{MenuTrigger, menu_layer};
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::input::{Enter, IndentInline, MoveDown, MoveUp, Textarea};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::*;
+use nexus_desktop_composer::marks::chip;
 use std::rc::Rc;
 
 impl SideChat {
@@ -189,7 +190,7 @@ impl SideChat {
                     .flex_shrink(1.)
                     .relative()
                     .child(
-                        code_dock::chip(
+                        chip(
                             "side-model",
                             Some(crate::agents::agent_maker(self.summary.agent)),
                             model,
@@ -226,7 +227,7 @@ impl SideChat {
                             open == Some(Section::Effort),
                             false,
                             if efforts.is_empty() {
-                                crate::workspace::new_code::mode_icon(self.summary.permission_mode)
+                                crate::ui::card_buttons::mode_icon(self.summary.permission_mode)
                             } else {
                                 Lucide::Brain
                             },
@@ -306,7 +307,7 @@ impl SideChat {
         );
         let queue_tip: SharedString = format!(
             "Queue: sent when this turn ends ({})",
-            crate::workspace::composer::queue_keys()
+            crate::ui::composer_parts::queue_keys()
         )
         .into();
         let mut queue = Some(
@@ -386,7 +387,7 @@ impl SideChat {
                         .flex_col()
                         .gap(px(8.))
                         .when_some(uploading, |row, up| {
-                            row.child(crate::workspace::composer::attachment_chips(
+                            row.child(nexus_desktop_composer::attachment_chips::attachment_chips(
                                 "side-uploading",
                                 up,
                                 p,
@@ -396,7 +397,7 @@ impl SideChat {
                             ))
                         })
                         .when(!self.draft.is_empty(), |row| {
-                            row.child(crate::workspace::composer::attachment_chips(
+                            row.child(nexus_desktop_composer::attachment_chips::attachment_chips(
                                 "side-draft",
                                 &self.draft,
                                 p,
@@ -488,9 +489,9 @@ impl SideChat {
             })
             // While files are dragged over the window, the drop's outline, as the session composer's.
             .when(self.file_drag, |shell| {
-                shell.child(crate::workspace::composer::drop_overlay(
+                shell.child(crate::ui::composer_parts::drop_overlay(
                     crate::i18n::tr("Drop files to attach them"),
-                    crate::workspace::composer::drop_hint(crate::attachments::Target::Code),
+                    crate::attachments::drop_hint(crate::attachments::Target::Code),
                     p,
                 ))
             });

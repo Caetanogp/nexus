@@ -1,10 +1,10 @@
 //! Command permissions in the session's tray (`permission_queue.rs`): its header, request row, exact request,
 //! reason field, footer, and actions.
 use super::*;
+use crate::models::permission_rules::describe_all;
 use crate::models::permission_rules::tool_request;
 use crate::pages::ui;
 use crate::palette::Palette;
-use crate::workspace::code_dock;
 use crate::workspace::permission_queue as queue;
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::*;
@@ -61,7 +61,7 @@ impl SideChat {
         // "Sending…" while answered; the actions wait for a usable, ready side chat.
         let busy = self.sending;
         let enabled = self.can_command();
-        let rules = code_dock::describe_all(suggestions);
+        let rules = describe_all(suggestions);
         let row = v_flex()
             .w_full()
             .gap(px(6.))

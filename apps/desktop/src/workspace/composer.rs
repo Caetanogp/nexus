@@ -31,7 +31,7 @@ use crate::motion;
 use crate::palette::Palette;
 pub(super) use nexus_desktop_composer::attachment_chips::{artifact_chips, attachment_chips};
 #[rustfmt::skip]
-pub(super) use crate::ui::composer_parts::{drop_overlay, queue_keys, toolbar_slot, HALO_WIDTH, halo_room, composer_fill, composer_shadow, composer_ring, composer_frame, composer_tray, composer_shell, LINE_TOOL_LIFT, composer_line, composer_line_input, composer_line_tools, classic_input, classic_toolbar, attach_ring, send_circle, queue_pill, stop_ring, composer_note_line};
+pub(super) use crate::ui::composer_parts::{drop_overlay, toolbar_slot, HALO_WIDTH, halo_room, composer_fill, composer_shadow, composer_ring, composer_frame, composer_tray, composer_shell, LINE_TOOL_LIFT, composer_line, composer_line_input, composer_line_tools, classic_input, classic_toolbar, attach_ring, send_circle, queue_pill, stop_ring, composer_note_line};
 
 /// Whether the composer's session works or waits on the person.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
