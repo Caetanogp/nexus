@@ -22,6 +22,7 @@ pub mod strip;
 pub mod tool_input;
 pub mod tool_rows;
 pub mod transcript_lines;
+pub mod user_message;
 
 pub use frame::{ComposerEvent, ComposerFrame, ComposerLayout, ComposerState, ComposerView};
 

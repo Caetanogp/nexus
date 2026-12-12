@@ -3,9 +3,9 @@
 //! wakes the read at once (`active`).
 use super::*;
 use crate::palette::Palette;
-use crate::workspace::code_view;
 use gpui_kit::component::v_flex;
 use gpui_kit::prelude::*;
+use nexus_desktop_composer::user_message;
 
 /// Reads after its send landed before an echo goes even when no event matched its text: the store has it by then.
 const READS_AFTER_LANDING: u8 = 2;
@@ -91,7 +91,7 @@ impl SideChat {
         self.echo.iter().map(|echo| echo.text.as_str()).collect()
     }
 
-    /// The sent messages' bubbles, as the person's own (`code_view::user_prompt`).
+    /// The sent messages' bubbles, as the person's own (`user_message::user_prompt`).
     pub(super) fn render_echo(&self, p: Palette) -> Vec<AnyElement> {
         self.echo
             .iter()
@@ -101,7 +101,14 @@ impl SideChat {
                     .w_full()
                     .items_end()
                     .pt(px(10.))
-                    .child(code_view::user_prompt(echo.text.clone(), vec![], None, p, None, None))
+                    .child(user_message::user_prompt(
+                        echo.text.clone(),
+                        vec![],
+                        None,
+                        p,
+                        None,
+                        None,
+                    ))
                     .into_any_element()
             })
             .collect()
