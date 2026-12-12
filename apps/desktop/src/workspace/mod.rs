@@ -356,7 +356,8 @@ mod sidebar_groups;
 mod sidebar_history;
 mod sidebar_hold;
 mod sidebar_machines;
-mod sidebar_marks;
+// The sidebar's session marks (`crates/nexus-desktop-composer/src/status_marks.rs`), at their old path.
+use nexus_desktop_composer::status_marks as sidebar_marks;
 mod sidebar_more;
 mod sidebar_resize;
 mod sidebar_reveal;

@@ -3758,18 +3758,8 @@ pub(super) fn render_block(
     }
 }
 
-/// Shared one-ink status shapes, as the sidebar and Nexus AI's Parallel agents guidelines.
-pub(super) fn agent_mark(ix: usize, status: AgentStatus, palette: Palette) -> AnyElement {
-    let mark = |status| super::sidebar::status_mark(&format!("agent-{ix}"), status, palette);
-    match status {
-        AgentStatus::Running | AgentStatus::Waiting => mark(Status::Running),
-        AgentStatus::Needs => mark(Status::NeedsYou),
-        AgentStatus::Done => glyph(Lucide::Check, palette.faint).into_any_element(),
-        AgentStatus::Failed => mark(Status::Failed),
-        AgentStatus::Stopped => div().size(px(8.)).mx(px(4.)).bg(palette.faint).into_any_element(),
-        AgentStatus::Idle => glyph(Lucide::Check, palette.faint).into_any_element(),
-    }
-}
+/// A sub-agent's state as a shape (`composer::status_marks`).
+pub(super) use nexus_desktop_composer::status_marks::agent_mark;
 
 /// The end of a sub-agent's open body (`AgentBody`): "Starting…" or "No steps recorded." when nothing went under it,
 /// the text it is still writing, and its result once it stopped running.

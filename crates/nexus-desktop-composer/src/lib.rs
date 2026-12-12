@@ -17,6 +17,7 @@ pub mod message_versions;
 pub mod picker;
 pub mod sent_files;
 pub mod slash_menu;
+pub mod status_marks;
 pub mod strip;
 pub mod tool_rows;
 pub mod transcript_lines;

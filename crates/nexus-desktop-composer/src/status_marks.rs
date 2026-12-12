@@ -1,4 +1,4 @@
-//! The sidebar's moving marks (a running session's spinner, a waiting one's breathing ring), drawn over the sidebar's
+//! A session's state as a shape (`status_mark`, `agent_mark`), and the sidebar's moving marks (a running session's spinner, a waiting one's breathing ring), drawn over the sidebar's
 //! pane by a view of their own rather than inside it.
 //!
 //! An animation asks GPUI to draw again the view that drew it, on every frame it moves. Inside the sidebar's pane
@@ -16,13 +16,15 @@ use gpui_kit::component::Icon;
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
-use crate::code::Status;
-use crate::motion;
-use crate::palette::Palette;
+use nexus_desktop_models::code_sessions::Status;
+use nexus_desktop_ui::buttons::glyph;
+use nexus_desktop_ui::motion;
+use nexus_desktop_ui::palette::Palette;
+use nexus_workbench::crew_fold::AgentStatus;
 
 /// Where the sidebar's pane put its moving marks the last time it drew, and the view that moves them.
 #[derive(Clone)]
-pub(super) struct Marks {
+pub struct Marks {
     placed: Placements,
     overlay: Entity<Overlay>,
 }
@@ -43,7 +45,7 @@ thread_local! {
 
 impl Marks {
     /// `list` is the sessions list's scroll: a mark scrolled out of it is cut as the list cuts it.
-    pub(super) fn new(list: &ScrollHandle, cx: &mut App) -> Self {
+    pub fn new(list: &ScrollHandle, cx: &mut App) -> Self {
         let placed = Placements::default();
         let overlay = cx.new(|_| Overlay {
             placed: placed.clone(),
@@ -53,12 +55,12 @@ impl Marks {
     }
 
     /// The sidebar's pane draws again: the marks it shows now replace the last ones.
-    pub(super) fn clear(&self) {
+    pub fn clear(&self) {
         self.placed.borrow_mut().clear();
     }
 
     /// Build the sessions list with `build`: each moving mark in it is drawn still ([`still`]) and recorded here.
-    pub(super) fn collect<R>(&self, build: impl FnOnce() -> R) -> R {
+    pub fn collect<R>(&self, build: impl FnOnce() -> R) -> R {
         let previous = COLLECTING.with(|collecting| collecting.replace(Some(self.placed.clone())));
         let built = build();
         COLLECTING.with(|collecting| *collecting.borrow_mut() = previous);
@@ -67,7 +69,7 @@ impl Marks {
 
     /// The waiting marks the list drew last, each where it landed: a waiting session's row, or a folded project's head
     /// that shows a wait inside it (`sidebar_edge_cue.rs`).
-    pub(super) fn waiting(&self) -> Vec<(SharedString, Bounds<Pixels>)> {
+    pub fn waiting(&self) -> Vec<(SharedString, Bounds<Pixels>)> {
         self.placed
             .borrow()
             .iter()
@@ -77,8 +79,8 @@ impl Marks {
     }
 
     /// How many marks move over the sidebar, and which.
-    #[cfg(test)]
-    pub(super) fn shown(&self) -> Vec<(SharedString, Status)> {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn shown(&self) -> Vec<(SharedString, Status)> {
         self.placed
             .borrow()
             .iter()
@@ -87,14 +89,14 @@ impl Marks {
     }
 
     /// The moving marks, over the sidebar's pane: put this after the pane, in the box the pane fills.
-    pub(super) fn overlay(&self) -> Entity<Overlay> {
+    pub fn overlay(&self) -> Entity<Overlay> {
         self.overlay.clone()
     }
 }
 
 /// The moving marks' own view. An animation asks for the next frame for the view that draws it. Here that is this
 /// view, which nothing observes. Drawn by the Workspace, the panes would draw again: they observe the Workspace.
-pub(super) struct Overlay {
+pub struct Overlay {
     placed: Placements,
     list: ScrollHandle,
 }
@@ -108,7 +110,7 @@ impl Render for Overlay {
             move |_, window, cx| {
                 let clip = ContentMask { bounds: list.bounds() };
                 let seen = clip.bounds.intersect(&window.content_mask().bounds);
-                let elements = window.with_content_mask(Some(clip.clone()), |window| {
+                let elements = window.with_content_mask(Some(clip), |window| {
                     placed
                         .borrow()
                         .iter()
@@ -144,7 +146,7 @@ impl Render for Overlay {
 /// Build `build` with its moving marks drawn where they are when `inline` holds, not over the list.
 /// A folding group clips and fades its rows. The overlay knows neither, so a mark it drew stayed in full light,
 /// over the rows below the group, until the fold ended. The fold redraws the pane on every frame anyway.
-pub(super) fn in_place_while<R>(inline: bool, build: impl FnOnce() -> R) -> R {
+pub fn in_place_while<R>(inline: bool, build: impl FnOnce() -> R) -> R {
     if !inline {
         return build();
     }
@@ -156,7 +158,7 @@ pub(super) fn in_place_while<R>(inline: bool, build: impl FnOnce() -> R) -> R {
 
 /// While the sidebar's list is built ([`Marks::collect`]): a moving mark's place, empty, recording where it lands.
 /// Elsewhere `None`, and the mark moves where it is drawn.
-pub(super) fn still(id: &str, status: Status, palette: Palette) -> Option<AnyElement> {
+pub fn still(id: &str, status: Status, palette: Palette) -> Option<AnyElement> {
     let placements = COLLECTING.with(|collecting| collecting.borrow().clone())?;
     let size = match status {
         Status::Running => SPINNER,
@@ -185,16 +187,16 @@ pub(super) fn still(id: &str, status: Status, palette: Palette) -> Option<AnyEle
 
 /// The spinner's size: it turns inside a 12px track (`sidebar::status_mark`).
 const SPINNER: f32 = 13.;
-pub(in crate::workspace) const SPINNER_TURN: Duration = Duration::from_millis(900);
+pub const SPINNER_TURN: Duration = Duration::from_millis(900);
 const SLOW_SPINNER_TURN: Duration = Duration::from_secs(3);
 /// The least opacity of an active mark's pulse under Reduce motion (1 is its full light).
 const ACTIVITY_PULSE_LOW: f32 = 0.62;
 /// The breathing ring's size, around an 8px dot.
-pub(super) const BREATH: f32 = 14.;
+pub const BREATH: f32 = 14.;
 /// The waiting mark's solid dot, in the middle of its ring.
 const NEEDS_DOT: f32 = 8.;
 /// The background mark's ring, which its dot goes round (`sidebar::status_mark` places its box).
-pub(super) const ORBIT: f32 = 12.;
+pub const ORBIT: f32 = 12.;
 /// The box the ring and its dot are drawn in (`assets/sidebar/orbit-*.svg`): the ring, and room for the dot that
 /// rides on its line and stands out of it.
 const ORBIT_SPRITE: f32 = 16.;
@@ -238,7 +240,7 @@ fn orbit_mark(turn: f32, unread: bool, palette: Palette) -> impl IntoElement {
             let still = TransformationMatrix::unit();
             if let Err(error) = window.paint_svg(
                 sprite,
-                crate::assets::ORBIT_RING.into(),
+                nexus_desktop_ui::assets::ORBIT_RING.into(),
                 None,
                 still,
                 working.opacity(0.45),
@@ -254,7 +256,14 @@ fn orbit_mark(turn: f32, unread: bool, palette: Palette) -> impl IntoElement {
                 .translate(pivot.scale(scale))
                 .rotate(radians(turn * std::f32::consts::TAU))
                 .translate(pivot.scale(-scale));
-            if let Err(error) = window.paint_svg(sprite, crate::assets::ORBIT_DOT.into(), None, turned, working, cx) {
+            if let Err(error) = window.paint_svg(
+                sprite,
+                nexus_desktop_ui::assets::ORBIT_DOT.into(),
+                None,
+                turned,
+                working,
+                cx,
+            ) {
                 eprintln!("nexus-desktop-gpui: the background mark's dot was not drawn: {error:#}");
             }
         },
@@ -269,7 +278,7 @@ fn orbit_mark(turn: f32, unread: bool, palette: Palette) -> impl IntoElement {
 /// unread reply's dot is a badge at the ring's top right ([`WAKE_BADGE`]): in the middle, as the background mark puts
 /// it, it hid the hands at 1.6x and read as that mark. Nothing moves: the session waits on time, not on work (render
 /// rule 6).
-pub(super) fn wake_mark(unread: bool, palette: Palette) -> impl IntoElement {
+pub fn wake_mark(unread: bool, palette: Palette) -> impl IntoElement {
     let info = palette.status_info;
     let waiting = palette.waiting();
     canvas(
@@ -280,8 +289,8 @@ pub(super) fn wake_mark(unread: bool, palette: Palette) -> impl IntoElement {
             let sprite = on_pixels(center, ORBIT_SPRITE, scale);
             let still = TransformationMatrix::unit();
             for (path, color, what) in [
-                (crate::assets::ORBIT_RING, info.opacity(0.45), "ring"),
-                (crate::assets::WAKE_HANDS, info, "hands"),
+                (nexus_desktop_ui::assets::ORBIT_RING, info.opacity(0.45), "ring"),
+                (nexus_desktop_ui::assets::WAKE_HANDS, info, "hands"),
             ] {
                 if let Err(error) = window.paint_svg(sprite, path.into(), None, still, color, cx) {
                     eprintln!("nexus-desktop-gpui: the scheduled mark's {what} were not drawn: {error:#}");
@@ -318,7 +327,7 @@ fn needs_mark(breath: f32, palette: Palette) -> impl IntoElement {
 }
 
 /// The background mark under reduce motion: its dot stops at the top of the ring.
-pub(super) fn resting(status: Status, palette: Palette) -> AnyElement {
+pub fn resting(status: Status, palette: Palette) -> AnyElement {
     orbit_mark(0., status == Status::BackgroundUnread, palette).into_any_element()
 }
 
@@ -366,7 +375,7 @@ impl RenderOnce for RunningSpinner {
 }
 
 /// A moving sidebar mark. Its animation uses an app-wide clock (`repeat_synced`).
-pub(super) fn moving(id: &str, status: Status, palette: Palette) -> AnyElement {
+pub fn moving(id: &str, status: Status, palette: Palette) -> AnyElement {
     match status {
         Status::Running => RunningSpinner {
             id: format!("spin-{id}").into(),
@@ -381,7 +390,7 @@ pub(super) fn moving(id: &str, status: Status, palette: Palette) -> AnyElement {
                 SharedString::from(format!("needs-{id}")),
                 Animation::new(motion::PULSE)
                     .repeat_synced()
-                    .with_max_fps(crate::motion::LOOP_FPS)
+                    .with_max_fps(nexus_desktop_ui::motion::LOOP_FPS)
                     .with_easing(pulsating_between(0., 1.)),
                 move |mark, breath| mark.child(needs_mark(breath, palette)),
             )
@@ -394,12 +403,91 @@ pub(super) fn moving(id: &str, status: Status, palette: Palette) -> AnyElement {
                     SharedString::from(format!("orbit-{id}")),
                     Animation::new(ORBIT_TURN)
                         .repeat_synced()
-                        .with_max_fps(crate::motion::LOOP_FPS),
+                        .with_max_fps(nexus_desktop_ui::motion::LOOP_FPS),
                     move |orbit, turn| orbit.child(orbit_mark(turn, unread, palette)),
                 )
                 .into_any_element()
         }
         Status::Failed | Status::Idle | Status::Scheduled | Status::ScheduledUnread => div().into_any_element(),
+    }
+}
+
+/// The box a session's mark is drawn in.
+pub const MARK: f32 = 16.;
+
+/// A Code session's state as a shape in a 16px box (canon "Every row state, by shape"): a blue dot when it needs the
+/// person or holds a reply they have not read (`--nx-status-info`, the same dot on every surface), a turning arc while
+/// it runs, a grey dot at rest, a red cross when it failed. Waiting is a still dot: nothing moves while the app waits on
+/// the person. A finished session has no mark ([`row_mark`]). Work left in the background keeps the app's ring with a
+/// dot going round it, which the canon does not draw. The moving shapes are `sidebar_marks::moving`.
+pub fn status_mark(id: &str, status: Status, palette: Palette) -> AnyElement {
+    let frame = div()
+        .relative()
+        .size(px(MARK))
+        .flex_none()
+        .flex()
+        .items_center()
+        .justify_center();
+    let dot = |color: Hsla| div().size(px(DOT)).flex_none().rounded_full().bg(color);
+    match status {
+        // In the sidebar's list, a moving shape is drawn over the list rather than in it (`sidebar_marks.rs`).
+        Status::Running => frame
+            .child(still(id, status, palette).unwrap_or_else(|| moving(id, status, palette)))
+            .into_any_element(),
+        Status::NeedsYou => frame
+            .child(still(id, status, palette).unwrap_or_else(|| dot(palette.status_info).into_any_element()))
+            .into_any_element(),
+        // A faint ring in the working colour with a dot going round it; an unread reply adds a dot in its middle. The
+        // ring, both dots and the turn are one shape (`sidebar_marks::moving`), drawn from one centre. Drawn apart, the
+        // ring and the unread dot snapped to different device pixels at a fractional scale, and sat off each other.
+        Status::Background | Status::BackgroundUnread => {
+            let at = px((MARK - ORBIT) / 2.);
+            frame
+                .child(
+                    div()
+                        .absolute()
+                        .top(at)
+                        .left(at)
+                        .size(px(ORBIT))
+                        .child(still(id, status, palette).unwrap_or_else(|| moving(id, status, palette))),
+                )
+                .into_any_element()
+        }
+        // The background mark's ring with still clock hands, in its place: it does not move, so it is drawn here, not
+        // over the list (`sidebar_marks::wake_mark`).
+        Status::Scheduled | Status::ScheduledUnread => {
+            let at = px((MARK - ORBIT) / 2.);
+            frame
+                .child(
+                    div()
+                        .absolute()
+                        .top(at)
+                        .left(at)
+                        .size(px(ORBIT))
+                        .child(wake_mark(status == Status::ScheduledUnread, palette)),
+                )
+                .into_any_element()
+        }
+        Status::Failed => frame
+            .child(glyph(Lucide::X, palette.status_failed).size(px(12.)))
+            .into_any_element(),
+        Status::Idle => frame.child(dot(palette.icon)).into_any_element(),
+    }
+}
+
+/// The state dots' size (canon `.nx-part-dot`).
+const DOT: f32 = 7.;
+
+/// Shared one-ink status shapes, as the sidebar and Nexus AI's Parallel agents guidelines.
+pub fn agent_mark(ix: usize, status: AgentStatus, palette: Palette) -> AnyElement {
+    let mark = |status| status_mark(&format!("agent-{ix}"), status, palette);
+    match status {
+        AgentStatus::Running | AgentStatus::Waiting => mark(Status::Running),
+        AgentStatus::Needs => mark(Status::NeedsYou),
+        AgentStatus::Done => glyph(Lucide::Check, palette.faint).into_any_element(),
+        AgentStatus::Failed => mark(Status::Failed),
+        AgentStatus::Stopped => div().size(px(8.)).mx(px(4.)).bg(palette.faint).into_any_element(),
+        AgentStatus::Idle => glyph(Lucide::Check, palette.faint).into_any_element(),
     }
 }
 
@@ -416,12 +504,10 @@ mod tests {
 
     impl Render for Probe {
         fn render(&mut self, window: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-            let palette = Palette::for_choice(crate::palette::ThemeChoice::Dark, window.appearance());
+            let palette = Palette::for_choice(nexus_desktop_ui::palette::ThemeChoice::Dark, window.appearance());
             self.marks.clear();
             let status = self.status;
-            let mark = self
-                .marks
-                .collect(|| super::super::sidebar::status_mark("s", status, palette));
+            let mark = self.marks.collect(|| super::status_mark("s", status, palette));
             div().size(px(64.)).child(mark)
         }
     }
@@ -486,14 +572,14 @@ mod tests {
 
     impl Render for Folding {
         fn render(&mut self, window: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-            let palette = Palette::for_choice(crate::palette::ThemeChoice::Dark, window.appearance());
+            let palette = Palette::for_choice(nexus_desktop_ui::palette::ThemeChoice::Dark, window.appearance());
             self.marks.clear();
             let folding = self.folding;
             let mark = self.marks.collect(|| {
                 let marks: Vec<AnyElement> = in_place_while(folding, || {
                     [Status::Running, Status::NeedsYou, Status::Background]
                         .into_iter()
-                        .map(|status| super::super::sidebar::status_mark("s", status, palette))
+                        .map(|status| super::status_mark("s", status, palette))
                         .collect()
                 });
                 div().children(marks)
@@ -520,8 +606,8 @@ mod tests {
 
     impl Render for InlineSpinner {
         fn render(&mut self, window: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-            let palette = Palette::for_choice(crate::palette::ThemeChoice::Dark, window.appearance());
-            super::super::sidebar::status_mark("s", Status::Running, palette)
+            let palette = Palette::for_choice(nexus_desktop_ui::palette::ThemeChoice::Dark, window.appearance());
+            super::status_mark("s", Status::Running, palette)
         }
     }
 
@@ -551,12 +637,10 @@ mod tests {
 
     impl Render for Row {
         fn render(&mut self, window: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-            let palette = Palette::for_choice(crate::palette::ThemeChoice::Dark, window.appearance());
+            let palette = Palette::for_choice(nexus_desktop_ui::palette::ThemeChoice::Dark, window.appearance());
             self.marks.clear();
             let status = self.status;
-            let mark = self
-                .marks
-                .collect(|| super::super::sidebar::status_mark("s", status, palette));
+            let mark = self.marks.collect(|| super::status_mark("s", status, palette));
             div()
                 .relative()
                 .size(px(64.))
@@ -668,8 +752,8 @@ mod tests {
     /// The ring is the 12px mark with its 1.5px line, centred in the box.
     #[test]
     fn the_orbit_dot_rides_the_middle_of_its_rings_line() {
-        let ring = include_str!("../../assets/sidebar/orbit-ring.svg");
-        let dot = include_str!("../../assets/sidebar/orbit-dot.svg");
+        let ring = include_str!("../../../apps/desktop/assets/sidebar/orbit-ring.svg");
+        let dot = include_str!("../../../apps/desktop/assets/sidebar/orbit-dot.svg");
         let middle = ORBIT_SPRITE / 2.;
         let line = circle_attribute(ring, "stroke-width");
         let radius = circle_attribute(ring, "r");
@@ -773,8 +857,8 @@ mod tests {
     /// as a clock face, not as marks on the ring. Their line is the ring's, so the two look like one drawing.
     #[test]
     fn the_clock_hands_sit_inside_the_ring() {
-        let ring = include_str!("../../assets/sidebar/orbit-ring.svg");
-        let hands = include_str!("../../assets/sidebar/wake-hands.svg");
+        let ring = include_str!("../../../apps/desktop/assets/sidebar/orbit-ring.svg");
+        let hands = include_str!("../../../apps/desktop/assets/sidebar/wake-hands.svg");
         assert!(hands.contains("viewBox=\"0 0 16 16\""));
         let line = circle_attribute(ring, "stroke-width");
         let inner = circle_attribute(ring, "r") - line / 2.;

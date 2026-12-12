@@ -2340,83 +2340,8 @@ pub(super) fn picked_mark(palette: Palette) -> AnyElement {
         .into_any_element()
 }
 
-/// The box a session's mark is drawn in.
-const MARK: f32 = 16.;
-
-/// A Code session's state as a shape in a 16px box (canon "Every row state, by shape"): a blue dot when it needs the
-/// person or holds a reply they have not read (`--nx-status-info`, the same dot on every surface), a turning arc while
-/// it runs, a grey dot at rest, a red cross when it failed. Waiting is a still dot: nothing moves while the app waits on
-/// the person. A finished session has no mark ([`row_mark`]). Work left in the background keeps the app's ring with a
-/// dot going round it, which the canon does not draw. The moving shapes are `sidebar_marks::moving`.
-pub(super) fn status_mark(id: &str, status: Status, palette: Palette) -> AnyElement {
-    let frame = div()
-        .relative()
-        .size(px(MARK))
-        .flex_none()
-        .flex()
-        .items_center()
-        .justify_center();
-    let dot = |color: Hsla| div().size(px(DOT)).flex_none().rounded_full().bg(color);
-    match status {
-        // In the sidebar's list, a moving shape is drawn over the list rather than in it (`sidebar_marks.rs`).
-        Status::Running => frame
-            .child(
-                super::sidebar_marks::still(id, status, palette)
-                    .unwrap_or_else(|| super::sidebar_marks::moving(id, status, palette)),
-            )
-            .into_any_element(),
-        Status::NeedsYou => frame
-            .child(
-                super::sidebar_marks::still(id, status, palette)
-                    .unwrap_or_else(|| dot(palette.status_info).into_any_element()),
-            )
-            .into_any_element(),
-        // A faint ring in the working colour with a dot going round it; an unread reply adds a dot in its middle. The
-        // ring, both dots and the turn are one shape (`sidebar_marks::moving`), drawn from one centre. Drawn apart, the
-        // ring and the unread dot snapped to different device pixels at a fractional scale, and sat off each other.
-        Status::Background | Status::BackgroundUnread => {
-            let at = px((MARK - super::sidebar_marks::ORBIT) / 2.);
-            frame
-                .child(
-                    div()
-                        .absolute()
-                        .top(at)
-                        .left(at)
-                        .size(px(super::sidebar_marks::ORBIT))
-                        .child(
-                            super::sidebar_marks::still(id, status, palette)
-                                .unwrap_or_else(|| super::sidebar_marks::moving(id, status, palette)),
-                        ),
-                )
-                .into_any_element()
-        }
-        // The background mark's ring with still clock hands, in its place: it does not move, so it is drawn here, not
-        // over the list (`sidebar_marks::wake_mark`).
-        Status::Scheduled | Status::ScheduledUnread => {
-            let at = px((MARK - super::sidebar_marks::ORBIT) / 2.);
-            frame
-                .child(
-                    div()
-                        .absolute()
-                        .top(at)
-                        .left(at)
-                        .size(px(super::sidebar_marks::ORBIT))
-                        .child(super::sidebar_marks::wake_mark(
-                            status == Status::ScheduledUnread,
-                            palette,
-                        )),
-                )
-                .into_any_element()
-        }
-        Status::Failed => frame
-            .child(glyph(Lucide::X, palette.status_failed).size(px(12.)))
-            .into_any_element(),
-        Status::Idle => frame.child(dot(palette.icon)).into_any_element(),
-    }
-}
-
-/// The state dots' size (canon `.nx-part-dot`).
-const DOT: f32 = 7.;
+/// A session's state as a shape (`composer::status_marks`); the box it is drawn in.
+pub(super) use nexus_desktop_composer::status_marks::{MARK, status_mark};
 
 /// The mark a session row ends with, by its state: none at rest, so a mark always says something (work, a wait, an
 /// unread reply, a failure, a wake-up); else its state. A grey dot at rest told the person nothing.
