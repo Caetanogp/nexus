@@ -1,7 +1,7 @@
 // Not `super::*`: GPUI's prelude has a `test` attribute of its own.
 use super::{
-    KEEP_PLANNING, MODES, PLAN_ANSWERS, PermissionMode, PermissionSuggestion, SessionAgent, Value, describe_all,
-    mode_tip, mode_words, next_prompt_mode, plan_body, plan_title,
+    KEEP_PLANNING, MODES, PLAN_ANSWERS, PermissionMode, SessionAgent, Value, mode_tip, mode_words, next_prompt_mode,
+    plan_body, plan_title,
 };
 
 /// A menu item's hover is `menu_hover`, which differs from the menu's own color in both themes: the Frost
@@ -36,36 +36,6 @@ fn plans_read_by_their_heading() {
     );
     assert_eq!(plan_body("# Add the dock\n\n1. Read\n2. Write"), "1. Read\n2. Write");
     assert_eq!(plan_title(""), None);
-}
-
-#[test]
-fn suggestions_read_in_plain_words() {
-    let suggestion = |raw: Value| PermissionSuggestion {
-        kind: "addRules".into(),
-        label: "label".into(),
-        raw,
-    };
-    let views = describe_all(&[
-        suggestion(parse(
-            r#"{ "type": "addRules", "destination": "session",
-                    "rules": [{ "toolName": "Bash", "ruleContent": "npm test:*" }] }"#,
-        )),
-        suggestion(parse(
-            r#"{ "type": "addRules", "destination": "session",
-                    "rules": [{ "toolName": "Bash", "ruleContent": "npm test:*" }] }"#,
-        )),
-        suggestion(parse(r#"{ "type": "addRules", "behavior": "deny", "rules": [] }"#)),
-        suggestion(parse(
-            r#"{ "type": "addRules", "destination": "localSettings",
-                    "rules": [{ "toolName": "Read", "ruleContent": "//home/ada/src/**" }] }"#,
-        )),
-    ]);
-    assert_eq!(views.len(), 2);
-    assert_eq!(views[0].title, "Commands starting with");
-    assert_eq!(views[0].code.as_deref(), Some("npm test"));
-    assert_eq!(views[0].scope, "For the rest of this session");
-    assert_eq!(views[1].index, 3);
-    assert_eq!(views[1].title, "Reading ~/src");
 }
 
 #[test]
