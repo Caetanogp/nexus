@@ -17,10 +17,12 @@ nexus-desktop-models = { path = "../nexus-desktop-models" }
 nexus-desktop-services = { path = "../nexus-desktop-services" }
 # The "@" menu reads the agent's PATH and session ages (`mention.rs`).
 nexus-desktop-sessions = { path = "../nexus-desktop-sessions" }
+# A rewind restores the message under the typed text (`message_editor.rs`).
+nexus-desktop-core = { path = "../nexus-desktop-core" }
+serde_json = { version = "=1.0.157", features = ["preserve_order"] }
 log = { version = "=0.4.35", features = ["std"] }
 nexus-workbench = { path = "../nexus-workbench", features = ["opencode"] }
 
 [dev-dependencies]
 # GPUI's test platform for the cached composer's tests.
 gpui-pre = { version = "=0.3.11", features = ["test-support"] }
-serde_json = { version = "=1.0.157", features = ["preserve_order"] }

@@ -10,12 +10,6 @@
 use std::rc::Rc;
 use std::time::Duration;
 
-use super::runs::Runs;
-use super::{code_dock, composer};
-use crate::attachments::{self, Draft, Incoming, Target};
-use crate::code::Block;
-use crate::palette::Palette;
-use crate::tokens;
 use gpui_kit::component::input::{Textarea, TextareaState};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{h_flex, v_flex};
@@ -24,13 +18,19 @@ use gpui_kit::{
     AnyElement, App, ClipboardItem, Context, Div, Entity, PathPromptOptions, SharedString, Stateful, Window, div, px,
     relative,
 };
+use nexus_desktop_models::code_blocks::Block;
+use nexus_desktop_services::attachments::{self, Draft, Incoming, Target};
+use nexus_desktop_sessions::runs::Runs;
+use nexus_desktop_ui::composer_parts as composer;
+use nexus_desktop_ui::palette::Palette;
+use nexus_desktop_ui::tokens;
 use serde_json::{Value, json};
 
 /// How far the turns after an edited message fade while the editor is open: still readable, plainly set aside.
-pub(super) const REPLACED_OPACITY: f32 = 0.4;
+pub const REPLACED_OPACITY: f32 = 0.4;
 
 /// The attachments of a message being edited: a draft of the edit's own, held apart from the composer's.
-pub(super) struct EditAttachments {
+pub struct EditAttachments {
     pub draft: Draft,
     /// Attaches still being read and prepared. Send waits for them, as the composer's does.
     pub attaching: usize,
@@ -78,8 +78,9 @@ impl EditAttachments {
                 }
             })
         };
-        let chips = (!self.draft.is_empty())
-            .then(|| composer::attachment_chips("edit-attachment", &self.draft, palette, Some(remove), None, None));
+        let chips = (!self.draft.is_empty()).then(|| {
+            crate::attachment_chips::attachment_chips("edit-attachment", &self.draft, palette, Some(remove), None, None)
+        });
         let add = {
             let view = view.clone();
             composer::attach_ring("edit-attach", false, palette)
@@ -107,7 +108,7 @@ impl EditAttachments {
 }
 
 /// Where a view holds its open edit's attachments, if it has one.
-pub(super) type Slot<V> = fn(&mut V) -> Option<&mut EditAttachments>;
+pub type Slot<V> = fn(&mut V) -> Option<&mut EditAttachments>;
 
 /// A chip's ×: removes attachment `id` from the edit.
 type Remove = Rc<dyn Fn(u64, &mut Window, &mut App)>;
@@ -115,7 +116,7 @@ type Remove = Rc<dyn Fn(u64, &mut Window, &mut App)>;
 type Paste = Rc<dyn Fn(&ClipboardItem, &mut Window, &mut App) -> bool>;
 
 /// What [`render`] shows of the message's attachments ([`EditAttachments::parts`]).
-pub(super) struct AttachmentParts {
+pub struct AttachmentParts {
     chips: Option<AnyElement>,
     add: AnyElement,
     paste: Paste,
@@ -124,13 +125,13 @@ pub(super) struct AttachmentParts {
 
 /// Whether the editor may send: some text or an attachment (`chat_rewind::can_send_edit`), no attach still being read,
 /// and no send under way.
-pub(super) fn can_send(text: &str, attachments: usize, attaching: usize, busy: bool) -> bool {
+pub fn can_send(text: &str, attachments: usize, attaching: usize, busy: bool) -> bool {
     attaching == 0 && nexus_desktop_core::chat_rewind::can_send_edit(text, attachments, busy)
 }
 
 /// Read and prepare `files` off the UI thread, as the composer's attach does, then add what fits to the edit `slot`
 /// finds in `view` and say what did not. An attach that ends after its edit closed is dropped.
-pub(super) fn attach<V: 'static>(view: &mut V, files: Vec<Incoming>, slot: Slot<V>, cx: &mut Context<V>) {
+pub fn attach<V: 'static>(view: &mut V, files: Vec<Incoming>, slot: Slot<V>, cx: &mut Context<V>) {
     let Some(held) = slot(view) else {
         return;
     };
@@ -183,7 +184,7 @@ fn pick<V: 'static>(view: gpui_kit::WeakEntity<V>, slot: Slot<V>, cx: &mut App) 
 /// Send an edited message to a Code session or a side chat once its rewind is done, as their composers send: images
 /// whole, files through `nexus_workbench` (a large one in pieces first, `attachments::sendable_files`). Without files it
 /// is the plain `wb_send`, so an older host takes it.
-pub(super) async fn send_edited(runs: Runs, thread: String, text: String, draft: Draft) -> Result<Value, String> {
+pub async fn send_edited(runs: Runs, thread: String, text: String, draft: Draft) -> Result<Value, String> {
     let images = attachments::session_images(&draft);
     if draft.files.is_empty() {
         return runs
@@ -202,7 +203,7 @@ pub(super) async fn send_edited(runs: Runs, thread: String, text: String, draft:
 
 /// A draft's files as session `thread` takes them (`attachments::sendable_files`): a large one is uploaded in pieces
 /// first. Shared by an edited message's send and a queued message's rewrite (`queued_edit.rs`).
-pub(super) async fn upload_files(
+pub async fn upload_files(
     runs: &Runs,
     thread: &str,
     draft: &Draft,
@@ -238,7 +239,7 @@ const QUIET_OPACITY: f32 = 0.55;
 
 /// What Send replaces: the answers after message `seq` that are still in the conversation. A turn an earlier rewind
 /// or revert took back is already set aside, so it does not count.
-pub(super) fn replies_after(blocks: &[Block], seq: i64) -> usize {
+pub fn replies_after(blocks: &[Block], seq: i64) -> usize {
     blocks
         .iter()
         .filter(|block| matches!(block.inner(), Block::Turn { seq: at, reverted: false, .. } if *at > seq))
@@ -246,7 +247,7 @@ pub(super) fn replies_after(blocks: &[Block], seq: i64) -> usize {
 }
 
 /// The line between the editor and the turns it replaces.
-pub(super) fn replaced_label(replies: usize) -> String {
+pub fn replaced_label(replies: usize) -> String {
     let what = match replies {
         0 => "Send replaces everything below".to_string(),
         1 => "Send replaces the reply below".to_string(),
@@ -257,7 +258,7 @@ pub(super) fn replaced_label(replies: usize) -> String {
 
 /// Where an open editor is: open to type in, stopping the agent's turn before it sends (Stop and send), or sending.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(super) enum Phase {
+pub enum Phase {
     #[default]
     Open,
     Stopping,
@@ -266,28 +267,28 @@ pub(super) enum Phase {
 
 impl Phase {
     /// Whether the editor waits on a stop or a send, so its primary takes no second press.
-    pub(super) fn busy(self) -> bool {
+    pub fn busy(self) -> bool {
         self != Phase::Open
     }
 
     /// Whether Cancel and Esc close the editor. A send under way finishes first; a stop does not hold the editor, and
     /// cancelling it leaves the turn stopped and the message as it was.
-    pub(super) fn cancellable(self) -> bool {
+    pub fn cancellable(self) -> bool {
         self != Phase::Sending
     }
 }
 
 /// How often Stop and send looks whether the turn it stopped has ended.
-pub(super) const STOP_CHECK: Duration = Duration::from_millis(100);
+pub const STOP_CHECK: Duration = Duration::from_millis(100);
 
 /// How many looks Stop and send takes before it gives up on the turn ending: twenty seconds.
-pub(super) const STOP_CHECKS: u32 = 200;
+pub const STOP_CHECKS: u32 = 200;
 
 /// What the editor says when the turn did not end after Stop and send.
-pub(super) const STOP_FAILED: &str = "The agent didn't stop. Your edit is still here, and nothing was replaced.";
+pub const STOP_FAILED: &str = "The agent didn't stop. Your edit is still here, and nothing was replaced.";
 
 /// The primary button's words: what pressing it does now. While the agent runs it stops the turn, then sends.
-pub(super) fn send_label(phase: Phase, running: bool, failed: bool) -> &'static str {
+pub fn send_label(phase: Phase, running: bool, failed: bool) -> &'static str {
     match phase {
         Phase::Stopping => "Stopping…",
         Phase::Sending => "Sending…",
@@ -300,7 +301,7 @@ pub(super) fn send_label(phase: Phase, running: bool, failed: bool) -> &'static 
 /// The primary button. Send is filled, with its key. While the agent runs it is Stop and send: an outline with the
 /// stop glyph, since it ends the agent's work first. It takes no press while a stop or send is under way, or while
 /// there is nothing to send.
-pub(super) fn send_button(
+pub fn send_button(
     id: &'static str,
     phase: Phase,
     running: bool,
@@ -312,9 +313,16 @@ pub(super) fn send_button(
     let label = send_label(phase, running, failed);
     if running || phase == Phase::Stopping {
         let stop = div().flex_none().size(px(8.)).rounded(px(1.5)).bg(palette.foreground);
-        code_dock::answer_button_with(id, Some(stop.into_any_element()), label, false, enabled, palette)
+        nexus_desktop_ui::card_buttons::answer_button_with(
+            id,
+            Some(stop.into_any_element()),
+            label,
+            false,
+            enabled,
+            palette,
+        )
     } else {
-        code_dock::answer_button(id, label, true, enabled, palette)
+        nexus_desktop_ui::card_buttons::answer_button(id, label, true, enabled, palette)
             .when(enabled, |button| button.child(enter_hint(palette)))
     }
 }
@@ -348,7 +356,7 @@ fn key_hint(key: &'static str, palette: Palette) -> Div {
 
 /// What Esc does in the editor.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum Escape {
+pub enum Escape {
     /// The editor dictates: Esc stops the dictation and keeps its words.
     StopDictation,
     /// Esc cancels the edit.
@@ -356,7 +364,7 @@ pub(super) enum Escape {
 }
 
 /// Esc stops the editor's dictation first, and a second Esc cancels the edit.
-pub(super) fn escape(dictating: bool) -> Escape {
+pub fn escape(dictating: bool) -> Escape {
     if dictating {
         Escape::StopDictation
     } else {
@@ -366,13 +374,13 @@ pub(super) fn escape(dictating: bool) -> Escape {
 
 /// The editor's dictation, as the composer's (`mic_view.rs`): the mic, which grows into the listening pill, and
 /// dictation's note while the editor dictates.
-pub(super) struct Dictation {
+pub struct Dictation {
     pub mic: AnyElement,
     pub note: Option<AnyElement>,
 }
 
 /// A quiet line in the editor, over its buttons, with the link that may end it (dictation's).
-pub(super) fn note_line(note: SharedString, link: Option<AnyElement>, palette: Palette) -> AnyElement {
+pub fn note_line(note: SharedString, link: Option<AnyElement>, palette: Palette) -> AnyElement {
     h_flex()
         .flex_wrap()
         .gap(px(6.))
@@ -390,7 +398,7 @@ pub(super) fn note_line(note: SharedString, link: Option<AnyElement>, palette: P
 /// `running`, the row says so after the + in place of the Esc cap. The caller wires the buttons and Esc, since each
 /// view owns its own edit. Without `attachments` the field holds text only.
 #[allow(clippy::too_many_arguments)]
-pub(super) fn render(
+pub fn render(
     input: &Entity<TextareaState>,
     attachments: Option<AttachmentParts>,
     note: Option<SharedString>,
@@ -472,7 +480,7 @@ pub(super) fn render(
 }
 
 /// The Send button's key, inside it.
-pub(super) fn enter_hint(palette: Palette) -> Div {
+pub fn enter_hint(palette: Palette) -> Div {
     div()
         .text_size(px(11.))
         .text_color(palette.primary_foreground.opacity(0.55))
@@ -481,7 +489,7 @@ pub(super) fn enter_hint(palette: Palette) -> Div {
 
 /// The composer while a message is edited: faded and out of reach, so the editor is the one place to type. Its draft
 /// waits as it was.
-pub(super) fn quiet(composer: AnyElement) -> AnyElement {
+pub fn quiet(composer: AnyElement) -> AnyElement {
     div()
         .id("composer-quiet")
         .relative()
@@ -493,7 +501,7 @@ pub(super) fn quiet(composer: AnyElement) -> AnyElement {
 }
 
 /// The line under the editor: how many replies Send replaces, a hairline on each side.
-pub(super) fn replaced_line(replies: usize, palette: Palette) -> Div {
+pub fn replaced_line(replies: usize, palette: Palette) -> Div {
     let rule = || div().flex_1().h(px(tokens::HAIRLINE)).bg(palette.border);
     h_flex()
         .w_full()
