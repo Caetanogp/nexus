@@ -15,6 +15,8 @@ gpui-kit = { version = "=0.9.0", features = ["tree-sitter-languages"] }
 nexus-desktop-ui = { path = "../nexus-desktop-ui" }
 nexus-desktop-models = { path = "../nexus-desktop-models" }
 nexus-desktop-services = { path = "../nexus-desktop-services" }
+# The "@" menu reads the agent's PATH and session ages (`mention.rs`).
+nexus-desktop-sessions = { path = "../nexus-desktop-sessions" }
 log = { version = "=0.4.35", features = ["std"] }
 nexus-workbench = { path = "../nexus-workbench", features = ["opencode"] }
 

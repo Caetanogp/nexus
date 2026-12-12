@@ -5780,6 +5780,7 @@ dependencies = [
  "log",
  "nexus-desktop-models",
  "nexus-desktop-services",
+ "nexus-desktop-sessions",
  "nexus-desktop-ui",
  "nexus-workbench",
  "serde_json",

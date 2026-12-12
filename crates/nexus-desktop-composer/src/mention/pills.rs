@@ -14,14 +14,14 @@ use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
-use crate::code::Status;
-use crate::file_icons::FileIcon;
-use crate::palette::Palette;
-use crate::workspace::glass::FloatingGround;
+use nexus_desktop_models::code_sessions::Status;
+use nexus_desktop_ui::file_icons::FileIcon;
+use nexus_desktop_ui::glass::FloatingGround;
+use nexus_desktop_ui::palette::Palette;
 
 /// What a mention names.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(in crate::workspace) enum Mentioned {
+pub enum Mentioned {
     Session(String),
     File(String),
     /// A folder's path with its slash.
@@ -38,7 +38,7 @@ impl Mentioned {
         }
     }
 
-    pub(in crate::workspace) fn of(token: &InlineToken) -> Option<Mentioned> {
+    pub fn of(token: &InlineToken) -> Option<Mentioned> {
         let (kind, value) = token.id().split_once(':')?;
         let value = value.to_string();
         match kind {
@@ -52,14 +52,14 @@ impl Mentioned {
 
 /// One mention in a text: its bytes, what it names, and the pill's label.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(in crate::workspace) struct Span {
+pub struct Span {
     pub range: Range<usize>,
     pub mentioned: Mentioned,
     pub label: String,
 }
 
 impl Span {
-    pub(in crate::workspace) fn token(&self, text: &str) -> InlineToken {
+    pub fn token(&self, text: &str) -> InlineToken {
         InlineToken::new(self.mentioned.id(), text[self.range.clone()].to_string()).with_label(self.label.clone())
     }
 }
@@ -148,7 +148,7 @@ fn path_spans(text: &str) -> Vec<Span> {
 }
 
 /// Every mention in `text`, in order, none overlapping (a path inside a session link's title is not one).
-pub(in crate::workspace) fn spans(text: &str) -> Vec<Span> {
+pub fn spans(text: &str) -> Vec<Span> {
     let sessions = session_spans(text);
     let mut all: Vec<Span> = path_spans(text)
         .into_iter()
@@ -164,7 +164,7 @@ pub(in crate::workspace) fn spans(text: &str) -> Vec<Span> {
 }
 
 /// The one mention `token` is, as a pick inserts it: None when it is not exactly one (a pull request number).
-pub(in crate::workspace) fn token_of(token: &str) -> Option<InlineToken> {
+pub fn token_of(token: &str) -> Option<InlineToken> {
     match spans(token).as_slice() {
         [span] if span.range == (0..token.len()) => Some(span.token(token)),
         _ => None,
@@ -172,7 +172,7 @@ pub(in crate::workspace) fn token_of(token: &str) -> Option<InlineToken> {
 }
 
 /// `text` with its mentions as tokens, for a composer that draws pills.
-pub(in crate::workspace) fn content(text: &str) -> InputContent {
+pub fn content(text: &str) -> InputContent {
     let mut content = InputContent::new(text.to_string());
     for span in spans(text) {
         match content.clone().with_token(span.range.clone(), span.token(text)) {
@@ -192,7 +192,7 @@ const SHOWN_GLYPH: &str = "\u{2007}\u{2007}";
 
 /// A mention as a sent message draws it: the whole pill, the room its glyph sits in, and what it names.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(in crate::workspace) struct ShownPill {
+pub struct ShownPill {
     pub range: Range<usize>,
     pub glyph: Range<usize>,
     pub mentioned: Mentioned,
@@ -200,7 +200,7 @@ pub(in crate::workspace) struct ShownPill {
 
 /// `text` as a sent message shows it: each mention replaced by a pill of its label, with room for its glyph before
 /// the label, as the composer drew it; and where each pill is now.
-pub(in crate::workspace) fn display(text: &str) -> (String, Vec<ShownPill>) {
+pub fn display(text: &str) -> (String, Vec<ShownPill>) {
     let mut shown = String::with_capacity(text.len());
     let mut pills = Vec::new();
     let mut from = 0;
@@ -226,7 +226,7 @@ pub(in crate::workspace) fn display(text: &str) -> (String, Vec<ShownPill>) {
 }
 
 /// A sent pill's glyph: the composer's, a session's dot without its live state (the message is history).
-pub(in crate::workspace) fn shown_glyph(mentioned: &Mentioned, palette: Palette) -> AnyElement {
+pub fn shown_glyph(mentioned: &Mentioned, palette: Palette) -> AnyElement {
     glyph(mentioned, None, palette)
 }
 
@@ -271,7 +271,7 @@ struct PillTip {
 
 impl Render for PillTip {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let palette = cx.global::<crate::pages::Theme>().0;
+        let palette = cx.global::<nexus_desktop_ui::palette::Theme>().0;
         v_flex()
             .relative()
             .px(px(8.))
@@ -289,12 +289,12 @@ impl Render for PillTip {
 /// A pill in a composer (the text box's token renderer): the label after its glyph, the selected ink and radius 6 of
 /// the attachment chips, the line's height. A selected pill (Backspace's first press, or a selection over it) gets
 /// the focus ring's color as its ring. `status` and `project` read a session's state and project when it is one.
-pub(in crate::workspace) fn pill(
+pub fn pill(
     context: &InlineTokenContext,
     status: impl Fn(&str, &App) -> Option<(Status, String)>,
     cx: &mut App,
 ) -> AnyElement {
-    let palette = cx.global::<crate::pages::Theme>().0;
+    let palette = cx.global::<nexus_desktop_ui::palette::Theme>().0;
     let token = context.token();
     let label: SharedString = token.label().clone();
     let Some(mentioned) = Mentioned::of(token) else {
@@ -332,5 +332,5 @@ pub(in crate::workspace) fn pill(
 }
 
 #[cfg(test)]
-#[path = "mention_pills_tests.rs"]
+#[path = "pills_tests.rs"]
 mod tests;

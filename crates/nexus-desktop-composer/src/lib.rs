@@ -8,6 +8,7 @@ pub mod cache;
 pub mod file_card;
 mod frame;
 pub mod marks;
+pub mod mention;
 pub mod menu;
 pub mod picker;
 pub mod sent_files;

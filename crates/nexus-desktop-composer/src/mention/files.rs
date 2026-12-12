@@ -10,8 +10,8 @@ use super::{FileIndex, rank_order, score};
 
 /// A folder's files, as the "@" menu reads them.
 #[derive(Default)]
-pub(in crate::workspace) struct MentionFiles {
-    pub(in crate::workspace) files: FileIndex,
+pub struct MentionFiles {
+    pub files: FileIndex,
     /// Each folder the files' paths name, as `a/b/`, in path order.
     folders: Vec<String>,
     folders_lower: Vec<String>,
@@ -21,7 +21,7 @@ pub(in crate::workspace) struct MentionFiles {
 
 /// A row of the files part of the menu.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(in crate::workspace) enum Entry {
+pub enum Entry {
     File(String),
     /// A folder's path with its slash, and how many files it holds.
     Folder(String, usize),
@@ -36,19 +36,19 @@ impl Entry {
 }
 
 /// The last part of `path`, a folder's without its slash.
-pub(in crate::workspace) fn last_part(path: &str) -> &str {
+pub fn last_part(path: &str) -> &str {
     let trimmed = path.strip_suffix('/').unwrap_or(path);
     &trimmed[trimmed.rfind('/').map_or(0, |slash| slash + 1)..]
 }
 
 /// The folder `path` is in, with its slash: "" at the top.
-pub(in crate::workspace) fn parent(path: &str) -> &str {
+pub fn parent(path: &str) -> &str {
     let trimmed = path.strip_suffix('/').unwrap_or(path);
     &trimmed[..trimmed.rfind('/').map_or(0, |slash| slash + 1)]
 }
 
 impl MentionFiles {
-    pub(in crate::workspace) fn new(paths: Arc<Vec<String>>) -> MentionFiles {
+    pub fn new(paths: Arc<Vec<String>>) -> MentionFiles {
         let mut counts: HashMap<String, usize> = HashMap::new();
         for path in paths.iter() {
             for (slash, _) in path.match_indices('/') {
@@ -67,12 +67,12 @@ impl MentionFiles {
     }
 
     /// How many files the folder `path` (with its slash) holds.
-    pub(in crate::workspace) fn count(&self, path: &str) -> usize {
+    pub fn count(&self, path: &str) -> usize {
         self.counts.get(path).copied().unwrap_or(0)
     }
 
     /// The folder `query` names, case aside, when it ends with a slash: its own path.
-    pub(in crate::workspace) fn folder(&self, query: &str) -> Option<&str> {
+    pub fn folder(&self, query: &str) -> Option<&str> {
         if !query.ends_with('/') {
             return None;
         }
@@ -83,7 +83,7 @@ impl MentionFiles {
 
     /// Files and folders that match `query`, best first, at most `limit`: the order `rank_files` gives files, with the
     /// folders scored the same way by their own name.
-    pub(in crate::workspace) fn rank(&self, query: &str, limit: usize) -> Vec<Entry> {
+    pub fn rank(&self, query: &str, limit: usize) -> Vec<Entry> {
         let q = query.to_lowercase();
         let files = &self.files;
         let mut scored: Vec<(f64, Entry)> = Vec::new();
@@ -108,7 +108,7 @@ impl MentionFiles {
     }
 
     /// What the folder `path` (with its slash) holds directly, folders and files by name, at most `limit`.
-    pub(in crate::workspace) fn children(&self, path: &str, limit: usize) -> Vec<Entry> {
+    pub fn children(&self, path: &str, limit: usize) -> Vec<Entry> {
         let mut entries: Vec<Entry> = self
             .folders
             .iter()

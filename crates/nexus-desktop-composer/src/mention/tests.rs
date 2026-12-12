@@ -1,3 +1,5 @@
+// The marks are a list of ranges; one mark is a one-element list, as the function returns it.
+#![allow(clippy::single_range_in_vec_init)]
 // Named, not `super::*`: GPUI's prelude has a `test` attribute of its own.
 use super::files::{Entry, MentionFiles};
 use super::{
@@ -126,7 +128,7 @@ fn session(id: &str, title: &str, updated_at: i64, archived: bool) -> CodeSessio
         linked: None,
         title: title.into(),
         name: None,
-        status: crate::code::Status::Idle,
+        status: nexus_desktop_models::code_sessions::Status::Idle,
         updated_at,
         created_at: 0,
         acted_at: 0,
@@ -324,6 +326,6 @@ fn session_rows_say_state_project_and_age() {
     let rows = session_rows(&[(&older, "nexus-web")], "fix", None, 5 * 60_000);
     assert_eq!(rows.len(), 1);
     assert_eq!((rows[0].hint.as_str(), rows[0].end.as_str()), ("nexus-web", "5m"));
-    assert_eq!(rows[0].status, Some(crate::code::Status::Idle));
+    assert_eq!(rows[0].status, Some(nexus_desktop_models::code_sessions::Status::Idle));
     assert_eq!(rows[0].token, "[Fix the login](session:a)");
 }
