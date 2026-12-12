@@ -30,21 +30,21 @@ const SLIDE: f32 = 12.;
 /// The red tint's strength under a leaving row.
 const TINT: f32 = 0.12;
 /// How long "Deleted …" stays at the foot of the window.
-pub(super) const DELETED_STAY: Duration = Duration::from_millis(5_000);
+pub const DELETED_STAY: Duration = Duration::from_millis(5_000);
 
 /// What the notice says once session `title` is deleted.
-pub(super) fn deleted_text(title: &str) -> String {
+pub fn deleted_text(title: &str) -> String {
     format!("Deleted \u{201c}{title}\u{201d}")
 }
 
 /// What the notice says when session `title` could not be deleted.
-pub(super) fn delete_failed_text(title: &str, error: &str) -> String {
+pub fn delete_failed_text(title: &str, error: &str) -> String {
     format!("Couldn\u{2019}t delete \u{201c}{title}\u{201d}: {error}")
 }
 
 /// Why a row leaves its place.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Leave {
+pub enum Leave {
     /// Deleted: it leaves every list, tinted red.
     Delete,
     /// Archived: it goes to the "Archived" list.
@@ -66,13 +66,13 @@ impl Leave {
 }
 
 /// How long a row takes to fade and fold away; nothing with less motion.
-pub(super) fn leave_length(reduced: bool) -> Duration {
+pub fn leave_length(reduced: bool) -> Duration {
     if reduced { Duration::ZERO } else { LEAVE + FOLD }
 }
 
 /// How to draw a row now.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(super) struct Frame {
+pub struct Frame {
     /// The row's height, as a share of its full height.
     pub height: f32,
     /// The content's opacity.
@@ -99,7 +99,7 @@ fn exit_curve(t: f32) -> f32 {
 }
 
 /// A leaving row, `elapsed` after the click. Less motion folds it at once.
-pub(super) fn leaving(elapsed: Duration, reduced: bool) -> Frame {
+pub fn leaving(elapsed: Duration, reduced: bool) -> Frame {
     if reduced {
         return Frame {
             height: 0.,
@@ -125,7 +125,7 @@ pub(super) fn leaving(elapsed: Duration, reduced: bool) -> Frame {
 }
 
 /// A row coming back from height `from`, `elapsed` after its delete failed. Less motion shows it in place.
-pub(super) fn returning(elapsed: Duration, from: f32, reduced: bool) -> Frame {
+pub fn returning(elapsed: Duration, from: f32, reduced: bool) -> Frame {
     if reduced {
         return Frame {
             height: 1.,
@@ -179,7 +179,7 @@ impl Exit {
 /// The rows leaving their place in the sidebar, or coming back, by session id. One owner: a delete, an archive or a
 /// settle starts a row, a failed call brings it back, and the session list's refresh forgets the ones that went.
 #[derive(Default)]
-pub(super) struct RowExits {
+pub struct RowExits {
     rows: HashMap<String, Exit>,
 }
 
@@ -230,14 +230,7 @@ impl RowExits {
 
 /// Draw `row` as `frame`: its slot at `frame.height`, the tint and the ring behind and around it, its content faded
 /// and shifted. A leaving row takes no pointer, so a second click cannot open it or its menu.
-pub(super) fn draw(
-    row: AnyElement,
-    id: &str,
-    height: f32,
-    frame: Frame,
-    palette: Palette,
-    window: &mut Window,
-) -> AnyElement {
+pub fn draw(row: AnyElement, id: &str, height: f32, frame: Frame, palette: Palette, window: &mut Window) -> AnyElement {
     if frame.moving {
         window.request_animation_frame();
     }

@@ -1,6 +1,8 @@
 use super::*;
-use crate::workspace::sidebar::ROW;
 use core::prelude::v1::test;
+
+/// The sidebar row height (`workspace::sidebar::ROW` in the app).
+const ROW: f32 = 32.;
 
 #[test]
 fn a_deleted_row_starts_to_leave_on_the_click() {

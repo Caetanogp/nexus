@@ -7,7 +7,7 @@ use gpui_kit::{Animation, AnimationExt as _, AnyElement, Div, IntoElement, Share
 use crate::motion;
 
 #[derive(Clone, Copy)]
-pub(super) struct Transition {
+pub struct Transition {
     from: f32,
     to: f32,
     started: Instant,
@@ -22,7 +22,7 @@ impl Default for Transition {
 }
 
 impl Transition {
-    pub(super) fn settled(value: f32) -> Self {
+    pub fn settled(value: f32) -> Self {
         Self {
             from: value,
             to: value,
@@ -37,7 +37,7 @@ impl Transition {
         self.from + (self.to - self.from) * motion::ease_out(progress)
     }
 
-    pub(super) fn retarget(&mut self, to: f32, duration: Duration) {
+    pub fn retarget(&mut self, to: f32, duration: Duration) {
         self.retarget_at(to, duration, Instant::now());
     }
 
@@ -54,16 +54,16 @@ impl Transition {
 
     /// The value now: for a box whose size the sidebar adds up as it draws (`session_tree::nest`), so the box and the
     /// total it sits in read the same clock.
-    pub(super) fn current(self) -> f32 {
+    pub fn current(self) -> f32 {
         self.value(Instant::now())
     }
 
-    pub(super) fn visible(self) -> bool {
+    pub fn visible(self) -> bool {
         self.to > 0. || self.value(Instant::now()) > 0.
     }
 
     /// Whether the value is still on its way: [`draw`](Self::draw) animates it.
-    pub(super) fn moving(self) -> bool {
+    pub fn moving(self) -> bool {
         self.moving_at(Instant::now())
     }
 
@@ -71,7 +71,7 @@ impl Transition {
         self.from != self.to && now.saturating_duration_since(self.started) < self.duration
     }
 
-    pub(super) fn draw(self, element: Div, id: String, apply: impl Fn(Div, f32) -> Div + 'static) -> AnyElement {
+    pub fn draw(self, element: Div, id: String, apply: impl Fn(Div, f32) -> Div + 'static) -> AnyElement {
         if !self.moving() {
             return apply(element, self.to).into_any_element();
         }

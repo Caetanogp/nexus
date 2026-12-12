@@ -45,7 +45,7 @@ fn shown(part: Bounds<Pixels>, mask: Bounds<Pixels>) -> Option<Bounds<Pixels>> {
 
 /// The title `text` in the inherited text style, filling its box's width and one line high. Put it in a box that
 /// sets its width, such as a `.flex_1().min_w(px(0.))` child of the row.
-pub(super) fn fading_title(text: SharedString) -> FadingTitle {
+pub fn fading_title(text: SharedString) -> FadingTitle {
     FadingTitle {
         text: one_line(text),
         fit: false,
@@ -54,7 +54,7 @@ pub(super) fn fading_title(text: SharedString) -> FadingTitle {
 
 /// The title `text` as wide as the text, and narrower when its row has less room: it then fades as `fading_title`
 /// does. For a title that sits next to what follows it, such as a button's label before its caret.
-pub(super) fn fitted_fading_title(text: SharedString) -> FadingTitle {
+pub fn fitted_fading_title(text: SharedString) -> FadingTitle {
     FadingTitle {
         text: one_line(text),
         fit: true,
@@ -80,7 +80,7 @@ fn one_line(text: SharedString) -> SharedString {
     }
 }
 
-pub(super) struct FadingTitle {
+pub struct FadingTitle {
     text: SharedString,
     /// As wide as the text and shrinking from there, instead of filling the box's width.
     fit: bool,
