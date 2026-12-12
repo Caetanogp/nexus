@@ -5,11 +5,11 @@
 use nexus_workbench::event::SessionAgent;
 
 /// The project and agent a borrowed list is for.
-pub(super) type RecentKey = (Option<String>, SessionAgent);
+pub type RecentKey = (Option<String>, SessionAgent);
 
 /// What an edit of a new session's composer does with the borrowed list.
 #[derive(Debug, PartialEq)]
-pub(super) enum Refresh {
+pub enum Refresh {
     /// Nothing: no "/" in the text, or the "/" was already there at the last edit.
     Keep,
     /// Read the list again. `clear`: the list on hand is another project's or agent's, so the menu drops it; else it
@@ -18,7 +18,7 @@ pub(super) enum Refresh {
 }
 
 /// `held`: the key of the list on hand. `was_typed`: the text had a "/" at the last edit. `typed`: it has one now.
-pub(super) fn refresh(held: Option<&RecentKey>, key: &RecentKey, was_typed: bool, typed: bool) -> Refresh {
+pub fn refresh(held: Option<&RecentKey>, key: &RecentKey, was_typed: bool, typed: bool) -> Refresh {
     let same = held == Some(key);
     match (typed, same) {
         (false, _) => Refresh::Keep,

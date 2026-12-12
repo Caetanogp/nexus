@@ -13,6 +13,7 @@ pub mod menu;
 pub mod message_editor;
 pub mod picker;
 pub mod sent_files;
+pub mod slash_menu;
 pub mod strip;
 
 pub use frame::{ComposerEvent, ComposerFrame, ComposerLayout, ComposerState, ComposerView};

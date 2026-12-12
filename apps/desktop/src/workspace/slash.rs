@@ -16,9 +16,7 @@
 //! no longer lists (`REPLACED`).
 
 use crate::workspace::overlay::OverlaySlot;
-use std::cell::RefCell;
 
-use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use nexus_workbench::api::UpdateArgs;
@@ -28,21 +26,20 @@ use super::code_dock::Menu;
 use super::new_code::LaunchMenu;
 use super::settings_view::SettingsSection;
 use super::side_pane::Tool;
-use super::slash_recent::{self, RecentKey};
 use super::{View, Workspace};
-use crate::code::CodeProject;
 use crate::palette::Palette;
+use nexus_desktop_composer::slash_menu::recent as slash_recent;
+pub(super) use nexus_desktop_composer::slash_menu::{SlashState, menu_rows, recent_sources};
 
 // Declared here, not in `workspace/mod.rs`.
 #[path = "mention.rs"]
 pub(super) mod mention;
+use crate::models::slash::no_session;
 pub(super) use crate::models::slash::{
-    Action, QueuedCommand, SlashAt, SlashCommand, Submission, enqueue, match_commands, palette_commands, rows_for,
-    session_rules, slash_at, slash_commands, slash_query, submission,
+    Action, QueuedCommand, SlashAt, SlashCommand, Submission, enqueue, palette_commands, rows_for, session_rules,
+    slash_at, slash_commands, submission,
 };
-use crate::models::slash::{UI_COMMANDS, no_session};
-use mention::MentionState;
-pub(super) use nexus_desktop_composer::menu::{Glyph, MenuLook, MenuRow, menu_row_child, render_menu};
+pub(super) use nexus_desktop_composer::menu::{Glyph, MenuLook, render_menu};
 
 /// What `/context` says: the share of the window the session uses, as the top bar's meter reads it.
 pub(super) fn context_note(context: Option<(u64, u64)>) -> String {
@@ -58,131 +55,6 @@ pub(super) fn context_note(context: Option<(u64, u64)>) -> String {
         }
         None => "This agent doesn't report context use.".into(),
     }
-}
-
-/// The menu's state between frames.
-#[derive(Default)]
-pub(super) struct SlashState {
-    /// The highlighted row, for `query`: another query starts again at the top.
-    active: usize,
-    query: String,
-    /// The composer's text when Esc closed the menu: it stays closed until the text changes (then this clears, so
-    /// typing the same text again opens it).
-    dismissed: RefCell<Option<String>>,
-    scroll: ScrollHandle,
-    /// The "@" and "#" menu (`mention.rs`), which shares this one's popup.
-    pub(super) mention: MentionState,
-    /// The agent's commands a session that has not started borrows (`recent_sources`).
-    recent: Recent,
-}
-
-/// The commands borrowed for one project and agent, read again at each new "/" typed (`slash_recent.rs`).
-#[derive(Default)]
-struct Recent {
-    key: Option<RecentKey>,
-    commands: Option<Vec<String>>,
-    /// The composer had a "/" at its last edit: the next "/" after it loses them reads again.
-    typed: bool,
-    /// Keeps the read alive: dropping it cancels the read.
-    _read: Option<Task<()>>,
-}
-
-/// The sessions whose reported commands a new session in `project` with `agent` borrows, the best first: the
-/// project's, then any other project's on this computer (Claude Code's user skills and plugins are the same in each),
-/// the latest first. A server's project borrows none: its skills are the server's.
-fn recent_sources(projects: &[CodeProject], project: Option<&str>, agent: SessionAgent) -> Vec<String> {
-    if projects
-        .iter()
-        .any(|p| Some(p.id.as_str()) == project && p.machine.is_some())
-    {
-        return Vec::new();
-    }
-    let mut sessions: Vec<(bool, i64, &str)> = projects
-        .iter()
-        .filter(|p| p.machine.is_none())
-        .flat_map(|p| p.sessions.iter().map(move |s| (Some(p.id.as_str()) == project, s)))
-        .filter(|(_, s)| s.agent == agent && s.machine.is_none())
-        .map(|(own, s)| (own, s.updated_at, s.id.as_str()))
-        .collect();
-    sessions.sort_by(|a, b| (b.0, b.1).cmp(&(a.0, a.1)));
-    sessions.into_iter().map(|(_, _, id)| id.to_string()).collect()
-}
-
-impl SlashState {
-    /// The "/" word at `caret` in `text`, unless a selection covers it or Esc closed the menu for this text. Any other
-    /// text clears the Esc, so typing the same text again opens the menu.
-    pub(super) fn word(&self, text: &str, caret: usize, selected: bool) -> Option<SlashAt> {
-        if selected {
-            return None;
-        }
-        let mut dismissed = self.dismissed.borrow_mut();
-        match dismissed.as_deref() {
-            Some(closed) if closed == text => return None,
-            Some(_) => *dismissed = None,
-            None => {}
-        }
-        drop(dismissed);
-        slash_at(text, caret)
-    }
-
-    /// The highlighted row for `query`: another query starts again at the top.
-    pub(super) fn active_for(&self, query: &str, rows: usize) -> usize {
-        if self.query == query {
-            self.active.min(rows.saturating_sub(1))
-        } else {
-            0
-        }
-    }
-
-    /// Up or Down: the next row, wrapping, scrolled into view.
-    pub(super) fn step(&mut self, query: String, rows: &[SlashCommand], down: bool) {
-        let active = self.active_for(&query, rows.len());
-        self.active = if down {
-            (active + 1) % rows.len()
-        } else {
-            (active + rows.len() - 1) % rows.len()
-        };
-        self.query = query;
-        let child = menu_row_child(rows.iter().map(|row| row.action.is_some()), self.active);
-        self.scroll.scroll_to_item(child);
-    }
-
-    /// Esc: the menu stays closed while the text is `text`.
-    pub(super) fn dismiss(&self, text: String) {
-        *self.dismissed.borrow_mut() = Some(text);
-    }
-
-    /// A pick filled the word: the next menu starts at the top.
-    pub(super) fn picked(&mut self) {
-        self.active = 0;
-    }
-
-    pub(super) fn scroll(&self) -> &ScrollHandle {
-        &self.scroll
-    }
-}
-
-/// The slash menu's rows as the popup draws them: "Commands" then "Skills", each "/name" and its hint (or why it can't
-/// run, dimmed).
-pub(super) fn menu_rows(rows: &[SlashCommand]) -> Vec<MenuRow> {
-    rows.iter()
-        .map(|row| {
-            let command = row.action.is_some();
-            MenuRow {
-                group: if command { "Commands" } else { "Skills" },
-                icon: if command {
-                    Lucide::SquareTerminal
-                } else {
-                    Lucide::Sparkles
-                }
-                .into(),
-                name: format!("/{}", row.name).into(),
-                hint: row.reason.map_or(row.hint.clone(), str::to_string).into(),
-                dim: row.reason.is_some(),
-                ..Default::default()
-            }
-        })
-        .collect()
 }
 
 impl Workspace {
@@ -721,7 +593,7 @@ impl Workspace {
         let rows = open.map(|(_, rows)| rows).unwrap_or_default();
         Some(render_menu(
             "slash-menu",
-            &self.slash.scroll,
+            self.slash.scroll(),
             menu_rows,
             active,
             below,
@@ -753,10 +625,11 @@ mod trigger_tests;
 #[cfg(test)]
 mod tests {
     use super::{
-        Action, Submission, context_note, enqueue, match_commands, name_note, recent_sources, session_rules, slash_at,
-        slash_commands, slash_query, submission,
+        Action, Submission, context_note, enqueue, name_note, recent_sources, session_rules, slash_at, slash_commands,
+        submission,
     };
     use crate::code::{CodeProject, CodeSession};
+    use crate::models::slash::{match_commands, slash_query};
     use crate::workspace::overlay::{Overlay, OverlaySlot};
     use nexus_workbench::event::SessionAgent;
 
@@ -815,7 +688,7 @@ mod tests {
 
     #[test]
     fn context_clear_and_compact_wait_for_the_turn_and_pickers_do_not() {
-        let waits: Vec<Action> = super::UI_COMMANDS
+        let waits: Vec<Action> = crate::models::slash::UI_COMMANDS
             .iter()
             .map(|(action, ..)| *action)
             .filter(|action| action.waits_for_turn())
@@ -858,7 +731,7 @@ mod tests {
     /// ends the first runs and leaves the queue (done), one at a time. `/model` opens its picker at once.
     #[gpui_kit::test]
     fn commands_typed_during_a_turn_queue_and_run_when_it_ends(cx: &mut gpui_kit::TestAppContext) {
-        use crate::code::{CodeProject, CodeSession, Status};
+        use crate::code::{CodeProject, Status};
         use crate::workspace::{View, Workspace, code_dock::Menu, code_view::CodeView, machine_source::MachineSource};
         use std::sync::Arc;
 
