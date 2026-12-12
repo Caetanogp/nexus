@@ -10,6 +10,7 @@ use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::*;
+use nexus_desktop_sessions::now_line;
 use nexus_workbench::tool_rows;
 use std::sync::Arc;
 
@@ -898,11 +899,11 @@ impl SideChat {
     pub(super) fn history_working(&self, p: Palette) -> Option<AnyElement> {
         let since = self.working_since?;
         let waiting = code::pending_approval(&self.blocks).is_some() || self.secret_id.is_some();
-        let (now, verb, target) = code_view::now_line(
+        let (now, verb, target) = now_line::now_line(
             None,
             waiting,
-            code_view::now_doing(&self.blocks),
-            code_view::thought_summary(&self.blocks),
+            now_line::now_doing(&self.blocks),
+            now_line::thought_summary(&self.blocks),
         );
         Some(code_view::working_line(
             now,
@@ -910,7 +911,7 @@ impl SideChat {
             target,
             since,
             !waiting,
-            code_view::turn_seed("side-chat", &self.blocks),
+            now_line::turn_seed("side-chat", &self.blocks),
             p,
         ))
     }

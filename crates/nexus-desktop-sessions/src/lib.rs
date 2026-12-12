@@ -14,6 +14,7 @@ pub mod code_run;
 pub mod editor_choice;
 pub mod machine_source;
 pub mod machines;
+pub mod now_line;
 pub mod outside;
 pub mod pr_watch;
 pub mod project_commands;
