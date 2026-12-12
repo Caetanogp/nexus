@@ -10,6 +10,7 @@ mod echo;
 mod edit;
 mod edit_view;
 mod history;
+mod host;
 mod keys;
 mod menus;
 mod message_composer;
@@ -98,8 +99,9 @@ pub(super) struct SideChat {
     input: Entity<TextareaState>,
     /// The composer's "/" and "@"/"#" menus (`menus.rs`).
     menus: super::slash::SlashState,
-    /// The workspace that shows it, for the "@" menu's sessions and folder (`bind_workspace`).
-    workspace: Option<WeakEntity<Workspace>>,
+    /// The window that shows it (`host.rs`): its mic, the "@" menu's sessions and folder, mention pills, voice's
+    /// Gateway. Set by `bind_workspace`.
+    host: Option<std::rc::Rc<dyn host::SideHost>>,
     draft: crate::attachments::Draft,
     /// Messages sent but not yet handed to the core, oldest first (`commands.rs`, `flush_outbox`).
     outbox: std::collections::VecDeque<operations::Outgoing>,
@@ -222,7 +224,7 @@ impl SideChat {
             streamed: None,
             input,
             menus: Default::default(),
-            workspace: None,
+            host: None,
             draft: Default::default(),
             outbox: Default::default(),
             uploading: None,

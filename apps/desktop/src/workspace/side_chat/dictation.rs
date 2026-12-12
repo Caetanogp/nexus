@@ -6,7 +6,6 @@ use crate::palette::Palette;
 use crate::voice::mic::Field;
 use crate::voice::mic_view::{disabled_mic, render_mic};
 use crate::workspace::message_editor;
-use crate::workspace::mic_actions::side_actions;
 use gpui_kit::component::h_flex;
 use gpui_kit::prelude::*;
 
@@ -36,10 +35,9 @@ impl SideChat {
     pub(super) fn editor_escape(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let me = cx.entity_id();
         let dictating = self
-            .workspace
+            .host
             .as_ref()
-            .and_then(WeakEntity::upgrade)
-            .is_some_and(|workspace| workspace.read(cx).dictation.listening_in(Some(me), Field::Editor));
+            .is_some_and(|host| host.listening(me, Field::Editor, cx));
         match message_editor::escape(dictating) {
             message_editor::Escape::StopDictation => cx.emit(SideEvent::StopEditDictation),
             message_editor::Escape::Cancel => self.cancel_edit(window, cx),
@@ -54,21 +52,12 @@ impl SideChat {
         p: Palette,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        let workspace = self.workspace.clone()?;
-        let me = cx.entity_id();
-        let (look, disabled) = {
-            let workspace = workspace.upgrade()?;
-            let workspace = workspace.read(cx);
-            let state = &workspace.dictation;
-            (
-                state.look(Some(me), field, state.side_menu_open(me)),
-                workspace.account_control_reason(),
-            )
-        };
+        let host = self.host.clone()?;
+        let (look, disabled) = host.mic(cx.entity_id(), field, cx)?;
         if let Some(reason) = disabled {
             return Some(disabled_mic(reason, p));
         }
-        let actions = side_actions(workspace, cx.weak_entity(), field, input);
+        let actions = host.mic_actions(cx.weak_entity(), field, input);
         Some(render_mic(&look, &actions, p, cx))
     }
 
@@ -96,8 +85,8 @@ impl SideChat {
         p: Palette,
         cx: &mut Context<Self>,
     ) -> Option<(SharedString, Option<AnyElement>)> {
-        let workspace = self.workspace.clone()?;
-        let (note, link) = workspace.upgrade()?.read(cx).side_mic_note(cx.entity_id(), field)?;
+        let host = self.host.clone()?;
+        let (note, link) = host.mic_note(cx.entity_id(), field, cx)?;
         let link = link.map(|link| {
             div()
                 .id("side-mic-note-link")
@@ -106,7 +95,7 @@ impl SideChat {
                 .cursor_pointer()
                 .child(link.label())
                 .on_click(move |_, _, cx| {
-                    let _ = workspace.update(cx, |this, cx| this.follow_note_link(link, cx));
+                    host.follow_note_link(link, cx);
                 })
                 .into_any_element()
         });

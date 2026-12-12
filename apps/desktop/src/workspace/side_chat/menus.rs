@@ -27,7 +27,7 @@ fn offered(action: Action) -> bool {
 impl SideChat {
     /// The workspace that shows this side chat: "@" reads its sessions and the parent session's folder.
     pub(in crate::workspace) fn bind_workspace(&mut self, workspace: WeakEntity<Workspace>) {
-        self.workspace = Some(workspace);
+        self.host = Some(std::rc::Rc::new(workspace));
     }
 
     /// The agent's own commands, as its process last reported them, or as its log keeps them.
@@ -90,7 +90,7 @@ impl SideChat {
         if !self.menus_live(window, cx) || self.slash_rows(window, cx).is_some() {
             return None;
         }
-        let workspace = self.workspace.as_ref()?.upgrade()?;
+        let host = self.host.as_ref().filter(|host| host.alive(cx))?;
         let parent = self.summary.source_thread_id.clone()?;
         let input = self.input.read(cx);
         let state = &self.menus.mention;
@@ -99,8 +99,8 @@ impl SideChat {
             &input.value(),
             input.cursor(),
             !input.selected_range().is_empty(),
-            || state.folder_for(format!("t:{parent}"), |_| workspace.read(cx).session_folder(&parent)),
-            || workspace.read(cx).mention_sessions(),
+            || state.folder_for(format!("t:{parent}"), |_| host.session_folder(&parent, cx)),
+            || host.mention_sessions(cx),
             Some(self.summary.id.as_str()),
         )
     }

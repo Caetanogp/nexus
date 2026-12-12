@@ -67,8 +67,8 @@ impl SideChat {
     /// The voice button before Send, dimmed while the call is open. None where the composer cannot send, and until a
     /// workspace shows this side chat.
     pub(super) fn render_voice_button(&self, p: Palette, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let workspace = self.workspace.as_ref()?.upgrade()?;
-        let signed_in = workspace.read(cx).session_account_gateway().is_some();
+        let host = self.host.as_ref().filter(|host| host.alive(cx))?;
+        let signed_in = host.account_gateway(cx).is_some();
         if !offered(crate::voice::speaker::BUILT, signed_in, self.can_send()) {
             return None;
         }
@@ -99,10 +99,7 @@ impl SideChat {
 
     /// The voice button: open the pane. The microphone is asked for only now.
     fn start_voice(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(workspace) = self.workspace.as_ref().and_then(WeakEntity::upgrade) else {
-            return;
-        };
-        let Some(gateway) = workspace.read(cx).session_account_gateway() else {
+        let Some(gateway) = self.host.as_ref().and_then(|host| host.account_gateway(cx)) else {
             return;
         };
         let speaker = gateway.voice();
