@@ -2,7 +2,7 @@
 //! (`side_chat/history.rs`) and the Gateway chat (`transcript.rs`, `chat_rewind.rs`), as Claude shows them: one
 //! version at a time, the latest unless the person picks another with the switcher in the message's footer (‹ 2 / 2 ›).
 //!
-//! Which messages are versions comes from the events ([`crate::code::versions`]), or in the Gateway chat from its
+//! Which messages are versions comes from the events ([`nexus_desktop_sessions::code::versions`]), or in the Gateway chat from its
 //! rewound marks ([`chat_groups`]). The latest version reads as the
 //! conversation does, with the earlier ones and what answered them folded away above it. An earlier version shows in
 //! the same place, read-only: its message, a note that a later version replaced it, and its turns, dimmed. Everything
@@ -10,18 +10,18 @@
 use std::collections::HashMap;
 use std::ops::Range;
 
-use crate::code::Block;
-use crate::palette::Palette;
-use crate::tokens;
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::h_flex;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::prelude::*;
 use gpui_kit::*;
+use nexus_desktop_models::code_blocks::Block;
+use nexus_desktop_ui::palette::Palette;
+use nexus_desktop_ui::tokens;
 
 /// Where a message stands among its versions: the switcher's numbers and where its arrows go.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub(super) struct Switch {
+pub struct Switch {
     /// The message's first version (its event): what the version shown is kept by.
     pub key: i64,
     /// This one's place, from 0, among the `of` versions shown in the transcript.
@@ -34,7 +34,7 @@ pub(super) struct Switch {
 
 /// How one row of the transcript draws, given the versions shown.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Hash)]
-pub(super) struct Row {
+pub struct Row {
     /// It belongs to a version not shown: it takes no room.
     pub hidden: bool,
     /// It answered an earlier version shown read-only: it dims.
@@ -48,7 +48,7 @@ pub(super) struct Row {
 /// A transcript's message versions: the groups the events make, which version of each the person shows, and each
 /// block's row as last laid out.
 #[derive(Debug, Default)]
-pub(super) struct Versions {
+pub struct Versions {
     groups: Vec<Vec<i64>>,
     /// The version shown, by its group's key, while it is not the latest.
     shown: HashMap<i64, i64>,
@@ -136,7 +136,7 @@ fn person_messages(blocks: &[Block]) -> Vec<(i64, usize)> {
 /// its key (its first version), the latest where none is. A version not among `blocks` (a page not read yet, or a
 /// message taken off the queue) does not count; a group with fewer than two left has no switcher.
 #[cfg(test)]
-pub(super) fn layout(blocks: &[Block], groups: &[Vec<i64>], shown: &HashMap<i64, i64>) -> Vec<Row> {
+pub fn layout(blocks: &[Block], groups: &[Vec<i64>], shown: &HashMap<i64, i64>) -> Vec<Row> {
     let messages: HashMap<i64, usize> = person_messages(blocks).into_iter().collect();
     layout_at(blocks.len(), &messages, groups, shown)
 }
@@ -202,7 +202,7 @@ fn layout_at(len: usize, messages: &HashMap<i64, usize>, groups: &[Vec<i64>], sh
 /// it, and an edit sends the new text after them. So a run of rewound entries that starts with a question, then the
 /// next question not rewound, are one message's two versions. A version edited again inside a run reads as part of
 /// the run's first version: the mark alone cannot tell it from a later question that the same rewind took back.
-pub(super) fn chat_groups(entries: impl IntoIterator<Item = (i64, bool, bool)>) -> Vec<Vec<i64>> {
+pub fn chat_groups(entries: impl IntoIterator<Item = (i64, bool, bool)>) -> Vec<Vec<i64>> {
     let mut groups = Vec::new();
     // The question the rewound run before it starts with, while that run waits for its next version.
     let mut open: Option<i64> = None;
@@ -226,7 +226,7 @@ pub(super) fn chat_groups(entries: impl IntoIterator<Item = (i64, bool, bool)>) 
 
 /// The rows whose look changed from `old` to `new`, as runs of indices into `new`. Rows match by `keys` (each row's
 /// event), so rows that only moved, because blocks came or went above them, do not count.
-pub(super) fn changed(old_keys: &[i64], old: &[Row], new_keys: &[i64], new: &[Row]) -> Vec<Range<usize>> {
+pub fn changed(old_keys: &[i64], old: &[Row], new_keys: &[i64], new: &[Row]) -> Vec<Range<usize>> {
     // Two blocks can start at one event (an answer and its page card): the nth of them matches the nth.
     let keyed = |keys: &[i64]| -> Vec<(i64, usize)> {
         let mut seen: HashMap<i64, usize> = HashMap::new();
@@ -253,27 +253,21 @@ pub(super) fn changed(old_keys: &[i64], old: &[Row], new_keys: &[i64], new: &[Ro
 }
 
 /// The switcher's numbers: "2 / 3".
-pub(super) fn count_label(switch: Switch) -> String {
+pub fn count_label(switch: Switch) -> String {
     format!("{} / {}", switch.at + 1, switch.of)
 }
 
 /// The note under an earlier version.
-pub(super) fn earlier_label(switch: Switch) -> String {
+pub fn earlier_label(switch: Switch) -> String {
     format!("Replaced by version {}. This is read-only.", switch.at + 2)
 }
 
 /// What a click on the switcher or the note does, made by the view that owns the versions.
-pub(super) type Pick = Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
+pub type Pick = Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
 
 /// ‹ 2 / 2 › at the left of a message's footer. An arrow with nowhere to go fades. `pick` makes the click that shows
 /// the version at an event.
-pub(super) fn switcher(
-    name: &'static str,
-    seq: i64,
-    switch: Switch,
-    palette: Palette,
-    pick: impl Fn(i64) -> Pick,
-) -> Div {
+pub fn switcher(name: &'static str, seq: i64, switch: Switch, palette: Palette, pick: impl Fn(i64) -> Pick) -> Div {
     let arrow = |id: &'static str, icon: Lucide, tip: &'static str, to: Option<i64>| {
         let button = div()
             .id((id, seq as u64))
@@ -282,7 +276,7 @@ pub(super) fn switcher(
             .flex()
             .items_center()
             .justify_center()
-            .child(super::glyph(icon, palette.faint));
+            .child(nexus_desktop_ui::buttons::glyph(icon, palette.faint));
         match to {
             Some(to) => button
                 .cursor_pointer()
@@ -315,7 +309,7 @@ pub(super) fn switcher(
 }
 
 /// The one-line note between an earlier version and its turns: which version replaced it, and "Back to latest".
-pub(super) fn earlier_note(id: &'static str, seq: i64, switch: Switch, palette: Palette, back: Pick) -> Div {
+pub fn earlier_note(id: &'static str, seq: i64, switch: Switch, palette: Palette, back: Pick) -> Div {
     h_flex()
         .w_full()
         .items_center()

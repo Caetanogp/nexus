@@ -6,18 +6,18 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 use std::time::{Duration, Instant};
 
-const ENTER: Duration = crate::motion::UI;
-const EXIT: Duration = crate::motion::UI_EXIT;
+const ENTER: Duration = nexus_desktop_ui::motion::UI;
+const EXIT: Duration = nexus_desktop_ui::motion::UI_EXIT;
 
 #[derive(Default)]
-pub(super) struct Motion {
+pub struct Motion {
     shown: bool,
     epoch: usize,
     step: Option<Frame>,
 }
 
 #[derive(Clone, Copy)]
-pub(super) struct Frame {
+pub struct Frame {
     from: f32,
     shown: bool,
     at: Instant,
@@ -32,9 +32,9 @@ impl Frame {
     fn opacity(self, now: Instant) -> f32 {
         let time = now.saturating_duration_since(self.at).as_secs_f32() / self.duration().as_secs_f32();
         let progress = if self.shown {
-            crate::motion::ease_out(time)
+            nexus_desktop_ui::motion::ease_out(time)
         } else {
-            crate::motion::cubic_bezier(0.4, 0., 1., 1., time)
+            nexus_desktop_ui::motion::cubic_bezier(0.4, 0., 1., 1., time)
         };
         self.from + (f32::from(self.shown) - self.from) * progress
     }
@@ -42,7 +42,7 @@ impl Frame {
 
 impl Motion {
     /// Keep an interrupted fade's current opacity. Reduced motion reaches the target immediately.
-    pub(super) fn update(&mut self, shown: bool, now: Instant, reduced: bool) -> Option<Frame> {
+    pub fn update(&mut self, shown: bool, now: Instant, reduced: bool) -> Option<Frame> {
         if reduced {
             self.shown = shown;
             self.step = None;
@@ -74,7 +74,7 @@ impl Motion {
     }
 }
 
-pub(super) fn render(seq: i64, actions: Div, count: usize, has_time: bool, frame: Option<Frame>) -> AnyElement {
+pub fn render(seq: i64, actions: Div, count: usize, has_time: bool, frame: Option<Frame>) -> AnyElement {
     let Some(frame) = frame else {
         return div().into_any_element();
     };
@@ -113,7 +113,7 @@ fn opacity_at(frame: Option<Frame>, now: Instant) -> f32 {
 /// A hover-only part of a message's footer (its time, the receipt's words, the model and cost line, a row of icons)
 /// fades with the footer's `frame`, so every part arrives and leaves with the actions. Hidden, it keeps its place.
 /// `name` tells the parts of one footer apart.
-pub(super) fn fade<E>(name: &'static str, part: E, frame: Option<Frame>) -> AnyElement
+pub fn fade<E>(name: &'static str, part: E, frame: Option<Frame>) -> AnyElement
 where
     E: IntoElement + Styled + 'static,
 {
@@ -171,13 +171,13 @@ mod tests {
         let mut motion = Motion::default();
         assert_eq!(opacity_at(motion.update(false, now, false), now), 0.);
         let entering = motion.update(true, now, false).unwrap();
-        assert_eq!(entering.duration(), crate::motion::UI);
-        let midway = now + crate::motion::UI / 2;
+        assert_eq!(entering.duration(), nexus_desktop_ui::motion::UI);
+        let midway = now + nexus_desktop_ui::motion::UI / 2;
         let part = opacity_at(Some(entering), midway);
         assert!(part > 0. && part < 1.);
-        let exiting = motion.update(false, now + crate::motion::UI, false).unwrap();
-        assert_eq!(exiting.duration(), crate::motion::UI_EXIT);
-        let gone = now + crate::motion::UI + crate::motion::UI_EXIT;
+        let exiting = motion.update(false, now + nexus_desktop_ui::motion::UI, false).unwrap();
+        assert_eq!(exiting.duration(), nexus_desktop_ui::motion::UI_EXIT);
+        let gone = now + nexus_desktop_ui::motion::UI + nexus_desktop_ui::motion::UI_EXIT;
         assert_eq!(opacity_at(motion.update(false, gone, false), gone), 0.);
     }
 

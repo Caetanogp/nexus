@@ -2,6 +2,7 @@
 //! the strip under the box. What it draws comes from its host (the app's `Workspace::render_composer`), so nothing here
 //! names a window type.
 
+pub mod answer_footer;
 pub mod artifact_chip_menu;
 pub mod attachment_chips;
 pub mod cache;
@@ -10,7 +11,9 @@ mod frame;
 pub mod marks;
 pub mod mention;
 pub mod menu;
+pub mod message_actions;
 pub mod message_editor;
+pub mod message_versions;
 pub mod picker;
 pub mod sent_files;
 pub mod slash_menu;

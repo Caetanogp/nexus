@@ -13,6 +13,8 @@ license = "MIT"
 [dependencies]
 gpui-kit = { version = "=0.9.0", features = ["tree-sitter-languages"] }
 nexus-desktop-ui = { path = "../nexus-desktop-ui" }
+# The answer footer shows the agent's mark (`answer_footer.rs`).
+nexus-desktop-agents = { path = "../nexus-desktop-agents" }
 nexus-desktop-models = { path = "../nexus-desktop-models" }
 nexus-desktop-services = { path = "../nexus-desktop-services" }
 # The "@" menu reads the agent's PATH and session ages (`mention.rs`).

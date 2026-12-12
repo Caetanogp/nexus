@@ -8,15 +8,16 @@ use gpui_kit::*;
 
 use nexus_workbench::event::SessionAgent;
 
-use super::glyph;
-use super::model_menu::{harness_mark, maker_mark};
-use crate::palette::Palette;
+use crate::marks::maker_mark;
+use nexus_desktop_agents::agent_maker as harness_mark;
+use nexus_desktop_ui::buttons::glyph;
+use nexus_desktop_ui::palette::Palette;
 
 /// Icon buttons inside transcript blocks, footers and message actions: 24 square, a 14 icon.
-pub(super) const HOVER_BUTTON: f32 = 24.;
+pub const HOVER_BUTTON: f32 = 24.;
 
 /// A 24px icon button with its tooltip: faint icon, radius 6, the hover fill under the pointer.
-pub(super) fn hover_button(
+pub fn hover_button(
     id: impl Into<ElementId>,
     icon: Lucide,
     tip: impl Into<SharedString>,
@@ -41,7 +42,7 @@ pub(super) fn hover_button(
 }
 
 /// The cost as the footer says it: two places ("$0.16"), "<$0.01" under a cent.
-pub(super) fn cost(usd: f64) -> String {
+pub fn cost(usd: f64) -> String {
     if usd > 0. && usd < 0.005 {
         "<$0.01".into()
     } else {
@@ -51,7 +52,7 @@ pub(super) fn cost(usd: f64) -> String {
 
 /// The footer's words: "Opus 5.5 · $0.16", then " · Stopped" (or another ending) when the turn didn't finish.
 /// The cost drops when nothing was billed.
-pub(super) fn words(model: Option<&str>, usd: Option<f64>, ended: Option<&str>) -> String {
+pub fn words(model: Option<&str>, usd: Option<f64>, ended: Option<&str>) -> String {
     [
         model.map(str::to_string).filter(|model| !model.is_empty()),
         usd.filter(|usd| *usd > 0.).map(cost),
@@ -66,13 +67,13 @@ pub(super) fn words(model: Option<&str>, usd: Option<f64>, ended: Option<&str>) 
 /// The quiet line under an answer, 12/16 faint. A turn that stopped or failed says so, `tip` (model, cost, time,
 /// tokens) on hover, `failed` in the danger ink. One that ended well has no words: its `tip` fades in their place
 /// while the answer is hovered, with the rest of its footer (`frame`), and keeps its place hidden, so nothing moves.
-pub(super) fn line(
+pub fn line(
     id: impl Into<ElementId>,
     words: String,
     tip: Option<SharedString>,
     agent: Option<SessionAgent>,
     failed: bool,
-    frame: Option<super::message_actions::Frame>,
+    frame: Option<crate::message_actions::Frame>,
     palette: Palette,
 ) -> Stateful<Div> {
     let quiet = words.is_empty();
@@ -97,7 +98,7 @@ pub(super) fn line(
                         details.child(maker_mark(harness_mark(agent), 12., palette))
                     })
                     .child(words);
-                line.child(super::message_actions::fade("answer-line-fade", details, frame))
+                line.child(crate::message_actions::fade("answer-line-fade", details, frame))
             } else {
                 line.child(words)
             }
