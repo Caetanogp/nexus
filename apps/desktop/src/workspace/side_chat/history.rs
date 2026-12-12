@@ -3,14 +3,15 @@
 use super::*;
 use crate::palette::Palette;
 use crate::ui::buttons::glyph;
+use crate::ui::fold_rows::{self, INDENT};
 use crate::ui::format;
-use crate::workspace::code_folds::{self, Head, INDENT, Key, Place};
-use crate::workspace::{code_view, tool_body};
+use crate::workspace::code_view;
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::*;
-use nexus_desktop_composer::{answer_footer, message_actions, message_editor, message_versions};
+use nexus_desktop_composer::{answer_footer, message_actions, message_editor, message_versions, tool_input};
+use nexus_desktop_sessions::code_folds::{self, Head, Key, Place};
 use nexus_desktop_sessions::now_line;
 use nexus_workbench::tool_rows;
 use std::sync::Arc;
@@ -262,7 +263,7 @@ impl SideChat {
         }
         if let Some((key, steps)) = place.earlier {
             lead.push(
-                code_folds::earlier_row("side-earlier", key, steps, p)
+                fold_rows::earlier_row("side-earlier", key, steps, p)
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.history.all_folds.insert(key);
                         cx.notify();
@@ -399,7 +400,7 @@ impl SideChat {
                 v_flex()
                     .w_full()
                     .child(
-                        code_folds::thought_head("side-thought", ix as u64, *ms, open, p).on_click(cx.listener(
+                        fold_rows::thought_head("side-thought", ix as u64, *ms, open, p).on_click(cx.listener(
                             move |this, _, _, cx| {
                                 if !this.history.open.remove(&key) {
                                     this.history.open.insert(key.clone());
@@ -411,7 +412,7 @@ impl SideChat {
                     .child(crate::motion::reveal(
                         ("side-thought-body", ix),
                         open,
-                        Some(code_folds::thought_body(text, p).into_any_element()),
+                        Some(fold_rows::thought_body(text, p).into_any_element()),
                     ))
                     .into_any_element()
             }
@@ -861,7 +862,7 @@ impl SideChat {
             .w_full()
             .pl(px(22.))
             .gap(px(6.))
-            .child(tool_body::tool_input(name, call, p));
+            .child(tool_input::tool_input(name, call, p));
         if let Some(output) = &call.output {
             let preview = tool_rows::preview_output(&output.text);
             let shown = if all || preview.more == 0 {
@@ -874,7 +875,7 @@ impl SideChat {
                     preview.tail
                 )
             };
-            body = body.child(tool_body::pre(shown, p));
+            body = body.child(tool_input::pre(shown, p));
             if !all && preview.more > 0 {
                 let id = call.id.clone();
                 body = body.child(
