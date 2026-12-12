@@ -177,46 +177,7 @@ fn maker_of(model: &str) -> Option<&'static str> {
     }
 }
 
-/// Draws a brand mark, or a neutral chip when the key has no artwork.
-pub(super) fn maker_mark(maker: &str, size: f32, palette: Palette) -> AnyElement {
-    match crate::assets::mark(maker, palette.dark) {
-        Some(crate::assets::Mark::Colored { path, inset }) => {
-            super::logo::colored_mark(path, size, inset).into_any_element()
-        }
-        Some(crate::assets::Mark::Tinted(path)) => {
-            let ink = if maker == "nexus" {
-                palette.foreground
-            } else if path.as_ref() == crate::assets::MARK_STAND_IN {
-                palette.strong
-            } else {
-                crate::assets::mark_color(maker).unwrap_or(palette.strong)
-            };
-            svg()
-                .path(path)
-                .size(px(size))
-                .flex_none()
-                .text_color(ink)
-                .into_any_element()
-        }
-        None => div()
-            .size(px(size))
-            .flex_none()
-            .flex()
-            .items_center()
-            .justify_center()
-            .rounded(px(3.))
-            .bg(palette.selected)
-            .text_size(px((size * 0.64).round()))
-            .font_weight(FontWeight::SEMIBOLD)
-            .text_color(palette.muted)
-            .child(maker_initial(maker))
-            .into_any_element(),
-    }
-}
-
-fn maker_initial(maker: &str) -> String {
-    maker_name(maker).chars().take(1).flat_map(char::to_uppercase).collect()
-}
+pub(super) use nexus_desktop_composer::marks::maker_mark;
 
 #[cfg(test)]
 #[path = "model_menu_tests.rs"]

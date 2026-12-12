@@ -50,6 +50,7 @@ pub(super) use crate::ui::dock_pieces::{action_button, effort_chip, queue_line, 
 
 use crate::models::effort::raw_id;
 pub(super) use crate::models::effort::{self, EFFORTS};
+pub(super) use nexus_desktop_composer::marks::{chip, menu_row_with_mark};
 
 /// The canon's answers to a plan (`canon_transcript.py`, Claude's plan approval), each with the mode it sets. The first
 /// is the primary one.
@@ -2052,33 +2053,6 @@ fn queue_tag(label: SharedString, palette: Palette) -> Div {
         .child(label)
 }
 
-/// The model in a session's toolbar, with its mark and name.
-pub(super) fn chip(
-    id: &'static str,
-    maker: Option<&str>,
-    label: SharedString,
-    open: bool,
-    palette: Palette,
-) -> Stateful<Div> {
-    h_flex()
-        .id(id)
-        .role(Role::Button)
-        .aria_label(label.clone())
-        .h(px(26.))
-        .px(px(3.))
-        .gap(px(5.))
-        .when_some(maker, |chip, maker| {
-            chip.child(super::model_menu::maker_mark(maker, 14., palette))
-        })
-        .rounded(px(6.))
-        .text_size(px(13.))
-        .text_color(palette.foreground)
-        .cursor_pointer()
-        .hover(|style| style.bg(palette.hover))
-        .when(open, |chip| chip.bg(palette.hover))
-        .child(div().min_w_0().max_w(px(160.)).truncate().child(label))
-}
-
 /// The permission mode's chip after the effort (`composer-foot`'s `mode`): a quiet shield at the agent's default, the
 /// mode's name otherwise, and only a red icon of its own for the riskiest mode. Its tooltip names the mode, with ⇧Tab.
 pub(super) fn mode_chip(
@@ -2210,18 +2184,6 @@ pub(super) fn fast_hint(agent: SessionAgent, off: Option<&str>) -> String {
         Some("cooldown") => "Paused after a rate limit; it comes back by itself".into(),
         Some(other) => format!("Off: Claude Code reports {other}"),
     }
-}
-
-pub(super) fn menu_row_with_mark(
-    id: impl Into<ElementId>,
-    label: SharedString,
-    hint: Option<SharedString>,
-    picked: bool,
-    maker: Option<&str>,
-    palette: Palette,
-) -> Stateful<Div> {
-    let mark = maker.map(|maker| super::model_menu::maker_mark(maker, 13., palette));
-    crate::ui::menu::menu_row_marked(id, label, hint, picked, mark, palette)
 }
 
 // A menu over the art has an absolute frosted layer that covers its padding box (`launch_box`). The patched GPUI

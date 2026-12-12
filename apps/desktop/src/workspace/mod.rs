@@ -185,7 +185,7 @@ mod last_place;
 mod library_view;
 mod limit_line;
 mod link_menu;
-mod logo;
+use crate::ui::logo;
 mod machine_retry;
 use nexus_desktop_sessions::machine_source;
 mod measure_send;

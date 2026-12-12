@@ -10,13 +10,15 @@ use image::imageops::{FilterType, resize};
 use smallvec::SmallVec;
 
 /// The shrunk logos, by the original's id and the size in device pixels.
-fn cache() -> &'static Mutex<HashMap<(ImageId, u32), Arc<RenderImage>>> {
-    static CACHE: OnceLock<Mutex<HashMap<(ImageId, u32), Arc<RenderImage>>>> = OnceLock::new();
+type Shrunk = Mutex<HashMap<(ImageId, u32), Arc<RenderImage>>>;
+
+fn cache() -> &'static Shrunk {
+    static CACHE: OnceLock<Shrunk> = OnceLock::new();
     CACHE.get_or_init(Default::default)
 }
 
 /// The logo at `url`, `size` logical pixels square (contained), sharp at the window's scale.
-pub(super) fn logo(url: impl Into<SharedString>, size: f32) -> Img {
+pub fn logo(url: impl Into<SharedString>, size: f32) -> Img {
     let uri = SharedUri::from(url.into().to_string());
     img(ImageSource::Custom(Arc::new(move |window, cx| {
         let original = match window.use_asset::<ImgResourceLoader>(&Resource::Uri(uri.clone()), cx)? {
@@ -61,7 +63,7 @@ fn device_side(size: f32, scale: f32) -> i32 {
 }
 
 /// Rasterizes embedded artwork inside a square of device pixels.
-pub(super) fn colored_mark(path: &'static str, size: f32, inset: bool) -> Img {
+pub fn colored_mark(path: &'static str, size: f32, inset: bool) -> Img {
     type MarkImages = HashMap<(&'static str, i32, bool), Result<Arc<RenderImage>, ImageCacheError>>;
     static CACHE: OnceLock<Mutex<MarkImages>> = OnceLock::new();
 

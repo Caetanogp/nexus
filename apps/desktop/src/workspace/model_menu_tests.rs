@@ -1,4 +1,5 @@
-use super::{SessionAgent, harness_mark, listed_models, maker_initial, maker_of, provider_model_maker};
+use super::{SessionAgent, harness_mark, listed_models, maker_of, provider_model_maker};
+use nexus_desktop_composer::marks::maker_initial;
 
 #[test]
 fn harness_model_slots_use_the_agent_mark() {

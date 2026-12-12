@@ -23,6 +23,7 @@ pub mod format;
 pub mod frost;
 pub mod glass;
 pub mod i18n;
+pub mod logo;
 pub mod machine_view;
 pub mod menu;
 pub mod message_text;

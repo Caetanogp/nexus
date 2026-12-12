@@ -1,0 +1,81 @@
+//! The model makers' marks, and the rows and chips that show a model with its mark: the session toolbar's model chip
+//! and a model menu's marked row.
+
+use gpui_kit::component::h_flex;
+use gpui_kit::prelude::*;
+use gpui_kit::*;
+use nexus_desktop_services::model::maker_name;
+use nexus_desktop_ui::palette::Palette;
+
+/// Draws a brand mark, or a neutral chip when the key has no artwork.
+pub fn maker_mark(maker: &str, size: f32, palette: Palette) -> AnyElement {
+    match nexus_desktop_ui::assets::mark(maker, palette.dark) {
+        Some(nexus_desktop_ui::assets::Mark::Colored { path, inset }) => {
+            nexus_desktop_ui::logo::colored_mark(path, size, inset).into_any_element()
+        }
+        Some(nexus_desktop_ui::assets::Mark::Tinted(path)) => {
+            let ink = if maker == "nexus" {
+                palette.foreground
+            } else if path.as_ref() == nexus_desktop_ui::assets::MARK_STAND_IN {
+                palette.strong
+            } else {
+                nexus_desktop_ui::assets::mark_color(maker).unwrap_or(palette.strong)
+            };
+            svg()
+                .path(path)
+                .size(px(size))
+                .flex_none()
+                .text_color(ink)
+                .into_any_element()
+        }
+        None => div()
+            .size(px(size))
+            .flex_none()
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded(px(3.))
+            .bg(palette.selected)
+            .text_size(px((size * 0.64).round()))
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(palette.muted)
+            .child(maker_initial(maker))
+            .into_any_element(),
+    }
+}
+
+/// The maker's first letter, for a maker with no artwork.
+pub fn maker_initial(maker: &str) -> String {
+    maker_name(maker).chars().take(1).flat_map(char::to_uppercase).collect()
+}
+
+/// The model in a session's toolbar, with its mark and name.
+pub fn chip(id: &'static str, maker: Option<&str>, label: SharedString, open: bool, palette: Palette) -> Stateful<Div> {
+    h_flex()
+        .id(id)
+        .role(Role::Button)
+        .aria_label(label.clone())
+        .h(px(26.))
+        .px(px(3.))
+        .gap(px(5.))
+        .when_some(maker, |chip, maker| chip.child(maker_mark(maker, 14., palette)))
+        .rounded(px(6.))
+        .text_size(px(13.))
+        .text_color(palette.foreground)
+        .cursor_pointer()
+        .hover(|style| style.bg(palette.hover))
+        .when(open, |chip| chip.bg(palette.hover))
+        .child(div().min_w_0().max_w(px(160.)).truncate().child(label))
+}
+
+pub fn menu_row_with_mark(
+    id: impl Into<ElementId>,
+    label: SharedString,
+    hint: Option<SharedString>,
+    picked: bool,
+    maker: Option<&str>,
+    palette: Palette,
+) -> Stateful<Div> {
+    let mark = maker.map(|maker| maker_mark(maker, 13., palette));
+    nexus_desktop_ui::menu::menu_row_marked(id, label, hint, picked, mark, palette)
+}
