@@ -79,6 +79,19 @@ def main():
     action.add_argument("data", nargs="?", help="the action's fields as JSON")
     action.add_argument("--list", action="store_true")
 
+    keys = commands.add_parser("keys", help="press keys in the app, such as 'tab ctrl-a' (debug builds)")
+    keys.add_argument("name")
+    keys.add_argument("keys")
+
+    type_ = commands.add_parser("type", help="type text into the focused field (debug builds)")
+    type_.add_argument("name")
+    type_.add_argument("text")
+
+    click = commands.add_parser("click", help="left-click at X Y of the window, in logical pixels (debug builds)")
+    click.add_argument("name")
+    click.add_argument("x", type=float)
+    click.add_argument("y", type=float)
+
     logs = commands.add_parser("logs", help="the app's and compositor's log")
     logs.add_argument("name")
     logs.add_argument("-n", type=int, default=60)
@@ -465,6 +478,15 @@ def cmd_action(args):
     print(json.dumps(client.driver(port, request), indent=2))
 
 
+def cmd_input(args):
+    """keys, type and click: sent through the app's own event dispatch, so they never reach the person's desktop."""
+    profile = running(args.name)
+    request = {"keys": lambda: {"cmd": "keys", "keys": args.keys},
+               "type": lambda: {"cmd": "type", "text": args.text},
+               "click": lambda: {"cmd": "click", "x": args.x, "y": args.y}}[args.command]()
+    print(json.dumps(client.driver(driver_port(profile), request), indent=2))
+
+
 def cmd_logs(args):
     profile = existing(args.name)
     with open(profile.log(), encoding="utf-8", errors="replace") as file:
@@ -477,6 +499,7 @@ COMMANDS = {
     "hide": lambda args: cmd_restart(args, window=False),
     "list": cmd_list, "env": cmd_env, "exec": cmd_exec, "call": cmd_call, "project": cmd_project,
     "shot": cmd_shot, "tree": cmd_tree, "action": cmd_action, "logs": cmd_logs,
+    "keys": cmd_input, "type": cmd_input, "click": cmd_input,
 }
 
 if __name__ == "__main__":

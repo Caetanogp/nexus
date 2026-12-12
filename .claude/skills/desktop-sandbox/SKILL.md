@@ -26,7 +26,8 @@ nexus-sandbox up demo --window                                # in a window the 
 - The default build is the dev build (`gpui-dev`), pinned to the build number at `up`. A later dev build does not
   change a running sandbox; `restart` keeps the pinned build too. Run `down` and `up` to take a newer one.
 - To test your branch, build it (`cargo build --locked --profile fast -p nexus-desktop-gpui`) and pass `--app`.
-  For `tree` and `action`, build without `--profile`: only debug builds have the debug driver.
+  For `tree`, `action`, `keys`, `type` and `click`, build without `--profile`: only debug builds have the debug
+  driver.
 - `--project` needs a build with the `add_project` outside tool (#1031). Without it, add the project in a window.
 - `--project` and `project` also trust the project in the sandbox's store. Without trust, sessions there cannot
   message each other or start subsessions (`project_untrusted`). Pass `--untrusted` to test that refusal.
@@ -58,6 +59,9 @@ repositories and `~/nexus-worktrees`, and `down --purge` keeps them. Remove the 
 | `shot NAME [OUT.png]` | Screenshot the sandbox's screen; prints the path |
 | `tree NAME` | The front window's accessibility tree (debug builds) |
 | `action NAME [ACTION] ['{json}']` | Dispatch a GPUI action, or list them (debug builds) |
+| `keys NAME 'tab ctrl-a'` | Press keys in the app (debug builds) |
+| `type NAME 'text'` | Type into the focused field (debug builds) |
+| `click NAME X Y` | Left-click at X Y of the window, in logical pixels (debug builds) |
 | `logs NAME [-n N]` | The app's log |
 | `restart NAME` | Stop and start again with the same store: test what survives a restart |
 | `view NAME` / `hide NAME` | Restart in a window on the person's desktop, or headless again |
@@ -97,8 +101,9 @@ Screenshots for the person go in `.nexus/artifacts/` of the project: `nexus-sand
 ## Limits
 
 - Linux with KWin 6 (`kwin_wayland`) and `dbus-run-session` only. `shot` needs `spectacle`.
-- No synthetic pointer or keys yet. Drive the app through outside access, app actions and the debug driver. Use
-  `view` when a step needs a click.
+- `keys`, `type` and `click` go through the app's own event dispatch, never the system's input devices: they reach
+  only the sandbox's app, even while the person types in theirs. They need a debug build. `click` takes window
+  coordinates; a `shot` shows the whole screen, so subtract the window's top-left corner.
 - No app action opens or closes a transcript fold (a message group, a tool row). On a fast build, test fold expand,
   scroll and row open in `view`. On a debug build, `action NAME --list` may show a GPUI action that does it.
 - A sandbox is a new device for the account. Whether its sessions sync to the person's other devices is not
