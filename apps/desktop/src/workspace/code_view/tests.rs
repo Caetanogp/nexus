@@ -161,31 +161,6 @@ fn user(seq: i64, text: &str, linked: bool, rewound: bool) -> Block {
 }
 
 #[test]
-fn only_your_own_live_messages_take_edit_and_rewind() {
-    assert!(can_act_on(true, false, false, false));
-    // Read-only (the Nexus app runs the session), a linked session's message, one rewound, a session not made yet.
-    assert!(!can_act_on(false, false, false, false));
-    assert!(!can_act_on(true, true, false, false));
-    assert!(!can_act_on(true, false, true, false));
-    assert!(!can_act_on(true, false, false, true));
-}
-
-#[test]
-fn edit_opens_while_the_agent_runs_but_rewind_waits() {
-    assert_eq!(action_now(MessageAction::Edit, false), (true, "Edit this message"));
-    // The editor's primary stops the turn first (Stop and send), so Edit takes a click while the agent runs.
-    assert_eq!(action_now(MessageAction::Edit, true), (true, "Edit this message"));
-    assert_eq!(
-        action_now(MessageAction::Rewind, false),
-        (true, "Rewind to this message")
-    );
-    assert_eq!(
-        action_now(MessageAction::Rewind, true),
-        (false, "Stop the agent before rewinding")
-    );
-}
-
-#[test]
 fn a_restore_puts_back_the_first_message_it_undoes() {
     let blocks = vec![
         user(1, "first", false, false),

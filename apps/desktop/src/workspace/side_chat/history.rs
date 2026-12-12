@@ -5,11 +5,12 @@ use crate::palette::Palette;
 use crate::ui::buttons::glyph;
 use crate::ui::format;
 use crate::workspace::code_folds::{self, Head, INDENT, Key, Place};
-use crate::workspace::{answer_footer, code_view, message_actions, message_editor, message_versions, tool_body};
+use crate::workspace::{code_view, tool_body};
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::*;
+use nexus_desktop_composer::{answer_footer, message_actions, message_editor, message_versions};
 use nexus_desktop_sessions::now_line;
 use nexus_workbench::tool_rows;
 use std::sync::Arc;
@@ -533,17 +534,21 @@ impl SideChat {
         // Rewind and Edit, as on a session's message: Rewind waits for the agent, Edit does not (`action_now`).
         let running = self.summary.status.busy();
         let actionable = self.can_edit(linked, rewound) && editing.is_none();
-        let action = |id: &'static str, icon: Lucide, which: code_view::MessageAction| {
-            let (now, tip) = code_view::action_now(which, running);
+        let action = |id: &'static str, icon: Lucide, which: message_actions::MessageAction| {
+            let (now, tip) = message_actions::action_now(which, running);
             answer_footer::hover_button((id, seq as u64), icon, tip, p).when(!now, |button| button.opacity(0.4))
         };
         let rewind = actionable.then(|| {
-            action("side-user-rewind", Lucide::Undo2, code_view::MessageAction::Rewind)
-                .debug_selector(move || format!("side-rewind-{seq}"))
-                .on_click(cx.listener(move |this, _, _, cx| this.ask_rewind(seq, cx)))
+            action(
+                "side-user-rewind",
+                Lucide::Undo2,
+                message_actions::MessageAction::Rewind,
+            )
+            .debug_selector(move || format!("side-rewind-{seq}"))
+            .on_click(cx.listener(move |this, _, _, cx| this.ask_rewind(seq, cx)))
         });
         let edit = actionable.then(|| {
-            action("side-user-edit", Lucide::Pencil, code_view::MessageAction::Edit)
+            action("side-user-edit", Lucide::Pencil, message_actions::MessageAction::Edit)
                 .debug_selector(move || format!("side-edit-message-{seq}"))
                 .on_click(cx.listener(move |this, _, window, cx| this.start_edit(seq, window, cx)))
         });
@@ -905,7 +910,7 @@ impl SideChat {
             now_line::now_doing(&self.blocks),
             now_line::thought_summary(&self.blocks),
         );
-        Some(code_view::working_line(
+        Some(nexus_desktop_composer::transcript_lines::working_line(
             now,
             verb,
             target,

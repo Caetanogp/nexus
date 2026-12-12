@@ -128,6 +128,30 @@ where
     }
 }
 
+/// Whether a message takes Rewind and Edit (`edit-prompt.ts`'s `canEditMessage`): the person's own, still in the
+/// conversation, in a session this build runs and has made. Whether each takes a click now is `action_now`.
+pub fn can_act_on(runs_here: bool, linked: bool, rewound: bool, pending: bool) -> bool {
+    runs_here && !linked && !rewound && !pending
+}
+
+/// An action beside a sent message's Copy.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MessageAction {
+    Rewind,
+    Edit,
+}
+
+/// Whether `action` takes a click now on a message that takes it (`can_act_on`), and its tooltip. Rewind waits for the
+/// agent: while it runs, Rewind shows disabled with why. Edit does not wait: the editor opens, and its primary stops
+/// the turn before it sends (Stop and send, `message_editor.rs`). A session's and a side chat's messages share it.
+pub fn action_now(action: MessageAction, running: bool) -> (bool, &'static str) {
+    match action {
+        MessageAction::Rewind if running => (false, "Stop the agent before rewinding"),
+        MessageAction::Rewind => (true, "Rewind to this message"),
+        MessageAction::Edit => (true, "Edit this message"),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -188,5 +212,30 @@ mod tests {
         motion.update(true, now, false);
         assert_eq!(motion.update(true, now, true).unwrap().opacity(now), 1.);
         assert!(motion.update(false, now, true).is_none());
+    }
+
+    #[test]
+    fn only_your_own_live_messages_take_edit_and_rewind() {
+        assert!(can_act_on(true, false, false, false));
+        // Read-only (the Nexus app runs the session), a linked session's message, one rewound, a session not made yet.
+        assert!(!can_act_on(false, false, false, false));
+        assert!(!can_act_on(true, true, false, false));
+        assert!(!can_act_on(true, false, true, false));
+        assert!(!can_act_on(true, false, false, true));
+    }
+
+    #[test]
+    fn edit_opens_while_the_agent_runs_but_rewind_waits() {
+        assert_eq!(action_now(MessageAction::Edit, false), (true, "Edit this message"));
+        // The editor's primary stops the turn first (Stop and send), so Edit takes a click while the agent runs.
+        assert_eq!(action_now(MessageAction::Edit, true), (true, "Edit this message"));
+        assert_eq!(
+            action_now(MessageAction::Rewind, false),
+            (true, "Rewind to this message")
+        );
+        assert_eq!(
+            action_now(MessageAction::Rewind, true),
+            (false, "Stop the agent before rewinding")
+        );
     }
 }
