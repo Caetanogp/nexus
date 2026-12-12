@@ -18,6 +18,7 @@ pub mod picker;
 pub mod sent_files;
 pub mod slash_menu;
 pub mod strip;
+pub mod tool_rows;
 
 pub use frame::{ComposerEvent, ComposerFrame, ComposerLayout, ComposerState, ComposerView};
 

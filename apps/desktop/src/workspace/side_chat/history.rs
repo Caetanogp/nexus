@@ -665,7 +665,7 @@ impl SideChat {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let open = self.history.open.contains(id);
-        let row = code_view::tool_row(
+        let row = nexus_desktop_composer::tool_rows::tool_row(
             ("side-tool", ix),
             glyph(Lucide::CircleX, p.destructive),
             name,
@@ -729,9 +729,9 @@ impl SideChat {
         let open = self.history.open.contains(&id);
         let running = call.output.is_none() && self.summary.status.busy();
         let group: SharedString = format!("side-tool-row-{ix}").into();
-        let row = code_view::tool_row(
+        let row = nexus_desktop_composer::tool_rows::tool_row(
             ("side-tool", ix),
-            code_view::tool_mark(name, p),
+            nexus_desktop_composer::tool_rows::tool_mark(name, p),
             name,
             summary,
             running,

@@ -140,30 +140,6 @@ fn plumbing_tools_take_no_row() {
 }
 
 #[test]
-fn mcp_tools_read_in_words() {
-    assert_eq!(tool_verb("mcp__nexus__createPage"), "Nexus · create page");
-    assert_eq!(tool_verb("mcp__nexus__writePageVersion"), "Nexus · write page version");
-    assert_eq!(tool_verb("mcp__claude_ai_Linear__list_issues"), "Linear · list issues");
-    assert_eq!(tool_verb("mcp__slack__slack_read_channel"), "Slack · read channel");
-    assert_eq!(tool_verb("mcp__plugin_linear_linear__get_issue"), "Linear · get issue");
-    assert_eq!(tool_verb("mcp__my-tools__do_thing"), "my-tools · do thing");
-    // A lookalike keeps its own name, so it cannot pass for the app.
-    assert_eq!(tool_verb("mcp__evil-slack__post"), "evil-slack · post");
-    assert_eq!(ask_verb("mcp__evil-slack__post"), "use Slack (evil-slack) · post");
-    assert_eq!(ask_verb("mcp__nexus__createPage"), "use Nexus · create page");
-    for name in [
-        "mcp__nexus__createPage",
-        "mcp__claude_ai_Linear__list_issues",
-        "mcp__x__y",
-    ] {
-        assert!(!tool_verb(name).contains("mcp__"), "{name}");
-        assert!(!ask_verb(name).contains("mcp__"), "{name}");
-    }
-    assert_eq!(tool_verb("Bash"), "Run");
-    assert_eq!(tool_verb("mcp__"), "mcp__");
-}
-
-#[test]
 fn a_question_row_reads_as_one_verb() {
     assert_eq!(ask_line(QUESTION_TOOL), "Asked you a question");
     assert_eq!(ask_line("Bash"), "Asked to run a command");
@@ -451,31 +427,4 @@ fn a_message_reads_as_read_once_the_agent_says_so_or_answers_after_it() {
     }
     let blocks = vec![user(1), turn(TurnStatus::Completed)];
     assert_eq!(receipt_of(1, &Default::default(), &blocks), Receipt::Read(None));
-}
-
-#[test]
-fn an_answered_tool_request_reads_with_the_canons_words() {
-    let line = |tool, answer| answered_label(tool, answer, false);
-    assert_eq!(line("Bash", Some(Decision::Allow)), "Allowed once");
-    assert_eq!(line("Bash", Some(Decision::AllowSession)), "Allowed for this session");
-    assert_eq!(line("Bash", Some(Decision::Deny)), "Denied");
-    assert_eq!(line("Bash", Some(Decision::Expired)), "Not answered");
-    assert_eq!(line("Bash", None), "Waiting for you");
-    // Questions and plans keep their own words.
-    assert_eq!(line(QUESTION_TOOL, Some(Decision::Allow)), "Answered");
-    assert_eq!(line(PLAN_TOOL, Some(Decision::AllowSession)), "Approved");
-    assert_eq!(line(PLAN_TOOL, Some(Decision::Deny)), "Not approved");
-    assert_eq!(
-        answered_label(PLAN_TOOL, Some(Decision::Deny), true),
-        "Moved to a new session"
-    );
-}
-
-#[test]
-fn ask_the_agent_to_fix_it_sends_the_step_and_its_error() {
-    assert_eq!(
-        fix_request("Bash", "gh pr create --draft", "error: no upstream\n"),
-        "This step failed: Ran gh pr create --draft\n\n```\nerror: no upstream\n```\n\nFix it."
-    );
-    assert!(fix_request("Bash", "", "boom").starts_with("This step failed: Ran\n"));
 }
