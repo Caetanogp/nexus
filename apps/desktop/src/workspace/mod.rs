@@ -158,9 +158,9 @@ mod docs_view;
 mod feedback_dialog;
 #[cfg(test)]
 mod file_card_tests;
-mod file_chips;
+use crate::side::file_chips;
 mod file_open;
-mod file_peek;
+use crate::side::file_peek;
 mod file_picker;
 pub(crate) mod find_bar;
 pub(crate) mod find_query;

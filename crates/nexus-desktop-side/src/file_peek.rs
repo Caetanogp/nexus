@@ -3,7 +3,8 @@
 //! thumbnail, or why the file has no preview. The hover card builds it only when it opens, and it reads the file off
 //! the UI thread, from this computer or the session's server, as the Files tool does (`side/file_view.rs`).
 
-use crate::workspace::glass::FloatingGround;
+use crate::ui::glass::FloatingGround;
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use gpui_kit::assets::IconName as Lucide;
@@ -15,8 +16,8 @@ use nexus_workbench::file_refs::{self, Opens};
 use nexus_workbench::inline_media::{self, FileReference};
 use nexus_workbench::output_files::{self, Preview, Status};
 
+use crate::Place;
 use crate::palette::Palette;
-use crate::side::Place;
 
 /// The card's width, and its image's largest height.
 const WIDTH: f32 = 420.;
@@ -38,7 +39,7 @@ enum Peek {
     Note(SharedString),
 }
 
-pub(super) struct FilePeek {
+pub struct FilePeek {
     reference: FileReference,
     palette: Palette,
     local: bool,
@@ -52,7 +53,7 @@ impl FilePeek {
     /// `place`: where the session's files are, and the paths its tool calls touched; None once the window or the
     /// session is gone. On this computer the file is looked for first, as a click does (`file_open::locate`): an
     /// answer often names a file by a path from another folder, which as written leads nowhere.
-    pub(super) fn new(
+    pub fn new(
         reference: FileReference,
         place: Option<(Place, Vec<String>)>,
         palette: Palette,
@@ -64,9 +65,7 @@ impl FilePeek {
         let read = cx.background_executor().spawn(async move {
             let preview = match place {
                 Some((Place::Here(Ok(folder)), touched)) => {
-                    let found = super::file_open::locate(folder.path.clone(), path.clone(), touched)
-                        .await
-                        .unwrap_or(path);
+                    let found = locate(folder.path.clone(), path.clone(), touched).await.unwrap_or(path);
                     output_files::read(&folder.path, &found)
                 }
                 Some((Place::Here(Err(error)), _)) => Err(error),
@@ -132,7 +131,7 @@ fn peek_of(preview: Result<Preview, String>, line: Option<u32>, local: bool) -> 
     if preview.media_type.starts_with("image/") {
         let bytes = preview.bytes();
         preview.data = None;
-        return match bytes.and_then(|bytes| crate::side::file_view::image_of(&preview.media_type, bytes)) {
+        return match bytes.and_then(|bytes| crate::file_view::image_of(&preview.media_type, bytes)) {
             Some((image, _)) => Peek::Image(image),
             None => Peek::Note("This image's format does not draw here. Click to open it.".into()),
         };
@@ -308,6 +307,16 @@ fn note(text: impl Into<SharedString>, palette: Palette) -> Div {
         .child(text.into())
 }
 
+/// Where the file an answer names as `path` is, from the session's `folder` and the paths its calls `touched`
+/// (`file_refs::locate`). Blocking: run it off the UI thread.
+pub async fn locate(folder: PathBuf, path: String, touched: Vec<String>) -> Option<String> {
+    file_refs::locate(&folder, &path, &touched, |folder| {
+        nexus_workbench::files::list(folder)
+            .map(|list| list.files.to_vec())
+            .unwrap_or_default()
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::{Peek, peek_of};
@@ -333,7 +342,7 @@ mod tests {
         use gpui_kit::AppContext as _;
         let dir = tempfile::tempdir().expect("a temporary folder");
         std::fs::write(dir.path().join("a.rs"), "fn a() {}\nfn b() {}\n").expect("the file");
-        let place = crate::side::Place::Here(Ok(crate::code::SessionFolder {
+        let place = crate::Place::Here(Ok(crate::code::SessionFolder {
             path: dir.path().to_path_buf(),
             base: None,
         }));
@@ -377,7 +386,7 @@ mod tests {
         std::fs::create_dir_all(dir.path().join("app/src")).expect("the folders");
         std::fs::write(dir.path().join("app/src/frost.rs"), "fn frost() {}\n").expect("the file");
         let place = || {
-            crate::side::Place::Here(Ok(crate::code::SessionFolder {
+            crate::Place::Here(Ok(crate::code::SessionFolder {
                 path: dir.path().to_path_buf(),
                 base: None,
             }))

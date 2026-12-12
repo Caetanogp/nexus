@@ -29,7 +29,7 @@ const NODE: &str = "nexus-file";
 
 /// What a click on a chip asks for.
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub(super) enum ChipClick {
+pub enum ChipClick {
     /// Files, or the system app for a format Files cannot show.
     Open,
     /// The person's editor, at the line.
@@ -38,11 +38,11 @@ pub(super) enum ChipClick {
     Menu(Point<Pixels>),
 }
 
-pub(super) type ChipHandler = Arc<dyn Fn(&FileReference, ChipClick, &mut Window, &mut App) + Send + Sync>;
+pub type ChipHandler = Arc<dyn Fn(&FileReference, ChipClick, &mut Window, &mut App) + Send + Sync>;
 
 /// Where the session's files are read, and the paths its tool calls touched (`file_open::touched_files`), so the
 /// preview finds the file a click opens. Asked for only when a chip's preview opens (`file_peek.rs`).
-pub(super) type PlaceSource = Arc<dyn Fn(&App) -> Option<(crate::side::Place, Vec<String>)> + Send + Sync>;
+pub type PlaceSource = Arc<dyn Fn(&App) -> Option<(crate::Place, Vec<String>)> + Send + Sync>;
 
 /// A chip's file, parsed with the answer.
 struct Chip {
@@ -53,7 +53,7 @@ struct Chip {
 
 /// The plugin a Code session's text view takes, so the files its answers name draw as chips.
 #[derive(Clone)]
-pub(super) struct FileChips {
+pub struct FileChips {
     handler: ChipHandler,
     place: PlaceSource,
     palette: Palette,
@@ -62,7 +62,7 @@ pub(super) struct FileChips {
 }
 
 impl FileChips {
-    pub(super) fn new(handler: ChipHandler, place: PlaceSource, palette: Palette, local: bool) -> Self {
+    pub fn new(handler: ChipHandler, place: PlaceSource, palette: Palette, local: bool) -> Self {
         FileChips {
             handler,
             place,
@@ -72,7 +72,7 @@ impl FileChips {
     }
 
     /// The same chips drawn in `palette`: a side chat draws in its own palette.
-    pub(super) fn in_palette(mut self, palette: Palette) -> Self {
+    pub fn in_palette(mut self, palette: Palette) -> Self {
         self.palette = palette;
         self
     }
@@ -138,7 +138,7 @@ impl MarkdownPlugin for FileChips {
                 // its read finishes; it goes when the card closes, and the next open reads the file again.
                 let key = SharedString::from(format!("file-peek:{at}:{}", reference.path));
                 let peek = window.use_keyed_state(key, cx, move |_, cx| {
-                    super::file_peek::FilePeek::new(reference, place(cx), palette, cx)
+                    crate::file_peek::FilePeek::new(reference, place(cx), palette, cx)
                 });
                 div().id("file-peek").child(peek)
             });

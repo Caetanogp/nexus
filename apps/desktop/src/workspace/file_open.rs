@@ -44,15 +44,7 @@ pub(super) fn touched_files(blocks: &[crate::code::Block]) -> Vec<String> {
         .collect()
 }
 
-/// Where the file an answer names as `path` is, from the session's `folder` and the paths its calls `touched`
-/// (`file_refs::locate`). Blocking: run it off the UI thread.
-pub(super) async fn locate(folder: PathBuf, path: String, touched: Vec<String>) -> Option<String> {
-    file_refs::locate(&folder, &path, &touched, |folder| {
-        nexus_workbench::files::list(folder)
-            .map(|list| list.files.to_vec())
-            .unwrap_or_default()
-    })
-}
+pub(super) use crate::side::file_peek::locate;
 
 impl Workspace {
     /// The chips for the open Code session's answers; None outside a stored session.
