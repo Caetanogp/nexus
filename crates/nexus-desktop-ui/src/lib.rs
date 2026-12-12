@@ -32,6 +32,7 @@ pub mod note_link;
 pub mod os_motion;
 pub mod palette;
 pub mod panel_motion;
+pub mod permission_cards;
 pub mod prose;
 pub mod queue_drag;
 pub mod queued_edit;

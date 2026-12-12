@@ -165,3 +165,59 @@ pub fn small_icon_button(id: impl Into<ElementId>, icon: Lucide, palette: Palett
         .hover(|style| style.bg(palette.hover))
         .child(Icon::new(icon).size(px(13.)).text_color(palette.muted))
 }
+
+/// Permission actions share one size and outline; only the affirmative action gets the primary fill.
+pub fn permission_button(
+    id: impl Into<ElementId>,
+    text: &'static str,
+    primary: bool,
+    enabled: bool,
+    palette: Palette,
+) -> Stateful<Div> {
+    button_base(id, text)
+        .h(px(32.))
+        .border_1()
+        .border_color(if primary { palette.primary } else { palette.border })
+        .bg(if primary { palette.primary } else { palette.background })
+        .text_color(if primary {
+            palette.primary_foreground
+        } else {
+            palette.foreground
+        })
+        .when(primary, |button| button.px(px(14.)))
+        .map(|button| {
+            if enabled {
+                focusable(button, palette)
+                    .hover(move |style| {
+                        if primary {
+                            style.opacity(0.88)
+                        } else {
+                            style.bg(palette.hover)
+                        }
+                    })
+                    .active(|style| style.opacity(0.72))
+            } else {
+                button.cursor_default().opacity(0.5)
+            }
+        })
+}
+
+/// Keep the action group together. The scope note wraps above it in a narrow pane.
+pub fn permission_footer(note: &'static str, actions: Div, palette: Palette) -> Div {
+    h_flex()
+        .w_full()
+        .flex_wrap()
+        .gap(px(12.))
+        .pt(px(12.))
+        .border_t_1()
+        .border_color(palette.border)
+        .child(
+            div()
+                .flex_1()
+                .min_w(px(160.))
+                .text_size(px(12.))
+                .text_color(palette.muted)
+                .child(note),
+        )
+        .child(actions.flex_none().ml_auto())
+}

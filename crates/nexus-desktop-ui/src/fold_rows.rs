@@ -1,6 +1,7 @@
 //! The rows of a Code session's folded work (`sessions::code_folds`): a card's header or a fold's row, "Show N
 //! earlier steps", and a thought's row and text. Their owners add the clicks.
 
+use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::h_flex;
 use gpui_kit::prelude::*;
 use gpui_kit::*;
@@ -102,3 +103,22 @@ pub fn thought_box(palette: Palette) -> Div {
 
 /// How far a row in an open card, or a fold in it, sits in.
 pub const INDENT: f32 = 22.;
+
+/// The icon a tool's row shows.
+pub fn tool_icon(name: &str) -> Lucide {
+    match name {
+        "Bash" | "BashOutput" | "KillShell" => Lucide::SquareTerminal,
+        "Read" | "NotebookRead" => Lucide::FileText,
+        "Edit" | "MultiEdit" | "NotebookEdit" => Lucide::FilePenLine,
+        "Write" => Lucide::FilePlus,
+        "Grep" => Lucide::Search,
+        "Glob" | "LS" => Lucide::FolderSearch,
+        "WebFetch" | "WebSearch" => Lucide::Globe,
+        "Task" | "Agent" => Lucide::Bot,
+        "TodoWrite" => Lucide::ListTodo,
+        "ExitPlanMode" => Lucide::Map,
+        nexus_workbench::event::QUESTION_TOOL => Lucide::CircleQuestionMark,
+        name if name.starts_with("mcp__") => Lucide::Plug,
+        _ => Lucide::Wrench,
+    }
+}

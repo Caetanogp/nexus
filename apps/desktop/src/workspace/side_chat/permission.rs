@@ -1,11 +1,10 @@
 //! Command permissions in the session's tray (`permission_queue.rs`): its header, request row, exact request,
 //! reason field, footer, and actions.
 use super::*;
-use crate::models::permission_rules::describe_all;
-use crate::models::permission_rules::tool_request;
-use crate::pages::ui;
+use crate::models::permission_rules::{self as rules, tool_request};
 use crate::palette::Palette;
-use crate::workspace::permission_queue as queue;
+use crate::ui::buttons as ui;
+use crate::ui::permission_cards as cards;
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::*;
 use nexus_workbench::event::Decision;
@@ -57,22 +56,22 @@ impl SideChat {
             this.permissions_collapsed = !this.permissions_collapsed;
             cx.notify();
         }));
-        let header = queue::needs_header(toggle, shown, queue::needs_label(&pending), None, p);
+        let header = cards::needs_header(toggle, shown, rules::needs_label(&pending), None, p);
         // "Sending…" while answered; the actions wait for a usable, ready side chat.
         let busy = self.sending;
         let enabled = self.can_command();
-        let rules = describe_all(suggestions);
+        let rules = rules::describe_all(suggestions);
         let row = v_flex()
             .w_full()
             .gap(px(6.))
-            .child(queue::request_head(request_id, tool, summary, None, true, busy, p))
-            .children(queue::directory(input).map(|cwd| queue::request_folder(request_id, cwd.to_string(), p)))
+            .child(cards::request_head(request_id, tool, summary, None, true, busy, p))
+            .children(rules::directory(input).map(|cwd| cards::request_folder(request_id, cwd.to_string(), p)))
             .children(
                 description
                     .clone()
-                    .map(|reason| queue::request_reason(request_id, reason, p)),
+                    .map(|reason| cards::request_reason(request_id, reason, p)),
             )
-            .child(queue::exact_request(request_id, queue::payload(tool, input), p))
+            .child(cards::exact_request(request_id, rules::payload(tool, input), p))
             .child(crate::ui::card_buttons::reason_field(&self.permission_reason, p));
         let mut remembered = None;
         if self.remember_open {
@@ -84,7 +83,7 @@ impl SideChat {
                     Some(code) => format!("{} {code}", rule.title),
                     None => rule.title.clone(),
                 };
-                list = list.child(queue::remember_rule(
+                list = list.child(cards::remember_rule(
                     title,
                     rule.scope,
                     crate::ui::card_buttons::answer_button(
@@ -107,7 +106,7 @@ impl SideChat {
             remembered = Some(list);
         }
         let (allow, deny) = (request_id.clone(), request_id.clone());
-        let actions = queue::request_actions()
+        let actions = cards::request_actions()
             .child(
                 ui::permission_button("side-deny", "Deny", false, enabled, p)
                     .debug_selector(|| "side-deny".into())
@@ -160,7 +159,7 @@ impl SideChat {
                 PERMISSION_LIMIT,
                 header.into_any_element(),
                 shown.then(|| body.into_any_element()),
-                shown.then(|| queue::request_footer(summary.clone(), actions, p).into_any_element()),
+                shown.then(|| cards::request_footer(summary.clone(), actions, p).into_any_element()),
                 p,
             ))
             .into_any_element()

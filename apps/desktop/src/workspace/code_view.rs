@@ -4,6 +4,7 @@
 //! request to use a tool. While the Nexus app runs them, the session is read-only here and follows the store, polled.
 
 pub(super) use crate::models::code_turns::{EditCall, edit_calls, restored_draft, turn_answer, turn_of};
+pub(super) use crate::ui::fold_rows::tool_icon;
 use crate::ui::format;
 pub(super) use crate::ui::glass::jump_circle;
 use crate::ui::short_links::short_links;
@@ -4148,24 +4149,6 @@ pub(super) fn tool_mark(name: &str, palette: Palette) -> AnyElement {
             .text_color(color.unwrap_or(palette.foreground))
             .into_any_element(),
         None => glyph(tool_icon(name), palette.faint).into_any_element(),
-    }
-}
-
-pub(super) fn tool_icon(name: &str) -> Lucide {
-    match name {
-        "Bash" | "BashOutput" | "KillShell" => Lucide::SquareTerminal,
-        "Read" | "NotebookRead" => Lucide::FileText,
-        "Edit" | "MultiEdit" | "NotebookEdit" => Lucide::FilePenLine,
-        "Write" => Lucide::FilePlus,
-        "Grep" => Lucide::Search,
-        "Glob" | "LS" => Lucide::FolderSearch,
-        "WebFetch" | "WebSearch" => Lucide::Globe,
-        "Task" | "Agent" => Lucide::Bot,
-        "TodoWrite" => Lucide::ListTodo,
-        "ExitPlanMode" => Lucide::Map,
-        QUESTION_TOOL => Lucide::CircleQuestionMark,
-        name if name.starts_with("mcp__") => Lucide::Plug,
-        _ => Lucide::Wrench,
     }
 }
 
