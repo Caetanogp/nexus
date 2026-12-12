@@ -309,7 +309,7 @@ impl SideChat {
         let fold_id = ("side-fold-row", ix);
         // Every row of a turn, a closed fold's header row among them, shows the turn's hover footer, as the
         // session's rows do (`code_view.rs`).
-        let turn = code_view::turn_of(&self.blocks, ix);
+        let turn = crate::models::code_turns::turn_of(&self.blocks, ix);
         let track_turn = |row: Stateful<Div>, cx: &mut Context<Self>| {
             row.when_some(turn, |row, seq| {
                 row.on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
@@ -783,7 +783,7 @@ impl SideChat {
         let bring_back = (self.bring_back_turn() == Some(ix)).then(|| self.bring_back_action(p, cx));
         let shown = copied || bring_back.is_some() || self.history.hovered_turn.is_some_and(|(_, turn)| turn == seq);
         let frame = self.footer_frame(copy_key, shown, cx);
-        let copy = code_view::turn_answer(&self.blocks, ix)
+        let copy = crate::models::code_turns::turn_answer(&self.blocks, ix)
             .filter(|text| !text.trim().is_empty())
             .map(|text| {
                 answer_footer::hover_button(

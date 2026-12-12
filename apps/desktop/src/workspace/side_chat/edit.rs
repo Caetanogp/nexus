@@ -4,7 +4,7 @@
 //! server takes them too.
 use super::*;
 use crate::attachments::Draft;
-use crate::workspace::code_view::{EditCall, edit_calls, restored_draft};
+use crate::models::code_turns::{EditCall, edit_calls, restored_draft};
 use crate::workspace::message_editor::{self, EditAttachments, Phase};
 use nexus_workbench::event::Image;
 

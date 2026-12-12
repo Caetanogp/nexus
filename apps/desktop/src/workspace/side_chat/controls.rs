@@ -4,7 +4,7 @@ use crate::motion;
 use crate::palette::Palette;
 use crate::ui::buttons::glyph;
 use crate::workspace::MenuTrigger;
-use crate::workspace::{answer_footer, code_view};
+use crate::workspace::answer_footer;
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::{Icon, h_flex, v_flex};
@@ -289,7 +289,7 @@ impl SideChat {
         }
         self.blocks.iter().enumerate().rev().find_map(|(ix, block)| {
             (matches!(block.inner(), Block::Turn { .. })
-                && code_view::turn_answer(&self.blocks, ix).is_some_and(|text| !text.trim().is_empty()))
+                && crate::models::code_turns::turn_answer(&self.blocks, ix).is_some_and(|text| !text.trim().is_empty()))
             .then_some(ix)
         })
     }

@@ -74,23 +74,6 @@ fn tool(name: &str, summary: &str) -> Block {
     }
 }
 
-#[test]
-fn every_row_of_an_answer_hovers_its_turn() {
-    let blocks = vec![
-        user(1, "first", false, false),
-        Block::Text("answer".into()),
-        turn_end(2),
-        user(3, "second", false, false),
-        Block::Text("still working".into()),
-    ];
-    assert_eq!(turn_of(&blocks, 0), None);
-    assert_eq!(turn_of(&blocks, 1), Some(2));
-    assert_eq!(turn_of(&blocks, 2), Some(2));
-    assert_eq!(turn_of(&blocks, 3), None);
-    assert_eq!(turn_of(&blocks, 4), None);
-    assert_eq!(turn_of(&blocks, 5), None);
-}
-
 fn turn_end(seq: i64) -> Block {
     Block::Turn {
         seq,
@@ -339,16 +322,6 @@ fn a_question_row_reads_as_one_verb() {
     assert_eq!(ask_line("Bash"), "Asked to run a command");
 }
 
-#[test]
-fn a_rewind_puts_the_message_back_under_what_is_typed() {
-    assert_eq!(restored_draft("", "fix the bug"), "fix the bug");
-    assert_eq!(restored_draft("  ", "fix the bug"), "fix the bug");
-    assert_eq!(
-        restored_draft("also this \n", "fix the bug"),
-        "also this\n\nfix the bug"
-    );
-}
-
 fn user(seq: i64, text: &str, linked: bool, rewound: bool) -> Block {
     Block::User {
         seq,
@@ -362,25 +335,6 @@ fn user(seq: i64, text: &str, linked: bool, rewound: bool) -> Block {
         images: 0,
         image_data: Vec::new(),
     }
-}
-
-#[test]
-fn an_edit_rewinds_then_sends_the_new_text() {
-    assert_eq!(
-        edit_calls("t-1", 7, "fix the bug, gently", 0),
-        Some([
-            EditCall::Rewind {
-                thread: "t-1".into(),
-                seq: 7
-            },
-            EditCall::Send {
-                thread: "t-1".into(),
-                text: "fix the bug, gently".into()
-            },
-        ])
-    );
-    // An empty edit sends nothing, and rewinds nothing.
-    assert_eq!(edit_calls("t-1", 7, "  \n", 0), None);
 }
 
 #[test]

@@ -442,7 +442,7 @@ impl SideChat {
             .update(cx, |state, cx| state.set_value("", window, cx));
         self.answers.clear();
         if let Some(Block::Approval { input, .. }) = pending {
-            for question in super::code_dock::questions_of(input) {
+            for question in crate::models::agent_questions::questions_of(input) {
                 let input = cx.new(|cx| {
                     let mut field = InputState::new(window, cx).placeholder("Your answer");
                     field.set_masked(question.secret, window, cx);
@@ -544,8 +544,8 @@ impl SideChat {
             return;
         };
         let mut args = json!({"threadId":self.summary.id,"requestId":request_id,"decision":decision});
-        if tool == super::code_dock::QUESTION_TOOL && decision == "allow" {
-            let questions = super::code_dock::questions_of(input);
+        if tool == crate::models::agent_questions::QUESTION_TOOL && decision == "allow" {
+            let questions = crate::models::agent_questions::questions_of(input);
             let values: Vec<_> = self
                 .answers
                 .iter()
@@ -568,7 +568,7 @@ impl SideChat {
                 cx.notify();
                 return;
             }
-            args["answers"] = Value::Object(super::code_dock::question_answers(&questions, &values));
+            args["answers"] = Value::Object(crate::models::agent_questions::question_answers(&questions, &values));
         }
         self.command("wb_approve", args, false, None, window, cx);
     }
