@@ -18,14 +18,12 @@
 
 use gpui_kit::prelude::*;
 use gpui_kit::*;
-use serde_json::json;
 
 use super::attached_files::SentFile;
 use super::drafts::ParkedDraft;
 use super::queue_hold::QueueHold;
-use super::runs::Runs;
 use super::{View, Workspace, message_editor};
-use crate::attachments::{self, Draft};
+use crate::attachments::Draft;
 use crate::code::Block;
 use crate::i18n::tr;
 pub(super) use crate::models::queued_edit::{Before, LEFT_QUEUE, can_save, changed, edit_key};
@@ -76,20 +74,6 @@ pub(super) fn carried(edit: ParkedDraft, mine: ParkedDraft) -> ParkedDraft {
         files,
         problem: None,
     }
-}
-
-/// Rewrite queued message `seq` with `text` and what the edit attached: files uploaded as a sent message's are
-/// (`message_editor::upload_files`), then one `wb_queue_edit` that also lets the queue go.
-pub(super) async fn save_with(runs: Runs, thread: String, seq: i64, text: String, draft: Draft) -> Result<(), String> {
-    let images = attachments::session_images(&draft);
-    let files = message_editor::upload_files(&runs, &thread, &draft).await?;
-    runs.call(
-        "wb_queue_edit",
-        json!({"threadId": thread, "seq": seq, "text": text, "images": images, "files": files}),
-    )
-    .await
-    .unwrap_or_else(|_| Err("The rewrite's answer was lost. Read the queue before you try again.".into()))
-    .map(drop)
 }
 
 impl Workspace {
@@ -216,7 +200,7 @@ impl Workspace {
         self.composer.set_note(None, cx);
         cx.notify();
         cx.spawn_in(window, async move |this, cx| {
-            let saved = save_with(runs, thread.clone(), seq, text, draft).await;
+            let saved = message_editor::save_with(runs, thread.clone(), seq, text, draft).await;
             let landed = this.update_in(cx, |this, window, cx| {
                 if !this.rewrites(&thread, seq) {
                     return;

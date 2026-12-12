@@ -308,7 +308,7 @@ impl SideChat {
                             Err("The queue edit answer was lost. Read the queue before retrying.".into())
                         });
                 }
-                crate::workspace::queued_edit::save_with(runs, thread, seq, text, draft)
+                nexus_desktop_composer::message_editor::save_with(runs, thread, seq, text, draft)
                     .await
                     .map(|()| Value::Null)
             },
