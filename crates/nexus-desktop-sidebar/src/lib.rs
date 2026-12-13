@@ -16,6 +16,7 @@ pub mod project_groups;
 pub mod project_list;
 pub mod reveal;
 pub mod rows;
+pub mod session_drag;
 pub mod session_drag_machine;
 pub mod session_drop;
 pub mod session_order;
