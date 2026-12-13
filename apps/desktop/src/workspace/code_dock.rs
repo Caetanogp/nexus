@@ -2084,10 +2084,8 @@ pub(super) fn mode_menu(
         .into_any_element()
 }
 
-/// A hairline between a menu's groups.
-pub(super) fn menu_divider(palette: Palette) -> Div {
-    div().mx(px(6.)).my(px(4.)).h(px(1.)).bg(palette.border)
-}
+/// A hairline between a menu's groups (`ui::menu`).
+pub(super) use crate::ui::menu::menu_divider;
 
 /// A menu's box (`.wb-pop`). A click outside closes it.
 fn menu_panel(id: &'static str, width: f32, palette: Palette, cx: &mut Context<Workspace>) -> Stateful<Div> {

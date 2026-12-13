@@ -11,29 +11,32 @@ use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
-use super::code_dock::menu_box;
-use super::glyph;
-use super::sidebar::{ROW, ROW_TEXT, menu_row, menu_row_still, small_button};
-use crate::code::CodeProject;
-use crate::i18n::tr;
-use crate::models::projects_mode::ProjectsMode;
-use crate::palette::Palette;
+use nexus_desktop_models::projects_mode::ProjectsMode;
+use nexus_desktop_sessions::code::CodeProject;
+use nexus_desktop_ui::buttons::glyph;
+use nexus_desktop_ui::i18n::tr;
+use nexus_desktop_ui::menu::{menu_box, menu_divider, menu_item_hover};
+use nexus_desktop_ui::palette::Palette;
+
+use crate::rows::{ROW, ROW_TEXT, menu_row, menu_row_still, small_button};
 
 /// Why a Gateway write is off while offline.
-pub(super) const OFFLINE_REASON: &str = "You're offline. Changes are off until Nexus reconnects.";
+pub const OFFLINE_REASON: &str = "You're offline. Changes are off until Nexus reconnects.";
 
 /// The project whose name is edited in its row: a Gateway project, or a Code project (`sidebar_groups.rs`).
-pub(super) struct ProjectRenaming {
+pub struct ProjectRenaming {
     pub id: String,
     pub input: Entity<InputState>,
     pub _subscription: Subscription,
 }
 
 /// A click's listener, as `cx.listener` makes it.
-pub(super) type OnClick = Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
+pub type OnClick = Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
+/// A mouse-down handler, as a menu's click-outside close takes it.
+pub type OnMouseDown = Box<dyn Fn(&MouseDownEvent, &mut Window, &mut App) + 'static>;
 
 /// A grey bar of a skeleton row.
-pub(super) fn bar(width: f32, height: f32, palette: Palette) -> Div {
+pub fn bar(width: f32, height: f32, palette: Palette) -> Div {
     div()
         .flex_none()
         .w(px(width))
@@ -43,7 +46,7 @@ pub(super) fn bar(width: f32, height: f32, palette: Palette) -> Div {
 }
 
 /// The row a quiet line sits in: 12 px text with a 12 px icon.
-pub(super) fn quiet(id: impl Into<ElementId>, icon: Lucide, color: Hsla, palette: Palette) -> Stateful<Div> {
+pub fn quiet(id: impl Into<ElementId>, icon: Lucide, color: Hsla, palette: Palette) -> Stateful<Div> {
     h_flex()
         .id(id)
         .min_h(px(24.))
@@ -57,7 +60,7 @@ pub(super) fn quiet(id: impl Into<ElementId>, icon: Lucide, color: Hsla, palette
 }
 
 /// A session on this computer, in a Gateway group: cloud is the default, so only local work is tagged (P-154).
-pub(super) fn local_tag(palette: Palette) -> AnyElement {
+pub fn local_tag(palette: Palette) -> AnyElement {
     h_flex()
         .flex_none()
         .gap(px(4.))
@@ -71,7 +74,7 @@ pub(super) fn local_tag(palette: Palette) -> AnyElement {
 
 /// "Deleted from Acme" on a folder's row under "On this computer", once its Gateway project left (design A1). Quiet:
 /// the notice said it once; the tag keeps saying why the row moved.
-pub(super) fn left_tag(text: String, palette: Palette) -> AnyElement {
+pub fn left_tag(text: String, palette: Palette) -> AnyElement {
     h_flex()
         .id("project-left-tag")
         .debug_selector(|| "project-left-tag".into())
@@ -91,7 +94,7 @@ pub(super) fn left_tag(text: String, palette: Palette) -> AnyElement {
 }
 
 /// "Offline · Last updated 10:42" under Projects, while the list is the saved one and the Gateway can't be reached.
-pub(super) fn offline_line(mode: &ProjectsMode, palette: Palette) -> Option<AnyElement> {
+pub fn offline_line(mode: &ProjectsMode, palette: Palette) -> Option<AnyElement> {
     if !mode.offline() {
         return None;
     }
@@ -99,13 +102,13 @@ pub(super) fn offline_line(mode: &ProjectsMode, palette: Palette) -> Option<AnyE
     Some(
         quiet("projects-offline", Lucide::CloudOff, palette.icon, palette)
             .debug_selector(|| "projects-offline".into())
-            .child(crate::models::project_store::offline_line(read_at))
+            .child(nexus_desktop_models::project_store::offline_line(read_at))
             .into_any_element(),
     )
 }
 
 /// Gateway mode before any list: three skeleton project rows, replaced as the list arrives.
-pub(super) fn loading(palette: Palette) -> AnyElement {
+pub fn loading(palette: Palette) -> AnyElement {
     v_flex()
         .debug_selector(|| "projects-loading".into())
         .children([104., 72., 88.].into_iter().map(|width| {
@@ -120,7 +123,7 @@ pub(super) fn loading(palette: Palette) -> AnyElement {
 }
 
 /// The one line under Gateway project `id` whose write the Gateway refused, with Rename to try again.
-pub(super) fn error_line(
+pub fn error_line(
     id: &str,
     error: SharedString,
     on_rename: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
@@ -157,7 +160,7 @@ pub(super) fn error_line(
 }
 
 /// A project's name in its row, or the field that edits it.
-pub(super) fn name(lead: &CodeProject, renaming: Option<&ProjectRenaming>) -> AnyElement {
+pub fn name(lead: &CodeProject, renaming: Option<&ProjectRenaming>) -> AnyElement {
     match renaming {
         // A click in the field edits it: it never reaches the row, which would fold the project.
         Some(renaming) if renaming.id == lead.id => div()
@@ -177,7 +180,7 @@ pub(super) fn name(lead: &CodeProject, renaming: Option<&ProjectRenaming>) -> An
 }
 
 /// Why Delete project… is off for someone who isn't the project's admin.
-pub(super) const DELETE_ADMIN_ONLY: &str = "Only a project admin can delete it.";
+pub const DELETE_ADMIN_ONLY: &str = "Only a project admin can delete it.";
 
 /// Delete project…, in the danger hue. Off while `offline` or unless `can_delete`, with why in its tooltip.
 fn delete_row(offline: bool, can_delete: bool, delete: OnClick, palette: Palette) -> Stateful<Div> {
@@ -191,32 +194,29 @@ fn delete_row(offline: bool, can_delete: bool, delete: OnClick, palette: Palette
     };
     match off {
         Some(why) => {
-            super::sidebar::menu_row_with_icon_color("project-delete-gateway", Lucide::Trash, label, palette.icon)
+            crate::rows::menu_row_with_icon_color("project-delete-gateway", Lucide::Trash, label, palette.icon)
                 .debug_selector(|| "project-delete-gateway-off".into())
                 .opacity(0.4)
                 .cursor_default()
                 .tooltip(move |window, cx| Tooltip::new(tr(why)).build(window, cx))
                 .on_click(|_, _, cx| cx.stop_propagation())
         }
-        None => super::sidebar::menu_row_with_icon_color(
-            "project-delete-gateway",
-            Lucide::Trash,
-            label,
-            palette.destructive,
-        )
-        .debug_selector(|| "project-delete-gateway".into())
-        .text_color(palette.destructive)
-        .cursor_pointer()
-        .hover(|style| super::menu_item_hover(style, palette))
-        .on_click(move |event, window, cx| {
-            cx.stop_propagation();
-            delete(event, window, cx);
-        }),
+        None => {
+            crate::rows::menu_row_with_icon_color("project-delete-gateway", Lucide::Trash, label, palette.destructive)
+                .debug_selector(|| "project-delete-gateway".into())
+                .text_color(palette.destructive)
+                .cursor_pointer()
+                .hover(|style| menu_item_hover(style, palette))
+                .on_click(move |event, window, cx| {
+                    cx.stop_propagation();
+                    delete(event, window, cx);
+                })
+        }
     }
 }
 
 /// What a Gateway project's menu rows do. Pin and Hide are this computer's; Rename goes to the Gateway.
-pub(super) struct MenuActions {
+pub struct MenuActions {
     /// New section: this computer's, so it works offline too (`sidebar_sections.rs`).
     pub new_section: OnClick,
     pub pin: OnClick,
@@ -226,12 +226,12 @@ pub(super) struct MenuActions {
     pub delete: OnClick,
     /// The person is the project's admin: only an admin can delete it.
     pub can_delete: bool,
-    pub close: Box<dyn Fn(&MouseDownEvent, &mut Window, &mut App) + 'static>,
+    pub close: OnMouseDown,
 }
 
 /// A Gateway project's menu: Pin, Hide on this computer and Rename, then its cloud parts (`cloud`). Rename and the
 /// parts go to the Gateway, so they are off while `offline`, with the reason.
-pub(super) fn project_actions(
+pub fn project_actions(
     lead: &CodeProject,
     offline: bool,
     cloud: Option<AnyElement>,
@@ -293,12 +293,12 @@ pub(super) fn project_actions(
                         .text_size(px(ROW_TEXT))
                         .on_mouse_down_out(close)
                         .child(new_section)
-                        .child(super::code_dock::menu_divider(palette))
+                        .child(menu_divider(palette))
                         .child(pin)
                         .child(hide)
                         .child(rename)
                         .children(cloud)
-                        .child(super::code_dock::menu_divider(palette))
+                        .child(menu_divider(palette))
                         .child(delete),
                 ),
         )
@@ -307,7 +307,7 @@ pub(super) fn project_actions(
 }
 
 /// A Gateway project hidden on this computer, at the top of "Archived", with Show.
-pub(super) fn hidden_row(id: &str, name: String, on_show: OnClick, palette: Palette) -> AnyElement {
+pub fn hidden_row(id: &str, name: String, on_show: OnClick, palette: Palette) -> AnyElement {
     h_flex()
         .id(SharedString::from(format!("hidden-project-{id}")))
         .debug_selector(|| "hidden-project".into())

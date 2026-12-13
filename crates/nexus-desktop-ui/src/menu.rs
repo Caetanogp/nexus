@@ -188,3 +188,8 @@ pub fn menu_layer(menu: AnyElement, anchor: Anchor) -> impl IntoElement {
         .with_priority(1),
     )
 }
+
+/// A hairline between a menu's groups. Moved from the app's Code dock (`workspace/code_dock.rs`).
+pub fn menu_divider(palette: Palette) -> Div {
+    div().mx(px(6.)).my(px(4.)).h(px(1.)).bg(palette.border)
+}

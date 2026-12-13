@@ -6215,9 +6215,15 @@ name = "nexus-desktop-sidebar"
 version = "0.1.0"
 dependencies = [
  "gpui-kit",
+ "gpui-pre",
+ "nexus-desktop-agents",
  "nexus-desktop-composer",
+ "nexus-desktop-models",
+ "nexus-desktop-services",
  "nexus-desktop-sessions",
  "nexus-desktop-ui",
+ "nexus-workbench",
+ "serde_json",
 ]
 
 [[package]]

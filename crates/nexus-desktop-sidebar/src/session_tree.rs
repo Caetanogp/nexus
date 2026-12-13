@@ -12,8 +12,8 @@ use gpui_kit::*;
 use nexus_workbench::event::ThreadStatus;
 use nexus_workbench::session_tree::{Link, session_tree};
 
-use crate::code::CodeSession;
-use crate::palette::Palette;
+use nexus_desktop_sessions::code::CodeSession;
+use nexus_desktop_ui::palette::Palette;
 
 /// The subsessions the person moved to the top level with "Detach to top level" (canon `session_row` menu, nav.yaml).
 /// Only the row moves: the session keeps its parent in the core, so it still reports to it, a stop of its parent still
@@ -23,12 +23,12 @@ static DETACHED: LazyLock<RwLock<HashSet<String>>> = LazyLock::new(|| {
     RwLock::new(if cfg!(test) {
         HashSet::new()
     } else {
-        crate::paths::detached_sessions()
+        nexus_desktop_services::paths::detached_sessions()
     })
 });
 
 /// Whether the person detached session `id` to the top level.
-pub(super) fn detached(id: &str) -> bool {
+pub fn detached(id: &str) -> bool {
     match DETACHED.read() {
         Ok(set) => set.contains(id),
         Err(error) => {
@@ -39,11 +39,11 @@ pub(super) fn detached(id: &str) -> bool {
 }
 
 /// "Detach to top level": session `id`'s row leaves its parent's for the top of its project, now and after a restart.
-pub(super) fn detach(id: &str) {
+pub fn detach(id: &str) {
     match DETACHED.write() {
         Ok(mut set) => {
             if set.insert(id.to_string()) && !cfg!(test) {
-                crate::paths::save_detached_session(id);
+                nexus_desktop_services::paths::save_detached_session(id);
             }
         }
         Err(error) => eprintln!("nexus-desktop-gpui: could not detach the subsession: {error}"),
@@ -51,7 +51,7 @@ pub(super) fn detach(id: &str) {
 }
 
 /// The session the sidebar nests `session`'s row under: the one that started it, unless the person detached it.
-pub(super) fn listed_parent(session: &CodeSession) -> Option<&str> {
+pub fn listed_parent(session: &CodeSession) -> Option<&str> {
     listed_parent_with(session, detached)
 }
 
@@ -61,13 +61,13 @@ fn listed_parent_with(session: &CodeSession, detached: impl Fn(&str) -> bool) ->
 
 /// Whether "Detach to top level" is offered for `session`: a subsession still nested under its parent (canon: "Only on
 /// a child session"). An archived one is in no tree.
-pub(super) fn detach_offered(session: &CodeSession) -> bool {
+pub fn detach_offered(session: &CodeSession) -> bool {
     !session.archived && listed_parent(session).is_some()
 }
 
 /// `sessions` with each linked one after its parent, and its depth. A parent left out of `sessions` (a search, a
 /// snooze) leaves its children at the top level, as does a detached child ([`detach`]).
-pub(super) fn tree<'a>(sessions: &[&'a CodeSession]) -> Vec<(&'a CodeSession, usize)> {
+pub fn tree<'a>(sessions: &[&'a CodeSession]) -> Vec<(&'a CodeSession, usize)> {
     tree_with(sessions, detached)
 }
 
@@ -91,26 +91,29 @@ fn tree_with<'a>(sessions: &[&'a CodeSession], detached: impl Fn(&str) -> bool) 
         .collect()
 }
 
-pub(super) const HANDOFF_CAPTION_HEIGHT: f32 = 16.;
+pub const HANDOFF_CAPTION_HEIGHT: f32 = 16.;
 
-pub(super) fn row_height(session: &CodeSession) -> f32 {
+pub fn row_height(session: &CodeSession) -> f32 {
     if session.handoff_from.is_some() {
-        super::sidebar::ROW + HANDOFF_CAPTION_HEIGHT
+        crate::rows::ROW + HANDOFF_CAPTION_HEIGHT
     } else {
-        super::sidebar::ROW
+        crate::rows::ROW
     }
 }
 
 /// The line under a session that another one handed its work to: "from a Claude session".
-pub(super) fn handoff_line(session: &CodeSession) -> Option<String> {
+pub fn handoff_line(session: &CodeSession) -> Option<String> {
     let from = session.handoff_from.as_ref()?;
-    Some(format!("from a {} session", crate::agents::ui(from.agent).short_name()))
+    Some(format!(
+        "from a {} session",
+        nexus_desktop_agents::ui(from.agent).short_name()
+    ))
 }
 
 /// For each row of `rows` (ids in tree order, with their depths), its family: the top-level session it hangs under
 /// (itself at the top level) and the family's last row. A session dropped on a family lands before its top or after
 /// its last row, never inside it (`session_drag.rs`).
-pub(super) fn families<'a>(rows: &[(&'a str, usize)]) -> Vec<(&'a str, &'a str)> {
+pub fn families<'a>(rows: &[(&'a str, usize)]) -> Vec<(&'a str, &'a str)> {
     let mut families = Vec::with_capacity(rows.len());
     let mut start = 0;
     while start < rows.len() {
@@ -127,7 +130,7 @@ pub(super) fn families<'a>(rows: &[(&'a str, usize)]) -> Vec<(&'a str, &'a str)>
 
 /// What a parent's row says about the subsessions under it (board P2's "⌄ Refactor checkout totals ? 3").
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub(super) struct Family {
+pub struct Family {
     /// Its subsessions listed under it, one level down: every one not archived and not put aside, finished or not.
     pub children: usize,
     /// A subsession anywhere under it (a child, a grandchild…) waits on the person: an approval or a question.
@@ -135,13 +138,13 @@ pub(super) struct Family {
 }
 
 /// Whether `session` waits on the person for an approval or a question: what rolls up to its parents' rows.
-pub(super) fn waits_on_person(session: &CodeSession) -> bool {
+pub fn waits_on_person(session: &CodeSession) -> bool {
     session.activity.status == ThreadStatus::Approval
 }
 
 /// For each row of a tree (its depth, in tree order, and whether it waits on the person), what its row says of the
 /// rows under it: how many are its own children, and whether any of them or theirs waits on the person.
-pub(super) fn family_summaries(rows: &[(usize, bool)]) -> Vec<Family> {
+pub fn family_summaries(rows: &[(usize, bool)]) -> Vec<Family> {
     let mut summaries = vec![Family::default(); rows.len()];
     // The rows above the current one that it sits under, nearest last.
     let mut above: Vec<usize> = Vec::new();
@@ -164,7 +167,7 @@ pub(super) fn family_summaries(rows: &[(usize, bool)]) -> Vec<Family> {
 
 /// For each row of a tree (its depth, in tree order, and whether the person folded it), whether it is drawn: nothing
 /// under a folded row is, however deep. The folded row itself stays.
-pub(super) fn unfolded(rows: &[(usize, bool)]) -> Vec<bool> {
+pub fn unfolded(rows: &[(usize, bool)]) -> Vec<bool> {
     let mut hidden_under: Option<usize> = None;
     rows.iter()
         .map(|(depth, folded)| {
@@ -185,7 +188,7 @@ pub(super) fn unfolded(rows: &[(usize, bool)]) -> Vec<bool> {
 /// `tree` as the sidebar draws it: without the rows under a parent the person folded (`folded`, by session id; a row
 /// with no children never folds), and beside each row what it says of its subsessions. The summaries are taken before
 /// the fold, so a folded parent still counts its children and still shows a grandchild that waits on the person.
-pub(super) fn drawn<'a>(
+pub fn drawn<'a>(
     tree: &[(&'a CodeSession, usize)],
     folded: &HashSet<String>,
 ) -> (Vec<(&'a CodeSession, usize)>, Vec<Family>) {
@@ -213,7 +216,7 @@ pub(super) fn drawn<'a>(
 /// For each row of a tree (its id and depth, in tree order), how far it is in sight while parents fold
 /// (`Sidebar::parent_unfolded`): the product of how far each parent above it is unfolded. A row under no moving fold
 /// is 1; the sidebar scales its height by this, so a project or a section around a folding parent shrinks with it.
-pub(super) fn openness(rows: &[(&str, usize)], unfolded: impl Fn(&str) -> f32) -> Vec<f32> {
+pub fn openness(rows: &[(&str, usize)], unfolded: impl Fn(&str) -> f32) -> Vec<f32> {
     // The rows above the current one that it sits under, nearest last, each with how far the rows under it show.
     let mut above: Vec<(usize, f32)> = Vec::new();
     rows.iter()
@@ -230,7 +233,7 @@ pub(super) fn openness(rows: &[(&str, usize)], unfolded: impl Fn(&str) -> f32) -
 
 /// What [`nest`] needs of a drawn row: its own height, and how far its subsessions are unfolded (1 at rest open).
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub(super) struct Nested {
+pub struct Nested {
     pub height: f32,
     pub unfolded: f32,
 }
@@ -238,7 +241,7 @@ pub(super) struct Nested {
 /// Rows drawn in tree order, each with its depth, as nested lists: a row's children hang under it behind a thin line
 /// (`.wb-linked-threads`). A parent's children fold as one box: its height and opacity follow how far they are
 /// unfolded, so the rows slide under the parent's row and the line shortens with them.
-pub(super) fn nest(rows: Vec<(AnyElement, usize, Nested)>, palette: Palette) -> Vec<AnyElement> {
+pub fn nest(rows: Vec<(AnyElement, usize, Nested)>, palette: Palette) -> Vec<AnyElement> {
     level(&mut rows.into_iter().peekable(), 0, palette)
         .into_iter()
         .map(|(row, _)| row)
@@ -294,7 +297,7 @@ fn linked(children: Vec<AnyElement>, full: f32, unfolded: f32, palette: Palette)
                     div()
                         .absolute()
                         .left(px(-8.))
-                        .top(px(super::sidebar::ROW / 2.))
+                        .top(px(crate::rows::ROW / 2.))
                         .w(px(6.))
                         .h(px(1.))
                         .bg(palette.border),
@@ -306,7 +309,7 @@ fn linked(children: Vec<AnyElement>, full: f32, unfolded: f32, palette: Palette)
 #[cfg(test)]
 mod tests {
     use super::{families, tree};
-    use crate::code::CodeSession;
+    use nexus_desktop_sessions::code::CodeSession;
 
     #[test]
     fn each_row_knows_the_top_and_the_last_row_of_its_family() {
@@ -438,8 +441,8 @@ mod tests {
                     })
                     .peekable(),
                 0,
-                crate::palette::Palette::for_choice(
-                    crate::palette::ThemeChoice::Dark,
+                nexus_desktop_ui::palette::Palette::for_choice(
+                    nexus_desktop_ui::palette::ThemeChoice::Dark,
                     gpui_kit::WindowAppearance::Dark,
                 ),
             );
