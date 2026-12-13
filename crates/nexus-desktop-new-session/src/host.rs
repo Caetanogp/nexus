@@ -9,6 +9,7 @@ use nexus_desktop_ui::palette::Palette;
 use nexus_desktop_sidebar::project_groups::Section;
 
 use crate::form::CodeForm;
+use crate::machine_menu::MachinePick;
 use crate::menu_side::MenuSide;
 use crate::menus::LaunchMenu;
 
@@ -38,4 +39,6 @@ pub trait NewSessionHost: Sized + 'static {
     fn pick_section(&mut self, id: Option<String>, cx: &mut Context<Self>);
     /// Start a new section for the new session, and close the menu.
     fn new_section(&mut self, window: &mut Window, cx: &mut Context<Self>);
+    /// Run the new session where `pick` says, or open Settings › Servers to add one, and close the menu.
+    fn pick_machine(&mut self, pick: MachinePick, window: &mut Window, cx: &mut Context<Self>);
 }

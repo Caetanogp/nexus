@@ -84,6 +84,9 @@ pub fn menu_item_hover(style: StyleRefinement, palette: Palette) -> StyleRefinem
     style.bg(palette.menu_hover)
 }
 
+/// The opacity of a part that is drawn but unavailable, as other unavailable controls in the app.
+pub const UNAVAILABLE: f32 = 0.4;
+
 pub fn menu_label(label: &'static str, palette: Palette) -> impl IntoElement {
     div()
         .px(px(10.))

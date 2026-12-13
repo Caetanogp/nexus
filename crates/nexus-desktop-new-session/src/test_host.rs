@@ -7,6 +7,7 @@ use nexus_desktop_ui::palette::{Palette, ThemeChoice};
 
 use crate::form::CodeForm;
 use crate::host::NewSessionHost;
+use crate::machine_menu::MachinePick;
 use crate::menu_side::MenuSide;
 use crate::menus::LaunchMenu;
 
@@ -24,6 +25,7 @@ pub struct FakeHost {
     pub scroll: ScrollHandle,
     pub closed: usize,
     pub new_sections: usize,
+    pub machine_picks: Vec<MachinePick>,
 }
 
 impl Render for FakeHost {
@@ -96,6 +98,11 @@ impl NewSessionHost for FakeHost {
 
     fn new_section(&mut self, _: &mut Window, cx: &mut Context<Self>) {
         self.new_sections += 1;
+        self.close_launch_menu(cx);
+    }
+
+    fn pick_machine(&mut self, pick: MachinePick, _: &mut Window, cx: &mut Context<Self>) {
+        self.machine_picks.push(pick);
         self.close_launch_menu(cx);
     }
 }

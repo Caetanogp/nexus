@@ -21,8 +21,7 @@ use crate::models::project_store::SetupStatus;
 use crate::models::projects_mode::{Mode, unavailable_line};
 use crate::palette::Palette;
 
-/// The opacity of a part that is drawn but unavailable, as other unavailable controls in the app.
-pub(super) const UNAVAILABLE: f32 = 0.4;
+pub(super) use crate::ui::menu::UNAVAILABLE;
 /// The setup line key of the unavailable note: nobody in the app can fix it, so nothing waits on it.
 const NOTE_KEY: &str = "projects:off";
 /// The line under the project's row in Runs on while its default can't apply (setup not checked, offline).

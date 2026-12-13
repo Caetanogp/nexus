@@ -23,7 +23,7 @@ use nexus_workbench::event::{Effort, PermissionMode, SessionAgent, Via};
 use nexus_workbench::project_defaults::{ProjectDefaults, Workspace as WorksIn};
 use serde_json::{Value, json};
 
-use super::code_dock::{effort, menu_box, menu_label, menu_row};
+use super::code_dock::{effort, menu_box, menu_row};
 use super::menu_side::Side;
 use super::model_menu::{bottom_fade, harness_mark, maker_mark, provider_model_maker};
 use super::place_links::{LinkNote, MissingRepo};
@@ -47,6 +47,7 @@ pub(super) use nexus_desktop_new_session::form::{
     SessionPick, SessionUpdate, default_name, digit_badge, listed_pick_in, plan_only, project_pick, source_at,
 };
 use nexus_desktop_new_session::host::NewSessionHost;
+use nexus_desktop_new_session::machine_menu::{MachineMenu, MachinePick, ServerRow, render_machine_menu};
 pub(super) use nexus_desktop_new_session::menus::{DROP, LaunchMenu, menu_by_chip, menu_under_box, model_panel_width};
 use nexus_desktop_new_session::menus::{LAUNCH_BODY, drop_for, menu_beside};
 use nexus_desktop_new_session::section_chip::render_section_chip;
@@ -1310,13 +1311,9 @@ impl Workspace {
             .children(workspace_chip)
     }
 
-    /// "Runs on" (`MachinePicker`): this computer, Cloud (a machine of its own, made when the session starts), or one of
-    /// your servers with its status. With no project, this computer and Cloud keep it so; a server opens its project.
-    fn render_machine_menu(&self, palette: Palette, cx: &mut Context<Self>) -> AnyElement {
+    /// "Runs on" (`MachinePicker`, `nexus_desktop_new_session::machine_menu`): what it shows, read from the window.
+    fn machine_menu(&self, cx: &mut Context<Self>) -> MachineMenu {
         let plain = self.new_plain();
-        let cloud = self.cloud_ui.on;
-        // The project's default row is checked instead of Cloud while the session follows it.
-        let following = (!plain).then(|| self.default_chip(cx)).flatten();
         let picked_server = self
             .code_form
             .project
@@ -1324,112 +1321,39 @@ impl Workspace {
             .and_then(|id| self.projects.iter().find(|project| &project.id == id))
             .and_then(|project| project.machine.clone())
             .or_else(|| self.cloud_ui.missing_on(cx).map(String::from));
-        let servers: Vec<_> = self
-            .servers
-            .iter()
-            .map(|server| {
-                let id = server.id.clone();
-                let hint = format!(
-                    "{} · {}",
-                    crate::machine_view::status_view(&server.status).label,
-                    server.ssh
-                );
-                menu_row(
-                    SharedString::from(format!("launch-machine-{}", server.id)),
-                    server.name.clone().into(),
-                    Some(hint.into()),
-                    !cloud && !plain && picked_server.as_deref() == Some(server.id.as_str()),
-                    palette,
-                )
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    this.run_picked(false, cx);
-                    this.run_on(Some(&id), window, cx)
-                }))
-            })
-            .collect();
-        self.launch_box("launch-machine-menu", 256., palette, cx)
-            .child(menu_label("Runs on", palette))
-            .child(
-                menu_row(
-                    "launch-machine-here",
-                    crate::code::THIS_COMPUTER.into(),
-                    Some(
-                        if cfg!(target_os = "macos") {
-                            "Stops when this Mac sleeps or Nexus quits"
-                        } else {
-                            "Stops when this computer sleeps or Nexus quits"
-                        }
-                        .into(),
+        MachineMenu {
+            plain,
+            cloud: self.cloud_ui.on,
+            // The project's default row is checked instead of Cloud while the session follows it.
+            following: !plain && self.default_chip(cx).is_some(),
+            picked_server,
+            servers: self
+                .servers
+                .iter()
+                .map(|server| ServerRow {
+                    id: server.id.clone(),
+                    name: server.name.clone(),
+                    hint: format!(
+                        "{} · {}",
+                        crate::machine_view::status_view(&server.status).label,
+                        server.ssh
                     ),
-                    !cloud && (plain || picked_server.is_none()),
-                    palette,
-                )
-                .on_click(cx.listener(|this, _, window, cx| {
-                    if this.new_plain() {
-                        this.overlay.close_launch_menu();
-                        this.leave_cloud(cx);
-                        cx.notify();
-                    } else {
-                        this.run_picked(false, cx);
-                        this.run_on(None, window, cx);
-                    }
-                })),
-            )
-            .child(match cloud_closed(self.cloud_ui.account.as_ref()) {
-                // Cloud machines are unavailable: the row stays, greyed and inert, with why. No pick, no repository menu.
-                Some(reason) => v_flex()
-                    .child(
-                        super::code_dock::menu_row_still(
-                            "launch-machine-cloud-off",
-                            "Cloud".into(),
-                            Some(CLOUD_HINT.into()),
-                            false,
-                            palette,
-                        )
-                        .debug_selector(|| "launch-machine-cloud-off".into())
-                        .opacity(super::projects_mode::UNAVAILABLE)
-                        .cursor_default()
-                        .on_click(|_, _, cx| cx.stop_propagation()),
-                    )
-                    .child(cloud_closed_note(reason, palette))
-                    .into_any_element(),
-                None => menu_row(
-                    "launch-machine-cloud",
-                    "Cloud".into(),
-                    Some(CLOUD_HINT.into()),
-                    cloud && following.is_none(),
-                    palette,
-                )
-                .debug_selector(|| "launch-machine-cloud".into())
-                .on_click(cx.listener(|this, _, window, cx| {
-                    if !this.new_plain() {
-                        this.run_picked(true, cx);
-                    }
-                    this.pick_cloud(window, cx)
-                }))
-                .into_any_element(),
+                })
+                .collect(),
+            cloud_closed: cloud_closed(self.cloud_ui.account.as_ref()),
+        }
+    }
+
+    /// "Runs on" with the project's own choice (`projects_mode.rs`, `cloud_default.rs`) after Cloud.
+    fn render_machine_menu(&self, palette: Palette, cx: &mut Context<Self>) -> AnyElement {
+        let menu = self.machine_menu(cx);
+        let default_row = (!menu.plain)
+            .then(|| {
+                let row = self.default_row(cx);
+                super::projects_mode::cloud_default_row(self.project_cloud(cx), row, palette)
             })
-            // A project's own choice (`projects_mode.rs`, `cloud_default.rs`): greyed while projects are off. Cloud
-            // above still runs a repository in the cloud in both modes.
-            .children(
-                (!plain)
-                    .then(|| {
-                        let row = self.default_row(cx);
-                        super::projects_mode::cloud_default_row(self.project_cloud(cx), row, palette)
-                    })
-                    .flatten(),
-            )
-            .children(servers)
-            .child(div().h(px(8.)))
-            .child(
-                menu_row("launch-add-server", "Add a server…".into(), None, false, palette).on_click(cx.listener(
-                    |this, _, window, cx| {
-                        this.overlay.close_launch_menu();
-                        this.open_settings(super::SettingsSection::Page(crate::pages::PageId::Servers), window, cx);
-                    },
-                )),
-            )
-            .into_any_element()
+            .flatten();
+        render_machine_menu(self, &menu, default_row, palette, cx)
     }
 
     /// Run the new session on this computer (None) or on server `server`: its latest project, as a server's + does.
@@ -3457,6 +3381,35 @@ impl NewSessionHost for Workspace {
 
     fn pick_section(&mut self, id: Option<String>, cx: &mut Context<Self>) {
         self.pick_new_session_section(id, cx);
+    }
+
+    /// A row of "Runs on": with no project, this computer and Cloud keep it so; a server opens its project.
+    fn pick_machine(&mut self, pick: MachinePick, window: &mut Window, cx: &mut Context<Self>) {
+        match pick {
+            MachinePick::Here if self.new_plain() => {
+                self.overlay.close_launch_menu();
+                self.leave_cloud(cx);
+                cx.notify();
+            }
+            MachinePick::Here => {
+                self.run_picked(false, cx);
+                self.run_on(None, window, cx);
+            }
+            MachinePick::Cloud => {
+                if !self.new_plain() {
+                    self.run_picked(true, cx);
+                }
+                self.pick_cloud(window, cx)
+            }
+            MachinePick::Server(id) => {
+                self.run_picked(false, cx);
+                self.run_on(Some(&id), window, cx)
+            }
+            MachinePick::AddServer => {
+                self.overlay.close_launch_menu();
+                self.open_settings(super::SettingsSection::Page(crate::pages::PageId::Servers), window, cx);
+            }
+        }
     }
 
     fn new_section(&mut self, window: &mut Window, cx: &mut Context<Self>) {
