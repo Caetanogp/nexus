@@ -2,9 +2,11 @@
 //! and menu (`gateway_rows.rs`), and the rules for its lists: projects and sections (`project_groups.rs`,
 //! `project_list.rs`, `session_sections.rs`), session order and paging (`session_order.rs`, `sessions_list.rs`), and
 //! where a dragged session lands (`session_drop.rs`, `session_drag_machine.rs`), and the sidebar's kept folds (`folds.rs`), its ask to bring a new head
-//! into view (`reveal.rs`), and select mode's picks (`picked.rs`). The app's `workspace/sidebar*.rs` still hold the sidebar's state and its
+//! into view (`reveal.rs`), select mode's picks (`picked.rs`), and the find field's state and
+//! rules (`filter.rs`). The app's `workspace/sidebar*.rs` still hold the sidebar's state and its
 //! view, and re-export what moved here at the old paths.
 
+pub mod filter;
 pub mod folds;
 pub mod gateway_rows;
 pub mod hold;

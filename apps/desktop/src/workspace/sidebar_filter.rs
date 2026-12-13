@@ -7,7 +7,6 @@
 //! Down and Up walk the rows, Enter opens one, Esc empties the field and then closes it.
 
 use crate::workspace::overlay::OverlaySlot;
-use std::time::Duration;
 
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
@@ -24,151 +23,14 @@ use crate::gateway::SearchHit;
 use crate::i18n::tr;
 use crate::model::SessionSummary;
 use crate::palette::Palette;
-
-/// Message search starts at this many typed characters (the index matches 3+ letters at a time).
-const MIN_MESSAGE_QUERY: usize = 3;
-/// Typing pauses this long before the messages are searched (`PAUSE_MS`).
-const PAUSE: Duration = Duration::from_millis(150);
-/// Message hits shown per source.
-const HITS: usize = 8;
-/// Gateway search answers carry this bit in their number, so the palette's own answers are told apart.
-pub(super) const SEQ_BIT: u64 = 1 << 62;
-
-/// A row of "In messages".
-#[derive(Debug, Clone, PartialEq)]
-pub(super) struct MessageHit {
-    pub id: String,
-    pub chat: bool,
-    pub title: String,
-    /// The line around the match, the match between `\u{2}` and `\u{3}`.
-    pub snippet: String,
-    /// The Code session's event that matched: the session opens at it. None for a chat.
-    pub seq: Option<i64>,
-}
-
-/// What the filter row under the cursor opens.
-#[derive(Debug, Clone, PartialEq)]
-pub(super) enum Open {
-    Chat(String),
-    Code(String),
-    /// A Code session at one of its events: a message hit.
-    CodeAt(String, i64),
-}
-
-impl MessageHit {
-    /// What the hit opens: its chat, or its Code session at the message.
-    fn open(&self) -> Open {
-        match self.seq {
-            _ if self.chat => Open::Chat(self.id.clone()),
-            Some(seq) => Open::CodeAt(self.id.clone(), seq),
-            None => Open::Code(self.id.clone()),
-        }
-    }
-}
-
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
-pub(super) enum Scope {
-    #[default]
-    Sidebar,
-    Projects,
-}
-
-#[derive(Default)]
-pub(super) struct SidebarFilter {
-    pub open: bool,
-    scope: Scope,
-    pub scroll: ScrollHandle,
-    saved_scroll: Option<Point<Pixels>>,
-    pub project_trigger: Option<FocusHandle>,
-    input: Option<Entity<InputState>>,
-    query: String,
-    /// The row Down/Up reached, by [`Open`] target and whether it is a message hit.
-    cursor: Option<(Open, bool)>,
-    hits: Vec<MessageHit>,
-    seq: u64,
-    pause: Option<Task<()>>,
-    _subscription: Option<Subscription>,
-    /// The Code sessions picked for a bulk action ([`super::sidebar_select`]).
-    pub picked: super::sidebar_select::Picked,
-}
-
-impl SidebarFilter {
-    /// The words typed, which every row has to match: none shows everything.
-    pub fn active(&self) -> bool {
-        self.open && !self.query.trim().is_empty()
-    }
-}
-
-/// The words of a query, folded for comparing.
-fn words(query: &str) -> Vec<String> {
-    query.split_whitespace().map(str::to_lowercase).collect()
-}
-
-/// Whether every word of `query` is inside one of `fields`, in any case ("nexus fix" finds the fix sessions of the
-/// nexus project). Nothing typed matches all.
-pub(super) fn matches(query: &str, fields: &[&str]) -> bool {
-    let fields: Vec<String> = fields.iter().map(|field| field.to_lowercase()).collect();
-    words(query)
-        .iter()
-        .all(|word| fields.iter().any(|field| field.contains(word.as_str())))
-}
-
-/// What the field's X (and Esc) does: with words typed it empties the field, with none it closes it.
-pub(super) fn dismiss_clears(query: &str) -> bool {
-    !query.is_empty()
-}
+pub(super) use nexus_desktop_sidebar::filter::{
+    HITS, Kept, MessageHit, Open, PAUSE, SEQ_BIT, Scope, SidebarFilter, dismiss_clears, matches, searches_messages,
+    session_matches, snippet_parts,
+};
 
 /// Whether the sidebar-wide field shows above the lists (Projects search has its own input in that head).
 pub(super) fn shows_filter_field(sb: &Sidebar) -> bool {
     sb.filter.open && sb.filter.scope == Scope::Sidebar
-}
-
-/// Message search runs from this many characters typed.
-pub(super) fn searches_messages(query: &str) -> bool {
-    query.trim().chars().count() >= MIN_MESSAGE_QUERY
-}
-
-/// A snippet as plain and matched runs: the core puts each match between `\u{2}` and `\u{3}`.
-pub(super) fn snippet_parts(snippet: &str) -> Vec<(String, bool)> {
-    let mut parts = Vec::new();
-    let (mut hit, mut text) = (false, String::new());
-    for ch in snippet.chars() {
-        match ch {
-            '\u{2}' | '\u{3}' => {
-                if !text.is_empty() {
-                    parts.push((std::mem::take(&mut text), hit));
-                }
-                hit = ch == '\u{2}';
-            }
-            '\n' | '\r' | '\t' => text.push(' '),
-            _ => text.push(ch),
-        }
-    }
-    if !text.is_empty() {
-        parts.push((text, hit));
-    }
-    parts
-}
-
-/// A Code session's filter fields: its title, its project's name and branch, its own branch.
-fn session_matches(query: &str, session: &CodeSession, project: &CodeProject) -> bool {
-    matches(
-        query,
-        &[
-            &session.title,
-            &project.name,
-            project.branch.as_deref().unwrap_or(""),
-            session.branch.as_deref().unwrap_or(""),
-        ],
-    )
-}
-
-/// The sidebar rows the filter keeps, in the order they are drawn.
-pub(super) struct Kept<'a> {
-    pub chats: Vec<&'a SessionSummary>,
-    /// Matching sessions in the empty workspace (a session with no project): Recent lists them with the chats.
-    pub loose: Vec<&'a CodeSession>,
-    pub projects: Vec<(&'a CodeProject, Vec<&'a CodeSession>)>,
 }
 
 impl Sidebar {
