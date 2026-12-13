@@ -3,13 +3,14 @@
 //! New section (a project's or a session's menu, the new session's section chip) puts a head over the projects, with
 //! its name to type, while the list may be scrolled far below it. A project made from the Projects head's "+" (New
 //! project, Open a folder) or the project menu can land anywhere in the list. The window asks for the head with
-//! `Sidebar::reveal` (the app's `sidebar_reveal.rs`). The head, when it draws, carries a [`Reveal::marker`]: on its first prepaint the
+//! `Sidebar::reveal` (below). The head, when it draws, carries a [`Reveal::marker`]: on its first prepaint the
 //! marker scrolls the list to the head, and the ask is done. The head can draw a while after the ask: a folder added on
 //! this computer joins the list when the runner answers, and a Gateway project when the list is read again.
 
 use std::cell::RefCell;
 use std::rc::Rc;
 
+use crate::view::Sidebar;
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
@@ -86,6 +87,15 @@ pub fn offset_to_show(offset: f32, max: f32, row: Row, view: Row) -> f32 {
     }
     let middle = |row: Row| (row.top + row.bottom) / 2.;
     (offset + middle(view) - middle(row)).clamp(-max.max(0.), 0.)
+}
+
+impl Sidebar {
+    /// Bring the head `key` names into the list's view when it next draws: a project's id, or a section's
+    /// `project_groups::section_key`. The window asks through `sidebar.edit`.
+    pub fn reveal(&mut self, key: &str, cx: &mut Context<Sidebar>) {
+        self.reveal.ask(key);
+        cx.notify();
+    }
 }
 
 #[cfg(test)]

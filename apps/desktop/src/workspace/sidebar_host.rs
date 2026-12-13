@@ -1,5 +1,5 @@
-//! What the sidebar needs from its window, as a trait, so the sidebar's view holds no `Workspace` and can move into the
-//! sidebar crate (`crates/nexus-desktop-sidebar`), as the side chat's `SideHost` did. The Workspace is the one host.
+//! The Workspace as the sidebar's host: what the sidebar crate's view (`crates/nexus-desktop-sidebar`, `host.rs`)
+//! needs from its window, as the side chat's `SideHost` does.
 
 use std::rc::Rc;
 
@@ -10,33 +10,21 @@ use super::session_drop::Place;
 use super::sidebar::Sidebar;
 use super::sidebar_edge_cue::{Cue, Snapshot, Target};
 use crate::palette::{Palette, ThemeChoice};
+pub(super) use nexus_desktop_sidebar::host::SidebarHost;
 
-pub(super) trait SidebarHost {
-    /// Draw the sidebar again whenever the window's data changes, as its rows read it.
-    fn observe(&self, cx: &mut Context<Sidebar>) -> Option<Subscription>;
-    /// The sidebar's panel, its rows drawn from the window's data and `sidebar`'s own state. `None` once the window
-    /// is gone.
-    fn render_panel(&self, sidebar: &Sidebar, window: &mut Window, cx: &mut App) -> Option<AnyElement>;
-    /// The window's theme; `None` once the window is gone.
-    fn theme(&self, cx: &App) -> Option<ThemeChoice>;
-    /// Whether a search narrows the sidebar's list.
-    fn filtering(&self, cx: &App) -> bool;
-    /// The edge cue for where the list last put its waiting marks (`sidebar_edge_cue.rs`).
-    fn edge_cue(&self, snapshot: &Snapshot, cx: &App) -> Option<Cue>;
-    /// Bring the waiting session `target` into the list's view, `list`, and open it.
-    fn go_to_waiting(&self, target: &Target, list: &ScrollHandle, window: &mut Window, cx: &mut App);
-    /// Unfold the project or section `place`, so a waiting session's row in it shows.
-    fn unfold(&self, place: &Place, cx: &mut App);
-}
+/// The Workspace as the sidebar's host. A wrapper, as the trait is the sidebar crate's.
+pub(super) struct WindowHost(pub(super) WeakEntity<Workspace>);
 
-impl SidebarHost for WeakEntity<Workspace> {
+impl SidebarHost for WindowHost {
     fn observe(&self, cx: &mut Context<Sidebar>) -> Option<Subscription> {
-        let workspace = self.upgrade()?;
+        let workspace = self.0.upgrade()?;
         Some(cx.observe(&workspace, |_, _, cx| cx.notify()))
     }
 
     fn render_panel(&self, sidebar: &Sidebar, window: &mut Window, cx: &mut App) -> Option<AnyElement> {
-        let workspace = self.upgrade()?;
+        #[cfg(test)]
+        super::pane::drawn::record(super::pane::Region::Sidebar);
+        let workspace = self.0.upgrade()?;
         Some(workspace.update(cx, |workspace, cx| {
             let palette = Palette::for_choice(workspace.theme, window.appearance());
             workspace
@@ -46,28 +34,28 @@ impl SidebarHost for WeakEntity<Workspace> {
     }
 
     fn theme(&self, cx: &App) -> Option<ThemeChoice> {
-        Some(self.upgrade()?.read(cx).theme)
+        Some(self.0.upgrade()?.read(cx).theme)
     }
 
     fn filtering(&self, cx: &App) -> bool {
-        self.upgrade().is_some_and(|workspace| {
+        self.0.upgrade().is_some_and(|workspace| {
             let workspace = workspace.read(cx);
             workspace.filtering(workspace.sidebar.state(cx))
         })
     }
 
     fn edge_cue(&self, snapshot: &Snapshot, cx: &App) -> Option<Cue> {
-        self.upgrade()?.read(cx).edge_cue(snapshot, cx)
+        self.0.upgrade()?.read(cx).edge_cue(snapshot, cx)
     }
 
     fn go_to_waiting(&self, target: &Target, list: &ScrollHandle, window: &mut Window, cx: &mut App) {
-        if let Some(workspace) = self.upgrade() {
+        if let Some(workspace) = self.0.upgrade() {
             workspace.update(cx, |workspace, cx| workspace.go_to_waiting(target, list, window, cx));
         }
     }
 
     fn unfold(&self, place: &Place, cx: &mut App) {
-        let Some(workspace) = self.upgrade() else {
+        let Some(workspace) = self.0.upgrade() else {
             return;
         };
         workspace.update(cx, |workspace, cx| {
@@ -82,5 +70,5 @@ impl SidebarHost for WeakEntity<Workspace> {
 
 /// The Workspace `workspace` as the sidebar's host.
 pub(super) fn host(workspace: &Entity<Workspace>) -> Rc<dyn SidebarHost> {
-    Rc::new(workspace.downgrade())
+    Rc::new(WindowHost(workspace.downgrade()))
 }

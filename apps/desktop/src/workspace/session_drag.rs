@@ -21,28 +21,9 @@ use super::sidebar::Sidebar;
 use crate::code::CodeSession;
 use crate::palette::Palette;
 pub(super) use nexus_desktop_sidebar::session_drag::{
-    DragState, Event, Facts, Phase, Place, Plan, Put, RowSlot, SessionDrag, Step, Target,
+    Event, Facts, Phase, Place, Plan, Put, RowSlot, SessionDrag, Target,
 };
 use nexus_desktop_sidebar::session_drag::{LIFTED, drop_fill, drop_line};
-
-impl Sidebar {
-    /// Moves the drag's machine on by `event`. A step that changes the target may arm the spring of a folded group
-    /// (`session_drag_edge.rs`). A drop that lands is the window's to apply (`SidebarEvent::LandSession`).
-    pub(super) fn drag_step(&mut self, event: Event, cx: &mut Context<Self>) {
-        match self.session_drag.step(event) {
-            Step::Same => {}
-            Step::Changed => {
-                self.arm_spring(cx);
-                cx.notify();
-            }
-            Step::Land(landing) => {
-                self.session_drag.stop_assists();
-                cx.emit(super::sidebar::SidebarEvent::LandSession(landing));
-                cx.notify();
-            }
-        }
-    }
-}
 
 impl Workspace {
     /// `row`, the row of `session` in `place`, made draggable. `depth` is its depth in the project's tree of linked

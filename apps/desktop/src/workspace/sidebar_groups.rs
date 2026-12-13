@@ -664,7 +664,7 @@ impl Workspace {
         self.groups.new_project = None;
     }
 
-    /// Show a made project: its group unfolds, is the one picked, and the list scrolls to it (`sidebar_reveal.rs`).
+    /// Show a made project: its group unfolds, is the one picked, and the list scrolls to it (sidebar crate, `reveal.rs`).
     pub(super) fn open_made_project(&mut self, id: &str, cx: &mut Context<Self>) {
         let lead = format!("{GATEWAY_KEY}{id}");
         self.org_scope
@@ -1006,7 +1006,7 @@ impl Workspace {
                     .w(px(action_width))
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()),
             )
-            // A project just made scrolls the list to its head (`sidebar_reveal.rs`).
+            // A project just made scrolls the list to its head (sidebar crate, `reveal.rs`).
             .children(sb.reveal.marker(|key| key == project.id, &sb.filter.scroll))
             .child(glyph(
                 if folded { Lucide::Folder } else { Lucide::FolderOpen },

@@ -1,13 +1,17 @@
 //! The sidebar's find field state and its rules: which rows a query keeps, when messages are searched, and how a
-//! message hit's snippet splits into plain and matched runs. The app's `workspace/sidebar_filter.rs` opens and closes
-//! the field, runs the message search and draws the field and the hits.
+//! message hit's snippet splits into plain and matched runs. The sidebar opens and closes the field here
+//! ([`Sidebar::open_filter_scope`]); the app's `workspace/sidebar_filter.rs` runs the message search and draws the
+//! field and the hits.
 
 use std::time::Duration;
 
-use gpui_kit::component::input::InputState;
+use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::*;
 use nexus_desktop_services::model::SessionSummary;
 use nexus_desktop_sessions::code::{CodeProject, CodeSession};
+use nexus_desktop_ui::i18n::tr;
+
+use crate::view::{Sidebar, SidebarEvent};
 
 /// Message search starts at this many typed characters (the index matches 3+ letters at a time).
 pub const MIN_MESSAGE_QUERY: usize = 3;
@@ -148,6 +152,105 @@ pub struct Kept<'a> {
     /// Matching sessions in the empty workspace (a session with no project): Recent lists them with the chats.
     pub loose: Vec<&'a CodeSession>,
     pub projects: Vec<(&'a CodeProject, Vec<&'a CodeSession>)>,
+}
+
+impl Sidebar {
+    /// Opens the field with focus in it, in `scope` (its text selected when it was open already).
+    pub fn open_filter_scope(&mut self, scope: Scope, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.filter.open {
+            self.filter.saved_scroll = Some(self.filter.scroll.offset());
+        }
+        if self.filter.scope != scope {
+            self.filter.query.clear();
+            self.filter.hits.clear();
+            self.filter.cursor = None;
+            self.filter.pause = None;
+            self.filter.seq += 1;
+            if let Some(input) = self.filter.input.clone() {
+                input.update(cx, |state, cx| state.set_value("", window, cx));
+            }
+        }
+        self.filter.scope = scope;
+        if scope == Scope::Projects && self.filter.project_trigger.is_none() {
+            self.filter.project_trigger = Some(cx.focus_handle());
+        }
+        let input = match self.filter.input.clone() {
+            Some(input) => input,
+            None => {
+                let input = cx.new(|cx| InputState::new(window, cx).placeholder(tr("Find a session")));
+                self.filter._subscription =
+                    Some(
+                        cx.subscribe_in(&input, window, |this, state, event: &InputEvent, _, cx| {
+                            if let InputEvent::Change = event {
+                                let query = state.read(cx).value().to_string();
+                                if query != this.filter.query {
+                                    this.typed(query, cx);
+                                }
+                            }
+                        }),
+                    );
+                self.filter.input = Some(input.clone());
+                input
+            }
+        };
+        self.filter.open = true;
+        input.update(cx, |state, cx| {
+            state.set_placeholder(
+                if scope == Scope::Projects {
+                    tr("Search projects…")
+                } else {
+                    tr("Find a session")
+                },
+                window,
+                cx,
+            );
+            state.focus(window, cx);
+        });
+        cx.notify();
+    }
+
+    /// Clears the words and closes the field, with the scroll where it was. Whether focus went back to the project
+    /// head's trigger: otherwise it is the window's to give to the composer.
+    pub fn close_filter(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        self.filter.open = false;
+        self.filter.query.clear();
+        self.filter.hits.clear();
+        self.filter.cursor = None;
+        self.filter.pause = None;
+        self.filter.seq += 1;
+        if let Some(input) = self.filter.input.clone() {
+            input.update(cx, |state, cx| state.set_value("", window, cx));
+        }
+        if let Some(offset) = self.filter.saved_scroll.take() {
+            self.filter.scroll.set_offset(offset);
+        }
+        let to_trigger = self.filter.scope == Scope::Projects;
+        if to_trigger && let Some(focus) = &self.filter.project_trigger {
+            focus.focus(window, cx);
+        }
+        cx.notify();
+        to_trigger
+    }
+
+    /// Empties the field, keeping focus in it.
+    pub fn clear_filter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(input) = self.filter.input.clone() {
+            input.update(cx, |state, cx| {
+                state.set_value("", window, cx);
+                state.focus(window, cx);
+            });
+        }
+        self.typed(String::new(), cx);
+    }
+
+    /// The words changed: rows narrow at once, and the window searches the messages (`SidebarEvent::FilterTyped`).
+    pub fn typed(&mut self, query: String, cx: &mut Context<Self>) {
+        self.filter.query = query;
+        self.filter.cursor = None;
+        self.filter.seq += 1;
+        cx.emit(SidebarEvent::FilterTyped);
+        cx.notify();
+    }
 }
 
 #[cfg(test)]

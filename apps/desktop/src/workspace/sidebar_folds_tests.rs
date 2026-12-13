@@ -1,11 +1,11 @@
 //! The sidebar's folds outlive a quit: a sidebar made after the person folded projects and sections, and opened a
 //! group, starts as they left it.
 
-use super::Folds;
 use crate::code::Aside;
 use crate::paths::IsolatedAppSettings;
 use crate::workspace::{Auth, Workspace};
 use gpui_kit::{Entity, Task, TestAppContext, VisualTestContext};
+use nexus_desktop_sidebar::folds::Folds;
 
 fn window(cx: &mut TestAppContext) -> (Entity<Workspace>, &mut VisualTestContext) {
     let (gateway, _gateway_events) = crate::gateway::Gateway::start();

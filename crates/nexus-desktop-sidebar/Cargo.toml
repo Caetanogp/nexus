@@ -1,9 +1,8 @@
-# Nexus Desktop's sidebar (`apps/desktop/ARCHITECTURE.md`, step 8). It starts with the rows' drawing; the sidebar's
-# state and view follow once they reach the window through a host, as the side chat does. Every dependency at the
-# app's versions.
+# Nexus Desktop's sidebar (`apps/desktop/ARCHITECTURE.md`, step 8): its view and state, which reach the window
+# through a host as the side chat's do, its rows and their rules. Every dependency at the app's versions.
 [package]
 name = "nexus-desktop-sidebar"
-description = "Nexus Desktop's sidebar: its rows and their rules."
+description = "Nexus Desktop's sidebar: its view, its rows and their rules."
 version = "0.1.0"
 edition = "2024"
 rust-version.workspace = true
@@ -31,6 +30,10 @@ nexus-workbench = { path = "../nexus-workbench", features = ["opencode"] }
 # The person's projects and sections file (`project_groups.rs`), written whole or not at all.
 nexus-desktop-core = { path = "../nexus-desktop-core" }
 serde = { version = "1", features = ["derive"] }
+# The snooze presets' times when a drag rests on Snoozed (`drag_edge.rs`).
+chrono = { version = "=0.4.45", default-features = false, features = ["clock", "std"] }
+# A folds file that would not write (`folds.rs`).
+log = { version = "=0.4.35", features = ["std"] }
 serde_json = { version = "=1.0.157", features = ["preserve_order"] }
 
 [dev-dependencies]

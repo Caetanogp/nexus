@@ -311,7 +311,6 @@ mod revoked_notice;
 mod section_pick;
 mod session_drag;
 mod session_drag_edge;
-use nexus_desktop_sidebar::session_drag_machine;
 use nexus_desktop_sidebar::session_drop;
 mod session_drop_undo;
 mod session_message;
@@ -359,9 +358,7 @@ mod sidebar_host;
 mod sidebar_machines;
 // The sidebar's session marks (`crates/nexus-desktop-composer/src/status_marks.rs`), at their old path.
 use nexus_desktop_composer::status_marks as sidebar_marks;
-mod sidebar_more;
 mod sidebar_resize;
-mod sidebar_reveal;
 mod sidebar_sections;
 mod sidebar_select;
 mod sign_in;

@@ -10,7 +10,6 @@ use super::Workspace;
 use super::overlay::Overlay;
 use super::sidebar::Sidebar;
 use crate::code::CodeSession;
-pub(super) use nexus_desktop_sidebar::hold::SidebarHold;
 
 impl Workspace {
     /// Whether the sidebar holds its rows: the pointer is on its card, one of its menus is open, or a drag goes on.

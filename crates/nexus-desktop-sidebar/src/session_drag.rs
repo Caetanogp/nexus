@@ -23,6 +23,7 @@ use nexus_desktop_ui::palette::Palette;
 use crate::rows::{ROW, ROW_TEXT};
 pub use crate::session_drag_machine::{Event, Phase, Step};
 pub use crate::session_drop::{Facts, Place, Plan, Put, Spot, Target};
+use crate::view::{Sidebar, SidebarEvent};
 
 /// How long a dropped row's fill takes to fade: long enough to find the row in its new place.
 pub const LAND: Duration = Duration::from_millis(600);
@@ -255,6 +256,25 @@ pub fn drop_line(id: &str, after: bool, palette: Palette) -> impl IntoElement {
             Animation::new(motion::UI).with_easing(motion::ease_out),
             |line, delta| line.opacity(delta).mr(relative(1. - delta)),
         )
+}
+
+impl Sidebar {
+    /// Moves the drag's machine on by `event`. A step that changes the target may arm the spring of a folded group
+    /// (`drag_edge.rs`). A drop that lands is the window's to apply (`SidebarEvent::LandSession`).
+    pub fn drag_step(&mut self, event: Event, cx: &mut Context<Self>) {
+        match self.session_drag.step(event) {
+            Step::Same => {}
+            Step::Changed => {
+                self.arm_spring(cx);
+                cx.notify();
+            }
+            Step::Land(landing) => {
+                self.session_drag.stop_assists();
+                cx.emit(SidebarEvent::LandSession(landing));
+                cx.notify();
+            }
+        }
+    }
 }
 
 #[cfg(test)]

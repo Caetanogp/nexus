@@ -6239,8 +6239,10 @@ dependencies = [
 name = "nexus-desktop-sidebar"
 version = "0.1.0"
 dependencies = [
+ "chrono",
  "gpui-kit",
  "gpui-pre",
+ "log",
  "nexus-desktop-agents",
  "nexus-desktop-composer",
  "nexus-desktop-core",

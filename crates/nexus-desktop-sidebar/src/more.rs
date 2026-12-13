@@ -1,13 +1,21 @@
-//! The sidebar's More place, last under Artifacts: whether its menu is open, and the drawing of one of its rows. The
-//! app's `workspace/sidebar_more.rs` draws the place and its menu and runs Find a session and New section.
+//! The sidebar's More place, last under Artifacts: a menu of the sidebar's less used tools, so they need no row of
+//! their own. Today it holds Find a session, the filter that narrows the list (`filter.rs`, also `/`), and New section,
+//! a section under all the others with its name to type (the app's `sidebar_sections.rs`). Find only narrows: picking
+//! sessions starts from a session's ⋯ menu (Select) or Ctrl-click (the app's `sidebar_select.rs`).
 
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::h_flex;
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use nexus_desktop_ui::buttons::glyph;
+use nexus_desktop_ui::i18n::tr;
+use nexus_desktop_ui::menu::menu_box;
 use nexus_desktop_ui::menu::menu_item_hover;
 use nexus_desktop_ui::palette::Palette;
+
+use crate::filter::Scope;
+use crate::rows::{ROW, ROW_TEXT, place_row, shortcut_hint};
+use crate::view::{Sidebar, SidebarEvent};
 
 /// The More menu is open under its row.
 #[derive(Default)]
@@ -50,6 +58,75 @@ pub fn more_item(id: &'static str, icon: Lucide, label: SharedString, palette: P
         .hover(move |style| menu_item_hover(style, palette))
         .child(glyph(icon, palette.icon).size(px(16.)))
         .child(div().flex_1().truncate().child(label))
+}
+
+impl Sidebar {
+    /// The More place and, while open, its menu under it.
+    pub fn render_more_row(&self, palette: Palette) -> AnyElement {
+        let open = self.more.is_open();
+        let menu = open.then(|| {
+            let body = menu_box("sidebar-more-menu", nexus_desktop_ui::tokens::menu::MIN_WIDTH, palette)
+                .text_size(px(ROW_TEXT))
+                .child(
+                    more_item("sidebar-more-find", Lucide::ListFilter, tr("Find a session"), palette)
+                        .child(shortcut_hint("/", palette))
+                        .on_click(self.on(|sb, _: &ClickEvent, window, cx| {
+                            cx.stop_propagation();
+                            sb.more.close();
+                            sb.open_filter_scope(Scope::Sidebar, window, cx);
+                        })),
+                )
+                .child(
+                    more_item("sidebar-more-new-section", Lucide::ListPlus, tr("New section"), palette).on_click(
+                        self.on(|sb, _: &ClickEvent, _, cx| {
+                            cx.stop_propagation();
+                            sb.more.close();
+                            cx.notify();
+                            cx.emit(SidebarEvent::NewSection);
+                        }),
+                    ),
+                )
+                .on_mouse_down_out(self.on(|sb, _: &MouseDownEvent, _, cx| {
+                    sb.more.close();
+                    cx.notify();
+                }));
+            deferred(
+                anchored()
+                    .anchor(Anchor::TopLeft)
+                    .offset(point(px(0.), px(2.)))
+                    .snap_to_window_with_margin(px(8.))
+                    .child(body),
+            )
+            .with_priority(1)
+        });
+        div()
+            .relative()
+            .child(
+                place_row("sidebar-more", Lucide::Ellipsis, tr("More"), open, palette)
+                    // On mouse down, and only while the menu is as it was drawn (`MenuTrigger`): the click that
+                    // closed it by landing outside does not open it again.
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        self.on(move |sb, _: &MouseDownEvent, _, cx| {
+                            cx.stop_propagation();
+                            if sb.more.press(open) {
+                                cx.notify();
+                            }
+                        }),
+                    ),
+            )
+            .children(menu.map(|menu| div().absolute().top(px(ROW)).left_0().child(menu)))
+            .into_any_element()
+    }
+
+    /// Esc closes the More menu first. Whether it was open.
+    pub fn close_more(&mut self, cx: &mut Context<Self>) -> bool {
+        if !self.more.close() {
+            return false;
+        }
+        cx.notify();
+        true
+    }
 }
 
 #[cfg(test)]

@@ -213,6 +213,10 @@ The crates, from the bottom up. Each one uses only the crates listed before it.
      window is its host (`host::SideHost`). The app keeps the window's side in `workspace/side_chat`: opening,
      binding, creation, retention, dictation and budget. The fake Workbench (`fakes`) and a few test reads sit behind
      its `test-support` feature.
+   - `nexus-desktop-sidebar` (`crates/nexus-desktop-sidebar`): done. The sidebar's view and state (`view::Sidebar`),
+     its rows, and the rules for its lists, drags, folds, find field and edge cue. Its window is its host
+     (`host::SidebarHost`). The app draws the panel from the window's data and keeps the window's side of each action
+     in `workspace/sidebar*.rs`.
 5. The binary keeps `main`, the windows, the tray and the thin `Workspace` shell.
 
 How each move ships:

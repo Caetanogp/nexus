@@ -9,7 +9,7 @@
 use crate::workspace::overlay::OverlaySlot;
 
 use gpui_kit::assets::IconName as Lucide;
-use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::input::Input;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::*;
@@ -31,105 +31,6 @@ pub(super) use nexus_desktop_sidebar::filter::{
 /// Whether the sidebar-wide field shows above the lists (Projects search has its own input in that head).
 pub(super) fn shows_filter_field(sb: &Sidebar) -> bool {
     sb.filter.open && sb.filter.scope == Scope::Sidebar
-}
-
-impl Sidebar {
-    /// Opens the field with focus in it, in `scope` (its text selected when it was open already).
-    pub(super) fn open_filter_scope(&mut self, scope: Scope, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.filter.open {
-            self.filter.saved_scroll = Some(self.filter.scroll.offset());
-        }
-        if self.filter.scope != scope {
-            self.filter.query.clear();
-            self.filter.hits.clear();
-            self.filter.cursor = None;
-            self.filter.pause = None;
-            self.filter.seq += 1;
-            if let Some(input) = self.filter.input.clone() {
-                input.update(cx, |state, cx| state.set_value("", window, cx));
-            }
-        }
-        self.filter.scope = scope;
-        if scope == Scope::Projects && self.filter.project_trigger.is_none() {
-            self.filter.project_trigger = Some(cx.focus_handle());
-        }
-        let input = match self.filter.input.clone() {
-            Some(input) => input,
-            None => {
-                let input = cx.new(|cx| InputState::new(window, cx).placeholder(tr("Find a session")));
-                self.filter._subscription =
-                    Some(
-                        cx.subscribe_in(&input, window, |this, state, event: &InputEvent, _, cx| {
-                            if let InputEvent::Change = event {
-                                let query = state.read(cx).value().to_string();
-                                if query != this.filter.query {
-                                    this.typed(query, cx);
-                                }
-                            }
-                        }),
-                    );
-                self.filter.input = Some(input.clone());
-                input
-            }
-        };
-        self.filter.open = true;
-        input.update(cx, |state, cx| {
-            state.set_placeholder(
-                if scope == Scope::Projects {
-                    tr("Search projects…")
-                } else {
-                    tr("Find a session")
-                },
-                window,
-                cx,
-            );
-            state.focus(window, cx);
-        });
-        cx.notify();
-    }
-
-    /// Clears the words and closes the field, with the scroll where it was. Whether focus went back to the project
-    /// head's trigger: otherwise it is the window's to give to the composer.
-    pub(super) fn close_filter(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        self.filter.open = false;
-        self.filter.query.clear();
-        self.filter.hits.clear();
-        self.filter.cursor = None;
-        self.filter.pause = None;
-        self.filter.seq += 1;
-        if let Some(input) = self.filter.input.clone() {
-            input.update(cx, |state, cx| state.set_value("", window, cx));
-        }
-        if let Some(offset) = self.filter.saved_scroll.take() {
-            self.filter.scroll.set_offset(offset);
-        }
-        let to_trigger = self.filter.scope == Scope::Projects;
-        if to_trigger && let Some(focus) = &self.filter.project_trigger {
-            focus.focus(window, cx);
-        }
-        cx.notify();
-        to_trigger
-    }
-
-    /// Empties the field, keeping focus in it.
-    pub(super) fn clear_filter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(input) = self.filter.input.clone() {
-            input.update(cx, |state, cx| {
-                state.set_value("", window, cx);
-                state.focus(window, cx);
-            });
-        }
-        self.typed(String::new(), cx);
-    }
-
-    /// The words changed: rows narrow at once, and the window searches the messages (`SidebarEvent::FilterTyped`).
-    pub(super) fn typed(&mut self, query: String, cx: &mut Context<Self>) {
-        self.filter.query = query;
-        self.filter.cursor = None;
-        self.filter.seq += 1;
-        cx.emit(super::sidebar::SidebarEvent::FilterTyped);
-        cx.notify();
-    }
 }
 
 impl Workspace {

@@ -45,34 +45,6 @@ pub(super) struct SectionRenaming {
     pub _subscription: Subscription,
 }
 
-impl Sidebar {
-    /// Fold section `id` (`folded`) or unfold it, as `fold_project` does a project: its rows fold over
-    /// `motion::UI_LONG`. Its head's click, a drag resting on it (`session_drag_edge.rs`) and the edge cue
-    /// (`sidebar_edge_cue.rs`) fold it here.
-    pub(super) fn fold_section(&mut self, id: &str, folded: bool, cx: &mut Context<Sidebar>) {
-        // The next action on the sidebar clears a refused write's line.
-        cx.emit(SidebarEvent::ClearProjectErrors);
-        let changed = if folded {
-            self.folded_sections.insert(id.to_string())
-        } else {
-            self.folded_sections.remove(id)
-        };
-        if !changed {
-            return;
-        }
-        if folded {
-            self.section_show_all.remove(id);
-        }
-        self.save_folds();
-        let open = !folded;
-        self.section_fold_motion
-            .entry(id.to_string())
-            .or_insert_with(|| Transition::settled(if open { 0. } else { 1. }))
-            .retarget(if open { 1. } else { 0. }, motion::UI_LONG);
-        cx.notify();
-    }
-}
-
 impl Workspace {
     /// New section, from a project's or a section's menu or a session's Move to section page: a head over the projects
     /// with its name to type (board M2). From a session's menu, the session goes in it.
@@ -943,7 +915,7 @@ impl Workspace {
                 head.child(super::sidebar::status_mark(&mark, state, palette))
             })
             .child(actions)
-            // A section just made scrolls the list to its head (`sidebar_reveal.rs`).
+            // A section just made scrolls the list to its head (sidebar crate, `reveal.rs`).
             .children(
                 sb.reveal
                     .marker(|key| key == section_key(&section.id), &sb.filter.scroll),
