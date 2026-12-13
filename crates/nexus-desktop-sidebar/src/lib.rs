@@ -3,14 +3,16 @@
 //! `project_list.rs`, `session_sections.rs`), session order and paging (`session_order.rs`, `sessions_list.rs`), and
 //! where a dragged session lands (`session_drop.rs`, `session_drag_machine.rs`). Also the sidebar's kept folds
 //! (`folds.rs`), the edge cue's rules (`edge_cue.rs`), its ask to bring a new head into view (`reveal.rs`), select
-//! mode's picks (`picked.rs`), and the find field's state and rules (`filter.rs`). The app's `workspace/sidebar*.rs`
-//! still hold the sidebar's state and its view, and re-export what moved here at the old paths.
+//! mode's picks (`picked.rs`), the More menu (`more.rs`), and the find field's state and rules (`filter.rs`). The
+//! app's `workspace/sidebar*.rs` still hold the sidebar's state and its view, and re-export what moved here at the old
+//! paths.
 
 pub mod edge_cue;
 pub mod filter;
 pub mod folds;
 pub mod gateway_rows;
 pub mod hold;
+pub mod more;
 pub mod picked;
 pub mod project_drag;
 pub mod project_groups;
