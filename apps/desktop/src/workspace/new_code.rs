@@ -41,10 +41,12 @@ use nexus_desktop_new_session::chips::{
     CLOUD_HINT, cloud_closed_note, context_chip, effort_name, home_note, where_chip,
 };
 pub(super) use nexus_desktop_new_session::chips::{cloud_closed, toolbar_chip, usage_donut};
+use nexus_desktop_new_session::effort_menu::render_effort_menu;
 pub(super) use nexus_desktop_new_session::form::{
     CodeForm, LaunchList, LaunchRow, LocalProviderChoice, PINNED_MAX, PanelPick, PickerGroup, RowNames, RowPay,
     SessionPick, SessionUpdate, default_name, digit_badge, listed_pick_in, plan_only, project_pick, source_at,
 };
+use nexus_desktop_new_session::host::NewSessionHost;
 pub(super) use nexus_desktop_new_session::menus::{DROP, LaunchMenu, menu_by_chip, menu_under_box, model_panel_width};
 use nexus_desktop_new_session::menus::{LAUNCH_BODY, drop_for, menu_beside};
 
@@ -1953,7 +1955,7 @@ impl Workspace {
                         .when_some(
                             motion::presence("launch-effort-menu", effort_open, cx),
                             |frame, phase| {
-                                let menu = self.render_launch_effort_menu(&efforts, palette, cx);
+                                let menu = render_effort_menu(self, &efforts, palette, cx);
                                 frame.child(menu_under_box(phase.menu("launch-effort-menu", DROP, menu), true))
                             },
                         ),
@@ -2003,46 +2005,6 @@ impl Workspace {
                     })
             })
             .into_any_element()
-    }
-
-    /// The effort chip's menu for a new session: Default, then the levels the model takes.
-    fn render_launch_effort_menu(
-        &self,
-        efforts: &[(Effort, &'static str)],
-        palette: Palette,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let current = self.code_form.effort;
-        self.launch_box("launch-effort-menu", 240., palette, cx)
-            .child(menu_label("Effort", palette))
-            .child(
-                menu_row(
-                    "launch-effort-default",
-                    "Default".into(),
-                    None,
-                    current.is_none(),
-                    palette,
-                )
-                .on_click(cx.listener(|this, _, _, cx| this.pick_launch_effort(None, cx))),
-            )
-            .children(efforts.iter().map(|&(effort, _)| {
-                menu_row(
-                    SharedString::from(format!("launch-effort-{}", effort.as_str())),
-                    effort_name(effort).into(),
-                    None,
-                    current == Some(effort),
-                    palette,
-                )
-                .on_click(cx.listener(move |this, _, _, cx| this.pick_launch_effort(Some(effort), cx)))
-            }))
-            .into_any_element()
-    }
-
-    /// An effort picked for the new session, kept with its model as the panel keeps it.
-    fn pick_launch_effort(&mut self, effort: Option<Effort>, cx: &mut Context<Self>) {
-        self.code_form.effort = effort;
-        self.code_form.remember_model();
-        self.close_launch_menu(cx);
     }
 
     /// The agent's models, without its own "default" entry and the model it runs: the "Default" row is those.
@@ -3554,6 +3516,25 @@ impl Workspace {
             ),
         );
         root.child(background).into_any_element()
+    }
+}
+
+/// New session's drawing in `nexus-desktop-new-session` asks the window for its form and its menus.
+impl NewSessionHost for Workspace {
+    fn form(&self) -> &CodeForm {
+        &self.code_form
+    }
+
+    fn form_mut(&mut self) -> &mut CodeForm {
+        &mut self.code_form
+    }
+
+    fn launch_box(&self, id: &'static str, width: f32, palette: Palette, cx: &mut Context<Self>) -> Stateful<Div> {
+        Workspace::launch_box(self, id, width, palette, cx)
+    }
+
+    fn close_launch_menu(&mut self, cx: &mut Context<Self>) {
+        Workspace::close_launch_menu(self, cx);
     }
 }
 
