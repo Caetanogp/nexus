@@ -21,6 +21,7 @@ pub mod status_marks;
 pub mod strip;
 pub mod tool_input;
 pub mod tool_rows;
+pub mod transcript_block;
 pub mod transcript_lines;
 pub mod user_message;
 

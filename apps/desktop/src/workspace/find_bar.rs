@@ -80,16 +80,8 @@ impl Find {
 /// Where `query` sits in `text`, ignoring case: the rule both apps' find bars share.
 pub(crate) use nexus_workbench::find::text_ranges as find_ranges;
 
-/// Scroll the chat so `bounds` (window coordinates) shows, a third of the way down when it was off screen.
-pub(super) fn reveal_bounds(list: &ListState, bounds: gpui_kit::Bounds<Pixels>) {
-    let view = list.viewport_bounds();
-    let margin = px(56.);
-    if bounds.top() >= view.top() + margin && bounds.bottom() <= view.bottom() - margin {
-        return;
-    }
-    let want = view.top() + view.size.height / 3.;
-    list.scroll_by(bounds.top() - want);
-}
+/// Scroll the chat so `bounds` shows (`ui::find_bar`).
+pub(super) use crate::ui::find_bar::reveal_bounds;
 
 impl Workspace {
     pub(super) fn on_find_in_chat(&mut self, _: &super::FindInChat, window: &mut Window, cx: &mut Context<Self>) {

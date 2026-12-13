@@ -38,6 +38,7 @@ pub mod permission_cards;
 pub mod prose;
 pub mod queue_drag;
 pub mod queued_edit;
+pub mod receipt_row;
 pub mod row_exit;
 pub mod saved;
 pub mod settings_fields;

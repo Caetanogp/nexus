@@ -510,7 +510,7 @@ impl SideChat {
                 None,
                 p,
                 Arc::new(|href, _, _, cx| crate::external_link::open(href, cx)),
-                None,
+                None::<crate::side::file_chips::FileChips>,
             ),
         }
     }

@@ -252,6 +252,17 @@ fn motion_bar(bar: Stateful<Div>) -> impl IntoElement {
     crate::motion::fade_in(bar, "find-bar-in")
 }
 
+/// Scroll the chat so `bounds` (window coordinates) shows, a third of the way down when it was off screen.
+pub fn reveal_bounds(list: &ListState, bounds: gpui_kit::Bounds<Pixels>) {
+    let view = list.viewport_bounds();
+    let margin = px(56.);
+    if bounds.top() >= view.top() + margin && bounds.bottom() <= view.bottom() - margin {
+        return;
+    }
+    let want = view.top() + view.size.height / 3.;
+    list.scroll_by(bounds.top() - want);
+}
+
 #[cfg(test)]
 mod tests {
     use super::step;
