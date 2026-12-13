@@ -377,18 +377,8 @@ pub fn tabs(palette: Palette) -> Div {
         .bg(palette.hover)
 }
 
-/// A small rounded tag: a role, a status.
-pub fn badge(text: impl Into<SharedString>, palette: Palette) -> Div {
-    div()
-        .flex_none()
-        .px(px(6.))
-        .py(px(1.))
-        .rounded(px(crate::tokens::radius::CONTROL))
-        .bg(palette.hover)
-        .text_size(px(11.))
-        .text_color(palette.muted)
-        .child(text.into())
-}
+/// A small rounded tag (`nexus_desktop_ui::badge`), at its old path.
+pub use nexus_desktop_ui::badge::badge;
 
 /// The app's one on/off switch, in Apple's proportions (a 51 by 31 track around a 27px knob, scaled to 33 by 20).
 /// On is the inversion the primary button uses: a `strong` track (near white in dark, near black in light) with a

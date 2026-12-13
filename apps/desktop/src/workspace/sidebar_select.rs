@@ -170,11 +170,6 @@ fn hidden(picked: &Picked, shown: &[String], exists: impl Fn(&str) -> bool) -> u
     picked.ids.iter().filter(|id| exists(id) && !shown.contains(id)).count()
 }
 
-/// A picked row's fill: the primary tone, soft enough to keep the text readable, stronger than the open row's grey.
-pub(super) fn picked_fill(palette: Palette) -> Hsla {
-    palette.primary.opacity(if palette.dark { 0.22 } else { 0.16 })
-}
-
 /// The round check select mode draws: an empty ring, a filled dot with a check, or with a dash for some.
 pub(super) fn round_check(state: Check, palette: Palette) -> Div {
     let dot = div()

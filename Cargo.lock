@@ -5884,6 +5884,7 @@ dependencies = [
  "nexus-desktop-sessions",
  "nexus-desktop-setup",
  "nexus-desktop-side",
+ "nexus-desktop-sidebar",
  "nexus-desktop-ui",
  "nexus-desktop-updates",
  "nexus-desktop-voice",
@@ -6207,6 +6208,16 @@ dependencies = [
  "tree-sitter-swift",
  "url",
  "uuid",
+]
+
+[[package]]
+name = "nexus-desktop-sidebar"
+version = "0.1.0"
+dependencies = [
+ "gpui-kit",
+ "nexus-desktop-composer",
+ "nexus-desktop-sessions",
+ "nexus-desktop-ui",
 ]
 
 [[package]]

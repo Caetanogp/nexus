@@ -54,6 +54,8 @@ nexus-desktop-chat-bar = { path = "../../crates/nexus-desktop-chat-bar" }
 # The command tray (`src/command_tray` before step 4).
 nexus-desktop-command-tray = { path = "../../crates/nexus-desktop-command-tray" }
 nexus-desktop-composer = { path = "../../crates/nexus-desktop-composer" }
+# The sidebar's rows (`src/workspace/sidebar.rs` before step 8).
+nexus-desktop-sidebar = { path = "../../crates/nexus-desktop-sidebar" }
 # Rich Markdown: math and diagrams in a web view (`src/rich_text` before step 4).
 nexus-desktop-rich-text = { path = "../../crates/nexus-desktop-rich-text" }
 # The keep-awake worker (`src/keep_awake` before step 4).

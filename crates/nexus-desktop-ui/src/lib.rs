@@ -4,6 +4,7 @@ pub mod actions;
 pub mod appearance;
 pub mod art_glass;
 pub mod assets;
+pub mod badge;
 pub mod bounds;
 pub mod buttons;
 pub mod card_buttons;
