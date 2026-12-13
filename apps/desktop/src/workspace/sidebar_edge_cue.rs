@@ -4,7 +4,7 @@
 //!
 //! The list already records where each waiting mark lands (`sidebar_marks.rs`): a waiting session's row, and a folded
 //! project's head that shows a wait inside it. A probe in this view reads those places after the list's prepaint, and
-//! asks for an update only when they changed. The rule ([`out_of_view`]) is a plain function. The cue is a view of its
+//! asks for an update only when they changed. The rule (`out_of_view`, in the sidebar crate) is a plain function. The cue is a view of its
 //! own, so its entrance redraws only itself.
 
 use crate::workspace::glass::FloatingGround;
@@ -20,7 +20,7 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 
 use super::session_drop::Place;
-use super::sidebar::{ROW, ROW_TEXT};
+use super::sidebar::ROW_TEXT;
 use super::sidebar_host::SidebarHost;
 use super::sidebar_marks::Marks;
 use super::{Workspace, glyph};
@@ -28,13 +28,14 @@ use crate::code::{CodeSession, Status};
 use crate::i18n::tr;
 use crate::motion;
 use crate::palette::Palette;
+pub(super) use nexus_desktop_sidebar::edge_cue::{
+    Cue, Edge, Snapshot, Spot, Target, offset_to_show, out_of_view, place,
+};
 
 #[cfg(test)]
 #[path = "sidebar_edge_cue_tests.rs"]
 mod tests;
 
-/// The cue's inset from the list's sides and from the edge it sits on.
-const INSET: f32 = 8.;
 /// How far the cue rises as it comes in.
 const RISE: f32 = 4.;
 /// The still dot before "Needs you".
@@ -45,115 +46,6 @@ const PROJECT_MARK: &str = "project-";
 pub(super) const SECTION_MARK: &str = "section-";
 /// How long a folded project may take to unfold before its session opens anyway.
 const UNFOLD_WAIT: Duration = Duration::from_millis(600);
-
-/// The edge of the list the cue sits on.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Edge {
-    Top,
-    Bottom,
-}
-
-/// Where a waiting session is in the window, top to bottom: its row's mark, or its folded project's head.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub(super) struct Spot {
-    pub top: f32,
-    pub bottom: f32,
-    pub folded: bool,
-}
-
-impl Spot {
-    fn of(bounds: Bounds<Pixels>, folded: bool) -> Self {
-        Spot {
-            top: bounds.top().into(),
-            bottom: bounds.bottom().into(),
-            folded,
-        }
-    }
-
-    fn middle(self) -> f32 {
-        (self.top + self.bottom) / 2.
-    }
-}
-
-/// The waiting sessions out of sight: how many, the nearest one's index, and the edge it lies beyond.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub(super) struct Out {
-    pub nearest: usize,
-    pub edge: Edge,
-    pub count: usize,
-}
-
-/// Which waiting sessions the list's view (`top` to `bottom`) does not show, and which is nearest. A row is in view
-/// when its mark's middle is. A session in a folded project is out of view wherever its head is: it lies beyond the
-/// edge its head lies beyond, and below when its head is in view. Nearest is the least distance from the view; the
-/// first in list order wins a tie.
-pub(super) fn out_of_view(spots: &[Spot], top: f32, bottom: f32) -> Option<Out> {
-    let mut count = 0;
-    let mut nearest: Option<(f32, usize, Edge)> = None;
-    for (ix, spot) in spots.iter().enumerate() {
-        let middle = spot.middle();
-        let (distance, edge) = if middle < top {
-            (top - middle, Edge::Top)
-        } else if middle > bottom {
-            (middle - bottom, Edge::Bottom)
-        } else if spot.folded {
-            (0., Edge::Bottom)
-        } else {
-            continue;
-        };
-        count += 1;
-        if nearest.is_none_or(|(best, _, _)| distance < best) {
-            nearest = Some((distance, ix, edge));
-        }
-    }
-    nearest.map(|(_, nearest, edge)| Out { nearest, edge, count })
-}
-
-/// The list's scroll offset (`offset`, 0 down to `-max`) that brings a session's row (`spot`) to the middle of the
-/// view (`top` to `bottom`), or as near as the list scrolls.
-pub(super) fn offset_to_show(offset: f32, max: f32, spot: Spot, top: f32, bottom: f32) -> f32 {
-    (offset + (top + bottom) / 2. - spot.middle()).clamp(-max.max(0.), 0.)
-}
-
-/// The cue's box in its view, whose origin is `frame`'s: a row inset from the list's sides, on the list's `edge`.
-pub(super) fn place(edge: Edge, list: Bounds<Pixels>, frame: Bounds<Pixels>) -> Bounds<Pixels> {
-    let left = list.left() - frame.left() + px(INSET);
-    let width = (list.size.width - px(INSET * 2.)).max(px(0.));
-    let top = match edge {
-        Edge::Top => list.top() - frame.top() + px(INSET),
-        Edge::Bottom => list.bottom() - frame.top() - px(INSET + ROW),
-    };
-    Bounds::new(point(left, top), size(width, px(ROW)))
-}
-
-/// A waiting session the cue can point to.
-#[derive(Clone, Debug, PartialEq)]
-pub(super) struct Target {
-    pub session: String,
-    pub title: SharedString,
-    pub project: SharedString,
-    /// The folded project or section it is hidden in, to unfold.
-    pub folded: Option<Place>,
-    pub spot: Spot,
-}
-
-/// What the cue shows: the nearest waiting session out of sight, how many are, and where the cue goes.
-#[derive(Clone, Debug, PartialEq)]
-pub(super) struct Cue {
-    pub edge: Edge,
-    pub count: usize,
-    pub target: Target,
-    place: Bounds<Pixels>,
-}
-
-/// What the list showed at its last prepaint, as far as the cue reads it.
-#[derive(Clone, Debug, PartialEq)]
-pub(super) struct Snapshot {
-    marks: Vec<(SharedString, Bounds<Pixels>)>,
-    list: Bounds<Pixels>,
-    frame: Bounds<Pixels>,
-    filtering: bool,
-}
 
 /// The cue's view, drawn over the sidebar's pane after its moving marks (`sidebar.rs`, `render_sidebar`).
 pub(super) struct EdgeCue {
