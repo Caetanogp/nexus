@@ -5979,6 +5979,7 @@ name = "nexus-desktop-new-session"
 version = "0.1.0"
 dependencies = [
  "gpui-kit",
+ "gpui-pre",
  "nexus-desktop-agents",
  "nexus-desktop-core",
  "nexus-desktop-models",

@@ -23,7 +23,7 @@ use nexus_workbench::event::{Effort, PermissionMode, SessionAgent, Via};
 use nexus_workbench::project_defaults::{ProjectDefaults, Workspace as WorksIn};
 use serde_json::{Value, json};
 
-use super::code_dock::{EFFORTS, effort, menu_box, menu_label, menu_row};
+use super::code_dock::{effort, menu_box, menu_label, menu_row};
 use super::menu_side::Side;
 use super::model_menu::{bottom_fade, harness_mark, maker_mark, provider_model_maker};
 use super::place_links::{LinkNote, MissingRepo};
@@ -37,54 +37,21 @@ use crate::i18n::tr;
 use crate::motion::{self, TweenExt as _};
 use crate::palette::Palette;
 pub(super) use crate::ui::card_buttons::mode_icon;
+use nexus_desktop_new_session::chips::{
+    CLOUD_HINT, cloud_closed_note, context_chip, effort_name, home_note, where_chip,
+};
+pub(super) use nexus_desktop_new_session::chips::{cloud_closed, toolbar_chip, usage_donut};
 pub(super) use nexus_desktop_new_session::form::{
     CodeForm, LaunchList, LaunchRow, LocalProviderChoice, PINNED_MAX, PanelPick, PickerGroup, RowNames, RowPay,
     SessionPick, SessionUpdate, default_name, digit_badge, listed_pick_in, plan_only, project_pick, source_at,
 };
+pub(super) use nexus_desktop_new_session::menus::{DROP, LaunchMenu, menu_by_chip, menu_under_box, model_panel_width};
+use nexus_desktop_new_session::menus::{LAUNCH_BODY, drop_for, menu_beside};
 
 mod who_pays;
 
 /// How many of the project's sessions show under the composer.
 const RECENTS: usize = 3;
-
-/// The model panel's size; its list scrolls inside it.
-const LAUNCH_BODY: f32 = 352.;
-const PANEL_WIDTH: f32 = 572.;
-/// How far the model panel keeps from the window's edges (`snap_to_window_with_margin`).
-const PANEL_MARGIN: f32 = 8.;
-
-/// The model panel's width in a window `window` wide: its full width, or the window's less its margins, so its right
-/// pane never runs off a narrow window such as the Ask Nexus panel. Before the first frame (`0`), its full width.
-pub(super) fn model_panel_width(window: f32) -> f32 {
-    if window <= 0. {
-        return PANEL_WIDTH;
-    }
-    PANEL_WIDTH.min(window - 2. * PANEL_MARGIN)
-}
-
-/// How far a menu under its chip drops as it opens (`motion::Phase::menu`: negative is down, away from the chip).
-pub(super) const DROP: f32 = -4.;
-
-/// The new session's menus.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum LaunchMenu {
-    Project,
-    /// The section the session goes in, or none (`section_pick.rs`).
-    Section,
-    Workspace,
-    /// Where it runs: this computer, Cloud, or a server.
-    Machine,
-    /// The model panel: the agent and its model, who pays, the reasoning and the permissions.
-    Model,
-    /// Which of the agent's plan accounts new sessions start on (`account_chip.rs`).
-    Account,
-    /// The effort chip's levels.
-    Effort,
-    /// The permission mode chip's modes.
-    Mode,
-    /// The screen's background (`backdrop.rs`).
-    Background,
-}
 
 impl Workspace {
     pub(super) fn session_pick_org(&self, cx: &App) -> Option<String> {
@@ -3598,110 +3565,6 @@ pub(super) struct UsageParts {
     pub hint: String,
 }
 
-/// A chip of the where line: an icon, a value and, when it opens a menu, a chevron. The label truncates, its tooltip has it whole.
-fn context_chip(
-    id: &'static str,
-    icon: Lucide,
-    label: SharedString,
-    open: Option<bool>,
-    frosted: bool,
-    palette: Palette,
-) -> Stateful<Div> {
-    where_chip(id, icon, label, open, frosted, false, palette)
-}
-
-/// A where-line chip that, `icon_only`, keeps just its icon in a 28px square: a narrow strip's section and machine
-/// (`composer_strip::StripTier`). Its tooltip still names it.
-fn where_chip(
-    id: &'static str,
-    icon: Lucide,
-    label: SharedString,
-    open: Option<bool>,
-    frosted: bool,
-    icon_only: bool,
-    palette: Palette,
-) -> Stateful<Div> {
-    h_flex()
-        .id(id)
-        .relative()
-        .when(frosted, |chip| {
-            chip.child(super::backdrop::frost(
-                6.,
-                palette.solid().raised.opacity(0.6),
-                Some(palette.solid().border),
-            ))
-        })
-        .map(|chip| {
-            if icon_only {
-                chip.flex_none().w(px(28.)).justify_center()
-            } else {
-                chip.flex_shrink(1.).min_w_0().max_w(px(240.)).px(px(8.))
-            }
-        })
-        .h(px(28.))
-        .gap(px(6.))
-        .rounded(px(6.))
-        .text_size(px(13.))
-        .line_height(px(18.))
-        .text_color(palette.muted)
-        .when(open == Some(true), |chip| chip.bg(palette.hover))
-        .child(glyph(icon, palette.muted).size(px(14.)))
-        .role(if open.is_some() || id == "launch-repo" {
-            Role::Button
-        } else {
-            Role::Label
-        })
-        .aria_label(label.clone())
-        .tooltip({
-            let label = label.clone();
-            move |window, cx| Tooltip::new(label.clone()).build(window, cx)
-        })
-        .when(!icon_only, |chip| chip.child(div().min_w_0().truncate().child(label)))
-        .when(open.is_some(), |chip| {
-            chip.cursor_pointer().hover(|style| style.bg(palette.hover))
-        })
-        .when_some(open.filter(|_| !icon_only), |chip, open| {
-            chip.child(
-                // The chevron turns over while the menu is open, as the chat composer's model chip's.
-                Icon::new(Lucide::ChevronDown)
-                    .size(px(14.))
-                    .text_color(palette.faint)
-                    .with_tween(
-                        SharedString::from(format!("{id}-chevron")),
-                        if open { 1. } else { 0. },
-                        motion::Tween::new(motion::COLLAPSE, motion::ease_out),
-                        |icon, turn| icon.rotate(radians(std::f32::consts::PI * turn)),
-                    ),
-            )
-        })
-}
-
-/// A where-line menu beside its 28px chip, above everything: under it, or over it when `side` says so
-/// (`menu_side.rs`).
-fn menu_beside(side: Side, menu: impl IntoElement) -> impl IntoElement {
-    let gap = px(super::menu_side::GAP);
-    let (top, anchor, offset) = if side.above {
-        (px(0.), Anchor::BottomLeft, -gap)
-    } else {
-        (px(28.), Anchor::TopLeft, gap)
-    };
-    div().absolute().left_0().top(top).child(
-        deferred(
-            anchored()
-                .anchor(anchor)
-                .offset(point(px(0.), offset))
-                .snap_to_window_with_margin(px(super::menu_side::MARGIN))
-                .child(menu),
-        )
-        .with_priority(1),
-    )
-}
-
-/// How far a menu travels as it opens: away from its chip, so down under it and up over it.
-fn drop_for(side: Side) -> f32 {
-    if side.above { -DROP } else { DROP }
-}
-
 /// The limit the donut shows: the plan's 5-hour limit, else the tightest one the session's `model` works against. None
 /// when the plan cannot be read, as [`nexus_workbench::allowance::limiting_for`] decides.
 fn five_hour<'a>(
@@ -3774,143 +3637,6 @@ fn usage_hint(source: nexus_workbench::allowance::Source, read: PlanRead<'_>, no
     lines.join("\n")
 }
 
-/// The donut: the share used as an arc over a full track, 2px thick. Low, the arc is the billing amber. Hollow (no
-/// arc) when nothing was read or nothing is used. The Overview's Context fact uses it as its gauge.
-pub(in crate::workspace) fn usage_donut(used: Option<i64>, low: bool, palette: Palette) -> impl IntoElement {
-    let arc = if low { palette.warning } else { palette.muted };
-    gpui_kit::canvas(
-        |_, _, _| (),
-        move |bounds, _, window, _| {
-            let center = bounds.center();
-            let radius = 5.5_f32;
-            for (fraction, color) in [(1., palette.border), (used.unwrap_or(0) as f32 / 100., arc)] {
-                if fraction <= 0. {
-                    continue;
-                }
-                let mut path = gpui_kit::PathBuilder::stroke(px(2.));
-                for step in 0..=100 {
-                    let angle = -std::f32::consts::FRAC_PI_2 + fraction * std::f32::consts::TAU * step as f32 / 100.;
-                    let point =
-                        gpui_kit::point(center.x + px(radius * angle.cos()), center.y + px(radius * angle.sin()));
-                    if step == 0 {
-                        path.move_to(point);
-                    } else {
-                        path.line_to(point);
-                    }
-                }
-                if let Ok(path) = path.build() {
-                    window.paint_path(path, color);
-                }
-            }
-        },
-    )
-    .size(px(14.))
-    // A crowded toolbar row would shrink its width and clip the ring's sides.
-    .flex_none()
-}
-
-/// A one-row note under the where line (a link that found no project, or the Nexus app owning Code sessions), its
-/// text on the chips' icon column, with an optional action at the right.
-fn home_note(note: SharedString, action: Option<AnyElement>, palette: Palette) -> impl IntoElement {
-    h_flex()
-        .mt(px(16.))
-        .h(px(28.))
-        .pl(px(12.))
-        .pr(px(4.))
-        .gap(px(8.))
-        .child(
-            div()
-                .flex_1()
-                .min_w(px(0.))
-                .truncate()
-                .text_size(px(13.))
-                .line_height(px(18.))
-                .text_color(palette.muted)
-                .child(note),
-        )
-        .children(action)
-}
-
-/// A chip in the composer's toolbar: 28 tall, the 14 icon and 13 text, `menu-hover` while hovered or open. `icon_only`
-/// makes it a 28 square (narrow panes, or a chip with no words).
-pub(super) fn toolbar_chip(id: &'static str, open: bool, icon_only: bool, palette: Palette) -> Stateful<Div> {
-    h_flex()
-        .id(id)
-        .role(Role::Button)
-        .flex_none()
-        .h(px(28.))
-        .gap(px(6.))
-        .rounded(px(6.))
-        .cursor_pointer()
-        .text_size(px(13.))
-        .line_height(px(18.))
-        .text_color(palette.foreground)
-        .map(|chip| {
-            if icon_only {
-                chip.w(px(28.)).justify_center()
-            } else {
-                chip.px(px(8.))
-            }
-        })
-        .hover(|style| style.bg(palette.menu_hover))
-        .when(open, |chip| chip.bg(palette.menu_hover))
-}
-
-/// The model panel by its chip: under a new session's box, or over an open session's, docked at the window's foot.
-pub(super) fn menu_by_chip(menu: AnyElement, below: bool) -> AnyElement {
-    if below {
-        return menu_under_box(menu, true).into_any_element();
-    }
-    div()
-        .absolute()
-        .top_0()
-        .left_0()
-        .child(
-            deferred(
-                anchored()
-                    .anchor(Anchor::BottomLeft)
-                    .offset(point(px(0.), px(-8.)))
-                    .snap_to_window_with_margin(px(12.))
-                    .child(menu),
-            )
-            .with_priority(1),
-        )
-        .into_any_element()
-}
-
-/// A menu opened from a launch chip in the composer's strip, under the box (`composer_strip.rs`): 8px under the chip,
-/// left- or right-aligned to it.
-pub(super) fn menu_under_box(menu: AnyElement, right: bool) -> impl IntoElement {
-    let corner = div().absolute().top(px(28.));
-    let corner = if right { corner.right_0() } else { corner.left_0() };
-    corner.child(
-        deferred(
-            anchored()
-                .anchor(if right { Anchor::TopRight } else { Anchor::TopLeft })
-                // A classic box's toolbar sits 10px over its foot: its menus drop 8px under the box.
-                .offset(point(
-                    px(0.),
-                    px(if crate::paths::minimal_composer() { 8. } else { 18. }),
-                ))
-                .snap_to_window_with_margin(px(8.))
-                .child(menu),
-        )
-        .with_priority(1),
-    )
-}
-
-/// An effort's word in the chip and the picker ("XHigh" reads "Extra high", no thinking reads "Off").
-fn effort_name(effort: Effort) -> &'static str {
-    match effort {
-        Effort::Disabled => "Off",
-        Effort::Xhigh => "Extra high",
-        _ => EFFORTS
-            .iter()
-            .find(|(level, _)| *level == effort)
-            .map_or("Default", |(_, name)| *name),
-    }
-}
-
 /// Who pays, by name: "Claude plan", "ChatGPT plan", or the organization's budget. Never "Credits" or "key".
 /// Subtitle of the Auto row. Before access loads (`None`) it says "checking", like the chip does.
 fn auto_row_hint(resolved: Option<Payer>, plans: bool, agent: SessionAgent, org: &str) -> String {
@@ -3945,42 +3671,6 @@ fn payer_name(payer: Payer, agent: SessionAgent, org: &str) -> Option<String> {
     }
 }
 
-/// The Cloud row's hint in "Runs on".
-const CLOUD_HINT: &str = "A machine of its own. Keeps running when you close the laptop";
-
-/// Why Cloud is greyed in "Runs on": the line Settings › Cloud shows (`words::unavailable_line`) when the cloud account
-/// says cloud machines are unavailable. None while the account is not read or its read failed: Cloud stays enabled, and
-/// picking it shows the setup card with its fix (Try again, Sign in).
-pub(super) fn cloud_closed(account: Option<&Result<crate::cloud::CloudAccount, SharedString>>) -> Option<&'static str> {
-    match account? {
-        Ok(account) if !account.availability.available => Some(crate::cloud::words::unavailable_line(
-            account.availability.reason.as_deref(),
-        )),
-        _ => None,
-    }
-}
-
-/// The quiet line under the greyed Cloud row: an info icon and muted text, as the project's cloud default row has it.
-fn cloud_closed_note(reason: &'static str, palette: Palette) -> impl IntoElement {
-    h_flex()
-        .debug_selector(|| "launch-machine-cloud-reason".into())
-        .items_start()
-        .gap(px(8.))
-        .px(px(10.))
-        .pt(px(4.))
-        .pb(px(6.))
-        .text_size(px(12.))
-        .line_height(px(17.))
-        .text_color(palette.muted)
-        .child(
-            div()
-                .flex_none()
-                .pt(px(1.5))
-                .child(Icon::new(Lucide::Info).size(px(14.)).text_color(palette.icon)),
-        )
-        .child(div().flex_1().min_w(px(0.)).child(reason))
-}
-
 #[cfg(test)]
 mod tests {
     fn server_form(models: &[&str]) -> super::CodeForm {
@@ -3997,14 +3687,6 @@ mod tests {
             }],
             ..CodeForm::default()
         }
-    }
-
-    #[cfg(feature = "grok")]
-    #[test]
-    fn the_model_panel_fits_a_narrow_window() {
-        assert_eq!(model_panel_width(0.), PANEL_WIDTH, "before the first frame");
-        assert_eq!(model_panel_width(1280.), PANEL_WIDTH);
-        assert_eq!(model_panel_width(440.), 424., "the Ask Nexus panel");
     }
 
     #[test]
@@ -4780,35 +4462,3 @@ mod project_picker_tests;
 #[cfg(test)]
 #[path = "runs_on_cloud_tests.rs"]
 mod runs_on_cloud_tests;
-
-#[cfg(test)]
-mod donut_tests {
-    use super::{Palette, usage_donut};
-    // `gpui_kit::*` brings a `test` attribute of its own: the standard one is named, so `#[gpui_kit::test]` expands.
-    use core::prelude::v1::test;
-    use gpui_kit::prelude::*;
-    use gpui_kit::*;
-
-    /// A toolbar row too narrow for its children: the donut, then a wide neighbour.
-    struct Crowded;
-
-    impl Render for Crowded {
-        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-            let palette = Palette::for_choice(crate::palette::ThemeChoice::Dark, WindowAppearance::Dark);
-            div()
-                .flex()
-                .w(px(40.))
-                .child(usage_donut(Some(93), false, palette))
-                .child(div().debug_selector(|| "after-donut".into()).w(px(200.)).h(px(10.)))
-        }
-    }
-
-    #[gpui_kit::test]
-    fn donut_keeps_its_width_in_a_crowded_row(cx: &mut TestAppContext) {
-        cx.update(gpui_kit::init);
-        let (_, cx) = cx.add_window_view(|_, _| Crowded);
-        cx.update(|window, cx| window.draw(cx).clear(cx));
-        let after = cx.debug_bounds("after-donut").expect("the neighbour is drawn");
-        assert_eq!(after.left(), px(14.), "the donut shrank below 14px");
-    }
-}

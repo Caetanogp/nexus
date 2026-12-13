@@ -12,18 +12,18 @@ use gpui_kit::component::v_flex;
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
-use super::new_code::LaunchMenu;
+use crate::menus::LaunchMenu;
 
 /// The space between a chip and its menu.
-pub(super) const GAP: f32 = 8.;
+pub const GAP: f32 = 8.;
 /// The space a menu keeps from the window's edge.
-pub(super) const MARGIN: f32 = 12.;
+pub const MARGIN: f32 = 12.;
 /// A capped menu is never shorter than this, even in a tiny window.
 const MIN_HEIGHT: f32 = 120.;
 
 /// Where a menu opens, and the most height it may take.
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub(super) struct Side {
+pub struct Side {
     pub above: bool,
     pub max_height: Option<f32>,
 }
@@ -52,7 +52,7 @@ struct Seen {
 
 /// The open menu's measurements. One menu is open at a time; each opening forgets the last one's height and side.
 #[derive(Clone, Default)]
-pub(super) struct MenuSide(Rc<Cell<Seen>>);
+pub struct MenuSide(Rc<Cell<Seen>>);
 
 impl MenuSide {
     /// Call on each render with the open menu. An opening forgets the last menu's height and side; a closing keeps

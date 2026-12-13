@@ -31,3 +31,7 @@ nexus-desktop-core = { path = "../nexus-desktop-core" }
 # The local providers a session can run on (`form.rs`).
 nexus-providers = { path = "../nexus-providers" }
 serde_json = { version = "=1.0.157", features = ["preserve_order"] }
+
+[dev-dependencies]
+# GPUI's test platform for the usage donut's drawing test (`chips.rs`).
+gpui-pre = { version = "=0.3.11", features = ["test-support"] }
