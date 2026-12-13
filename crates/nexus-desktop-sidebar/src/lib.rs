@@ -1,12 +1,15 @@
 //! The sidebar: for now its rows (`rows.rs`), the session tree's rules (`session_tree.rs`), a Gateway project's rows
 //! and menu (`gateway_rows.rs`), and the rules for its lists: projects and sections (`project_groups.rs`,
 //! `project_list.rs`, `session_sections.rs`), session order and paging (`session_order.rs`, `sessions_list.rs`), and
-//! where a dragged session lands (`session_drop.rs`, `session_drag_machine.rs`). The app's `workspace/sidebar*.rs` still hold the sidebar's state and its
+//! where a dragged session lands (`session_drop.rs`, `session_drag_machine.rs`), and the sidebar's kept folds (`folds.rs`) and its ask to bring a new head
+//! into view (`reveal.rs`). The app's `workspace/sidebar*.rs` still hold the sidebar's state and its
 //! view, and re-export what moved here at the old paths.
 
+pub mod folds;
 pub mod gateway_rows;
 pub mod project_groups;
 pub mod project_list;
+pub mod reveal;
 pub mod rows;
 pub mod session_drag_machine;
 pub mod session_drop;

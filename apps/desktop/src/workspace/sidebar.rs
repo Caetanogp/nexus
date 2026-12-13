@@ -257,7 +257,7 @@ impl Sidebar {
             saved_folds: Default::default(),
         };
         // The folds the person left at the last quit.
-        saved_folds.apply(&mut sidebar);
+        sidebar.apply_folds(&saved_folds);
         sidebar.saved_folds = saved_folds;
         sidebar
     }

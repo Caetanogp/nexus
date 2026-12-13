@@ -10,6 +10,10 @@ rust-version.workspace = true
 publish = false
 license = "MIT"
 
+[features]
+# `Reveal::asked`, for the app's tests. `cfg(test)` is set only for this crate's own tests.
+test-support = []
+
 [dependencies]
 gpui-kit = { version = "=0.9.0", features = ["tree-sitter-languages"] }
 nexus-desktop-ui = { path = "../nexus-desktop-ui" }

@@ -32,28 +32,6 @@ fn window(cx: &mut TestAppContext) -> (Entity<Workspace>, &mut VisualTestContext
     (workspace, cx)
 }
 
-#[test]
-fn nothing_kept_reads_as_nothing_folded() {
-    let _settings = IsolatedAppSettings::new();
-    assert_eq!(Folds::load(), Folds::default());
-}
-
-#[test]
-fn a_field_this_version_does_not_know_does_not_lose_the_folds() {
-    let _settings = IsolatedAppSettings::new();
-    crate::paths::save_sidebar_folds(serde_json::json!({
-        "projects": ["p"],
-        "openAside": ["Settled", "Later"],
-        "unknown": true,
-    }));
-    let folds = Folds::load();
-    assert!(folds.projects.contains("p"));
-    assert!(folds.sections.is_empty(), "a missing field is empty");
-    // A group this version does not know stays shut.
-    assert_eq!(super::aside("Settled"), Some(Aside::Settled));
-    assert_eq!(super::aside("Later"), None);
-}
-
 #[gpui_kit::test]
 fn a_new_sidebar_starts_with_the_folds_the_last_one_left(cx: &mut TestAppContext) {
     let _settings = IsolatedAppSettings::new();
