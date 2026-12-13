@@ -17,3 +17,7 @@ test-support = []
 gpui-kit = { version = "=0.9.0", features = ["tree-sitter-languages"] }
 # Pull requests and their links (`review_pick.rs`).
 nexus-workbench = { path = "../nexus-workbench", features = ["opencode"] }
+
+[dev-dependencies]
+# Agent lists as a host sends them, for the harness tests.
+serde_json = { version = "=1.0.157", features = ["preserve_order"] }

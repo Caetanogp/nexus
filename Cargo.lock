@@ -5980,6 +5980,7 @@ version = "0.1.0"
 dependencies = [
  "gpui-kit",
  "nexus-workbench",
+ "serde_json",
 ]
 
 [[package]]
