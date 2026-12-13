@@ -53,6 +53,9 @@ use nexus_desktop_new_session::menus::{drop_for, menu_beside};
 use nexus_desktop_new_session::model_panel::{
     PanelParts, enter_hint, panel_keys, render_model_panel, render_model_status,
 };
+use nexus_desktop_new_session::model_rows::{
+    render_auto_any_row, render_empty, render_gap, render_heading, render_more_models_row, render_pinned_note,
+};
 use nexus_desktop_new_session::section_chip::render_section_chip;
 use nexus_desktop_new_session::workspace_menu::{WorkspacePick, render_workspace_menu};
 
@@ -2393,50 +2396,15 @@ impl Workspace {
         palette: Palette,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        use super::code_picker::{Heading, PanelItem};
-        let heading = |text: SharedString| {
-            div()
-                .flex_none()
-                .w_full()
-                .px(px(8.))
-                .pt(px(8.))
-                .pb(px(4.))
-                .text_size(px(11.5))
-                .text_color(palette.faint)
-                .child(text)
-                .into_any_element()
-        };
+        use super::code_picker::PanelItem;
         match item {
-            PanelItem::Empty => div()
-                .w_full()
-                .px(px(12.))
-                .py(px(28.))
-                .text_center()
-                .text_size(px(13.))
-                .text_color(palette.muted)
-                .child(if launch.searching {
-                    "No model matches."
-                } else if launch.plain {
-                    "Loading models…"
-                } else {
-                    "No agent is installed here."
-                })
-                .into_any_element(),
-            PanelItem::Heading(Heading::Auto) => heading("Auto".into()),
-            PanelItem::Heading(Heading::Pinned) => heading("Pinned".into()),
-            PanelItem::Heading(Heading::Source(source)) => heading(source.heading().into()),
-            PanelItem::PinnedNote => div()
-                .w_full()
-                .px(px(8.))
-                .pb(px(6.))
-                .text_size(px(12.))
-                .text_color(palette.faint)
-                .child("Pin a model to keep it here, with a digit to pick it.")
-                .into_any_element(),
-            PanelItem::AutoAgent => self.render_auto_any_row(palette),
+            PanelItem::Empty => render_empty(launch.searching, launch.plain, palette),
+            PanelItem::Heading(heading) => render_heading(heading, palette),
+            PanelItem::PinnedNote => render_pinned_note(palette),
+            PanelItem::AutoAgent => render_auto_any_row(self, palette, cx),
             PanelItem::Model(ix) => self.render_model_row(ix, launch, palette, cx),
-            PanelItem::MoreModels => self.render_more_models_row(launch.panel.rows.len(), palette, cx),
-            PanelItem::Gap => div().flex_none().h(px(6.)).into_any_element(),
+            PanelItem::MoreModels => render_more_models_row(self, launch.panel.rows.len(), palette, cx),
+            PanelItem::Gap => render_gap(),
             PanelItem::Missing(ix) => match launch.missing.get(ix).copied() {
                 Some(row) => {
                     let first = launch.panel.rows.len();
@@ -2460,58 +2428,6 @@ impl Workspace {
                 None => div().into_any_element(),
             },
         }
-    }
-
-    /// "Auto · any agent": one row above the agents, for a new session with two or more agents Auto routes.
-    fn render_auto_any_row(&self, palette: Palette) -> AnyElement {
-        let picked = self.code_form.auto_any;
-        h_flex()
-            .id("launch-auto-any")
-            .flex_none()
-            .w_full()
-            .h(px(28.))
-            .px(px(8.))
-            .gap(px(8.))
-            .rounded(px(7.))
-            .cursor_pointer()
-            .text_size(px(13.))
-            .hover(|style| super::code_dock::menu_item_hover(style, palette))
-            .on_click(self.composer.ask(super::composer::ComposerEvent::PickAnyAgent))
-            .child(Icon::new(Lucide::Sparkles).size(px(13.)).text_color(palette.icon))
-            .child(div().flex_1().min_w(px(0.)).truncate().child("Auto · any agent"))
-            .child(digit_badge("0", palette))
-            .child(div().w(px(14.)).flex_none().when(picked, |slot| {
-                slot.child(Icon::new(Lucide::Check).size(px(13.)).text_color(palette.foreground))
-            }))
-            .into_any_element()
-    }
-
-    /// "More models", the calm panel's foot, after its `rows`: the cursor is on it and a click browses every model.
-    fn render_more_models_row(&self, rows: usize, palette: Palette, cx: &mut Context<Self>) -> AnyElement {
-        let cursor = self.composer.state(cx).picker.cursor == rows;
-        h_flex()
-            .id("launch-all-models")
-            .flex_none()
-            .w_full()
-            .h(px(28.))
-            .px(px(8.))
-            .gap(px(8.))
-            .rounded(px(7.))
-            .cursor_pointer()
-            .text_size(px(13.))
-            .text_color(palette.muted)
-            .when(cursor, |item| item.bg(palette.menu_hover))
-            .on_mouse_move(cx.listener(move |this, _, _, cx| {
-                if this.composer.state(cx).picker.cursor != rows {
-                    this.composer.edit(cx, |composer, _| composer.picker.cursor = rows);
-                    cx.notify();
-                }
-            }))
-            .on_click(cx.listener(|this, _, _, cx| this.browse_all_models(cx)))
-            .child(Icon::new(Lucide::LayoutGrid).size(px(13.)).text_color(palette.icon))
-            .child(div().flex_1().child("More models"))
-            .child(Icon::new(Lucide::ChevronRight).size(px(13.)).text_color(palette.faint))
-            .into_any_element()
     }
 
     /// One of the panel's model rows, at its place in the rows.
@@ -3300,6 +3216,25 @@ impl NewSessionHost for Workspace {
 
     fn dismiss_model_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.dismiss_code_model_menu(window, cx);
+    }
+
+    fn picker_cursor(&self, cx: &App) -> usize {
+        self.composer.state(cx).picker.cursor
+    }
+
+    fn hover_panel_row(&mut self, ix: usize, cx: &mut Context<Self>) {
+        if self.composer.state(cx).picker.cursor != ix {
+            self.composer.edit(cx, |composer, _| composer.picker.cursor = ix);
+            cx.notify();
+        }
+    }
+
+    fn pick_any_agent(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.pick_auto_any(window, cx);
+    }
+
+    fn browse_all_models(&mut self, cx: &mut Context<Self>) {
+        Workspace::browse_all_models(self, cx);
     }
 
     fn new_section(&mut self, window: &mut Window, cx: &mut Context<Self>) {

@@ -29,6 +29,9 @@ pub struct FakeHost {
     pub machine_picks: Vec<MachinePick>,
     pub workspace_picks: Vec<WorkspacePick>,
     pub dismissed: usize,
+    pub cursor: usize,
+    pub any_agent: usize,
+    pub browsed: usize,
 }
 
 impl Render for FakeHost {
@@ -115,5 +118,21 @@ impl NewSessionHost for FakeHost {
 
     fn dismiss_model_panel(&mut self, _: &mut Window, _: &mut Context<Self>) {
         self.dismissed += 1;
+    }
+
+    fn picker_cursor(&self, _: &App) -> usize {
+        self.cursor
+    }
+
+    fn hover_panel_row(&mut self, ix: usize, _: &mut Context<Self>) {
+        self.cursor = ix;
+    }
+
+    fn pick_any_agent(&mut self, _: &mut Window, _: &mut Context<Self>) {
+        self.any_agent += 1;
+    }
+
+    fn browse_all_models(&mut self, _: &mut Context<Self>) {
+        self.browsed += 1;
     }
 }

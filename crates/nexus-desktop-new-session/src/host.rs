@@ -46,4 +46,12 @@ pub trait NewSessionHost: Sized + 'static {
     fn pick_workspace(&mut self, pick: WorkspacePick, window: &mut Window, cx: &mut Context<Self>);
     /// Close the model panel, on a click outside it.
     fn dismiss_model_panel(&mut self, window: &mut Window, cx: &mut Context<Self>);
+    /// The model panel's cursor: the row Enter picks.
+    fn picker_cursor(&self, cx: &App) -> usize;
+    /// The pointer is over the panel's row `ix`: the cursor moves there.
+    fn hover_panel_row(&mut self, ix: usize, cx: &mut Context<Self>);
+    /// Start on Auto with any agent ("Auto · any agent").
+    fn pick_any_agent(&mut self, window: &mut Window, cx: &mut Context<Self>);
+    /// Open every model, from the calm panel's "More models".
+    fn browse_all_models(&mut self, cx: &mut Context<Self>);
 }
