@@ -2,15 +2,15 @@
 
 use gpui_kit::SharedString;
 
-use crate::i18n::tr;
+use nexus_desktop_ui::i18n::tr;
 
 /// The sessions a project lists before "Show N more".
-pub(super) const PER_PROJECT: usize = 5;
+pub const PER_PROJECT: usize = 5;
 
 /// Which of a project's rows show, in their order, and how many wait behind "Show N more". `keep[i]`: row `i` needs
 /// the person, runs or is open, so it always shows, past the five too. The rest fill what is left of the five in list
 /// order. `expanded`: the person pressed "Show N more", and every row shows.
-pub(super) fn limited(keep: &[bool], expanded: bool) -> (Vec<bool>, usize) {
+pub fn limited(keep: &[bool], expanded: bool) -> (Vec<bool>, usize) {
     if expanded || keep.len() <= PER_PROJECT {
         return (vec![true; keep.len()], 0);
     }
@@ -30,7 +30,7 @@ pub(super) fn limited(keep: &[bool], expanded: bool) -> (Vec<bool>, usize) {
 }
 
 /// The link under a project's first five: "Show 18 more".
-pub(super) fn show_more_label(hidden: usize) -> SharedString {
+pub fn show_more_label(hidden: usize) -> SharedString {
     tr("Show {hidden} more").replace("{hidden}", &hidden.to_string()).into()
 }
 

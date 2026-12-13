@@ -1,8 +1,8 @@
 use core::prelude::v1::test;
 
 use super::*;
-use crate::code::Aside;
-use crate::workspace::session_drop::{Place, Put};
+use crate::session_drop::{Place, Put};
+use nexus_desktop_sessions::code::Aside;
 
 fn drag() -> Facts {
     Facts {

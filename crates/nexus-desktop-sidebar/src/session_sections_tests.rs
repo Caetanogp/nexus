@@ -1,7 +1,7 @@
 use super::*;
 
 fn session(id: &str, parent: Option<&str>) -> CodeSession {
-    let mut session = crate::workspace::session_keys::tests::session(id);
+    let mut session = crate::test_session::session(id);
     session.parent = parent.map(str::to_string);
     session
 }

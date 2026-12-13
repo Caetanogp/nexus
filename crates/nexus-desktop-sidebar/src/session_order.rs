@@ -3,12 +3,12 @@
 //! the order does not name yet (a new one, or one back from Settled) shows on top, as it would with no order. Pinned
 //! sessions stay above the others: a drag moves a session only among the ones pinned as it is.
 
-use crate::code::CodeSession;
+use nexus_desktop_sessions::code::CodeSession;
 
 /// `sessions`, in the store's order, arranged by `order`: pinned first; in each part, the ones `order` does not name
 /// first, as they came, then the named ones in `order`'s order. Pinned lead even with no order: a section gathers its
 /// sessions project by project, so the store's pinned-first order holds only inside each project's run of them.
-pub(super) fn arrange<'a>(mut sessions: Vec<&'a CodeSession>, order: &[String]) -> Vec<&'a CodeSession> {
+pub fn arrange<'a>(mut sessions: Vec<&'a CodeSession>, order: &[String]) -> Vec<&'a CodeSession> {
     let rank = |session: &CodeSession| order.iter().position(|id| *id == session.id).map_or(0, |at| at + 1);
     // Stable: what `order` does not name keeps the store's order.
     sessions.sort_by_key(|session| (!session.pinned, rank(session)));
@@ -19,7 +19,7 @@ pub(super) fn arrange<'a>(mut sessions: Vec<&'a CodeSession>, order: &[String]) 
 /// together at the spot, in `dragged`'s order. `listed` is the order on screen; a session not in it (one
 /// back from a group put aside, or from the archive) joins it there. None when nothing moves: a target not listed, a
 /// drop on one of them, or one where they already are.
-pub(super) fn moved_all(listed: &[&str], dragged: &[&str], target: &str, after: bool) -> Option<Vec<String>> {
+pub fn moved_all(listed: &[&str], dragged: &[&str], target: &str, after: bool) -> Option<Vec<String>> {
     if dragged.is_empty() || dragged.contains(&target) || !listed.contains(&target) {
         return None;
     }
@@ -33,7 +33,7 @@ pub(super) fn moved_all(listed: &[&str], dragged: &[&str], target: &str, after: 
 /// `order`, a list's new order, with each session `before` named and `order` does not put back after the one it
 /// followed in `before` (or on top). `moved_all` orders only the rows on screen; this keeps the place of a session the
 /// project lent to a section (or put aside), so it comes back there.
-pub(super) fn keep_missing(before: &[String], mut order: Vec<String>) -> Vec<String> {
+pub fn keep_missing(before: &[String], mut order: Vec<String>) -> Vec<String> {
     for (at, id) in before.iter().enumerate() {
         if order.contains(id) {
             continue;
@@ -58,7 +58,7 @@ mod tests {
     }
 
     fn session(id: &str, pinned: bool) -> CodeSession {
-        let mut session = crate::workspace::session_keys::tests::session(id);
+        let mut session = crate::test_session::session(id);
         session.pinned = pinned;
         session
     }

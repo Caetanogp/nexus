@@ -4,11 +4,11 @@
 //! Once the person drags a project, the list keeps their order (`workspace/project_groups.rs`), by each project's [`Entry::key`].
 //! Pinned projects stay above the others, and a project the order does not name yet shows on top of its part.
 
-use super::repo_groups::RepoGroup;
 use crate::project_groups::PlainProject;
+use nexus_desktop_sessions::repo_groups::RepoGroup;
 
 /// One row of the list: a repository's Code projects, or a plain project.
-pub(super) enum Entry<'a, T> {
+pub enum Entry<'a, T> {
     Code(RepoGroup<'a, T>),
     Plain(&'a PlainProject),
 }
@@ -20,7 +20,7 @@ impl<T> Entry<'_, T> {
         match self {
             // A Gateway project keeps its place by its id (`gw:<id>`, its lead's).
             Entry::Code(repo) if repo.gateway => repo.lead.id.clone(),
-            Entry::Code(repo) => match super::repo_groups::repo_key(&repo.lead.remotes) {
+            Entry::Code(repo) => match nexus_desktop_sessions::repo_groups::repo_key(&repo.lead.remotes) {
                 Some(key) => format!("repo:{key}"),
                 None => format!("code:{}", repo.lead.id),
             },
@@ -41,7 +41,7 @@ impl<T> Entry<'_, T> {
 
 /// `entries`, in `merge`'s order, arranged by `order`: pinned first; in each part, the ones `order` does not name
 /// first, as they came, then the named ones in `order`'s order.
-pub(super) fn arrange<'a, T>(entries: Vec<Entry<'a, T>>, order: &[String]) -> Vec<Entry<'a, T>> {
+pub fn arrange<'a, T>(entries: Vec<Entry<'a, T>>, order: &[String]) -> Vec<Entry<'a, T>> {
     if order.is_empty() {
         return entries;
     }
@@ -73,7 +73,7 @@ fn code_key<T>(repo: &RepoGroup<'_, T>) -> (bool, i64) {
 
 /// `repos` (in `code::project_order`, as `repo_groups::group` keeps it) and `plain` in one list. On a tie, a Code
 /// project comes first, and two plain projects keep their ids' order.
-pub(super) fn merge<'a, T>(repos: Vec<RepoGroup<'a, T>>, plain: &'a [PlainProject]) -> Vec<Entry<'a, T>> {
+pub fn merge<'a, T>(repos: Vec<RepoGroup<'a, T>>, plain: &'a [PlainProject]) -> Vec<Entry<'a, T>> {
     let mut plain: Vec<&PlainProject> = plain.iter().collect();
     plain.sort_by(|a, b| b.created_ms.cmp(&a.created_ms).then_with(|| a.id.cmp(&b.id)));
     let mut keyed: Vec<((bool, i64), Entry<'a, T>)> = repos
@@ -93,7 +93,7 @@ pub(super) fn merge<'a, T>(repos: Vec<RepoGroup<'a, T>>, plain: &'a [PlainProjec
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::code::CodeProject;
+    use nexus_desktop_sessions::code::CodeProject;
 
     fn code(id: &str, added_at: i64, pinned: bool) -> CodeProject {
         CodeProject {
@@ -135,13 +135,13 @@ mod tests {
             code("new", 40, false),
             code("pinned-new", 5, true),
         ];
-        projects.sort_by(crate::code::project_order);
+        projects.sort_by(nexus_desktop_sessions::code::project_order);
         let plains = [
             plain("plain-mid", 30),
             plain("plain-oldest", 2),
             plain("plain-newest", 50),
         ];
-        let merged = merge(super::super::repo_groups::group_projects(&projects), &plains);
+        let merged = merge(nexus_desktop_sessions::repo_groups::group_projects(&projects), &plains);
         assert_eq!(
             ids(&merged),
             [
@@ -160,23 +160,23 @@ mod tests {
     fn a_code_project_comes_before_a_plain_one_added_at_the_same_time() {
         let projects = [code("code", 7, false)];
         let plains = [plain("b", 7), plain("a", 7)];
-        let merged = merge(super::super::repo_groups::group_projects(&projects), &plains);
+        let merged = merge(nexus_desktop_sessions::repo_groups::group_projects(&projects), &plains);
         assert_eq!(ids(&merged), ["code", "a", "b"]);
     }
 
     #[test]
     fn with_no_plain_projects_the_code_order_stays() {
         let mut projects = vec![code("a", 1, false), code("b", 2, false), code("c", 3, true)];
-        projects.sort_by(crate::code::project_order);
-        let merged = merge(super::super::repo_groups::group_projects(&projects), &[]);
+        projects.sort_by(nexus_desktop_sessions::code::project_order);
+        let merged = merge(nexus_desktop_sessions::repo_groups::group_projects(&projects), &[]);
         assert_eq!(ids(&merged), ["c", "b", "a"]);
     }
 
     fn arranged(projects: &[CodeProject], plains: &[PlainProject], order: &[&str]) -> Vec<String> {
         let mut projects = projects.to_vec();
-        projects.sort_by(crate::code::project_order);
+        projects.sort_by(nexus_desktop_sessions::code::project_order);
         let order: Vec<String> = order.iter().map(|key| key.to_string()).collect();
-        let merged = merge(super::super::repo_groups::group_projects(&projects), plains);
+        let merged = merge(nexus_desktop_sessions::repo_groups::group_projects(&projects), plains);
         ids(&arrange(merged, &order))
     }
 
@@ -205,7 +205,7 @@ mod tests {
         let mut here = code("here", 1, false);
         here.remotes = vec!["git@github.com:nexus-xyz/nexus.git".into()];
         let projects = [here, code("other", 2, false)];
-        let merged = merge(super::super::repo_groups::group_projects(&projects), &[]);
+        let merged = merge(nexus_desktop_sessions::repo_groups::group_projects(&projects), &[]);
         let keys: Vec<String> = merged.iter().map(Entry::key).collect();
         assert_eq!(keys, ["code:other", "repo:github.com/nexus-xyz/nexus"]);
         assert_eq!(

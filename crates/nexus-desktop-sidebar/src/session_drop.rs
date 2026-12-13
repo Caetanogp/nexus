@@ -15,11 +15,11 @@ use std::rc::Rc;
 
 use nexus_workbench::api::UpdateArgs;
 
-use crate::code::Aside;
+use nexus_desktop_sessions::code::Aside;
 
 /// A list a session row is in.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub(super) enum Place {
+pub enum Place {
     /// A Code project, by its lead's id (`repo_groups.rs`).
     Project(String),
     /// A section the person made, by its id.
@@ -37,7 +37,7 @@ impl Place {
 
 /// What a drop needs to know of the dragged session.
 #[derive(Debug, Clone, PartialEq)]
-pub(super) struct Facts {
+pub struct Facts {
     pub id: String,
     /// Its own Code project (one copy of a repository).
     pub project: String,
@@ -58,7 +58,7 @@ impl Facts {
 
 /// A spot in a project's or a section's list: before or after one of its sessions.
 #[derive(Debug, Clone, PartialEq)]
-pub(super) struct Spot {
+pub struct Spot {
     /// The list's order key: a project's lead's id, or a section's `project_groups::section_key` (`workspace/project_groups.rs`).
     pub project: String,
     /// The section the list is, if it is one: it takes any session.
@@ -76,7 +76,7 @@ pub(super) struct Spot {
 
 /// What the pointer is over during a drag.
 #[derive(Debug, Clone, PartialEq)]
-pub(super) enum Target {
+pub enum Target {
     /// A row of a project: the session lands at this spot.
     Row(Spot),
     /// A project's head or foot: a session put aside comes back to it, and one in a section leaves it.
@@ -103,7 +103,7 @@ impl Target {
 
 /// Where a dropped session goes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum Put {
+pub enum Put {
     /// It stays in its project.
     Stay,
     Settle,
@@ -116,7 +116,7 @@ pub(super) enum Put {
 
 /// Which list a session is filed in: a section, or its own project.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) enum File {
+pub enum File {
     Section(String),
     Project,
 }
@@ -124,7 +124,7 @@ pub(super) enum File {
 /// What a drop does: where the session goes, whether it is pinned or unpinned, the spot it lands at, and the list it
 /// is filed in when that changes.
 #[derive(Debug, Clone, PartialEq)]
-pub(super) struct Plan {
+pub struct Plan {
     pub put: Put,
     pub pin: Option<bool>,
     pub spot: Option<Spot>,
@@ -134,7 +134,7 @@ pub(super) struct Plan {
 /// What dropping `drag` on `target` does to the dragged session itself; None when that target does not take it. A
 /// drag that carries several sessions (`Facts::with`) lands on a row only if each of them may land there, and in a
 /// group if any of them may: the others are there already.
-pub(super) fn plan(drag: &Facts, target: &Target) -> Option<Plan> {
+pub fn plan(drag: &Facts, target: &Target) -> Option<Plan> {
     let mut each = drag.all().map(|one| plan_one(one, target));
     match target {
         Target::Row(_) => {
@@ -146,7 +146,7 @@ pub(super) fn plan(drag: &Facts, target: &Target) -> Option<Plan> {
 }
 
 /// What dropping one session, `drag`, on `target` does to it.
-pub(super) fn plan_one(drag: &Facts, target: &Target) -> Option<Plan> {
+pub fn plan_one(drag: &Facts, target: &Target) -> Option<Plan> {
     let from = &drag.from;
     let put = |put| Plan {
         put,
@@ -212,7 +212,7 @@ pub(super) fn plan_one(drag: &Facts, target: &Target) -> Option<Plan> {
 /// The session's fields that `plan` changes, coming `from` there; None when it changes none, or when it archives
 /// (archiving goes through `archive.rs` for its Undo). `snooze_at` is when a snooze ends (ms) when the plan names no
 /// time.
-pub(super) fn changes(id: &str, from: &Place, plan: &Plan, snooze_at: Option<i64>) -> Option<UpdateArgs> {
+pub fn changes(id: &str, from: &Place, plan: &Plan, snooze_at: Option<i64>) -> Option<UpdateArgs> {
     let snoozed = *from == Place::Aside(Aside::Snoozed);
     let settled = *from == Place::Aside(Aside::Settled);
     let archived = *from == Place::Archived;

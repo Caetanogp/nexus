@@ -24,10 +24,15 @@ nexus-desktop-agents = { path = "../nexus-desktop-agents" }
 # Where unlinked sessions are kept (`paths::detached_sessions`).
 nexus-desktop-services = { path = "../nexus-desktop-services" }
 nexus-workbench = { path = "../nexus-workbench", features = ["opencode"] }
+# The person's projects and sections file (`project_groups.rs`), written whole or not at all.
+nexus-desktop-core = { path = "../nexus-desktop-core" }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "=1.0.157", features = ["preserve_order"] }
 
 [dev-dependencies]
 # Stand-in folders for the session tree's tests (`paths.rs`).
 nexus-desktop-services = { path = "../nexus-desktop-services", features = ["test-support"] }
-# GPUI's test platform for the session tree's drawing test; thread rows built from JSON.
+# GPUI's test platform for the session tree's drawing test.
 gpui-pre = { version = "=0.3.11", features = ["test-support"] }
-serde_json = { version = "=1.0.157", features = ["preserve_order"] }
+# A stand-in folder for the projects file's tests.
+tempfile = "=3.27.0"

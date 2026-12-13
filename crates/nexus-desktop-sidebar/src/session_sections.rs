@@ -4,22 +4,22 @@
 
 use std::collections::{HashMap, HashSet};
 
-use crate::code::{CodeProject, CodeSession};
 use crate::project_groups::{Groups, Section};
+use nexus_desktop_sessions::code::{CodeProject, CodeSession};
 
 /// A section and the sessions filed in it, in the store's order (`session_order::arrange` orders them).
-pub(super) struct Filed<'a> {
+pub struct Filed<'a> {
     pub section: &'a Section,
     pub sessions: Vec<&'a CodeSession>,
 }
 
 /// The projects' sessions as the sidebar lists them, by project.
-pub(super) type Listed<'a> = Vec<(&'a CodeProject, Vec<&'a CodeSession>)>;
+pub type Listed<'a> = Vec<(&'a CodeProject, Vec<&'a CodeSession>)>;
 
 /// Takes the sessions in a section out of `listed`: every section, top first (an empty one too), with its sessions,
 /// and the projects with the rest. The empty workspace (`CodeProject::empty_workspace`) is no project: its sessions
 /// the person put in no section go to the default one (`project_groups::DEFAULT_SECTION`), and it is not in the rest.
-pub(super) fn split<'a>(groups: &'a Groups, listed: Listed<'a>) -> (Vec<Filed<'a>>, Listed<'a>) {
+pub fn split<'a>(groups: &'a Groups, listed: Listed<'a>) -> (Vec<Filed<'a>>, Listed<'a>) {
     let default = groups.default_section().map(|section| section.id.as_str());
     let (filed, rest) = split_filed(groups, listed);
     let Some(default) = default else {
@@ -58,7 +58,7 @@ fn split_filed<'a>(groups: &'a Groups, listed: Listed<'a>) -> (Vec<Filed<'a>>, L
     let parents: HashMap<&str, &str> = listed
         .iter()
         .flat_map(|(_, sessions)| sessions)
-        .filter_map(|session| Some((session.id.as_str(), super::session_tree::listed_parent(session)?)))
+        .filter_map(|session| Some((session.id.as_str(), crate::session_tree::listed_parent(session)?)))
         .filter(|(_, parent)| ids.contains(parent))
         .collect();
     let rest = listed

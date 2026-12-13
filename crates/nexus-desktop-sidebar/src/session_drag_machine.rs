@@ -16,11 +16,11 @@
 //! pointer is in may take the drag, and only that element may let it go: leaving one element never clears another's.
 //! What a drop does is [`plan`]'s.
 
-use super::session_drop::{Facts, Plan, Target, plan};
+use crate::session_drop::{Facts, Plan, Target, plan};
 
 /// Where the drag is.
 #[derive(Debug, Clone, PartialEq, Default)]
-pub(super) enum Phase {
+pub enum Phase {
     #[default]
     Idle,
     /// A session is lifted, over no target that takes it.
@@ -31,7 +31,7 @@ pub(super) enum Phase {
 
 /// What happened to the drag.
 #[derive(Debug, Clone, PartialEq)]
-pub(super) enum Event {
+pub enum Event {
     /// A session row was lifted.
     Lift(Facts),
     /// The pointer moved, `inside` element `key` or out of it, which offers `target`.
@@ -44,7 +44,7 @@ pub(super) enum Event {
 
 /// What a step asks of the sidebar.
 #[derive(Debug, Clone, PartialEq)]
-pub(super) enum Step {
+pub enum Step {
     /// Nothing on screen changes.
     Same,
     /// What the drag is over changed: draw again.
@@ -55,7 +55,7 @@ pub(super) enum Step {
 
 /// A drop that lands: the drag, the target it landed on, and what it does there.
 #[derive(Debug, Clone, PartialEq)]
-pub(super) struct Landing {
+pub struct Landing {
     pub drag: Facts,
     pub target: Target,
     pub plan: Plan,

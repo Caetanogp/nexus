@@ -37,7 +37,7 @@ impl Home {
     }
 }
 
-pub use crate::models::plain_project::PlainProject;
+pub use nexus_desktop_models::plain_project::PlainProject;
 
 /// A section the person made in the sidebar (Claude's "New section"): a name, over the projects, that holds the
 /// sessions they move in, from any project. It is this person's and this computer's alone: it is kept here with the
@@ -437,7 +437,7 @@ pub fn section_key(id: &str) -> String {
 }
 
 fn file() -> Option<PathBuf> {
-    crate::paths::own_data_dir().map(|dir| dir.join("project-groups.json"))
+    nexus_desktop_services::paths::own_data_dir().map(|dir| dir.join("project-groups.json"))
 }
 
 /// Every organization's groups in `file`. No file yet is none; a file that doesn't read or parse is an error, so a save
@@ -464,7 +464,7 @@ pub fn load(org: &str) -> Result<Groups, String> {
     load_at(&file().ok_or("No data folder")?, org)
 }
 
-pub(crate) fn load_at(file: &Path, org: &str) -> Result<Groups, String> {
+pub fn load_at(file: &Path, org: &str) -> Result<Groups, String> {
     Ok(read_all(file)?.remove(org).unwrap_or_default())
 }
 
@@ -474,7 +474,7 @@ pub fn save(org: &str, groups: &Groups) -> Result<(), String> {
     save_at(&file().ok_or("No data folder")?, org, groups)
 }
 
-pub(crate) fn save_at(file: &Path, org: &str, groups: &Groups) -> Result<(), String> {
+pub fn save_at(file: &Path, org: &str, groups: &Groups) -> Result<(), String> {
     let mut all = read_all(file)?;
     all.insert(org.to_string(), groups.clone());
     let bytes = serde_json::to_vec_pretty(&all).map_err(|error| error.to_string())?;
