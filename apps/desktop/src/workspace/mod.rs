@@ -1194,16 +1194,11 @@ impl Workspace {
         let center_pane = cx.new(|cx| pane::Pane::new(&this, pane::Region::Center, cx));
         let sidebar_filter = sidebar_filter::SidebarFilter::default();
         let sidebar_marks = sidebar_marks::Marks::new(&sidebar_filter.scroll, cx);
-        let sidebar_edge_cue = sidebar_edge_cue::EdgeCue::new(&this, &sidebar_marks, &sidebar_filter.scroll, cx);
-        let sidebar = cx.new(|cx| {
-            sidebar::Sidebar::new(
-                sidebar_host::host(&this),
-                sidebar_filter,
-                sidebar_marks,
-                sidebar_edge_cue,
-                cx,
-            )
-        });
+        let sidebar_host = sidebar_host::host(&this);
+        let sidebar_edge_cue =
+            sidebar_edge_cue::EdgeCue::new(sidebar_host.clone(), &sidebar_marks, &sidebar_filter.scroll, cx);
+        let sidebar =
+            cx.new(|cx| sidebar::Sidebar::new(sidebar_host, sidebar_filter, sidebar_marks, sidebar_edge_cue, cx));
         subscriptions.push(cx.subscribe_in(
             &sidebar,
             window,

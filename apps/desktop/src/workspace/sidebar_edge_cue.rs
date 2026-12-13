@@ -21,6 +21,7 @@ use gpui_kit::*;
 
 use super::session_drop::Place;
 use super::sidebar::{ROW, ROW_TEXT};
+use super::sidebar_host::SidebarHost;
 use super::sidebar_marks::Marks;
 use super::{Workspace, glyph};
 use crate::code::{CodeSession, Status};
@@ -147,7 +148,7 @@ pub(super) struct Cue {
 
 /// What the list showed at its last prepaint, as far as the cue reads it.
 #[derive(Clone, Debug, PartialEq)]
-struct Snapshot {
+pub(super) struct Snapshot {
     marks: Vec<(SharedString, Bounds<Pixels>)>,
     list: Bounds<Pixels>,
     frame: Bounds<Pixels>,
@@ -156,7 +157,8 @@ struct Snapshot {
 
 /// The cue's view, drawn over the sidebar's pane after its moving marks (`sidebar.rs`, `render_sidebar`).
 pub(super) struct EdgeCue {
-    workspace: WeakEntity<Workspace>,
+    /// The window, which knows the sessions behind the marks and goes to them (`sidebar_host.rs`).
+    host: Rc<dyn SidebarHost>,
     marks: Marks,
     list: ScrollHandle,
     /// The last snapshot the probe took, so a frame that changes nothing asks for no update.
@@ -172,11 +174,10 @@ pub(super) struct EdgeCue {
 
 impl EdgeCue {
     /// `marks` are the sidebar list's, and `list` its scroll.
-    pub(super) fn new(workspace: &Entity<Workspace>, marks: &Marks, list: &ScrollHandle, cx: &mut App) -> Entity<Self> {
-        let workspace = workspace.downgrade();
+    pub(super) fn new(host: Rc<dyn SidebarHost>, marks: &Marks, list: &ScrollHandle, cx: &mut App) -> Entity<Self> {
         let (marks, list) = (marks.clone(), list.clone());
         cx.new(|_| EdgeCue {
-            workspace,
+            host,
             marks,
             list,
             seen: Rc::default(),
@@ -198,9 +199,7 @@ impl EdgeCue {
         let Some(snapshot) = self.seen.borrow().clone() else {
             return;
         };
-        let Some(workspace) = self.workspace.upgrade() else {
-            return;
-        };
+        let host = self.host.clone();
         // An unfolded project's session opens once its row is in the list, brought into view.
         if let Some(target) = self.unfolding.clone()
             && let Some((_, bounds)) = snapshot.marks.iter().find(|(id, _)| id.as_ref() == target.session)
@@ -213,14 +212,13 @@ impl EdgeCue {
             self.unfolding = None;
             self._unfold_wait = Task::ready(());
             let list = self.list.clone();
-            workspace.update(cx, |workspace, cx| workspace.go_to_waiting(&target, &list, window, cx));
+            host.go_to_waiting(&target, &list, window, cx);
             return;
         }
         let next = if self.unfolding.is_some() {
             None
         } else {
-            let app: &App = cx;
-            workspace.read(app).edge_cue(&snapshot, app)
+            host.edge_cue(&snapshot, cx)
         };
         if next != self.shown {
             if next.is_some() {
@@ -236,24 +234,16 @@ impl EdgeCue {
         let Some(cue) = self.shown.clone() else {
             return;
         };
-        let Some(workspace) = self.workspace.upgrade() else {
-            return;
-        };
+        let host = self.host.clone();
         let target = cue.target;
         let Some(folded) = target.folded.clone() else {
             let list = self.list.clone();
-            workspace.update(cx, |workspace, cx| workspace.go_to_waiting(&target, &list, window, cx));
+            host.go_to_waiting(&target, &list, window, cx);
             return;
         };
         // Its row shows once the project or section has unfolded: it opens then (`refresh`), or after a while if it
         // never shows.
-        workspace.update(cx, |workspace, cx| {
-            workspace.sidebar.edit(cx, |sidebar, cx| match &folded {
-                Place::Section(id) => sidebar.fold_section(id, false, cx),
-                Place::Project(id) => sidebar.fold_project(id, false, cx),
-                Place::Aside(_) | Place::Archived => {}
-            })
-        });
+        host.unfold(&folded, cx);
         self.unfolding = Some(target);
         self.shown = None;
         self._unfold_wait = cx.spawn_in(window, async move |this, cx| {
@@ -263,9 +253,7 @@ impl EdgeCue {
                     return;
                 };
                 let list = cue.list.clone();
-                if let Some(workspace) = cue.workspace.upgrade() {
-                    workspace.update(cx, |workspace, cx| workspace.go_to_waiting(&target, &list, window, cx));
-                }
+                cue.host.clone().go_to_waiting(&target, &list, window, cx);
             });
             if let Err(error) = opened {
                 eprintln!("nexus-desktop-gpui: the waiting session did not open: {error:#}");
@@ -277,13 +265,10 @@ impl EdgeCue {
     /// Reads where the list put its waiting marks, after the list's prepaint, and asks for an update when that changed.
     fn probe(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let (marks, list, seen) = (self.marks.clone(), self.list.clone(), self.seen.clone());
-        let (workspace, cue) = (self.workspace.clone(), cx.entity().downgrade());
+        let (host, cue) = (self.host.clone(), cx.entity().downgrade());
         canvas(
             move |frame, window, cx| {
-                let filtering = workspace.upgrade().is_some_and(|workspace| {
-                    let workspace = workspace.read(cx);
-                    workspace.filtering(workspace.sidebar.state(cx))
-                });
+                let filtering = host.filtering(cx);
                 let snapshot = Snapshot {
                     marks: marks.waiting(),
                     list: list.bounds(),
@@ -396,7 +381,7 @@ impl EdgeCue {
 impl Render for EdgeCue {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let phase = motion::presence_for("sidebar-edge-cue", self.shown.is_some(), motion::UI_EXIT, cx);
-        let theme = self.workspace.upgrade().map(|workspace| workspace.read(cx).theme);
+        let theme = self.host.theme(cx);
         let cue = phase
             .zip(self.shown.clone().or_else(|| self.last.clone()))
             .zip(theme)
@@ -411,7 +396,7 @@ impl Render for EdgeCue {
 impl Workspace {
     /// The cue for what the list showed at its last prepaint; None when no waiting session is out of sight, or while a
     /// search narrows the list.
-    fn edge_cue(&self, snapshot: &Snapshot, cx: &App) -> Option<Cue> {
+    pub(super) fn edge_cue(&self, snapshot: &Snapshot, cx: &App) -> Option<Cue> {
         let list = snapshot.list;
         if snapshot.filtering || list.size.height <= px(0.) {
             return None;
@@ -533,7 +518,13 @@ impl Workspace {
     }
 
     /// Bring a waiting session's row into the list's view and open it, as a click on its row does.
-    fn go_to_waiting(&mut self, target: &Target, list: &ScrollHandle, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn go_to_waiting(
+        &mut self,
+        target: &Target,
+        list: &ScrollHandle,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if target.folded.is_none() {
             let view = list.bounds();
             let offset = list.offset();
