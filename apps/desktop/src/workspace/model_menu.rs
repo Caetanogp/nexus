@@ -8,8 +8,8 @@ use super::overlay::OverlaySlot;
 use nexus_workbench::event::SessionAgent;
 
 use super::new_code::agent_maker;
-use crate::model::{AUTO, maker_name, provider_of};
-use crate::palette::Palette;
+use crate::model::{AUTO, provider_of};
+pub(super) use nexus_desktop_new_session::form::listed_models;
 
 impl Workspace {
     /// Empty the search and show the list from the top.
@@ -82,34 +82,6 @@ impl Workspace {
         });
         self.reveal_model_cursor(cx);
     }
-}
-
-/// The models a picker lists beside its "Default" row: the agent's own, without its default entry and without the
-/// model that entry runs, which the "Default" row already names ("Opus 5.5"). Claude Code reports Opus both
-/// as its default and as itself; listing both shows "Opus 5.5" twice.
-pub(super) fn listed_models(
-    models: &[nexus_workbench::agent_models::Model],
-) -> Vec<nexus_workbench::agent_models::Model> {
-    // "anthropic/claude-opus-5-5" and "claude-opus-5-5-20261101" are the same model; "claude-opus-5-5[1m]" isn't.
-    let raw = |id: &str| crate::code::model_label(id.rsplit('/').next().unwrap_or(id));
-    let runs = models
-        .iter()
-        .find(|model| crate::code::is_default_entry(model))
-        .and_then(|model| model.resolved_id.as_deref())
-        .map(raw);
-    models
-        .iter()
-        .filter(|model| !crate::code::is_default_entry(model))
-        .filter(|model| {
-            runs.as_ref().is_none_or(|runs| {
-                ![Some(model.id.as_str()), model.resolved_id.as_deref()]
-                    .into_iter()
-                    .flatten()
-                    .any(|id| raw(id) == *runs)
-            })
-        })
-        .cloned()
-        .collect()
 }
 
 /// A 16px fade into the menu's fill at the foot of a scrolling list, so a row the edge cuts reads as "more below"

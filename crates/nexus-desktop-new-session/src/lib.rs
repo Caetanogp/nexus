@@ -5,6 +5,7 @@
 //! `harness.rs` still draw the screen and re-export what moved here at the old paths.
 
 pub mod base_pick;
+pub mod form;
 pub mod harness;
 pub mod missing_agents;
 pub mod review_pick;
