@@ -1,0 +1,44 @@
+# Nexus Desktop's side chat: a chat beside a Code session, with its own log, composer, approvals and draft
+# (`apps/desktop/ARCHITECTURE.md`, step 8). The window that shows it is its host (`src/host.rs`). Every dependency at
+# the app's versions.
+[package]
+name = "nexus-desktop-side-chat"
+description = "Nexus Desktop's side chat beside a Code session."
+version = "0.1.0"
+edition = "2024"
+rust-version.workspace = true
+publish = false
+license = "MIT"
+
+[features]
+# `fakes`, for the app's tests. `cfg(test)` is set only for this crate's own tests.
+test-support = []
+
+[dependencies]
+gpui-kit = { version = "=0.9.0", features = ["tree-sitter-languages"] }
+nexus-workbench = { path = "../nexus-workbench", features = ["opencode"] }
+nexus-desktop-agents = { path = "../nexus-desktop-agents" }
+nexus-desktop-command-tray = { path = "../nexus-desktop-command-tray" }
+nexus-desktop-composer = { path = "../nexus-desktop-composer" }
+nexus-desktop-gateway = { path = "../nexus-desktop-gateway" }
+nexus-desktop-models = { path = "../nexus-desktop-models" }
+nexus-desktop-services = { path = "../nexus-desktop-services" }
+nexus-desktop-sessions = { path = "../nexus-desktop-sessions" }
+# The parent session's file chips in the side chat's answers (`nexus_desktop_side::file_chips`).
+nexus-desktop-side = { path = "../nexus-desktop-side" }
+nexus-desktop-ui = { path = "../nexus-desktop-ui" }
+nexus-desktop-voice = { path = "../nexus-desktop-voice" }
+futures = "=0.3.34"
+log = { version = "=0.4.35", features = ["std"] }
+serde_json = { version = "=1.0.157", features = ["preserve_order"] }
+
+[dev-dependencies]
+gpui-pre = { version = "=0.3.11", features = ["test-support"] }
+image = { version = "0.25", default-features = false, features = ["png"] }
+nexus-desktop-pages = { path = "../nexus-desktop-pages" }
+nexus-desktop-ui = { path = "../nexus-desktop-ui", features = ["test-support"] }
+nexus-desktop-services = { path = "../nexus-desktop-services", features = ["test-support"] }
+nexus-desktop-models = { path = "../nexus-desktop-models", features = ["test-support"] }
+nexus-desktop-sessions = { path = "../nexus-desktop-sessions", features = ["test-support"] }
+nexus-desktop-voice = { path = "../nexus-desktop-voice", features = ["test-support"] }
+nexus-desktop-gateway = { path = "../nexus-desktop-gateway", features = ["test-support"] }

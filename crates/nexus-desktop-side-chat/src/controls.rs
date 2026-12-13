@@ -4,11 +4,11 @@ use crate::motion;
 use crate::palette::Palette;
 use crate::ui::buttons::glyph;
 use crate::ui::menu::MenuTrigger;
-use crate::workspace::answer_footer;
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::{Icon, h_flex, v_flex};
 use gpui_kit::prelude::*;
+use nexus_desktop_composer::answer_footer;
 
 impl SideChat {
     pub(super) fn is_empty(&self) -> bool {
@@ -22,11 +22,11 @@ impl SideChat {
         nexus_workbench::send_back::latest_answer(&self.events, self.summary.created_at).is_some()
     }
 
-    pub(in crate::workspace) fn focus_input(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn focus_input(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.input.focus_handle(cx).focus(window, cx);
     }
 
-    pub(in crate::workspace) fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.menu_open = false;
         self.deleting = false;
         self.command(

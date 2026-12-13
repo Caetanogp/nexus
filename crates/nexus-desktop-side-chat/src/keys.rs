@@ -53,7 +53,7 @@ impl SideChat {
     }
 
     /// Files dragged over the window will attach here, or not: the composer shows the drop outline.
-    pub(in crate::workspace) fn show_file_drag(&mut self, on: bool, cx: &mut Context<Self>) {
+    pub fn show_file_drag(&mut self, on: bool, cx: &mut Context<Self>) {
         if self.file_drag != on {
             self.file_drag = on;
             cx.notify();

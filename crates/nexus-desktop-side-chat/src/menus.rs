@@ -6,13 +6,13 @@
 //! tools (browser, terminal, status, MCP, help) open in the workspace (`SideEvent::Slash`). `/name` and `/btw` are
 //! not listed: a side chat has no unique name and no side chat of its own. `/context` and `/clear` are not listed
 //! either: they act on the session, and the side chat's own commands do not queue behind its turn.
-use super::super::slash::mention::{self, Choice, MentionQuery};
-use super::super::slash::{
-    self, Action, SlashAt, SlashCommand, Submission, render_menu, rows_for, slash_commands, submission,
-};
 use super::composer::Section;
 use super::*;
 use crate::palette::Palette;
+use nexus_desktop_composer::mention::{self, Choice, MentionQuery};
+use nexus_desktop_composer::menu::{MenuLook, render_menu};
+use nexus_desktop_composer::slash_menu::menu_rows;
+use nexus_desktop_models::slash::{Action, SlashAt, SlashCommand, Submission, rows_for, slash_commands, submission};
 use nexus_workbench::event::WbEvent;
 use std::sync::Arc;
 
@@ -25,9 +25,9 @@ fn offered(action: Action) -> bool {
 }
 
 impl SideChat {
-    /// The workspace that shows this side chat: "@" reads its sessions and the parent session's folder.
-    pub(in crate::workspace) fn bind_workspace(&mut self, workspace: WeakEntity<Workspace>) {
-        self.host = Some(std::rc::Rc::new(workspace));
+    /// The window that shows this side chat (`host.rs`): "@" reads its sessions and the parent session's folder.
+    pub fn bind_host(&mut self, host: std::rc::Rc<dyn host::SideHost>) {
+        self.host = Some(host);
     }
 
     /// The agent's own commands, as its process last reported them, or as its log keeps them.
@@ -229,7 +229,7 @@ impl SideChat {
         let open = self.slash_rows(window, cx);
         let shown = open
             .as_ref()
-            .map(|(at, rows)| (slash::menu_rows(rows), self.menus.active_for(&at.at.query, rows.len())));
+            .map(|(at, rows)| (menu_rows(rows), self.menus.active_for(&at.at.query, rows.len())));
         // A closed menu leaves with the rows it showed last (`motion::presence_of`); it takes no picks then.
         if let Some((phase, (rows, active))) = crate::motion::presence_of("side-slash-menu", shown, cx) {
             menus.push(render_menu(
@@ -240,7 +240,7 @@ impl SideChat {
                 false,
                 phase,
                 p,
-                slash::MenuLook::SLASH,
+                MenuLook::SLASH,
                 |this: &mut SideChat, ix, window, cx| {
                     if let Some((at, rows)) = this.slash_rows(window, cx)
                         && let Some(command) = rows.get(ix).cloned()
@@ -270,7 +270,7 @@ impl SideChat {
                 false,
                 phase,
                 p,
-                slash::MenuLook::MENTION,
+                MenuLook::MENTION,
                 move |this: &mut SideChat, ix, window, cx| {
                     if let Some((at, picks)) = &open
                         && let Some(pick) = picks.get(ix).and_then(|choice| mention::pick_of(choice, false))

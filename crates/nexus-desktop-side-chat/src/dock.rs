@@ -174,7 +174,7 @@ impl SideChat {
         } else if self.editing.is_some() {
             // While a message is edited, the editor is the one place to type.
             let composer = self.render_message_composer(window, p, cx).into_any_element();
-            let composer = crate::workspace::message_editor::quiet(composer).into_any_element();
+            let composer = nexus_desktop_composer::message_editor::quiet(composer).into_any_element();
             dock = dock.child(self.with_tray(composer, p, cx));
         } else {
             let composer = self.render_message_composer(window, p, cx).into_any_element();

@@ -262,11 +262,13 @@ impl SideChat {
             });
         });
         let weak = cx.weak_entity();
+        #[allow(clippy::type_complexity)]
         let cancel: Rc<dyn Fn(u64, &mut Window, &mut App)> = Rc::new(move |id, _, cx| {
             let _ = weak.update(cx, |this, cx| this.cancel_upload(id, cx));
         });
         // A click on an image chip opens it full size, as the session composer's.
         let weak = cx.weak_entity();
+        #[allow(clippy::type_complexity)]
         let open: Rc<dyn Fn(usize, &mut Window, &mut App)> = Rc::new(move |index, _, cx| {
             let _ = weak.update(cx, |this, cx| {
                 cx.emit(SideEvent::OpenImages(this.draft.images.clone(), index));

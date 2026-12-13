@@ -8,7 +8,7 @@ use std::{
     rc::{Rc, Weak},
 };
 
-pub(super) struct Pending<T>(Rc<Inner<T>>);
+pub struct Pending<T>(Rc<Inner<T>>);
 struct Inner<T> {
     valid: Rc<Cell<bool>>,
     guard: RefCell<Rc<dyn Fn() -> bool>>,
@@ -35,9 +35,9 @@ impl<T> Default for Pending<T> {
     }
 }
 #[derive(Clone)]
-pub(super) struct Permit(Weak<Cell<bool>>, Rc<dyn Fn() -> bool>);
+pub struct Permit(Weak<Cell<bool>>, Rc<dyn Fn() -> bool>);
 impl Permit {
-    pub(super) fn check(&self) -> Result<(), String> {
+    pub fn check(&self) -> Result<(), String> {
         if self.0.upgrade().is_some_and(|valid| valid.get()) && (self.1)() {
             Ok(())
         } else {
@@ -46,23 +46,23 @@ impl Permit {
     }
 }
 impl<T: 'static> Pending<T> {
-    pub(super) fn valid(&self) -> bool {
+    pub fn valid(&self) -> bool {
         self.0.valid.get() && (self.0.guard.borrow())()
     }
-    pub(super) fn guard(&self, guard: Rc<dyn Fn() -> bool>) {
+    pub fn guard(&self, guard: Rc<dyn Fn() -> bool>) {
         *self.0.guard.borrow_mut() = guard;
     }
-    pub(super) fn busy(&self) -> bool {
+    pub fn busy(&self) -> bool {
         self.0.busy.get()
     }
-    pub(super) fn occupied(&self) -> bool {
+    pub fn occupied(&self) -> bool {
         self.busy() || self.0.result.borrow().is_some()
     }
 
-    pub(super) fn permit(&self) -> Permit {
+    pub fn permit(&self) -> Permit {
         Permit(Rc::downgrade(&self.0.valid), self.0.guard.borrow().clone())
     }
-    pub(super) fn subscribe(&self) -> UnboundedReceiver<()> {
+    pub fn subscribe(&self) -> UnboundedReceiver<()> {
         let (send, read) = unbounded();
         // One bounded result slot; subscribing also picks up completion while parked.
         if self.0.result.borrow().is_some() {
@@ -71,27 +71,27 @@ impl<T: 'static> Pending<T> {
         *self.0.wake.borrow_mut() = Some(send);
         read
     }
-    pub(super) fn detach(&self) {
+    pub fn detach(&self) {
         self.0.wake.borrow_mut().take();
     }
-    pub(super) fn revoke(&self) {
+    pub fn revoke(&self) {
         self.0.valid.set(false);
         self.detach();
         self.0.task.borrow_mut().take();
         self.0.result.borrow_mut().take();
         self.0.busy.set(false);
     }
-    pub(super) fn inspect<R>(&self, read: impl FnOnce(Option<&T>) -> R) -> R {
+    pub fn inspect<R>(&self, read: impl FnOnce(Option<&T>) -> R) -> R {
         read(self.0.result.borrow().as_ref())
     }
-    pub(super) fn take(&self) -> Option<T> {
+    pub fn take(&self) -> Option<T> {
         let result = self.0.result.borrow_mut().take();
         if result.is_some() {
             self.0.task.borrow_mut().take();
         }
         result
     }
-    pub(super) fn start(&self, work: impl Future<Output = T> + 'static, cx: &mut App) -> bool {
+    pub fn start(&self, work: impl Future<Output = T> + 'static, cx: &mut App) -> bool {
         if !self.valid() || self.busy() || self.0.result.borrow().is_some() {
             return false;
         }
@@ -116,14 +116,14 @@ impl<T: 'static> Pending<T> {
 }
 
 /// A message the person sent, waiting in the side chat's line (`commands.rs`): it left the composer at once.
-pub(super) struct Outgoing {
+pub struct Outgoing {
     pub text: String,
     pub draft: crate::attachments::Draft,
     /// Wait for the running turn to end instead of joining it (Ctrl+Enter, Queue), as the session's `queued`.
     pub queued: bool,
 }
 
-pub(super) enum Effect {
+pub enum Effect {
     /// The message being sent: on a failure, its text and files go back to the composer.
     Send {
         text: String,
@@ -140,7 +140,7 @@ pub(super) enum Effect {
     },
     Secret,
 }
-pub(super) struct Completion {
+pub struct Completion {
     pub effect: Effect,
     pub result: Result<Value, String>,
 }

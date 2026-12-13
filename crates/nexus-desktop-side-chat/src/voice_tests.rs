@@ -30,11 +30,11 @@ fn a_spoken_turn_the_side_chat_cannot_take_is_refused_with_the_reason() {
 /// Fake ears and voice: the tests type the turns (`VoicePane::type_words`).
 struct Quiet;
 
-impl crate::voice::pane::Senses for Quiet {
-    fn hear(&self) -> crate::voice::Hearing {
+impl nexus_desktop_voice::pane::Senses for Quiet {
+    fn hear(&self) -> nexus_desktop_voice::Hearing {
         let (out, events) = futures::channel::mpsc::unbounded();
         std::mem::forget(out);
-        crate::voice::Hearing { events, _stop: None }
+        nexus_desktop_voice::Hearing { events, _stop: None }
     }
 
     fn ask(&self, _: crate::agent::Call) -> crate::agent::Stream {
@@ -42,7 +42,7 @@ impl crate::voice::pane::Senses for Quiet {
     }
 }
 
-impl crate::voice::speaker::Speaker for Quiet {
+impl nexus_desktop_voice::speaker::Speaker for Quiet {
     fn speak(&mut self, _: &str) -> bool {
         true
     }
@@ -204,8 +204,8 @@ fn streamed_call(
     chat: &mut SideChat,
     window: &mut Window,
     cx: &mut Context<SideChat>,
-) -> crate::voice::fakes::Recorder {
-    let (pane, voice) = crate::voice::fakes::relayed_pane(PLACE, "Why did the test fail?", window, cx);
+) -> nexus_desktop_voice::fakes::Recorder {
+    let (pane, voice) = nexus_desktop_voice::fakes::relayed_pane(PLACE, "Why did the test fail?", window, cx);
     chat.voice.call = Some(SideCall {
         pane: pane.clone(),
         relay: Some(Relay::in_place(1, 0, PLACE)),
@@ -217,7 +217,7 @@ fn streamed_call(
 /// The side agent's prose is said as it streams; its tools and code are not, and the end adds nothing said twice.
 #[gpui_kit::test]
 fn the_side_agents_answer_is_said_as_it_streams(cx: &mut TestAppContext) {
-    use crate::voice::fakes::{tool, turn, user};
+    use nexus_desktop_voice::fakes::{tool, turn, user};
     init(cx);
     let runs = recording(&Calls::default());
     let (chat, cx) = cx.add_window_view(|window, cx| SideChat::new(summary(), "Parent".into(), runs, window, cx));
@@ -258,7 +258,7 @@ fn the_side_agents_answer_is_said_as_it_streams(cx: &mut TestAppContext) {
 /// The side agent's approval is announced, never answered; a turn that ends with nothing said says it is done.
 #[gpui_kit::test]
 fn the_side_chats_card_is_announced_and_a_silent_turn_says_done(cx: &mut TestAppContext) {
-    use crate::voice::fakes::{approval, turn, user};
+    use nexus_desktop_voice::fakes::{approval, turn, user};
     init(cx);
     let runs = recording(&Calls::default());
     let (chat, cx) = cx.add_window_view(|window, cx| SideChat::new(summary(), "Parent".into(), runs, window, cx));

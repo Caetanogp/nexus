@@ -5,9 +5,9 @@ use super::*;
 use crate::palette::Palette;
 use crate::ui::card_buttons::answer_button;
 use crate::ui::glass::FloatingGround;
-use crate::workspace::message_editor;
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::*;
+use nexus_desktop_composer::message_editor;
 
 impl SideChat {
     /// Rewind's confirmation under a message: what it does and what it leaves, then Cancel and Rewind.

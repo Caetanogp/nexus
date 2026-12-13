@@ -5884,6 +5884,7 @@ dependencies = [
  "nexus-desktop-sessions",
  "nexus-desktop-setup",
  "nexus-desktop-side",
+ "nexus-desktop-side-chat",
  "nexus-desktop-sidebar",
  "nexus-desktop-ui",
  "nexus-desktop-updates",
@@ -6208,6 +6209,30 @@ dependencies = [
  "tree-sitter-swift",
  "url",
  "uuid",
+]
+
+[[package]]
+name = "nexus-desktop-side-chat"
+version = "0.1.0"
+dependencies = [
+ "futures",
+ "gpui-kit",
+ "gpui-pre",
+ "image",
+ "log",
+ "nexus-desktop-agents",
+ "nexus-desktop-command-tray",
+ "nexus-desktop-composer",
+ "nexus-desktop-gateway",
+ "nexus-desktop-models",
+ "nexus-desktop-pages",
+ "nexus-desktop-services",
+ "nexus-desktop-sessions",
+ "nexus-desktop-side",
+ "nexus-desktop-ui",
+ "nexus-desktop-voice",
+ "nexus-workbench",
+ "serde_json",
 ]
 
 [[package]]

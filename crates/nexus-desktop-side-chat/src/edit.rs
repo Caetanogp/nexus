@@ -5,7 +5,7 @@
 use super::*;
 use crate::attachments::Draft;
 use crate::models::code_turns::{EditCall, edit_calls, restored_draft};
-use crate::workspace::message_editor::{self, EditAttachments, Phase};
+use nexus_desktop_composer::message_editor::{self, EditAttachments, Phase};
 use nexus_workbench::event::Image;
 
 /// Rewind's confirmation under message `seq`.
@@ -61,7 +61,7 @@ impl SideChat {
     }
 
     /// The field of the editor open in a message's place, if one is: dictation writes there while it is the editor's.
-    pub(in crate::workspace) fn edit_input(&self) -> Option<&Entity<TextareaState>> {
+    pub fn edit_input(&self) -> Option<&Entity<TextareaState>> {
         self.editing.as_ref().map(|editing| &editing.input)
     }
 
@@ -171,7 +171,7 @@ impl SideChat {
 
     /// Edit message `seq` in place: its text goes in an editor where the message was. It opens while the agent runs
     /// too; its primary then stops the turn before it sends (`stop_and_send`).
-    pub(super) fn start_edit(&mut self, seq: i64, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn start_edit(&mut self, seq: i64, window: &mut Window, cx: &mut Context<Self>) {
         let Some((text, images)) = self.user_message(seq) else {
             return;
         };

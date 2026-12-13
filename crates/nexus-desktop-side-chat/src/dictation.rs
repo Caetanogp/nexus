@@ -3,11 +3,11 @@
 //! (`workspace.rs`).
 use super::*;
 use crate::palette::Palette;
-use crate::voice::mic::Field;
-use crate::voice::mic_view::{disabled_mic, render_mic};
-use crate::workspace::message_editor;
 use gpui_kit::component::h_flex;
 use gpui_kit::prelude::*;
+use nexus_desktop_composer::message_editor;
+use nexus_desktop_voice::mic::Field;
+use nexus_desktop_voice::mic_view::{disabled_mic, render_mic};
 
 impl SideChat {
     /// The mic in the composer's toolbar, before Stop and Send. None until a workspace shows this side chat.
@@ -32,7 +32,7 @@ impl SideChat {
 
     /// Esc in the editor: stop its dictation while it dictates, else cancel the edit. The workspace stops it from its
     /// subscription, after this update: stopping redraws this side chat, which can't be updated while it already is.
-    pub(super) fn editor_escape(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn editor_escape(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let me = cx.entity_id();
         let dictating = self
             .host

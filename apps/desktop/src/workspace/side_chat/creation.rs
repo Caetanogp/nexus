@@ -193,7 +193,7 @@ impl Workspace {
                 } else {
                     (created.draft, created.prompt)
                 };
-                let saved = super::retention::RetainedChat::created(
+                let saved = super::RetainedChat::created(
                     summary,
                     created.title,
                     created.source,

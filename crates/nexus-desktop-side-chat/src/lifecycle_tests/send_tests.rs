@@ -335,7 +335,7 @@ fn edit_while_running(chat: &Entity<SideChat>, cx: &mut VisualTestContext, text:
 /// until the side chat no longer runs, then rewinds and sends the rewrite.
 #[gpui_kit::test]
 fn stop_and_send_stops_the_turn_then_sends_the_edit(cx: &mut TestAppContext) {
-    use crate::workspace::message_editor::{Phase, STOP_CHECK};
+    use nexus_desktop_composer::message_editor::{Phase, STOP_CHECK};
     use nexus_workbench::event::ThreadStatus;
     let rpc = Rpc::default();
     let (chat, cx) = chat(cx, &rpc);
@@ -373,7 +373,7 @@ fn stop_and_send_stops_the_turn_then_sends_the_edit(cx: &mut TestAppContext) {
 /// A refused stop shows in the editor as a send's error does, and nothing is rewound.
 #[gpui_kit::test]
 fn a_refused_stop_shows_in_the_editor(cx: &mut TestAppContext) {
-    use crate::workspace::message_editor::{Phase, STOP_CHECK};
+    use nexus_desktop_composer::message_editor::{Phase, STOP_CHECK};
     let rpc = Rpc::default();
     let (chat, cx) = chat(cx, &rpc);
     edit_while_running(&chat, cx, "new question");
@@ -396,7 +396,7 @@ fn a_refused_stop_shows_in_the_editor(cx: &mut TestAppContext) {
 /// A turn that does not end after the stop gives up in time and says so in the editor.
 #[gpui_kit::test]
 fn a_turn_that_does_not_stop_gives_up_with_why(cx: &mut TestAppContext) {
-    use crate::workspace::message_editor::{Phase, STOP_CHECK, STOP_CHECKS, STOP_FAILED};
+    use nexus_desktop_composer::message_editor::{Phase, STOP_CHECK, STOP_CHECKS, STOP_FAILED};
     let rpc = Rpc::default();
     let (chat, cx) = chat(cx, &rpc);
     edit_while_running(&chat, cx, "new question");

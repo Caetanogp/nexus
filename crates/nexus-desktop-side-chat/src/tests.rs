@@ -569,6 +569,7 @@ fn side_partial_updates_reuse_markdown_and_replace_or_clear_old_content(cx: &mut
 /// This measures update plus completion of parsing on GPUI's test executor, without GPU presentation or network.
 #[gpui_kit::test]
 #[ignore = "performance measurement: run alone in an optimized test binary"]
+#[allow(clippy::assertions_on_constants)]
 fn side_partial_stream_benchmark(cx: &mut TestAppContext) {
     use gpui_kit::component::text::TextViewState;
     use std::time::Instant;

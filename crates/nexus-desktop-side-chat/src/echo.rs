@@ -21,7 +21,7 @@ pub(super) struct Echo {
 
 impl Echo {
     /// A new side chat's first message, which landed with its creation: the first reads bring it.
-    pub(super) fn landed(text: String) -> Self {
+    pub fn landed(text: String) -> Self {
         Echo {
             text,
             after: 0,

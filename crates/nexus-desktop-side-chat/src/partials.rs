@@ -55,7 +55,7 @@ impl SideChat {
                     .await
                     .unwrap_or_else(|_| Err("The partial answer read was lost.".into()));
                 let mut delay = Duration::from_millis(500);
-                if this
+                if !this
                     .update_in(cx, |this, window, cx| {
                         if !window.is_visible() {
                             this.streamed = None;
@@ -98,7 +98,6 @@ impl SideChat {
                         true
                     })
                     .unwrap_or(false)
-                    == false
                 {
                     break;
                 }

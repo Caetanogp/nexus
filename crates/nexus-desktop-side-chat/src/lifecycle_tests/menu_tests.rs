@@ -2,8 +2,8 @@
 use super::super::composer::Section;
 use super::super::{SideChat, SideEvent};
 use super::{Rpc, summary};
-use crate::workspace::slash::Action;
 use gpui_kit::{Entity, TestAppContext, VisualTestContext};
+use nexus_desktop_models::slash::Action;
 use nexus_workbench::event::{AgentCapabilities, Effort, Pending, SessionAgent};
 use serde_json::json;
 use std::cell::RefCell;

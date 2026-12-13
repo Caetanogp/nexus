@@ -7,10 +7,10 @@
 //! goes in the side chat's log as a typed event (`wb_voice_call`), and the log draws it at its place (`history.rs`).
 use super::*;
 use crate::palette::Palette;
-use crate::voice::call::VoiceReply;
-use crate::voice::relay::{Relay, session_message};
-use crate::voice::{VoiceEvent, VoicePane};
 use gpui_kit::prelude::*;
+use nexus_desktop_voice::call::VoiceReply;
+use nexus_desktop_voice::relay::{Relay, session_message};
+use nexus_desktop_voice::{VoiceEvent, VoicePane};
 use std::rc::Rc;
 
 /// What the voice calls the side chat, where the rest of an answer is.
@@ -69,12 +69,12 @@ impl SideChat {
     pub(super) fn render_voice_button(&self, p: Palette, cx: &mut Context<Self>) -> Option<AnyElement> {
         let host = self.host.as_ref().filter(|host| host.alive(cx))?;
         let signed_in = host.account_gateway(cx).is_some();
-        if !offered(crate::voice::speaker::BUILT, signed_in, self.can_send()) {
+        if !offered(nexus_desktop_voice::speaker::BUILT, signed_in, self.can_send()) {
             return None;
         }
         let in_call = self.voice_pane(cx).is_some();
         Some(
-            crate::voice::pane::button("side-voice", in_call, p)
+            nexus_desktop_voice::pane::button("side-voice", in_call, p)
                 .when(!in_call, |button| {
                     button.on_click(cx.listener(|this, _, window, cx| this.start_voice(window, cx)))
                 })
@@ -103,15 +103,15 @@ impl SideChat {
             return;
         };
         let speaker = gateway.voice();
-        let senses: Rc<dyn crate::voice::pane::Senses> = Rc::new(gateway);
+        let senses: Rc<dyn nexus_desktop_voice::pane::Senses> = Rc::new(gateway);
         self.start_voice_with(senses, speaker, window, cx);
     }
 
     /// [`SideChat::start_voice`] with its senses and voice given, for the tests.
     pub(super) fn start_voice_with(
         &mut self,
-        senses: Rc<dyn crate::voice::pane::Senses>,
-        speaker: Box<dyn crate::voice::speaker::Speaker>,
+        senses: Rc<dyn nexus_desktop_voice::pane::Senses>,
+        speaker: Box<dyn nexus_desktop_voice::speaker::Speaker>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {

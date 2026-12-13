@@ -5,14 +5,16 @@ use crate::palette::Palette;
 use crate::ui::buttons::glyph;
 use crate::ui::fold_rows::{self, INDENT};
 use crate::ui::format;
-use crate::workspace::code_view;
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::*;
+use nexus_desktop_composer::status_marks::agent_mark;
+use nexus_desktop_composer::transcript_block::render_block;
 use nexus_desktop_composer::{
     answer_footer, message_actions, message_editor, message_versions, tool_input, user_message,
 };
+use nexus_desktop_sessions::code_folds::hidden_tool;
 use nexus_desktop_sessions::code_folds::{self, Head, Key, Place};
 use nexus_desktop_sessions::now_line;
 use nexus_workbench::tool_rows;
@@ -185,7 +187,7 @@ impl SideChat {
             let place = place.clone();
             // A voice call's end-of-call card, as the session's transcript draws it (`voice.rs`).
             if let Block::Voice(summary) = &self.blocks[ix] {
-                let card = crate::voice::summary_card(ix, summary, p, window, cx);
+                let card = nexus_desktop_voice::summary_card(ix, summary, p, window, cx);
                 return row.when(dim, |row| row.opacity(0.5)).child(card).into_any_element();
             }
             // While a message is edited, the rows Send would replace dim under the editor's line.
@@ -199,7 +201,7 @@ impl SideChat {
         // A sent message shows at once, before a read brings its event (`echo.rs`).
         let mut tail = self.render_echo(p);
         if let Some((_, text)) = &self.streamed {
-            tail.push(code_view::render_block(
+            tail.push(render_block(
                 usize::MAX,
                 &Block::Text(String::new()),
                 Some(text.clone()),
@@ -299,7 +301,7 @@ impl SideChat {
     pub(super) fn history_item(&self, ix: usize, place: &Place, p: Palette, cx: &mut Context<Self>) -> AnyElement {
         let block = &self.blocks[ix];
         if let Block::Tool { name, .. } = block.inner()
-            && code_view::hidden_tool(name)
+            && hidden_tool(name)
         {
             return div().into_any_element();
         }
@@ -377,7 +379,7 @@ impl SideChat {
                 let link: crate::ui::external_link::LinkHandler =
                     Arc::new(|href, _, _, cx| crate::external_link::open(href, cx));
                 let files = self.files.clone().map(|files| files.in_palette(p));
-                code_view::render_block(ix, block, self.texts.get(&ix).cloned(), None, None, p, link, files)
+                render_block(ix, block, self.texts.get(&ix).cloned(), None, None, p, link, files)
             }
             Block::User {
                 seq,
@@ -454,7 +456,7 @@ impl SideChat {
                 .min_h(px(28.))
                 .gap(px(8.))
                 .text_size(px(13.))
-                .child(code_view::agent_mark(ix, agent.status, p))
+                .child(agent_mark(ix, agent.status, p))
                 .child(
                     div()
                         .flex_none()
@@ -502,7 +504,7 @@ impl SideChat {
                 .bg(p.raised)
                 .child(title.clone().unwrap_or_else(|| page_id.clone()))
                 .into_any_element(),
-            block => code_view::render_block(
+            block => render_block(
                 ix,
                 block,
                 None,

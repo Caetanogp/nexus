@@ -149,7 +149,7 @@ impl SideChat {
         })
         .detach();
     }
-    pub(super) fn gateway_models(&mut self, models: &[crate::model::ModelChoice]) {
+    pub fn gateway_models(&mut self, models: &[crate::model::ModelChoice]) {
         if self.summary.agent.coding().is_none() {
             self.models = models
                 .iter()

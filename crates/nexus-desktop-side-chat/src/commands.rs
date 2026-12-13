@@ -5,7 +5,7 @@ use futures::{Future, StreamExt};
 use nexus_workbench::attachment_upload::CANCELLED;
 
 impl SideChat {
-    pub(super) fn can_command(&self) -> bool {
+    pub fn can_command(&self) -> bool {
         !self.retired && self.ready && self.pending.valid() && !self.sending && !self.pending.occupied()
     }
     pub(super) fn launch(
@@ -45,7 +45,7 @@ impl SideChat {
             }
         }));
     }
-    pub(super) fn apply_commands(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn apply_commands(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.retired || !self.pending.valid() {
             return;
         }
@@ -134,7 +134,7 @@ impl SideChat {
     /// leave the composer at once, and a message the core refuses comes back to it (`unsent`). Messages leave in the
     /// order they were sent, one after the other. `queued`: while the turn runs, the message waits for it to end (a
     /// Queued chip) instead of joining it.
-    pub(super) fn send(&mut self, queued: bool, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn send(&mut self, queued: bool, window: &mut Window, cx: &mut Context<Self>) {
         if !self.can_compose() || self.request.is_some() || self.secret_id.is_some() {
             return;
         }
@@ -247,7 +247,7 @@ impl SideChat {
             self.problem = Some(format!("{error} The message was not sent; it is back in the composer."));
         }
     }
-    pub(super) fn command(
+    pub fn command(
         &mut self,
         name: &'static str,
         args: Value,
