@@ -5,7 +5,7 @@ use gpui_kit::*;
 use nexus_desktop_sidebar::project_groups::Section;
 use nexus_desktop_ui::palette::{Palette, ThemeChoice};
 
-use crate::form::CodeForm;
+use crate::form::{CodeForm, LaunchRow};
 use crate::host::NewSessionHost;
 use crate::machine_menu::MachinePick;
 use crate::menu_side::MenuSide;
@@ -32,6 +32,7 @@ pub struct FakeHost {
     pub cursor: usize,
     pub any_agent: usize,
     pub browsed: usize,
+    pub picked_models: Vec<LaunchRow>,
 }
 
 impl Render for FakeHost {
@@ -134,5 +135,9 @@ impl NewSessionHost for FakeHost {
 
     fn browse_all_models(&mut self, _: &mut Context<Self>) {
         self.browsed += 1;
+    }
+
+    fn pick_panel_model(&mut self, row: LaunchRow, _: &mut Window, _: &mut Context<Self>) {
+        self.picked_models.push(row);
     }
 }

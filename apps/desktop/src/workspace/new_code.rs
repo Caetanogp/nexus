@@ -37,14 +37,12 @@ use crate::i18n::tr;
 use crate::motion::{self, TweenExt as _};
 use crate::palette::Palette;
 pub(super) use crate::ui::card_buttons::mode_icon;
-use nexus_desktop_new_session::chips::{
-    CLOUD_HINT, cloud_closed_note, context_chip, effort_name, home_note, where_chip,
-};
 pub(super) use nexus_desktop_new_session::chips::{cloud_closed, toolbar_chip, usage_donut};
+use nexus_desktop_new_session::chips::{context_chip, effort_name, home_note, where_chip};
 use nexus_desktop_new_session::effort_menu::render_effort_menu;
 pub(super) use nexus_desktop_new_session::form::{
-    CodeForm, LaunchList, LaunchRow, LocalProviderChoice, PINNED_MAX, PanelPick, PickerGroup, RowNames, RowPay,
-    SessionPick, SessionUpdate, default_name, digit_badge, listed_pick_in, plan_only, project_pick, source_at,
+    CodeForm, LaunchList, LaunchRow, LocalProviderChoice, PanelPick, PickerGroup, RowNames, RowPay, SessionPick,
+    SessionUpdate, default_name, listed_pick_in, plan_only, project_pick, source_at,
 };
 use nexus_desktop_new_session::host::NewSessionHost;
 use nexus_desktop_new_session::machine_menu::{MachineMenu, MachinePick, ServerRow, render_machine_menu};
@@ -53,6 +51,7 @@ use nexus_desktop_new_session::menus::{drop_for, menu_beside};
 use nexus_desktop_new_session::model_panel::{
     PanelParts, enter_hint, panel_keys, render_model_panel, render_model_status,
 };
+use nexus_desktop_new_session::model_row::{ModelRowLook, render_model_row};
 use nexus_desktop_new_session::model_rows::{
     render_auto_any_row, render_empty, render_gap, render_heading, render_more_models_row, render_pinned_note,
 };
@@ -1566,7 +1565,7 @@ impl Workspace {
             WorkspacePick::ProjectFolder => None,
         };
         let request = self.review_host().request();
-        render_workspace_menu(self, &request, list, palette, cx)
+        render_workspace_menu(self, request, list, palette, cx)
     }
 
     /// The model chip's words: the model the new session launches on, else the one Default runs ("Opus 5.5"),
@@ -2443,15 +2442,8 @@ impl Workspace {
             .unwrap_or_else(|| super::code_picker::Source::of(row.agent));
         let runs_by =
             (source == super::code_picker::Source::Plans || row.agent.coding().is_some()).then(|| label(row.agent));
-        let cursor = ix == self.composer.state(cx).picker.cursor;
         let picked = launch.picked.get(&row.agent).and_then(|model| model.as_deref());
         let picked = self.launch_row_picked_in(row, launch.session.as_ref(), picked);
-        // Pinned rows list only with an empty search, where the bare digit picks (Mod+digit does too).
-        let shortcut = favorite
-            .then_some(ix)
-            .filter(|ix| *ix < PINNED_MAX)
-            .map(|ix| (ix + 1).to_string());
-        let pick_row = row.clone();
         let maker = if launch.plain {
             let model = row.model.as_deref();
             let catalog_maker = model
@@ -2465,46 +2457,14 @@ impl Workspace {
             .names
             .name(row)
             .map_or_else(|| row.model.clone().unwrap_or_default(), str::to_owned);
-        let tip = SharedString::from(match &runs_by {
-            Some(agent) => format!("{name} · {agent}"),
-            None => name.clone(),
-        });
-        h_flex()
-            .id(("launch-row", ix))
-            .debug_selector(move || format!("launch-row-{ix}"))
-            .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
-            .flex_none()
-            .w_full()
-            .h(px(28.))
-            .px(px(8.))
-            .gap(px(8.))
-            .rounded(px(7.))
-            .cursor_pointer()
-            .text_size(px(13.))
-            .when(cursor, |item| item.bg(palette.menu_hover))
-            .on_mouse_move(cx.listener(move |this, _, _, cx| {
-                if this.composer.state(cx).picker.cursor != ix {
-                    this.composer.edit(cx, |composer, _| composer.picker.cursor = ix);
-                    cx.notify();
-                }
-            }))
-            .on_click(self.composer.ask(super::composer::ComposerEvent::PickModel(pick_row)))
-            .when_some(maker, |item, maker| item.child(maker_mark(&maker, 13., palette)))
-            .child(div().flex_1().min_w(px(0.)).truncate().child(name))
-            .when_some(runs_by, |item, agent| {
-                item.child(
-                    div()
-                        .flex_none()
-                        .text_size(px(11.5))
-                        .text_color(palette.faint)
-                        .child(agent),
-                )
-            })
-            .when_some(shortcut, |item, shortcut| item.child(digit_badge(&shortcut, palette)))
-            .child(div().w(px(14.)).flex_none().when(picked, |slot| {
-                slot.child(Icon::new(Lucide::Check).size(px(13.)).text_color(palette.foreground))
-            }))
-            .into_any_element()
+        let look = ModelRowLook {
+            name,
+            runs_by: runs_by.map(String::from),
+            mark: maker.map(|maker| maker_mark(&maker, 13., palette)),
+            favorite,
+            picked,
+        };
+        render_model_row(self, ix, row.clone(), look, palette, cx)
     }
 
     /// Whether a row is the model the session runs, or the one the new session will.
@@ -3235,6 +3195,10 @@ impl NewSessionHost for Workspace {
 
     fn browse_all_models(&mut self, cx: &mut Context<Self>) {
         Workspace::browse_all_models(self, cx);
+    }
+
+    fn pick_panel_model(&mut self, row: LaunchRow, window: &mut Window, cx: &mut Context<Self>) {
+        self.pick_model_row(row, window, cx);
     }
 
     fn new_section(&mut self, window: &mut Window, cx: &mut Context<Self>) {

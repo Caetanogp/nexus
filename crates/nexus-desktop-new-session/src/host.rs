@@ -8,7 +8,7 @@ use nexus_desktop_ui::palette::Palette;
 
 use nexus_desktop_sidebar::project_groups::Section;
 
-use crate::form::CodeForm;
+use crate::form::{CodeForm, LaunchRow};
 use crate::machine_menu::MachinePick;
 use crate::menu_side::MenuSide;
 use crate::menus::LaunchMenu;
@@ -54,4 +54,6 @@ pub trait NewSessionHost: Sized + 'static {
     fn pick_any_agent(&mut self, window: &mut Window, cx: &mut Context<Self>);
     /// Open every model, from the calm panel's "More models".
     fn browse_all_models(&mut self, cx: &mut Context<Self>);
+    /// Pick the model panel's model `row`.
+    fn pick_panel_model(&mut self, row: LaunchRow, window: &mut Window, cx: &mut Context<Self>);
 }
