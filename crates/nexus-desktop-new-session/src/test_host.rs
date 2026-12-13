@@ -28,6 +28,7 @@ pub struct FakeHost {
     pub new_sections: usize,
     pub machine_picks: Vec<MachinePick>,
     pub workspace_picks: Vec<WorkspacePick>,
+    pub dismissed: usize,
 }
 
 impl Render for FakeHost {
@@ -110,5 +111,9 @@ impl NewSessionHost for FakeHost {
 
     fn pick_workspace(&mut self, pick: WorkspacePick, _: &mut Window, _: &mut Context<Self>) {
         self.workspace_picks.push(pick);
+    }
+
+    fn dismiss_model_panel(&mut self, _: &mut Window, _: &mut Context<Self>) {
+        self.dismissed += 1;
     }
 }

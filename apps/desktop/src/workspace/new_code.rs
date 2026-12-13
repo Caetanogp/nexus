@@ -25,7 +25,7 @@ use serde_json::{Value, json};
 
 use super::code_dock::{effort, menu_box};
 use super::menu_side::Side;
-use super::model_menu::{bottom_fade, harness_mark, maker_mark, provider_model_maker};
+use super::model_menu::{harness_mark, maker_mark, provider_model_maker};
 use super::place_links::{LinkNote, MissingRepo};
 pub(super) use super::project_menu::ProjectPick;
 use super::project_menu::{Badge, pick_row};
@@ -49,7 +49,10 @@ pub(super) use nexus_desktop_new_session::form::{
 use nexus_desktop_new_session::host::NewSessionHost;
 use nexus_desktop_new_session::machine_menu::{MachineMenu, MachinePick, ServerRow, render_machine_menu};
 pub(super) use nexus_desktop_new_session::menus::{DROP, LaunchMenu, menu_by_chip, menu_under_box, model_panel_width};
-use nexus_desktop_new_session::menus::{LAUNCH_BODY, drop_for, menu_beside};
+use nexus_desktop_new_session::menus::{drop_for, menu_beside};
+use nexus_desktop_new_session::model_panel::{
+    PanelParts, enter_hint, panel_keys, render_model_panel, render_model_status,
+};
 use nexus_desktop_new_session::section_chip::render_section_chip;
 use nexus_desktop_new_session::workspace_menu::{WorkspacePick, render_workspace_menu};
 
@@ -2328,22 +2331,11 @@ impl Workspace {
         // many places to list. The cursor keeps its row as they change: reconciled here, before the rows draw.
         self.sync_model_rows(cx);
         if !self.launch_picker_ready() {
-            return v_flex()
-                .id("launch-model-status")
-                .occlude()
-                .on_mouse_down_out(cx.listener(|this, _: &MouseDownEvent, window, cx| {
-                    this.dismiss_code_model_menu(window, cx);
-                }))
-                .w(px(model_panel_width(self.window_width())))
-                .p(px(16.))
-                .text_sm()
-                .text_color(palette.muted)
-                .child(
-                    self.picker_harness_error()
-                        .unwrap_or("Checking agents and models…")
-                        .to_string(),
-                )
-                .into_any_element();
+            let line = self
+                .picker_harness_error()
+                .unwrap_or("Checking agents and models…")
+                .to_string();
+            return render_model_status(model_panel_width(self.window_width()), line.into(), palette, cx);
         }
         let session = self.session_pick();
         let plain = self.chat_picker();
@@ -2371,110 +2363,25 @@ impl Workspace {
             .size_full()
         };
         let at_missing = self.missing_at_cursor(rows, &missing, cx);
-        let enter = match at_missing {
-            Some(super::missing_agents::MissingRow::Fold(_)) if self.code_form.missing_open => "↵ close",
-            Some(super::missing_agents::MissingRow::Fold(_)) => "↵ open",
-            Some(super::missing_agents::MissingRow::Agent(_)) => "↵ install",
-            None => "↵ pick",
-        };
-        let keys = h_flex()
-            .flex_none()
-            .h(px(28.))
-            .px(px(12.))
-            .gap(px(10.))
-            .border_t_1()
-            .border_color(palette.border)
-            .text_size(px(11.))
-            .text_color(palette.faint)
-            .child("↑↓ move")
-            .child(enter)
-            .when(session.is_none(), |keys| {
-                keys.child(if cfg!(target_os = "macos") {
-                    "⌘↵ pin"
-                } else {
-                    "Ctrl+↵ pin"
-                })
-            })
-            .child("esc close");
+        let enter = enter_hint(at_missing, self.code_form.missing_open);
+        let keys = panel_keys(enter, session.is_none(), palette);
         let detail = match launch.panel.rows.get(self.composer.state(cx).picker.cursor) {
             Some(row) if plain => Some(self.render_gateway_detail(row.clone(), palette, cx)),
             Some(row) => Some(self.render_model_detail(row.clone(), session.is_some(), palette, cx)),
             None => at_missing.map(|row| self.render_missing_detail(row, palette, cx)),
         };
 
-        v_flex()
-            .id("launch-model-menu")
-            .occlude()
-            .w(px(model_panel_width(self.window_width())))
-            .h(px(LAUNCH_BODY))
-            .rounded(px(12.))
-            .bg(palette.menu)
-            // Over the art, the panel is frosted glass, as the other menus.
-            .when(self.frosted(cx), |menu| {
-                menu.relative().bg(transparent_black()).child(super::backdrop::frost(
-                    12.,
-                    palette.solid().menu.opacity(0.8),
-                    None,
-                ))
-            })
-            .shadow(palette.pop_shadow(palette.pop_ring()))
-            .overflow_hidden()
-            .text_color(palette.foreground)
-            .on_mouse_down_out(cx.listener(|this, _: &MouseDownEvent, window, cx| {
-                this.dismiss_code_model_menu(window, cx);
-            }))
-            .child(
-                h_flex()
-                    .w_full()
-                    .flex_1()
-                    .min_h(px(0.))
-                    .items_start()
-                    .child(
-                        v_flex()
-                            .w(px(232.))
-                            .flex_none()
-                            .h_full()
-                            .border_r_1()
-                            .border_color(palette.border)
-                            .child(
-                                h_flex()
-                                    .flex_none()
-                                    .h(px(38.))
-                                    .px(px(12.))
-                                    .gap(px(8.))
-                                    .border_b_1()
-                                    .border_color(palette.border)
-                                    .child(Icon::new(Lucide::Search).size(px(14.)).text_color(palette.faint))
-                                    .child(
-                                        div().flex_1().text_size(px(13.)).child(
-                                            Input::new(&self.composer.state(cx).picker.search).appearance(false),
-                                        ),
-                                    ),
-                            )
-                            .child(
-                                div()
-                                    .relative()
-                                    .flex_1()
-                                    .min_h(px(0.))
-                                    .p(px(6.))
-                                    .debug_selector(|| "launch-model-list".into())
-                                    .child(list)
-                                    .child(bottom_fade(palette.menu)),
-                            )
-                            .child(keys),
-                    )
-                    .child(
-                        v_flex()
-                            .id("launch-model-detail")
-                            .flex_1()
-                            .min_w(px(0.))
-                            .h_full()
-                            .overflow_y_scroll()
-                            .children(detail),
-                    ),
-            )
-            // Its caller draws it through `motion::presence`, which plays the entrance and the exit.
-            .into_any_element()
+        let parts = PanelParts {
+            width: model_panel_width(self.window_width()),
+            frosted: self.frosted(cx),
+            search: Input::new(&self.composer.state(cx).picker.search)
+                .appearance(false)
+                .into_any_element(),
+            list: list.into_any_element(),
+            keys,
+            detail: detail.map(IntoElement::into_any_element),
+        };
+        render_model_panel(parts, palette, cx)
     }
 
     /// One item of the model panel's list. The list builds only the items near the screen, so this runs for what a
@@ -3389,6 +3296,10 @@ impl NewSessionHost for Workspace {
                 cx.notify();
             }
         }
+    }
+
+    fn dismiss_model_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.dismiss_code_model_menu(window, cx);
     }
 
     fn new_section(&mut self, window: &mut Window, cx: &mut Context<Self>) {

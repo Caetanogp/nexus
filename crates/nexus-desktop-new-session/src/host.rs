@@ -44,4 +44,6 @@ pub trait NewSessionHost: Sized + 'static {
     fn pick_machine(&mut self, pick: MachinePick, window: &mut Window, cx: &mut Context<Self>);
     /// Work where `pick` says. A worktree or a review keeps the menu open on its list; the project folder closes it.
     fn pick_workspace(&mut self, pick: WorkspacePick, window: &mut Window, cx: &mut Context<Self>);
+    /// Close the model panel, on a click outside it.
+    fn dismiss_model_panel(&mut self, window: &mut Window, cx: &mut Context<Self>);
 }
