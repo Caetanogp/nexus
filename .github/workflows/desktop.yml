@@ -39,7 +39,7 @@ jobs:
   # those events have no `paths:` filter: this job decides, and a skipped job counts as passed. A push to main keeps
   # its `paths:` filter and always runs. A failed changes job runs the checks (outputs.run is then empty).
   changes:
-    runs-on: ${{ (github.event_name == 'push' || github.event_name == 'merge_group' || (contains(fromJSON(vars.NEXUS_DEV_LOGINS || '[]'), github.event.pull_request.user.login) && contains(fromJSON(vars.NEXUS_DEV_LOGINS || '[]'), github.triggering_actor))) && vars.RUNNER_OPEN_L || 'ubuntu-latest' }}
+    runs-on: ${{ ((github.event_name == 'push' && github.actor != 'github-merge-queue[bot]') || github.event_name == 'merge_group' || (contains(fromJSON(vars.NEXUS_DEV_LOGINS || '[]'), github.event.pull_request.user.login) && contains(fromJSON(vars.NEXUS_DEV_LOGINS || '[]'), github.triggering_actor))) && vars.RUNNER_OPEN_L || 'ubuntu-latest' }}
     timeout-minutes: 5
     outputs:
       run: ${{ steps.paths.outputs.run }}
@@ -67,10 +67,11 @@ jobs:
       matrix:
         include:
           - os: ubuntu-latest
+            # Queue-authored pushes to main use GitHub-hosted runners. Boat rejects that actor.
             # Boat (RUNNER_OPEN_L) for a push to main or a merge group (reviewed code, as on main), or a pull request whose
             # author and whoever started the run are both in NEXUS_DEV_LOGINS. Everything else, and either variable unset:
             # ubuntu-latest. This picks a machine; it is not a security boundary.
-            runner: ${{ (github.event_name == 'push' || github.event_name == 'merge_group' || (contains(fromJSON(vars.NEXUS_DEV_LOGINS || '[]'), github.event.pull_request.user.login) && contains(fromJSON(vars.NEXUS_DEV_LOGINS || '[]'), github.triggering_actor))) && vars.RUNNER_OPEN_L || 'ubuntu-latest' }}
+            runner: ${{ ((github.event_name == 'push' && github.actor != 'github-merge-queue[bot]') || github.event_name == 'merge_group' || (contains(fromJSON(vars.NEXUS_DEV_LOGINS || '[]'), github.event.pull_request.user.login) && contains(fromJSON(vars.NEXUS_DEV_LOGINS || '[]'), github.triggering_actor))) && vars.RUNNER_OPEN_L || 'ubuntu-latest' }}
           - os: macos-latest
             runner: macos-latest
           - os: windows-latest
@@ -140,7 +141,7 @@ jobs:
     name: desktop (all systems)
     needs: [changes, desktop]
     if: ${{ always() }}
-    runs-on: ${{ (github.event_name == 'push' || github.event_name == 'merge_group' || (contains(fromJSON(vars.NEXUS_DEV_LOGINS || '[]'), github.event.pull_request.user.login) && contains(fromJSON(vars.NEXUS_DEV_LOGINS || '[]'), github.triggering_actor))) && vars.RUNNER_OPEN_L || 'ubuntu-latest' }}
+    runs-on: ${{ ((github.event_name == 'push' && github.actor != 'github-merge-queue[bot]') || github.event_name == 'merge_group' || (contains(fromJSON(vars.NEXUS_DEV_LOGINS || '[]'), github.event.pull_request.user.login) && contains(fromJSON(vars.NEXUS_DEV_LOGINS || '[]'), github.triggering_actor))) && vars.RUNNER_OPEN_L || 'ubuntu-latest' }}
     timeout-minutes: 5
     steps:
       - name: Every system passed or was skipped
