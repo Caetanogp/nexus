@@ -26,6 +26,7 @@ pub mod queue_hold;
 pub mod repo_groups;
 pub mod runs;
 pub mod service;
+pub mod transcript_reading;
 pub mod transcript_sync;
 
 // The app's names for the base and feature crates, so the moved code keeps its paths.
