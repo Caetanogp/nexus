@@ -355,6 +355,7 @@ mod sidebar_folds;
 mod sidebar_groups;
 mod sidebar_history;
 mod sidebar_hold;
+mod sidebar_host;
 mod sidebar_machines;
 // The sidebar's session marks (`crates/nexus-desktop-composer/src/status_marks.rs`), at their old path.
 use nexus_desktop_composer::status_marks as sidebar_marks;
@@ -1194,7 +1195,15 @@ impl Workspace {
         let sidebar_filter = sidebar_filter::SidebarFilter::default();
         let sidebar_marks = sidebar_marks::Marks::new(&sidebar_filter.scroll, cx);
         let sidebar_edge_cue = sidebar_edge_cue::EdgeCue::new(&this, &sidebar_marks, &sidebar_filter.scroll, cx);
-        let sidebar = cx.new(|cx| sidebar::Sidebar::new(&this, sidebar_filter, sidebar_marks, sidebar_edge_cue, cx));
+        let sidebar = cx.new(|cx| {
+            sidebar::Sidebar::new(
+                sidebar_host::host(&this),
+                sidebar_filter,
+                sidebar_marks,
+                sidebar_edge_cue,
+                cx,
+            )
+        });
         subscriptions.push(cx.subscribe_in(
             &sidebar,
             window,

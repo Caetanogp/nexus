@@ -150,8 +150,9 @@ impl EventEmitter<SidebarEvent> for Sidebar {}
 /// reads when the Workspace changes, and it asks for what it cannot do itself with a [`SidebarEvent`]. The session lists
 /// the rows show (`chat_sessions`) stay on `Workspace`: the chat uses them too.
 pub(super) struct Sidebar {
-    workspace: WeakEntity<Workspace>,
-    _workspace_changed: Subscription,
+    /// The window, which draws the rows (`sidebar_host.rs`).
+    host: std::rc::Rc<dyn super::sidebar_host::SidebarHost>,
+    _host_changed: Option<Subscription>,
     /// This view, so a handler built while the Workspace draws the rows can reach it.
     this: WeakEntity<Sidebar>,
     /// The session filter and the list's scroll ([`super::sidebar_filter`]).
@@ -214,7 +215,7 @@ pub(super) struct Sidebar {
 
 impl Sidebar {
     pub(super) fn new(
-        workspace: &Entity<Workspace>,
+        host: std::rc::Rc<dyn super::sidebar_host::SidebarHost>,
         filter: super::sidebar_filter::SidebarFilter,
         marks: super::sidebar_marks::Marks,
         edge_cue: Entity<super::sidebar_edge_cue::EdgeCue>,
@@ -222,9 +223,9 @@ impl Sidebar {
     ) -> Self {
         let saved_folds = super::sidebar_folds::Folds::load();
         let mut sidebar = Sidebar {
-            // The rows read the Workspace's data, so they draw again when it changes.
-            _workspace_changed: cx.observe(workspace, |_, _, cx| cx.notify()),
-            workspace: workspace.downgrade(),
+            // The rows read the window's data, so they draw again when it changes.
+            _host_changed: host.observe(cx),
+            host,
             this: cx.weak_entity(),
             filter,
             marks,
@@ -366,18 +367,11 @@ impl Render for Sidebar {
         #[cfg(test)]
         super::pane::drawn::record(super::pane::Region::Sidebar);
         crate::measure::renders::sidebar();
-        let Some(workspace) = self.workspace.upgrade() else {
-            return div().into_any_element();
-        };
         // The marks the sidebar shows now replace the ones it showed when it last drew.
         self.marks.clear();
-        let this = &*self;
-        workspace.update(cx, |workspace, cx| {
-            let palette = Palette::for_choice(workspace.theme, window.appearance());
-            workspace
-                .render_sidebar_panel(this, palette, window, cx)
-                .into_any_element()
-        })
+        let host = self.host.clone();
+        host.render_panel(self, window, cx)
+            .unwrap_or_else(|| div().into_any_element())
     }
 }
 
