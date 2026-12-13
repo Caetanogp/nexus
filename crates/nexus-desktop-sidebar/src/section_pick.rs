@@ -13,15 +13,16 @@ use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
-use super::{glyph, menu_item_hover};
-use crate::palette::Palette;
 use crate::project_groups::Section;
+use nexus_desktop_ui::buttons::glyph;
+use nexus_desktop_ui::menu::menu_item_hover;
+use nexus_desktop_ui::palette::Palette;
 
 /// The chip's words with nothing picked: the session stays in its project.
-pub(super) const NO_SECTION: &str = "No section";
+pub const NO_SECTION: &str = "No section";
 
 /// The sections the menu shows before its list scrolls: a long list keeps the project row and New section in reach.
-pub(super) const SHOWN_SECTIONS: usize = 7;
+pub const SHOWN_SECTIONS: usize = 7;
 
 /// A row's height in these menus, as the session menu's rows.
 const ROW_HEIGHT: f32 = 30.;
@@ -30,24 +31,24 @@ const ROW_HEIGHT: f32 = 30.;
 const ROW_GAP: f32 = 1.;
 
 /// Whether the where line shows the section chip: only for a session with a repository, picked here or in the cloud.
-pub(super) fn shows(plain: bool, has_repository: bool) -> bool {
+pub fn shows(plain: bool, has_repository: bool) -> bool {
     !plain && has_repository
 }
 
 /// The section picked for the next session, when it still exists: a section deleted meanwhile picks none.
-pub(super) fn picked<'a>(sections: &'a [Section], pending: Option<&str>) -> Option<&'a Section> {
+pub fn picked<'a>(sections: &'a [Section], pending: Option<&str>) -> Option<&'a Section> {
     let pending = pending?;
     sections.iter().find(|section| section.id == pending)
 }
 
 /// The chip's words: the picked section's name, else "No section".
-pub(super) fn chip_label(sections: &[Section], pending: Option<&str>) -> String {
+pub fn chip_label(sections: &[Section], pending: Option<&str>) -> String {
     picked(sections, pending).map_or_else(|| NO_SECTION.to_string(), |section| section.name.clone())
 }
 
 /// A row of the chip's menu: a section, or, with `id` None, the project itself.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct Choice {
+pub struct Choice {
     pub id: Option<String>,
     pub name: String,
     pub picked: bool,
@@ -55,7 +56,7 @@ pub(super) struct Choice {
 
 /// The menu's rows, as the session menu's Move to section lists them: the project, `project`, checked while no section
 /// is picked, then each section in the sidebar's order.
-pub(super) fn choices(sections: &[Section], pending: Option<&str>, project: &str) -> Vec<Choice> {
+pub fn choices(sections: &[Section], pending: Option<&str>, project: &str) -> Vec<Choice> {
     let current = picked(sections, pending).map(|section| section.id.as_str());
     std::iter::once(Choice {
         id: None,
@@ -74,7 +75,7 @@ pub(super) fn choices(sections: &[Section], pending: Option<&str>, project: &str
 /// row, else at the top. Every row is `ROW_HEIGHT` tall, so this is known before the list is drawn; gpui's
 /// `scroll_to_item` is not, as it does nothing on a list's first frame and the two menus share the handle at different
 /// places on screen.
-pub(super) fn scroll_top(sections: &[Section], current: Option<&str>) -> f32 {
+pub fn scroll_top(sections: &[Section], current: Option<&str>) -> f32 {
     let Some(at) = current.and_then(|current| sections.iter().position(|section| section.id == current)) else {
         return 0.;
     };
@@ -83,18 +84,18 @@ pub(super) fn scroll_top(sections: &[Section], current: Option<&str>) -> f32 {
 }
 
 /// Opens the sections' list on `scroll_top`. The list clamps it to its own end when drawn.
-pub(super) fn open_on(scroll: &ScrollHandle, sections: &[Section], current: Option<&str>) {
+pub fn open_on(scroll: &ScrollHandle, sections: &[Section], current: Option<&str>) {
     scroll.set_offset(point(px(0.), px(-scroll_top(sections, current))));
 }
 
 /// The tallest the sections' list grows before it scrolls: `SHOWN_SECTIONS` rows and the gaps between them.
-pub(super) fn list_max_height() -> f32 {
+pub fn list_max_height() -> f32 {
     let rows = SHOWN_SECTIONS as f32;
     rows * ROW_HEIGHT + (rows - 1.) * ROW_GAP
 }
 
 /// A row of these menus: its icon, its name, a muted note on the right, and a check when it is the current one.
-pub(super) fn choice_row(
+pub fn choice_row(
     selector: String,
     icon: Lucide,
     name: SharedString,
@@ -130,23 +131,23 @@ pub(super) fn choice_row(
 }
 
 /// The project's row: picking it files the session in no section, which its note says.
-pub(super) fn project_row(selector: String, project: SharedString, picked: bool, palette: Palette) -> Stateful<Div> {
+pub fn project_row(selector: String, project: SharedString, picked: bool, palette: Palette) -> Stateful<Div> {
     choice_row(selector, Lucide::Folder, project, Some(NO_SECTION), picked, palette)
 }
 
 /// A section's row.
-pub(super) fn section_row(selector: String, name: SharedString, picked: bool, palette: Palette) -> Stateful<Div> {
+pub fn section_row(selector: String, name: SharedString, picked: bool, palette: Palette) -> Stateful<Div> {
     choice_row(selector, Lucide::Rows3, name, None, picked, palette)
 }
 
 /// The New section row.
-pub(super) fn new_section_row(selector: String, label: SharedString, palette: Palette) -> Stateful<Div> {
+pub fn new_section_row(selector: String, label: SharedString, palette: Palette) -> Stateful<Div> {
     choice_row(selector, Lucide::ListPlus, label, None, false, palette)
 }
 
 /// The sections' rows, in a list that scrolls past `SHOWN_SECTIONS` rows, on `scroll` so the menu can bring the
 /// checked one into view when it opens.
-pub(super) fn section_list(
+pub fn section_list(
     selector: String,
     rows: impl IntoIterator<Item = Stateful<Div>>,
     scroll: &ScrollHandle,
@@ -163,7 +164,7 @@ pub(super) fn section_list(
 }
 
 /// The hairline between the menu's parts, as the session menu's.
-pub(super) fn separator(palette: Palette) -> Div {
+pub fn separator(palette: Palette) -> Div {
     div()
         .flex_none()
         .h(px(1.))

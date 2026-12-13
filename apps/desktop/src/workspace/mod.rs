@@ -308,7 +308,7 @@ mod action_card;
 mod chat_voice;
 mod restart_prompt;
 mod revoked_notice;
-mod section_pick;
+use nexus_desktop_sidebar::section_pick;
 mod session_drag;
 mod session_drag_edge;
 use nexus_desktop_sidebar::session_drop;
