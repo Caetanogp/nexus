@@ -8,6 +8,7 @@
 pub mod folds;
 pub mod gateway_rows;
 pub mod hold;
+pub mod project_drag;
 pub mod project_groups;
 pub mod project_list;
 pub mod reveal;
