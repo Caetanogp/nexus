@@ -23,7 +23,7 @@ use nexus_workbench::event::{Effort, PermissionMode, SessionAgent, Via};
 use nexus_workbench::project_defaults::{ProjectDefaults, Workspace as WorksIn};
 use serde_json::{Value, json};
 
-use super::code_dock::{effort, menu_box, menu_row};
+use super::code_dock::{effort, menu_box};
 use super::menu_side::Side;
 use super::model_menu::{bottom_fade, harness_mark, maker_mark, provider_model_maker};
 use super::place_links::{LinkNote, MissingRepo};
@@ -51,6 +51,7 @@ use nexus_desktop_new_session::machine_menu::{MachineMenu, MachinePick, ServerRo
 pub(super) use nexus_desktop_new_session::menus::{DROP, LaunchMenu, menu_by_chip, menu_under_box, model_panel_width};
 use nexus_desktop_new_session::menus::{LAUNCH_BODY, drop_for, menu_beside};
 use nexus_desktop_new_session::section_chip::render_section_chip;
+use nexus_desktop_new_session::workspace_menu::{WorkspacePick, render_workspace_menu};
 
 mod who_pays;
 
@@ -1551,53 +1552,15 @@ impl Workspace {
         (menu.into_any_element(), false)
     }
 
+    /// The workspace chip's menu (`nexus_desktop_new_session::workspace_menu`), with the open pick's list.
     fn render_workspace_menu(&self, palette: Palette, cx: &mut Context<Self>) -> AnyElement {
-        let rows = [
-            (false, "Project folder", "Works in the project's own checkout"),
-            (true, "New worktree", "A branch and folder of its own"),
-        ]
-        .into_iter()
-        .map(|(worktree, label, hint)| {
-            menu_row(
-                SharedString::from(format!("launch-workspace-{worktree}")),
-                label.into(),
-                Some(hint.into()),
-                !self.code_form.review.on && self.code_form.worktree == worktree,
-                palette,
-            )
-            .on_click(cx.listener(move |this, _, window, cx| {
-                if worktree {
-                    // The menu stays open on the branches to start from (`base_pick.rs`).
-                    this.choose_worktree(window, cx);
-                    return;
-                }
-                this.code_form.worktree = false;
-                this.code_form.review.clear();
-                this.code_form.remember();
-                this.overlay.close_launch_menu();
-                cx.notify();
-            }))
-        })
-        .collect::<Vec<_>>();
-        // The third choice, as the Nexus app's: someone's pull request, checked out in the reviews folder.
-        let review = menu_row(
-            "launch-workspace-review",
-            format!("Review a {}", self.review_host().request()).into(),
-            Some("Checked out in your reviews folder".into()),
-            self.code_form.review.on,
-            palette,
-        )
-        .on_click(cx.listener(|this, _, window, cx| this.choose_review(window, cx)));
-        self.launch_box("launch-workspace-menu", 340., palette, cx)
-            .children(rows)
-            .child(review)
-            .when(self.code_form.review.on, |menu| {
-                menu.child(self.render_review_list(palette, cx))
-            })
-            .when(self.code_form.worktree && !self.code_form.review.on, |menu| {
-                menu.child(self.render_base_list(palette, cx))
-            })
-            .into_any_element()
+        let list = match WorkspacePick::of(&self.code_form) {
+            WorkspacePick::Review => Some(self.render_review_list(palette, cx).into_any_element()),
+            WorkspacePick::Worktree => Some(self.render_base_list(palette, cx).into_any_element()),
+            WorkspacePick::ProjectFolder => None,
+        };
+        let request = self.review_host().request();
+        render_workspace_menu(self, &request, list, palette, cx)
     }
 
     /// The model chip's words: the model the new session launches on, else the one Default runs ("Opus 5.5"),
@@ -3408,6 +3371,22 @@ impl NewSessionHost for Workspace {
             MachinePick::AddServer => {
                 self.overlay.close_launch_menu();
                 self.open_settings(super::SettingsSection::Page(crate::pages::PageId::Servers), window, cx);
+            }
+        }
+    }
+
+    fn pick_workspace(&mut self, pick: WorkspacePick, window: &mut Window, cx: &mut Context<Self>) {
+        match pick {
+            // The menu stays open on the branches to start from (`base_pick.rs`).
+            WorkspacePick::Worktree => self.choose_worktree(window, cx),
+            // The third choice, as the Nexus app's: someone's pull request, checked out in the reviews folder.
+            WorkspacePick::Review => self.choose_review(window, cx),
+            WorkspacePick::ProjectFolder => {
+                self.code_form.worktree = false;
+                self.code_form.review.clear();
+                self.code_form.remember();
+                self.overlay.close_launch_menu();
+                cx.notify();
             }
         }
     }

@@ -12,6 +12,7 @@ use crate::form::CodeForm;
 use crate::machine_menu::MachinePick;
 use crate::menu_side::MenuSide;
 use crate::menus::LaunchMenu;
+use crate::workspace_menu::WorkspacePick;
 
 /// The window that shows New session.
 pub trait NewSessionHost: Sized + 'static {
@@ -41,4 +42,6 @@ pub trait NewSessionHost: Sized + 'static {
     fn new_section(&mut self, window: &mut Window, cx: &mut Context<Self>);
     /// Run the new session where `pick` says, or open Settings › Servers to add one, and close the menu.
     fn pick_machine(&mut self, pick: MachinePick, window: &mut Window, cx: &mut Context<Self>);
+    /// Work where `pick` says. A worktree or a review keeps the menu open on its list; the project folder closes it.
+    fn pick_workspace(&mut self, pick: WorkspacePick, window: &mut Window, cx: &mut Context<Self>);
 }

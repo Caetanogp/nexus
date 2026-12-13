@@ -10,6 +10,7 @@ use crate::host::NewSessionHost;
 use crate::machine_menu::MachinePick;
 use crate::menu_side::MenuSide;
 use crate::menus::LaunchMenu;
+use crate::workspace_menu::WorkspacePick;
 
 /// What a test's window shows: one piece of New session, drawn through the host.
 pub type Shows = fn(&FakeHost, &mut Context<FakeHost>) -> AnyElement;
@@ -26,6 +27,7 @@ pub struct FakeHost {
     pub closed: usize,
     pub new_sections: usize,
     pub machine_picks: Vec<MachinePick>,
+    pub workspace_picks: Vec<WorkspacePick>,
 }
 
 impl Render for FakeHost {
@@ -104,5 +106,9 @@ impl NewSessionHost for FakeHost {
     fn pick_machine(&mut self, pick: MachinePick, _: &mut Window, cx: &mut Context<Self>) {
         self.machine_picks.push(pick);
         self.close_launch_menu(cx);
+    }
+
+    fn pick_workspace(&mut self, pick: WorkspacePick, _: &mut Window, _: &mut Context<Self>) {
+        self.workspace_picks.push(pick);
     }
 }
