@@ -1,0 +1,101 @@
+//! A stand-in window for this crate's drawing tests: it holds what [`NewSessionHost`] asks for and counts the calls.
+
+use gpui_kit::prelude::*;
+use gpui_kit::*;
+use nexus_desktop_sidebar::project_groups::Section;
+use nexus_desktop_ui::palette::{Palette, ThemeChoice};
+
+use crate::form::CodeForm;
+use crate::host::NewSessionHost;
+use crate::menu_side::MenuSide;
+use crate::menus::LaunchMenu;
+
+/// What a test's window shows: one piece of New session, drawn through the host.
+pub type Shows = fn(&FakeHost, &mut Context<FakeHost>) -> AnyElement;
+
+#[derive(Default)]
+pub struct FakeHost {
+    pub shows: Option<Shows>,
+    pub form: CodeForm,
+    pub open: Option<LaunchMenu>,
+    pub side: MenuSide,
+    pub sections: Vec<Section>,
+    pub pending: Option<String>,
+    pub scroll: ScrollHandle,
+    pub closed: usize,
+    pub new_sections: usize,
+}
+
+impl Render for FakeHost {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let piece = self.shows.map(|shows| shows(self, cx));
+        div().size_full().children(piece)
+    }
+}
+
+impl FakeHost {
+    /// A window that shows `shows`.
+    pub fn showing(shows: Shows) -> Self {
+        Self {
+            shows: Some(shows),
+            ..Self::default()
+        }
+    }
+
+    pub fn palette() -> Palette {
+        Palette::for_choice(ThemeChoice::Dark, WindowAppearance::Dark)
+    }
+}
+
+impl NewSessionHost for FakeHost {
+    fn form(&self) -> &CodeForm {
+        &self.form
+    }
+
+    fn form_mut(&mut self) -> &mut CodeForm {
+        &mut self.form
+    }
+
+    fn launch_box(&self, id: &'static str, width: f32, _: Palette, _: &mut Context<Self>) -> Stateful<Div> {
+        div().id(id).debug_selector(move || id.into()).w(px(width))
+    }
+
+    fn close_launch_menu(&mut self, _: &mut Context<Self>) {
+        self.open = None;
+        self.closed += 1;
+    }
+
+    fn launch_menu(&self) -> Option<LaunchMenu> {
+        self.open
+    }
+
+    fn toggle_launch_menu(&mut self, menu: LaunchMenu, _: &mut Window, _: &mut Context<Self>) {
+        self.open = if self.open == Some(menu) { None } else { Some(menu) };
+    }
+
+    fn menu_side(&self) -> &MenuSide {
+        &self.side
+    }
+
+    fn sections(&self) -> &[Section] {
+        &self.sections
+    }
+
+    fn section_pending(&self) -> Option<&str> {
+        self.pending.as_deref()
+    }
+
+    fn section_scroll(&self) -> &ScrollHandle {
+        &self.scroll
+    }
+
+    fn pick_section(&mut self, id: Option<String>, cx: &mut Context<Self>) {
+        self.pending = id;
+        self.close_launch_menu(cx);
+    }
+
+    fn new_section(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+        self.new_sections += 1;
+        self.close_launch_menu(cx);
+    }
+}

@@ -49,6 +49,7 @@ pub(super) use nexus_desktop_new_session::form::{
 use nexus_desktop_new_session::host::NewSessionHost;
 pub(super) use nexus_desktop_new_session::menus::{DROP, LaunchMenu, menu_by_chip, menu_under_box, model_panel_width};
 use nexus_desktop_new_session::menus::{LAUNCH_BODY, drop_for, menu_beside};
+use nexus_desktop_new_session::section_chip::render_section_chip;
 
 mod who_pays;
 
@@ -1116,7 +1117,7 @@ impl Workspace {
                 .into()
         });
         let section_chip = shows_section
-            .then(|| self.render_section_chip(project_label.clone(), side, frosted, section_icon, palette, cx));
+            .then(|| render_section_chip(self, project_label.clone(), side, frosted, section_icon, palette, cx));
         let project = project.filter(|_| !self.cloud_ui.on && missing.is_none());
         // Each chip's frame shrinks with its chip, so a long name truncates and never runs under the right half.
         let project_chip = div()
@@ -1624,113 +1625,6 @@ impl Workspace {
             .on_click(cx.listener(|this, _, _, cx| this.add_project(cx))),
         );
         (menu.into_any_element(), false)
-    }
-
-    /// The section chip, after the project's (board L1): the section the session goes in, or "No section", and its
-    /// menu, as the session menu's Move to section page lists it (`section_pick.rs`).
-    fn render_section_chip(
-        &self,
-        project: SharedString,
-        side: Side,
-        frosted: bool,
-        icon_only: bool,
-        palette: Palette,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let open = self.overlay.launch_menu() == Some(LaunchMenu::Section);
-        let sections = self.groups.groups.sections();
-        let pending = self.groups.section_pending.as_deref();
-        let label = super::section_pick::chip_label(sections, pending);
-        div()
-            .relative()
-            .min_w_0()
-            .child(
-                where_chip(
-                    "launch-section",
-                    Lucide::Rows3,
-                    label.into(),
-                    Some(open),
-                    frosted,
-                    icon_only,
-                    palette,
-                )
-                .debug_selector(|| "launch-section".into())
-                .menu_trigger(
-                    open,
-                    cx,
-                    |this| this.overlay.launch_menu() == Some(LaunchMenu::Section),
-                    |this, window, cx| this.toggle_launch_menu(LaunchMenu::Section, window, cx),
-                ),
-            )
-            .when(open, |frame| frame.child(self.menu_side.measure_chip()))
-            .when_some(motion::presence("launch-section-menu", open, cx), |frame, phase| {
-                let rows = super::section_pick::choices(sections, pending, &project);
-                let menu = self
-                    .menu_side
-                    .fit(side, self.render_section_pick_menu(rows, palette, cx));
-                frame.child(menu_beside(
-                    side,
-                    phase.menu("launch-section-menu", drop_for(side), menu),
-                ))
-            })
-            .into_any_element()
-    }
-
-    /// The section chip's menu: the project for no section, then the sections in a list that scrolls when long, then
-    /// New section (`section_pick.rs`).
-    fn render_section_pick_menu(
-        &self,
-        rows: Vec<super::section_pick::Choice>,
-        palette: Palette,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        use super::section_pick::{new_section_row, project_row, section_list, section_row, separator};
-        let pick = |id: Option<String>| {
-            cx.listener(move |this: &mut Self, _: &ClickEvent, _, cx| this.pick_new_session_section(id.clone(), cx))
-        };
-        let mut project = None;
-        let mut sections = Vec::new();
-        for choice in rows {
-            match choice.id.clone() {
-                None => {
-                    project = Some(
-                        project_row(
-                            "launch-section-project".into(),
-                            choice.name.into(),
-                            choice.picked,
-                            palette,
-                        )
-                        .on_click(pick(None)),
-                    )
-                }
-                Some(id) => sections.push(
-                    section_row(
-                        format!("launch-section-{id}"),
-                        choice.name.into(),
-                        choice.picked,
-                        palette,
-                    )
-                    .on_click(pick(Some(id))),
-                ),
-            }
-        }
-        let has_sections = !sections.is_empty();
-        self.launch_box("launch-section-menu", 240., palette, cx)
-            .text_size(px(super::sidebar::ROW_TEXT))
-            .children(project)
-            .when(has_sections, |menu| {
-                menu.child(separator(palette)).child(section_list(
-                    "launch-section-list".into(),
-                    sections,
-                    &self.groups.section_scroll,
-                ))
-            })
-            .child(separator(palette))
-            .child(
-                new_section_row("launch-section-new".into(), tr("New section"), palette)
-                    .on_click(cx.listener(|this, _, window, cx| this.new_section_for_new_session(window, cx))),
-            )
-            .into_any_element()
     }
 
     fn render_workspace_menu(&self, palette: Palette, cx: &mut Context<Self>) -> AnyElement {
@@ -3535,6 +3429,38 @@ impl NewSessionHost for Workspace {
 
     fn close_launch_menu(&mut self, cx: &mut Context<Self>) {
         Workspace::close_launch_menu(self, cx);
+    }
+
+    fn launch_menu(&self) -> Option<LaunchMenu> {
+        self.overlay.launch_menu()
+    }
+
+    fn toggle_launch_menu(&mut self, menu: LaunchMenu, window: &mut Window, cx: &mut Context<Self>) {
+        Workspace::toggle_launch_menu(self, menu, window, cx);
+    }
+
+    fn menu_side(&self) -> &super::menu_side::MenuSide {
+        &self.menu_side
+    }
+
+    fn sections(&self) -> &[crate::project_groups::Section] {
+        self.groups.groups.sections()
+    }
+
+    fn section_pending(&self) -> Option<&str> {
+        self.groups.section_pending.as_deref()
+    }
+
+    fn section_scroll(&self) -> &ScrollHandle {
+        &self.groups.section_scroll
+    }
+
+    fn pick_section(&mut self, id: Option<String>, cx: &mut Context<Self>) {
+        self.pick_new_session_section(id, cx);
+    }
+
+    fn new_section(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.new_section_for_new_session(window, cx);
     }
 }
 

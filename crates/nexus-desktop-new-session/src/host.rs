@@ -6,7 +6,11 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 use nexus_desktop_ui::palette::Palette;
 
+use nexus_desktop_sidebar::project_groups::Section;
+
 use crate::form::CodeForm;
+use crate::menu_side::MenuSide;
+use crate::menus::LaunchMenu;
 
 /// The window that shows New session.
 pub trait NewSessionHost: Sized + 'static {
@@ -18,4 +22,20 @@ pub trait NewSessionHost: Sized + 'static {
     fn launch_box(&self, id: &'static str, width: f32, palette: Palette, cx: &mut Context<Self>) -> Stateful<Div>;
     /// Close the open New session menu.
     fn close_launch_menu(&mut self, cx: &mut Context<Self>);
+    /// The New session menu open now, if any.
+    fn launch_menu(&self) -> Option<LaunchMenu>;
+    /// Open `menu`, or close it when it is open.
+    fn toggle_launch_menu(&mut self, menu: LaunchMenu, window: &mut Window, cx: &mut Context<Self>);
+    /// Which side of its chip the open where-line menu takes (`menu_side.rs`).
+    fn menu_side(&self) -> &MenuSide;
+    /// The project's sections, for the section chip.
+    fn sections(&self) -> &[Section];
+    /// The section the new session goes in once it is made; `None` keeps it in its project.
+    fn section_pending(&self) -> Option<&str>;
+    /// The section menu's list scroll, shared with the session menu's Move to section page.
+    fn section_scroll(&self) -> &ScrollHandle;
+    /// File the new session in section `id`, or in none, and close the menu.
+    fn pick_section(&mut self, id: Option<String>, cx: &mut Context<Self>);
+    /// Start a new section for the new session, and close the menu.
+    fn new_section(&mut self, window: &mut Window, cx: &mut Context<Self>);
 }
