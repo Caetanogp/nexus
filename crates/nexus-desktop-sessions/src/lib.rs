@@ -5,6 +5,7 @@
 // Tests start git, sshd and stand-in agents with `Command::new`, as the app's tests do (`apps/desktop/src/main.rs`).
 #![cfg_attr(test, allow(clippy::disallowed_methods))]
 
+pub mod answer_links;
 pub mod app_socket;
 pub mod cloud;
 pub mod code;
@@ -25,6 +26,7 @@ pub mod queue_hold;
 pub mod repo_groups;
 pub mod runs;
 pub mod service;
+pub mod transcript_sync;
 
 // The app's names for the base and feature crates, so the moved code keeps its paths.
 use nexus_desktop_agents as agents;

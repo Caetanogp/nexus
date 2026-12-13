@@ -8,12 +8,12 @@
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 
+use crate::answer_links;
 use crate::code::Block;
-use crate::workspace::answer_links;
 
 /// Stable identity of one block across mid-list insertions and older-page prepends.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub(super) enum BlockKey {
+pub enum BlockKey {
     /// A block originating from event `seq`, discriminated by kind when one event emits two blocks
     /// (for example, `TurnEnd` with an error emits both `Turn` and `Error` at the same `seq`).
     Event { seq: i64, kind: BlockKind },
@@ -32,7 +32,7 @@ pub(super) enum BlockKey {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub(super) enum BlockKind {
+pub enum BlockKind {
     User,
     Turn,
     Text,
@@ -48,14 +48,14 @@ pub(super) enum BlockKind {
 
 /// One operation to apply to `GPUI`'s `ListState`, in order, to move from `old` to `new`.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) enum ListEdit {
+pub enum ListEdit {
     Remeasure(Range<usize>),
     Splice { range: Range<usize>, count: usize },
 }
 
 /// How `retain_texts` handles one slot of the new `blocks` slice.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum TextMatch {
+pub enum TextMatch {
     /// Reuse `cached[old_ix]` untouched: same event and identical Markdown.
     Keep(usize),
     /// Reuse `cached[old_ix]` and call `set_text`: same event, Markdown changed.
@@ -64,7 +64,7 @@ pub(super) enum TextMatch {
     Fresh,
 }
 
-pub(super) fn block_key(block: &Block, seq: i64) -> BlockKey {
+pub fn block_key(block: &Block, seq: i64) -> BlockKey {
     match block.inner() {
         Block::Setup(row) => BlockKey::Setup(row.id.clone()),
         Block::User { .. } => BlockKey::Event {
@@ -125,7 +125,7 @@ pub(super) fn block_key(block: &Block, seq: i64) -> BlockKey {
 
 /// Combined `ListState` edits and dirty user answer-link rows computed from one block alignment pass.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct UpdatePlan {
+pub struct UpdatePlan {
     pub edits: Vec<ListEdit>,
     pub changed_answer_rows: Vec<usize>,
 }
@@ -134,7 +134,7 @@ pub(super) struct UpdatePlan {
 /// `motion::reveal` collapse animation) follow their block across mid-list subagent insertions.
 /// The tail (no block: the working line, the crew line) keeps one id as blocks land above it, so its spinners and
 /// tweens keep their state instead of restarting on every new event.
-pub(super) fn row_element_id(block: Option<&Block>, seq: Option<i64>, ix: usize) -> (&'static str, u64) {
+pub fn row_element_id(block: Option<&Block>, seq: Option<i64>, ix: usize) -> (&'static str, u64) {
     let Some(block) = block else {
         return ("code-row-tail", 0);
     };
@@ -172,12 +172,7 @@ struct Alignment {
 
 /// Plan minimal `ListState` edits and the pre-existing `Block::User` rows whose answer-links set changed,
 /// using one alignment pass so unchanged turns never re-scan Markdown with regexes.
-pub(super) fn plan_updates(
-    old_blocks: &[Block],
-    old_starts: &[i64],
-    new_blocks: &[Block],
-    new_starts: &[i64],
-) -> UpdatePlan {
+pub fn plan_updates(old_blocks: &[Block], old_starts: &[i64], new_blocks: &[Block], new_starts: &[i64]) -> UpdatePlan {
     let alignment = align_blocks(old_blocks, old_starts, new_blocks, new_starts);
     let changed_answer_rows = changed_answer_rows_for_anchors(old_blocks, new_blocks, &alignment.anchors);
     UpdatePlan {
@@ -187,7 +182,7 @@ pub(super) fn plan_updates(
 }
 
 #[cfg(test)]
-pub(super) fn plan_list_edits(
+pub fn plan_list_edits(
     old_blocks: &[Block],
     old_starts: &[i64],
     new_blocks: &[Block],
@@ -250,7 +245,7 @@ fn align_blocks(old_blocks: &[Block], old_starts: &[i64], new_blocks: &[Block], 
 
 /// Match each new `Block::Text` to a previously cached `TextViewState` by its originating event `seq`, falling back
 /// to in-place gap pairing when an older page merges earlier events into a leading text block and shifts its `seq`.
-pub(super) fn plan_text_retention(
+pub fn plan_text_retention(
     old_blocks: &[Block],
     old_starts: &[i64],
     has_cached: impl Fn(usize) -> bool,

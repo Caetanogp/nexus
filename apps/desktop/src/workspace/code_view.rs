@@ -4042,7 +4042,7 @@ impl Workspace {
     }
 }
 
-mod sync;
+use nexus_desktop_sessions::transcript_sync as sync;
 mod transcript_view;
 pub(super) use transcript_view::{CodeTranscript, CodeViewEvent};
 
