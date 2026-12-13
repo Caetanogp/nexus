@@ -1,0 +1,19 @@
+# Nexus Desktop's New session screen (`apps/desktop/ARCHITECTURE.md`, step 8). It starts with the workspace menu's
+# pickers' state and rules; the form and the screen follow. Every dependency at the app's versions.
+[package]
+name = "nexus-desktop-new-session"
+description = "Nexus Desktop's New session screen: the pickers of its workspace menu."
+version = "0.1.0"
+edition = "2024"
+rust-version.workspace = true
+publish = false
+license = "MIT"
+
+[features]
+# `BasePick::search_focused`, for the app's tests. `cfg(test)` is set only for this crate's own tests.
+test-support = []
+
+[dependencies]
+gpui-kit = { version = "=0.9.0", features = ["tree-sitter-languages"] }
+# Pull requests and their links (`review_pick.rs`).
+nexus-workbench = { path = "../nexus-workbench", features = ["opencode"] }

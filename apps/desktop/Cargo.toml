@@ -58,6 +58,7 @@ nexus-desktop-composer = { path = "../../crates/nexus-desktop-composer" }
 nexus-desktop-side-chat = { path = "../../crates/nexus-desktop-side-chat" }
 # The sidebar's rows (`src/workspace/sidebar.rs` before step 8).
 nexus-desktop-sidebar = { path = "../../crates/nexus-desktop-sidebar" }
+nexus-desktop-new-session = { path = "../../crates/nexus-desktop-new-session" }
 # Rich Markdown: math and diagrams in a web view (`src/rich_text` before step 4).
 nexus-desktop-rich-text = { path = "../../crates/nexus-desktop-rich-text" }
 # The keep-awake worker (`src/keep_awake` before step 4).
@@ -168,6 +169,8 @@ nexus-desktop-side-chat = { path = "../../crates/nexus-desktop-side-chat", featu
 nexus-desktop-composer = { path = "../../crates/nexus-desktop-composer", features = ["test-support"] }
 # The sidebar's test-only read (`Reveal::asked`), for the app's tests.
 nexus-desktop-sidebar = { path = "../../crates/nexus-desktop-sidebar", features = ["test-support"] }
+# The branch search's test-only read (`BasePick::search_focused`), for the app's tests.
+nexus-desktop-new-session = { path = "../../crates/nexus-desktop-new-session", features = ["test-support"] }
 # The models' test-only reads, for the app's tests.
 nexus-desktop-models = { path = "../../crates/nexus-desktop-models", features = ["test-support"] }
 # `agents::grok_for_test`, for the app's tests.

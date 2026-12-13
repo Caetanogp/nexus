@@ -15,50 +15,7 @@ use super::Workspace;
 use super::code_dock::menu_row;
 use crate::code_run::default_worktree_base;
 use crate::palette::Palette;
-
-/// The most branches the menu shows at once; the search narrows the rest.
-const SHOWN: usize = 60;
-
-/// The base choice of the form: the branch picked, and the picker's search and list.
-#[derive(Default)]
-pub(super) struct BasePick {
-    /// The branch picked, for `project`; None: main, else the repository's default base.
-    pub picked: Option<String>,
-    input: Option<(Entity<InputState>, Subscription)>,
-    query: String,
-    /// What `project`'s repository can start a worktree from, default first; None while it is read.
-    bases: Option<Result<Vec<String>, String>>,
-    /// The project the list and the pick are for.
-    project: Option<String>,
-    _read: Option<Task<()>>,
-}
-
-impl BasePick {
-    /// The branch to start from in `project`: the pick, when it was made for that project.
-    pub fn for_project(&self, project: &str) -> Option<String> {
-        self.picked.clone().filter(|_| self.project.as_deref() == Some(project))
-    }
-
-    /// Whether the branch search has the keys, as the test reads it.
-    #[cfg(test)]
-    pub fn search_focused(&self, window: &Window, cx: &App) -> bool {
-        self.input
-            .as_ref()
-            .is_some_and(|(input, _)| input.read(cx).focus_handle(cx).is_focused(window))
-    }
-}
-
-/// The bases whose name holds every word of `query` (any case), in the list's order.
-pub(super) fn matches<'a>(bases: &'a [String], query: &str) -> Vec<&'a String> {
-    let words: Vec<String> = query.split_whitespace().map(str::to_lowercase).collect();
-    bases
-        .iter()
-        .filter(|base| {
-            let name = base.to_lowercase();
-            words.iter().all(|word| name.contains(word))
-        })
-        .collect()
-}
+pub(super) use nexus_desktop_new_session::base_pick::{BasePick, SHOWN, matches};
 
 impl Workspace {
     /// New worktree picked: the menu stays open on the list of bases, read for this project.
@@ -119,7 +76,7 @@ impl Workspace {
         base.project = Some(project.clone());
         base.bases = None;
         let read = runs.call("wb_worktree_bases", json!({ "projectId": project }));
-        base._read = Some(cx.spawn(async move |this, cx| {
+        base.read = Some(cx.spawn(async move |this, cx| {
             let result = read
                 .await
                 .unwrap_or_else(|_| Err("The read was lost.".into()))
@@ -223,21 +180,5 @@ impl Workspace {
             .child(field)
             .child(list)
             .into_any_element()
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::matches;
-
-    #[test]
-    fn every_word_narrows_the_bases_in_order() {
-        let bases: Vec<String> = ["origin/main", "main", "ada/worktrees", "origin/ada/fix"]
-            .map(String::from)
-            .to_vec();
-        assert_eq!(matches(&bases, "").len(), 4);
-        assert_eq!(matches(&bases, "ADA"), [&bases[2], &bases[3]]);
-        assert_eq!(matches(&bases, "origin fix"), [&bases[3]]);
-        assert!(matches(&bases, "nope").is_empty());
     }
 }
