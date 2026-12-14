@@ -2,7 +2,8 @@
 //!
 //! A watched command delivers at most one Nexus notice through [`Workbench::steer_notice`] when its process exits,
 //! unless an agent `terminal_read` is waiting or already read the ended status. The person's wake-up limit applies
-//! to each session until the person types a message.
+//! to each session until the person types a message, or the session's parent sends it one. `terminal_run` refuses a
+//! watch when the limit leaves no room, and says so in its result.
 
 use std::collections::HashMap;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -27,6 +28,9 @@ pub(crate) type Exited = Arc<ExitQueue>;
 /// The row for the first notice dropped at the current cap. Repeat drops at that cap write nothing.
 /// It never matches the notice texts other readers look for ([`Workbench::steer_notice`]).
 pub(crate) const BUDGET_SPENT: &str = "This session reached its wake-up limit for watched commands. Send a message to let watched commands wake it again.";
+
+/// What `terminal_run` returns as `watchNote` when it refuses a watch: the command runs, and no notice will come.
+pub(crate) const WATCH_REFUSED: &str = "This session reached its wake-up limit for watched commands, so no notice will come when this command exits. Read it with terminal_read. A message from the person, or from the parent session, lets watched commands wake this session again.";
 
 /// One command's exit notice and what the agent's reads saw of it. The execution's state lock guards it.
 #[derive(Default)]
@@ -145,7 +149,7 @@ pub(super) enum Slot {
     Dropped,
 }
 
-/// Per-session notice budget, reset only when the person types a message.
+/// Per-session notice budget, reset when the person types a message or the session's parent sends it one.
 #[derive(Default)]
 pub(super) struct Budget {
     threads: HashMap<String, Counter>,
@@ -160,6 +164,21 @@ impl Budget {
             entry.sent = entry.sent.saturating_add(1);
             return Slot::Taken(entry.epoch);
         }
+        Self::drop_slot(entry, cap)
+    }
+
+    /// Checks `thread`'s budget when `terminal_run` asks for a watch, and takes no slot. None: there is room. Else the
+    /// watch is refused, and the drop counts as one at the exit would ([`Budget::try_take`]).
+    pub(super) fn refuse(&mut self, thread: &str, limit: WatchNoticeLimit) -> Option<Slot> {
+        let entry = self.threads.entry(thread.into()).or_default();
+        let cap = limit.cap();
+        if cap.is_none_or(|cap| entry.sent < cap) {
+            return None;
+        }
+        Some(Self::drop_slot(entry, cap))
+    }
+
+    fn drop_slot(entry: &mut Counter, cap: Option<usize>) -> Slot {
         if std::mem::replace(&mut entry.drop_noted_at, cap) == cap {
             Slot::Dropped
         } else {
@@ -209,9 +228,15 @@ impl Terminals {
         use_budget(&mut self.0.lock().unwrap_or_else(|p| p.into_inner()).watch_budget)
     }
 
-    /// The person typed a message in session `thread`: it gets its full notice budget again.
+    /// The person typed a message in session `thread`, or its parent session sent it one: it gets its full notice
+    /// budget again.
     pub(crate) fn reset_watch_budget(&self, thread: &str) {
         self.watch_budget(|budget| budget.reset(thread));
+    }
+
+    /// `terminal_run` asks for a watch in session `thread`: None when its budget has room ([`Budget::refuse`]).
+    pub(super) fn refuse_watch(&self, thread: &str, limit: WatchNoticeLimit) -> Option<Slot> {
+        self.watch_budget(|budget| budget.refuse(thread, limit))
     }
 
     /// Whether session `thread` has a watched command still running: the idle reaper keeps its agent alive longer.
@@ -546,6 +571,19 @@ impl Workbench {
             return;
         }
         self.note_watch(thread_id, undelivered_notice(exit));
+    }
+
+    /// `terminal_run` asked for a watch in `thread`. False: the budget is spent, so the watch is refused. The first
+    /// refusal or drop of a budget period writes the row that says so, as a drop at the exit does.
+    pub(super) fn admit_watch(&self, thread_id: &str) -> bool {
+        match self.inner.terminals.refuse_watch(thread_id, self.watch_notice_limit()) {
+            None => true,
+            Some(Slot::FirstDrop) => {
+                self.note_watch(thread_id, BUDGET_SPENT.into());
+                false
+            }
+            Some(_) => false,
+        }
     }
 
     /// Writes a watch row the agent is not sent, for the person to see.

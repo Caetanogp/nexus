@@ -242,6 +242,8 @@ impl Workbench {
             },
             inbox_id,
         )?;
+        // The parent wrote to it: its watched commands may wake it again, as after the person's message.
+        self.inner.terminals.reset_watch_budget(child_id);
         self.begin_linked_steer(
             child_id,
             &live,

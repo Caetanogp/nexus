@@ -124,6 +124,14 @@ impl Workbench {
                 object.insert("command".into(), json!("Interactive shell"));
             }
             let entry = terminals.stage(&scope, thread, self.folder(thread)?, &args)?;
+            // Checked before the state lock: the budget sits under the registry's lock, taken before an entry's. A
+            // retry of a staged command asks again; one that started already answers from its receipt below.
+            let wants_watch = watch
+                && !human
+                && op == "run"
+                && mode != PermissionMode::Plan
+                && entry.state().info.status == "awaitingUser";
+            let watch_refused = wants_watch && !self.admit_watch(thread);
             {
                 let mut state = entry.state();
                 // A retry reads the receipt. Current permissions cannot rewrite a launched or ended command.
@@ -141,7 +149,8 @@ impl Workbench {
                 // Marked when staged, so a command the person approves in Ask first mode keeps it. A shell the agent
                 // opens is one the person may type into, so it keeps the person's pager.
                 state.info.agent_written = !human && !state.info.interactive;
-                state.watch.requested = watch && !human && op == "run";
+                // A refused watch is never requested, so no reader expects a notice for it (`pending_watch`).
+                state.watch.requested = wants_watch && !watch_refused;
                 state.keep_running = keep_running && !human;
                 state.info.decision_source = Some(
                     if human {
@@ -176,7 +185,12 @@ impl Workbench {
                     process::start(&entry, human, &self.config().shell, None, marked, send_token.as_deref()),
                 )?;
             }
-            return Ok(json!(entry.view(human)));
+            let mut view = json!(entry.view(human));
+            if watch_refused {
+                view["watch"] = json!("refused");
+                view["watchNote"] = json!(watch::WATCH_REFUSED);
+            }
+            return Ok(view);
         }
         let entry = terminals.find(&scope, thread, &text(&args, "id", 128)?)?;
         if op == "submissions" {

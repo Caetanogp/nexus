@@ -423,6 +423,64 @@ async fn a_kept_running_watched_command_does_not_hold_the_child() {
     let _ = std::fs::remove_dir_all(&s.root);
 }
 
+/// A subsession never gets the person's message, so its parent's message gives it its wake-ups again. Without it, a
+/// child woken ten times sleeps through every later exit. Over the limit, `terminal_run` says the watch is refused,
+/// and the parent is not told the child waits for a notice.
+#[tokio::test]
+async fn a_parent_message_gives_a_child_its_wake_ups_again() {
+    let s = setup_with(
+        "wake-parent-reset",
+        nexus_workbench::Limits {
+            max_auto_turns: Some(40),
+            ..bounded()
+        },
+        true,
+        |config| Config {
+            terminal: true,
+            shell: nexus_workbench::process::Shell::sh(),
+            ..config
+        },
+    );
+    let (lead, child) = lead_and_child(&s).await;
+    let wb = &s.workbench;
+    end_relay(&s, &child.id).await;
+    for n in 1..=10 {
+        marker(wb, &child.id, &format!("wake-{n}")).await;
+        wait_for(wb, &child.id, |e| turn_ends(e).len() == n + 1).await;
+    }
+
+    let gate = gate(&s);
+    let refused = wb
+        .terminal(
+            &child.id,
+            "run",
+            json!({"command": gated(&gate, "exit 0"), "request_id": "over", "watch": true}),
+            false,
+        )
+        .await
+        .unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(refused["watch"], "refused", "{refused}");
+    let listed = wb.list_children(&lead.id).unwrap_or_else(|e| panic!("{e}"));
+    let entry = listed.sessions.iter().find(|c| c.session_id == child.id);
+    assert!(
+        entry.is_some_and(|c| c.waiting_on.is_none()),
+        "no notice will come, so nothing waits for one: {listed:?}"
+    );
+    // Unwatched, it would be named by the reminder of a turn that ends while it runs.
+    open(&gate);
+    let over = refused["id"].as_str().unwrap_or_default().to_string();
+    wait_command_ended(wb, &child.id, &over).await;
+
+    wb.message_child(&lead.id, &child.id, "Keep going")
+        .await
+        .unwrap_or_else(|e| panic!("{e}"));
+    wait_for(wb, &child.id, |e| turn_ends(e).len() == 12).await;
+    let notices = marker(wb, &child.id, "after-parent").await;
+    assert_eq!(notices.len(), 11, "{notices:?}");
+    wb.shutdown().await;
+    let _ = std::fs::remove_dir_all(&s.root);
+}
+
 /// A root session with a watched command running is not marked as holding a background sub-agent: the hold is a
 /// linked session's, for its parent's wait.
 #[tokio::test]

@@ -692,10 +692,11 @@ async fn steering_counts_against_auto_turns_and_paused_tree_refuses() {
     let _ = std::fs::remove_dir_all(&s.root);
 }
 
-/// A parent's steer never resets the child's person-only watch notice budget.
+/// A parent's message and its steer give the child its watch notices again, as the person's message does: a
+/// subsession never gets the person's message, so without them it would sleep through every later exit.
 #[cfg(unix)]
 #[tokio::test]
-async fn a_parents_steer_does_not_reset_the_watch_notice_budget() {
+async fn a_parents_message_and_steer_reset_the_watch_notice_budget() {
     let s = setup_with("steer-watch-budget", Limits::default(), true, |config| Config {
         terminal: true,
         shell: nexus_workbench::process::Shell::sh(),
@@ -729,8 +730,10 @@ async fn a_parents_steer_does_not_reset_the_watch_notice_budget() {
         })
         .await;
     }
-    run_watched(wb, &child.id, "w-11", "printf 'w-11'").await;
+    let eleventh = run_watched(wb, &child.id, "w-11", "printf 'w-11'").await;
     wait_for(wb, &child.id, |e| budget_rows(e) == 1).await;
+    // Refused, so unwatched: the reminder of a turn that ends while it runs would name it.
+    wait_command_ended(wb, &child.id, &eleventh).await;
 
     // Start a running turn on the child (non-person) and steer it from its parent.
     wb.message_session(&lead.id, &child.id, "slow Work")
@@ -749,21 +752,11 @@ async fn a_parents_steer_does_not_reset_the_watch_notice_budget() {
         .expect("steer running child");
     wait_for(wb, &child.id, |e| turn_ends(e).len() == 12).await;
 
-    // The 12th watched exit is still dropped: the parent's steer did not reset the budget.
-    let twelfth = run_watched(wb, &child.id, "w-12", "printf 'w-12'").await;
-    wait_command_ended(wb, &child.id, &twelfth).await;
+    // The parent's message and steer reset the budget: the next notice is the 11th.
+    let after = marker(wb, &child.id, "w-12").await;
+    assert_eq!(after.len(), 11, "{after:?}");
     marker(wb, &other.id, "settled-12").await;
-    let events = wb.events(&child.id, 0).expect("events");
-    assert_eq!(watch_notices(&events).len(), 10);
-    assert_eq!(budget_rows(&events), 1);
-
-    // A person message still resets it and delivers the next notice.
-    wb.send_message(&child.id, "Carry on", vec![])
-        .await
-        .expect("person message");
-    wait_for(wb, &child.id, |e| turn_ends(e).len() == 13).await;
-    let after = marker(wb, &child.id, "w-13").await;
-    assert_eq!(after.len(), 11);
+    assert_eq!(budget_rows(&wb.events(&child.id, 0).expect("events")), 1);
 
     wb.shutdown().await;
     let _ = std::fs::remove_dir_all(&s.root);
