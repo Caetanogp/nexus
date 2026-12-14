@@ -3,8 +3,9 @@
 //! app's `CodeView` through [`nav::NavView`]. Then the view's small states (`state.rs`), a jump to an event
 //! (`jump.rs`), what the view keeps per turn and message (`answer_files.rs`, `auto_page.rs`, `sent_images.rs`), the
 //! cards and helpers it holds (`start_card.rs`, `action_card.rs`, `agent_switch.rs`, `auto_browser.rs`, `cite.rs`),
-//! and find's state, rules and query (`find.rs`, `find_query.rs`). The app's `workspace/code_view.rs` still holds the
-//! view, draws these and drives them; its files re-export what moved here at the old paths.
+//! find's state, rules and query (`find.rs`, `find_query.rs`), and the subsession cards (`subsession_card`). The app's
+//! `workspace/code_view.rs` still holds the view, draws these and drives them; its files re-export what moved here at
+//! the old paths.
 
 pub mod action_card;
 pub mod agent_switch;
@@ -20,3 +21,4 @@ pub mod scrollback;
 pub mod sent_images;
 pub mod start_card;
 pub mod state;
+pub mod subsession_card;

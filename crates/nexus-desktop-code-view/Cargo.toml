@@ -27,11 +27,13 @@ tokio = { version = "=1.53.3", features = ["rt-multi-thread", "sync", "time", "p
 regex = "=1.13.1"
 unicode-normalization = "=0.1.26"
 smallvec = "1"
+# The approval answers' words and session rule (`subsession_card`).
+nexus-desktop-models = { path = "../nexus-desktop-models" }
+# A `start_session` call's input (`subsession_card/block.rs`).
+serde_json = { version = "=1.0.157", features = ["preserve_order"] }
 # A move that waited on a page that never came.
 log = { version = "=0.4.35", features = ["std"] }
 
 [dev-dependencies]
-# Blocks built in find's tests (`find.rs`).
-serde_json = { version = "=1.0.157", features = ["preserve_order"] }
 # GPUI's test platform for the pinned prompt's drawing test (`scrollback.rs`).
 gpui-pre = { version = "=0.3.11", features = ["test-support"] }

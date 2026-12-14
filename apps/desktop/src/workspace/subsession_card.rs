@@ -13,272 +13,28 @@
 //! What a live child does now and what it asks are read from its own log while its card is on screen ([`poll`]), with
 //! the same fold the Agents tab reads a session with (`nexus_workbench::crew_fold`).
 
-mod block;
-pub(in crate::workspace) mod rules;
 mod view;
 
-use std::collections::{HashMap, HashSet};
+use nexus_desktop_code_view::subsession_card::block;
+pub(in crate::workspace) use nexus_desktop_code_view::subsession_card::rules;
+pub(in crate::workspace) use nexus_desktop_code_view::subsession_card::{
+    Ask, Card, Cards, ChildLog, FINISHED_WINDOW, LIVE_READ, Live, Look,
+};
+
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use gpui_kit::prelude::*;
-use nexus_workbench::crew_fold::{AgentNode, AgentStatus, CrewFolder};
-use nexus_workbench::event::{Decision, Sender, SessionAgent, StoredEvent, WbEvent};
+use nexus_workbench::crew_fold::{AgentNode, AgentStatus};
+use nexus_workbench::event::{Decision, StoredEvent};
 use nexus_workbench::session_results::{ReadResult, session_results};
 use serde_json::json;
 
 use super::code_dock::{PLAN_TOOL, QUESTION_TOOL};
 use super::{View, Workspace};
-use crate::code::{Block, Status, Todo};
-use rules::{CardState, Changes, Reach, SubsessionCardAction};
+use crate::code::Status;
+use rules::{CardState, Changes, Reach};
 pub(super) use view::render;
-
-/// How often a live child's log is read while its card shows and a window has the focus.
-const LIVE_READ: Duration = Duration::from_secs(2);
-
-/// The subsessions an open session started, as its transcript holds them, and what each live one does now.
-#[derive(Default)]
-pub(in crate::workspace) struct Cards {
-    /// Each subsession's card: the block of the first `start_session` call that started it.
-    starts: HashMap<String, usize>,
-    /// The latest result each subsession sent back, as the transcript holds it.
-    results: HashMap<String, ReadResult>,
-    /// What each child read from its log does now and asks.
-    live: HashMap<String, Live>,
-    /// The approvals being answered from a card, by request id: their buttons wait.
-    answering: HashSet<String>,
-    /// Each card's look as last drawn: a card that changes is measured again.
-    drawn: HashMap<String, Look>,
-    reading: bool,
-    /// When the next read of the live children is due.
-    next: Option<Instant>,
-    /// The task each subsession was started with, from its `start_session` call: its block's task card quotes it.
-    prompts: HashMap<String, String>,
-    /// The blocks the person opened or folded, and when: the rest stay folded to their head row.
-    folds: HashMap<String, Fold>,
-    /// The blocks whose task card shows the whole prompt ("Show more").
-    prompts_open: HashSet<String>,
-}
-
-/// A block the person opened or folded.
-#[derive(Clone, Copy)]
-struct Fold {
-    open: bool,
-    /// When: a block opened just now fades its body in (`view.rs`).
-    at: Instant,
-    /// Counts the person's toggles, so each opening plays its fade again.
-    turn: u64,
-}
-
-/// A child's log as read so far: folded, the session rule each of its requests offers, its plan and its last words.
-struct ChildLog {
-    folder: CrewFolder,
-    /// By request id: the suggestion "Allow for this session" keeps (`permission_queue::session_suggestion`).
-    for_session: HashMap<String, usize>,
-    /// Its plan as it last wrote it (TodoWrite); a rewind clears it.
-    todos: Vec<Todo>,
-    /// The last line of its last message (`block::said_line`).
-    said: Option<String>,
-}
-
-impl ChildLog {
-    fn new(agent: SessionAgent) -> Self {
-        Self {
-            folder: CrewFolder::new(agent),
-            for_session: HashMap::new(),
-            todos: Vec::new(),
-            said: None,
-        }
-    }
-
-    fn push(&mut self, events: &[StoredEvent]) {
-        for stored in events {
-            match &stored.event {
-                WbEvent::Approval {
-                    request_id,
-                    suggestions,
-                    ..
-                } => {
-                    if let Some(index) = super::permission_queue::session_suggestion(suggestions) {
-                        self.for_session.insert(request_id.clone(), index);
-                    }
-                }
-                WbEvent::Tool {
-                    name,
-                    input,
-                    parent: None,
-                    ..
-                } if name == "TodoWrite" => self.todos = crate::code::parse_todos(input),
-                WbEvent::Text { text, parent: None, .. } => {
-                    if let Some(said) = block::said_line(text) {
-                        self.said = Some(said);
-                    }
-                }
-                WbEvent::Rewind { .. } => self.todos.clear(),
-                _ => {}
-            }
-        }
-        self.folder.push(events);
-    }
-}
-
-/// A child's log, folded.
-struct Live {
-    log: Arc<Mutex<ChildLog>>,
-    /// Its latest action, in one line ("Run cargo test -p checkout").
-    doing: Option<String>,
-    /// Its oldest open approval.
-    asks: Option<Ask>,
-    /// Its plan.
-    plan: Vec<Todo>,
-    /// How many tools it used.
-    tools: u64,
-    /// What it last said.
-    said: Option<String>,
-}
-
-#[derive(Clone)]
-struct Ask {
-    request_id: String,
-    /// What it asks, in one line (`agents_tool::model::need_line`).
-    line: String,
-    /// A tool's request, answered with Allow, Allow for this session or Deny; not a question or a plan.
-    inline: bool,
-    /// The session rule its agent offers, sent with "Allow for this session"; none, and that answer does not show.
-    for_session: Option<usize>,
-}
-
-/// What decides a card's height: when it changes, its row is measured again.
-#[derive(Clone, PartialEq, Eq)]
-struct Look {
-    state: CardState,
-    open: bool,
-    prompt_open: bool,
-    step: bool,
-    said: bool,
-    tools: bool,
-    plan: usize,
-    summary: bool,
-    branch: bool,
-    actions: usize,
-}
-
-/// How long after the person opens a block its body may still fade in: a frame that draws it late plays it whole.
-const OPENED_WINDOW: Duration = Duration::from_millis(600);
-
-impl Cards {
-    /// Read where each subsession's card is, and the results each one sent, from the blocks just read.
-    pub(in crate::workspace) fn index_blocks(&mut self, blocks: &[Block]) {
-        self.starts.clear();
-        self.results.clear();
-        for (ix, block) in blocks.iter().enumerate() {
-            match block.inner() {
-                Block::Tool { call, .. } => {
-                    if let Some(child) = call.output.as_ref().and_then(|output| output.subsession.as_ref()) {
-                        self.starts.entry(child.clone()).or_insert(ix);
-                        if let Some(prompt) = block::prompt_of(&call.input) {
-                            self.prompts.entry(child.clone()).or_insert(prompt);
-                        }
-                    }
-                }
-                Block::User {
-                    text,
-                    from: Some(Sender::Session { .. }),
-                    ..
-                } => {
-                    for result in session_results(text).into_iter().flatten() {
-                        self.results.insert(result.session_id.clone(), result);
-                    }
-                }
-                _ => {}
-            }
-        }
-        self.live.retain(|child, _| self.starts.contains_key(child));
-    }
-
-    /// Whether subsession `child` has a card in this transcript.
-    pub(in crate::workspace) fn has_card(&self, child: &str) -> bool {
-        self.starts.contains_key(child)
-    }
-
-    /// The latest result each subsession sent back, by session id: the compare card reads its attempts' from here
-    /// (`compare_card.rs`).
-    pub(in crate::workspace) fn results(&self) -> &HashMap<String, ReadResult> {
-        &self.results
-    }
-
-    /// The open approval of `child` its card answers.
-    fn ask(&self, child: &str) -> Option<&Ask> {
-        self.live.get(child)?.asks.as_ref()
-    }
-
-    /// Whether `child`'s block is open. Every block begins folded to its head row; only the person opens it.
-    fn is_open(&self, child: &str) -> bool {
-        self.folds.get(child).is_some_and(|fold| fold.open)
-    }
-
-    /// Open `child`'s block if it is folded, or fold it.
-    fn toggle(&mut self, child: &str) {
-        let open = !self.is_open(child);
-        let turn = self.folds.get(child).map_or(0, |fold| fold.turn + 1);
-        self.folds.insert(
-            child.to_string(),
-            Fold {
-                open,
-                at: Instant::now(),
-                turn,
-            },
-        );
-    }
-
-    /// The turn of `child`'s block if the person opened it just now: its body fades in under that id.
-    fn opened_now(&self, child: &str) -> Option<u64> {
-        self.folds
-            .get(child)
-            .filter(|fold| fold.open && fold.at.elapsed() < OPENED_WINDOW)
-            .map(|fold| fold.turn)
-    }
-
-    /// Show the whole prompt on `child`'s task card, or one line again.
-    fn toggle_prompt(&mut self, child: &str) {
-        if !self.prompts_open.remove(child) {
-            self.prompts_open.insert(child.to_string());
-        }
-    }
-}
-
-/// Everything one card shows, read from the child's session, its results and its log.
-struct Card {
-    title: String,
-    agent: Option<SessionAgent>,
-    model: Option<String>,
-    state: CardState,
-    step: Option<String>,
-    time: Option<String>,
-    branch: Option<String>,
-    changes: Option<Changes>,
-    summary: Option<String>,
-    tests: Option<String>,
-    actions: Vec<SubsessionCardAction>,
-    /// Its approval is being answered.
-    answering: bool,
-    /// Its block is open: the person opened it (every block begins folded).
-    open: bool,
-    /// The person opened it just now: its body fades in under this turn.
-    opened_now: Option<u64>,
-    /// It finished just now: its summary fades in.
-    finished_now: bool,
-    /// The task the parent started it with, and whether its card shows all of it.
-    prompt: Option<String>,
-    prompt_open: bool,
-    /// Its plan, how many tools it used ("Used 8 tools") and what it last said: while it runs.
-    plan: Vec<Todo>,
-    tools: Option<String>,
-    said: Option<String>,
-}
-
-/// How long after a child finished its summary may still fade in.
-const FINISHED_WINDOW: i64 = 600;
 
 /// Where subsession `child` stands now.
 fn state_of(ws: &Workspace, cards: &Cards, child: &str) -> CardState {

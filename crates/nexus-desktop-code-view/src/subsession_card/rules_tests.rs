@@ -2,7 +2,7 @@ use nexus_workbench::linked::results::ResultStatus;
 
 use super::SubsessionCardAction::*;
 use super::*;
-use crate::code::Status;
+use nexus_desktop_sessions::code::Status;
 use nexus_desktop_sessions::code_folds::said_by_card;
 
 #[test]
@@ -197,7 +197,7 @@ fn the_answers_say_what_the_approval_card_says() {
 
 #[test]
 fn each_state_has_the_canons_mark() {
-    use crate::code::Mark;
+    use nexus_desktop_sessions::code::Mark;
     assert_eq!(CardState::Running.mark(), Mark::Running);
     assert_eq!(CardState::Needs.mark(), Mark::Needs);
     assert_eq!(CardState::Completed.mark(), Mark::Done);
