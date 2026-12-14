@@ -1989,6 +1989,8 @@ impl Workbench {
                 }
                 (owed, state.steered_notices.expire(Instant::now()))
             };
+            // A watch notice lost while the run was at work goes again once it is idle.
+            self.redeliver_lost_notices(&id, &live);
             if notice {
                 self.notice_wait_released(&id, &live);
             } else {

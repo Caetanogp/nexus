@@ -2405,6 +2405,8 @@ impl Workbench {
         }
         // Inbox messages that waited when Nexus closed go out now, with no new send (`linked::inbox`).
         self.poke_all_inboxes();
+        // Watched commands Nexus closed on sent no notice: their sessions hear it now (`terminal::watch::restart`).
+        self.tell_restarted_watches();
         Ok(())
     }
 
@@ -4933,6 +4935,10 @@ impl Workbench {
             None
         };
         let mut lead = lead.unwrap_or_default();
+        // A watched command Nexus closed on: the agent hears it before this message (`terminal::watch::restart`).
+        if let Some(owed) = self.inner.terminals.take_owed_notices(thread_id) {
+            lead = format!("{owed}\n\n{lead}");
+        }
         if let Some(batch) = &batch {
             lead = format!("{}\n\n{lead}", batch.text);
         }
@@ -5664,7 +5670,7 @@ impl Workbench {
     /// a turn when the agent is idle. A notice appears as Nexus's and obeys the same halt rules as linked messages.
     ///
     /// A notice the run ends before the agent reads it is dropped: `finish` counts only messages with a `User` event.
-    /// Its `Notice` row stays. Readers find some notices by their text, so `text` must not match them: a
+    /// Its `Notice` row stays. A watched command's notice goes again instead (`terminal::watch::redeliver`). Readers find some notices by their text, so `text` must not match them: a
     /// `crew_fold::PROCESS_ENDED` text, the `moving::MOVED` prefix, or the exact
     /// `CLAUDE_COMPACTION_NOTICE` and `CODEX_COMPACTION_NOTICE` texts (`context_breakdown`).
     pub fn steer_notice(&self, thread_id: &str, text: &str) -> Result<()> {

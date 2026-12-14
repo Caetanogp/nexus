@@ -94,6 +94,13 @@ pub struct Info {
     pub agent_written: bool,
     /// Hidden history row; its execution receipt remains valid.
     pub deleted: bool,
+    /// The agent's `terminal_run` asked for an exit notice, and the budget took it. Kept, so a restart can tell the
+    /// session that the command ended with Nexus ([`watch::restart`]).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub watched: bool,
+    /// Nexus closed while this watched command ran, so no notice came. The next start tells the session and clears it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub nexus_closed: bool,
 }
 
 fn workbench_route() -> String {
@@ -255,6 +262,10 @@ struct Registry {
     /// Each new execution gets it ([`Terminals::on_exit`]).
     exited: Option<watch::Exited>,
     watch_budget: watch::Budget,
+    /// Watched commands Nexus closed on, found when it started again, until the workbench tells their sessions.
+    restarted: Vec<watch::restart::Restarted>,
+    /// Restart notices a session's agent gets with its next message, by session.
+    owed_notices: HashMap<String, Vec<String>>,
 }
 
 #[derive(Default)]
@@ -268,11 +279,15 @@ impl Drop for Terminals {
 
 impl Terminals {
     pub(crate) fn with_store(store: Arc<Mutex<crate::store::Store>>) -> Result<Self, String> {
-        store
+        let restarted = store
             .lock()
             .map_err(|_| "terminal_history_unavailable")?
             .terminal_recover()?;
-        Ok(Self(Mutex::new(Registry::default()), Some(store)))
+        let registry = Registry {
+            restarted,
+            ..Registry::default()
+        };
+        Ok(Self(Mutex::new(registry), Some(store)))
     }
 
     fn history(&self, scope: &str, thread: &str) -> Result<Vec<Info>, String> {
@@ -408,9 +423,11 @@ impl Terminals {
         })
     }
 
+    /// Nexus closes: every command stops. A watched one is marked, so the next start tells its session.
     pub(crate) fn clear(&self) {
         let mut entries = self.0.lock().unwrap_or_else(|p| p.into_inner());
         for entry in entries.entries.drain(..) {
+            entry.nexus_closing();
             entry.stop();
         }
         entries.routing_failures.clear();
@@ -606,6 +623,8 @@ impl Terminals {
                     stop_requested: false,
                     agent_written: false,
                     deleted: false,
+                    watched: false,
+                    nexus_closed: false,
                 },
                 output: Output::default(),
                 reviewed: Output::default(),

@@ -151,6 +151,7 @@ impl Workbench {
                 state.info.agent_written = !human && !state.info.interactive;
                 // A refused watch is never requested, so no reader expects a notice for it (`pending_watch`).
                 state.watch.requested = wants_watch && !watch_refused;
+                state.info.watched = state.watch.requested;
                 state.keep_running = keep_running && !human;
                 state.info.decision_source = Some(
                     if human {
