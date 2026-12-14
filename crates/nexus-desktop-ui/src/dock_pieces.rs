@@ -50,7 +50,14 @@ pub fn queue_text(
     palette: Palette,
 ) -> Stateful<Div> {
     let preview: SharedString = preview.into();
-    let line = div().absolute().top_0().left_0().right_0().truncate().child(preview);
+    let line = div()
+        .absolute()
+        .top_0()
+        .left_0()
+        .right_0()
+        .truncate()
+        .debug_selector(|| "queue-text-line".into())
+        .child(preview);
     let whole = open.then(|| {
         div()
             .id("queue-text-whole")
@@ -61,19 +68,20 @@ pub fn queue_text(
             .child(full.trim().to_string())
             .into_any_element()
     });
-    div()
-        .id(id)
-        .relative()
-        .flex_1()
-        .min_w(px(0.))
-        .min_h(px(QUEUE_LINE))
-        .line_height(px(QUEUE_LINE))
-        .child(crate::motion::fade_to(
-            line,
-            "queue-text-line",
-            if open { 0. } else { 1. },
-        ))
-        .child(crate::motion::reveal("queue-text-open", open, whole))
+    // The line is placed against an inner box, not this one: an absolute child ignores its parent's padding, and the
+    // caller pads this box to center the words on its row's line.
+    div().id(id).flex_1().min_w(px(0.)).line_height(px(QUEUE_LINE)).child(
+        div()
+            .relative()
+            .w_full()
+            .min_h(px(QUEUE_LINE))
+            .child(crate::motion::fade_to(
+                line,
+                "queue-text-line",
+                if open { 0. } else { 1. },
+            ))
+            .child(crate::motion::reveal("queue-text-open", open, whole)),
+    )
 }
 
 /// A queued row's actions after its words, `height` tall: they keep the row's first line however far its words open.
