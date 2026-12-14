@@ -1268,14 +1268,20 @@ impl Workspace {
             return Vec::new();
         };
         let rail = rail.read(cx);
-        let mut scripts = vec![page_canvas::comment_mode(panel.comment_mode && rail.available())];
-        scripts.extend(rail.page_scripts());
+        let mode = panel.comment_mode && rail.available();
+        let mut scripts = vec![page_canvas::comment_mode(mode)];
+        scripts.extend(rail.page_scripts(mode));
         scripts
     }
 
     /// A message about comments from the open page: a pin placed or dropped on a canvas, a thread's pin or passage
     /// clicked, or a doc's selection.
     fn page_comment_message(&mut self, message: Message, window: &mut Window, cx: &mut Context<Self>) {
+        // A design's own Comment tool (C) places a pin with the mode off: the person is commenting, so the mode comes
+        // on and the pins show.
+        if matches!(message, Message::Pin { .. }) && self.page.as_ref().is_some_and(|panel| !panel.comment_mode) {
+            self.toggle_page_comment_mode(cx);
+        }
         let Some(panel) = &mut self.page else { return };
         let Some(rail) = panel.comments.as_ref().map(|(rail, _)| rail.clone()) else {
             return;

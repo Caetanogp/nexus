@@ -94,6 +94,45 @@ fn mode_off_leaves_the_pages_clicks_alone(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn the_pins_show_only_in_comment_mode(cx: &mut TestAppContext) {
+    let _settings = crate::paths::IsolatedAppSettings::new();
+    let backend = gateway(json!([pinned_thread()]));
+    let (workspace, cx) = workspace(cx, &backend);
+    open(&workspace, FRESH, cx);
+    let shown = |scripts: Vec<String>| scripts.iter().any(|script| script.contains(r#"\"avatars\":[\"AR\"]"#));
+
+    let off = scripts(&workspace, cx);
+    assert!(!shown(off.clone()), "mode off: no pins on the page: {off:?}");
+    assert!(off.iter().any(|script| script.contains(r#"\"pins\":[]"#)), "{off:?}");
+    click("page-comment-mode", cx);
+    assert!(shown(scripts(&workspace, cx)), "mode on: the thread's pin shows");
+    click("page-comment-mode", cx);
+    assert!(!shown(scripts(&workspace, cx)), "and goes with the mode");
+}
+
+#[gpui_kit::test]
+fn a_pin_from_the_designs_own_comment_tool_turns_the_mode_on(cx: &mut TestAppContext) {
+    let _settings = crate::paths::IsolatedAppSettings::new();
+    let backend = gateway(json!([pinned_thread()]));
+    let (workspace, cx) = workspace(cx, &backend);
+    open(&workspace, FRESH, cx);
+    assert!(!mode(&workspace, cx));
+
+    page_says(
+        &workspace,
+        json!({ "nexusDesign": 1, "type": "pin", "pin": point_pin(), "point": [312, 240] }),
+        cx,
+    );
+    assert!(mode(&workspace, cx), "placing a pin is commenting");
+    assert_eq!(card(&workspace, cx), Some((CardOn::Draft, true)));
+    let pins = scripts(&workspace, cx);
+    assert!(
+        pins.iter().any(|script| script.contains(r#"\"id\":\"new\""#)),
+        "{pins:?}"
+    );
+}
+
+#[gpui_kit::test]
 fn a_click_in_comment_mode_posts_a_point_comment_named_by_what_was_clicked(cx: &mut TestAppContext) {
     let _settings = crate::paths::IsolatedAppSettings::new();
     let backend = gateway(json!([]));

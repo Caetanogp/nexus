@@ -179,16 +179,18 @@ impl PageCommentsRail {
     }
 
     /// What the page runs to draw the threads: a canvas's pins (with the one being placed and the one shown), and a
-    /// doc's marked passages. Places only, never a comment's text. Empty until the comments are read.
-    pub(crate) fn page_scripts(&self) -> Vec<String> {
+    /// doc's marked passages. Places only, never a comment's text. Empty until the comments are read. The pins show
+    /// only in comment mode (`mode`): out of it the page gets none, so it reads as the page.
+    pub(crate) fn page_scripts(&self, mode: bool) -> Vec<String> {
         let Load::Ready { threads, .. } = &self.load else {
             return Vec::new();
         };
         let draft = match &self.anchor {
-            Some(Anchor::Pin { pin, .. }) => Some(pin),
+            Some(Anchor::Pin { pin, .. }) if mode => Some(pin),
             _ => None,
         };
-        let pins = anchors::pins_message(threads, self.version, draft, self.active.as_deref());
+        let pinned: &[Thread] = if mode { threads } else { &[] };
+        let pins = anchors::pins_message(pinned, self.version, draft, self.active.as_deref());
         vec![
             page_canvas::to_page(&pins),
             page_canvas::mark_quotes(&anchors::quote_marks(threads)),
