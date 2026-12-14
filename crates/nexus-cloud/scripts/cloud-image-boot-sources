@@ -3,11 +3,12 @@
 # when one of these changes, the next build makes a new image even on the same release line.
 #
 # Why: a new machine boots the host baked into the image. The host updates itself when an app connects, but the boot
-# setup runs before that, on the image's host. A change to that setup (for example, .agents/setup as its own OS user)
-# can land without a new release line, and the image would keep the old host.
+# setup runs before that, on the image's host. A change to that setup (for example, the setup script as its own OS
+# user) can land without a new release line, and the image would keep the old host.
 #
 # What runs at boot with no app (nexus-host.service, `nexus-host serve`): cloud::begin_setup reads cloud.json, then
-# cloud_setup::run clones and runs .agents/setup through clone::agents_setup and setup_user.
+# cloud_setup::run clones and runs the setup script (the saved one or default_setup) through clone::project_setup,
+# clone::project_folder and setup_user.
 #
 # Kept narrow on purpose: every change here costs a builder and a snapshot. Left out:
 #   - nexus-workbench/src/api.rs: its begin_cloud_setup and run_cloud_setup are boot code too, but the file changes
@@ -19,4 +20,6 @@
 crates/nexus-host/src/cloud.rs
 crates/nexus-workbench/src/cloud_setup.rs
 crates/nexus-workbench/src/clone.rs
+crates/nexus-workbench/src/clone/project_folder.rs
+crates/nexus-workbench/src/default_setup.rs
 crates/nexus-workbench/src/setup_user.rs

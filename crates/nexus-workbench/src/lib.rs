@@ -48,6 +48,7 @@ pub mod clone;
 pub mod cloud_agent;
 pub mod cloud_setup;
 pub mod codex;
+pub mod default_setup;
 pub use nexus_local_agents::codex_models;
 mod commands;
 pub mod composer_drafts;

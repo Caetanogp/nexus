@@ -238,7 +238,7 @@ export interface CloneProgress {
 
 /**
  * A cloud machine's own setup (`wb_cloud_setup`): the machine clones its repository (or refreshes a saved
- * copy) and runs its `.agents/setup` at boot, with no app connected. `idle` when it has none: the app clones as before.
+ * copy) and runs the project's setup script at boot, with no app connected. `idle` when it has none: the app clones as before.
  * `cloning` carries git's stage and percent, `ready` the project, and `failed` why.
  */
 export interface CloudSetup {

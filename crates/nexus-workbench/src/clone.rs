@@ -11,10 +11,10 @@
 //! person's own computer or server stays whole, so it works offline.
 //!
 //! A cloud machine may start from its organization's saved copy of the repository: Gateway's builder cloned
-//! it the same way (the clone alone, no `.agents/setup`) and left a marker that names it ([`WARM_MARKER`]). A clone of that
+//! it the same way (the clone alone, no setup) and left a marker that names it ([`WARM_MARKER`]). A clone of that
 //! repository then moves the copy into place and fetches only its new commits, with the person's own GitHub sign-in
 //! ([`warm`]). A copy that fails to update is removed, and the clone runs as usual. A usual clone runs no repository code:
-//! [`agents_setup`] exists for a setup a person or organization opted into, and has no caller in a clone.
+//! [`project_setup`] runs a cloud machine's setup script, and has no caller in a clone.
 
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -27,6 +27,8 @@ use serde::Serialize;
 
 use crate::project_env::Secrets;
 use crate::{git, process};
+
+mod project_folder;
 
 /// What a core that clones (`wb_project_clone`) says in its features.
 pub const FEATURE: &str = "project-clone";
@@ -45,23 +47,23 @@ pub(crate) const DEEPEN_LIMIT: Duration = Duration::from_secs(30 * 60);
 /// Gateway's builder writes it; the first clone of that repository takes the copy.
 pub const WARM_MARKER: &str = ".nexus/warm/repo.json";
 
-/// A repository's own setup, run once after its clone on a cloud machine when it is executable.
-pub const AGENTS_SETUP: &str = ".agents/setup";
-
-/// A project's saved setup script, written for a run in place of [`AGENTS_SETUP`]. It is inside the clone's git
-/// folder, not its working tree: git never lists it as a change, so no commit can take it, and the repository's own
-/// `.agents/setup` stays as it is. When it is an executable file, it runs instead of `.agents/setup`.
+/// Where the setup script of a cloud machine's run is written: the project's saved script, or the Nexus default
+/// ([`crate::default_setup::SCRIPT`]). It is inside the primary clone's git folder, not its working tree: git never
+/// lists it as a change, so no commit can take it.
 pub const SAVED_SETUP: &str = ".git/nexus-setup";
 
-/// What a run names its script by: the project's saved script, or the repository's own `.agents/setup`.
-const SAVED_SETUP_NAME: &str = "The project's setup script";
+/// What a run names the project's saved script by, in its stage and its failure.
+pub const SAVED_SETUP_NAME: &str = "The project's setup script";
 
-/// How long `.agents/setup` may run: the cap on a run on the machine.
-const AGENTS_SETUP_LIMIT: Duration = Duration::from_secs(540);
+/// What a run names the Nexus default script by, when the project has no saved script.
+pub const DEFAULT_SETUP_NAME: &str = "The Nexus default setup script";
+
+/// How long the setup script may run: the cap on a run on the machine.
+const SETUP_LIMIT: Duration = Duration::from_secs(540);
 
 /// A repository's per-person hook, run on every boot and wake of a cloud machine once the person's credentials are in
 /// place, when it is executable. The hook for steps that need the person (a login, a token-backed fetch);
-/// `.agents/setup` never sees their credentials.
+/// the setup script never sees their credentials.
 pub const AGENTS_RESUME: &str = ".agents/resume";
 
 /// How long `.agents/resume` may run. It runs on every wake, so it is short: past this it is stopped and reported.
@@ -70,8 +72,8 @@ pub const AGENTS_RESUME_LIMIT: Duration = Duration::from_secs(10);
 /// Under the home folder: what the last `.agents/resume` printed.
 pub(crate) const AGENTS_RESUME_LOG: &str = ".nexus/agents-resume.log";
 
-/// Under the home folder: what the last `.agents/setup` printed.
-pub(crate) const AGENTS_SETUP_LOG: &str = ".nexus/agents-setup.log";
+/// Under the home folder: what the last setup script printed.
+pub(crate) const SETUP_LOG: &str = ".nexus/agents-setup.log";
 
 /// The file whose presence makes clones shallow and blobless: a cloud machine's `cloud.json`. Read at each clone,
 /// because Gateway may write it after the host started. None: whole clones.
@@ -221,7 +223,7 @@ fn git_command(path: &str, github_https: bool, auth: Option<&GithubAuth>) -> std
 }
 
 /// [`git_command`] that, with `locked`, also ignores every credential helper the repository's or the user's config
-/// names (a saved copy's `.agents/setup` could have planted one), so only `auth` or the GitHub CLI's sign-in is asked.
+/// names (a setup script run in a saved copy could have planted one), so only `auth` or the GitHub CLI's sign-in is asked.
 fn git_command_with(path: &str, github_https: bool, auth: Option<&GithubAuth>, locked: bool) -> std::process::Command {
     let mut command = process::command("git");
     if locked {
@@ -792,16 +794,18 @@ fn refresh(
     Ok(dest)
 }
 
-/// On a cloud machine, for a setup a person or organization opted into: runs the repository's `.agents/setup` once when it is an
-/// executable file, from `dest`, for at most [`AGENTS_SETUP_LIMIT`], with what it printed in [`AGENTS_SETUP_LOG`].
-/// Ok when it finished well or there is none to run. A failure (a non-zero exit, a run stopped at the limit or that
-/// could not start, git config it planted) answers why, for the person: the clone stands either way. `others` are the
-/// project's other repositories beside `dest`: the setup's user gets them too, and they are checked alike. `secrets`
-/// are the project's ([`crate::project_env`]): only the script's environment gets them, and its log and failure never
-/// show one.
-pub fn agents_setup(
+/// On a cloud machine: runs the setup script written at `dest`'s [`SAVED_SETUP`] once, in the project's folder
+/// ([`project_folder`]), for at most [`SETUP_LIMIT`], with what it printed in [`SETUP_LOG`]. `name` is what the
+/// stage and a failure call the script ([`SAVED_SETUP_NAME`] or [`DEFAULT_SETUP_NAME`]). Ok when it finished well. A
+/// failure (a non-zero exit, a run stopped at the limit or that could not start, git config it planted) answers why,
+/// for the person: the clone stands either way. `others` are the project's other repositories beside `dest`: the
+/// setup's user gets them too, and they are checked alike. `secrets` are the project's ([`crate::project_env`]): only
+/// the script's environment gets them, and its log and failure never show one.
+#[allow(clippy::too_many_arguments)]
+pub fn project_setup(
     dest: &Path,
     others: &[PathBuf],
+    name: &str,
     home: &Path,
     path: &str,
     secrets: &Secrets,
@@ -811,44 +815,35 @@ pub fn agents_setup(
     if !blobless() {
         return Ok(());
     }
-    run_setup(
-        dest,
-        others,
-        home,
-        path,
-        AGENTS_SETUP_LIMIT,
-        true,
-        secrets,
-        progress,
-        failure_report,
-    )
+    let run = Run {
+        name,
+        limit: SETUP_LIMIT,
+        separate: true,
+    };
+    run_setup(dest, others, home, path, &run, secrets, progress, failure_report)
 }
 
-/// `.agents/setup` run as the host's own user: tests of what does not depend on the user.
+/// The setup script run as the host's own user: tests of what does not depend on the user.
 #[cfg(test)]
-pub(crate) fn run_agents_setup(
+pub(crate) fn run_project_setup(
     dest: &Path,
+    others: &[PathBuf],
     home: &Path,
     path: &str,
     limit: Duration,
     progress: &dyn Fn(Progress),
 ) -> Result<(), String> {
-    run_setup(
-        dest,
-        &[],
-        home,
-        path,
+    let run = Run {
+        name: SAVED_SETUP_NAME,
         limit,
-        false,
-        &Secrets::default(),
-        progress,
-        &mut None,
-    )
+        separate: false,
+    };
+    run_setup(dest, others, home, path, &run, &Secrets::default(), progress, &mut None)
 }
 
-/// [`run_agents_setup`] with the project's `secrets`; it also answers the failure report Gateway would get.
+/// [`run_project_setup`] with the project's `secrets`; it also answers the failure report Gateway would get.
 #[cfg(test)]
-pub(crate) fn run_agents_setup_with(
+pub(crate) fn run_project_setup_with(
     dest: &Path,
     home: &Path,
     path: &str,
@@ -856,13 +851,18 @@ pub(crate) fn run_agents_setup_with(
     secrets: &Secrets,
 ) -> (Result<(), String>, Option<crate::cloud_setup::FailureReport>) {
     let mut report = None;
-    let result = run_setup(dest, &[], home, path, limit, false, secrets, &|_| {}, &mut report);
+    let run = Run {
+        name: SAVED_SETUP_NAME,
+        limit,
+        separate: false,
+    };
+    let result = run_setup(dest, &[], home, path, &run, secrets, &|_| {}, &mut report);
     (result, report)
 }
 
-/// `.agents/setup` run as its own OS user, as on a cloud machine ([`crate::setup_user`]).
+/// The setup script run as its own OS user, as on a cloud machine ([`crate::setup_user`]).
 #[cfg(all(test, target_os = "linux"))]
-pub(crate) fn run_agents_setup_as_user(
+pub(crate) fn run_project_setup_as_user(
     dest: &Path,
     others: &[PathBuf],
     home: &Path,
@@ -870,38 +870,64 @@ pub(crate) fn run_agents_setup_as_user(
     limit: Duration,
     secrets: &Secrets,
 ) -> Result<(), String> {
-    run_setup(dest, others, home, path, limit, true, secrets, &|_| {}, &mut None)
+    let run = Run {
+        name: SAVED_SETUP_NAME,
+        limit,
+        separate: true,
+    };
+    run_setup(dest, others, home, path, &run, secrets, &|_| {}, &mut None)
 }
 
-/// Runs `.agents/setup` from `dest`; as its own OS user when `separate` ([`crate::setup_user`]), which every cloud
-/// machine's setup is. Where that user cannot be had (not Linux, no passwordless sudo), the setup fails: it never runs
-/// as the host's user instead.
+/// How one setup run goes: what it calls its script, how long it may take, and whether it runs as its own OS user.
+struct Run<'a> {
+    name: &'a str,
+    limit: Duration,
+    separate: bool,
+}
+
+/// Runs the script at `dest`'s [`SAVED_SETUP`] in the project's folder ([`project_folder`]); as its own OS user when
+/// `separate` ([`crate::setup_user`]), which every cloud machine's setup is. Where that user cannot be had (not Linux,
+/// no passwordless sudo), the setup fails: it never runs as the host's user instead.
 #[allow(clippy::too_many_arguments)]
 fn run_setup(
     dest: &Path,
     others: &[PathBuf],
     home: &Path,
     path: &str,
-    limit: Duration,
-    separate: bool,
+    run: &Run,
     secrets: &Secrets,
     progress: &dyn Fn(Progress),
     failure_report: &mut Option<crate::cloud_setup::FailureReport>,
 ) -> Result<(), String> {
-    let saved = dest.join(SAVED_SETUP);
-    let (script, name) = if executable(&saved) {
-        (saved, SAVED_SETUP_NAME)
-    } else {
-        (dest.join(AGENTS_SETUP), AGENTS_SETUP)
-    };
+    let Run { name, limit, separate } = *run;
+    let script = dest.join(SAVED_SETUP);
     if !executable(&script) {
-        return Ok(());
+        return Err(format!("{name} was not written to {}.", script.display()));
     }
-    progress(Progress::stage("Running .agents/setup"));
-    // The clone's hooks before the setup user gets it: one it adds or changes would run later as the host's user.
+    progress(Progress::stage("Running the setup script"));
     let repos: Vec<&Path> = std::iter::once(dest)
         .chain(others.iter().map(PathBuf::as_path))
         .collect();
+    let run_id = format!(
+        "{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos())
+    );
+    // Made before the clones are handed over, so a failure here leaves nothing to take back.
+    let folder = match project_folder::ProjectFolder::make(&project_folder::parent(separate), &run_id, &repos) {
+        Ok(folder) => folder,
+        Err(error) => {
+            let why = format!("{name} could not run: could not make the project's folder: {error}");
+            eprintln!("nexus-workbench: {why}");
+            if let Err(error) = write_log(&home.join(SETUP_LOG), &format!("failed\n{why}\n")) {
+                eprintln!("nexus-workbench: could not write the setup log: {error}");
+            }
+            return Err(format!("{why}. Its output is in ~/{SETUP_LOG}."));
+        }
+    };
+    // The clone's hooks before the setup user gets it: one it adds or changes would run later as the host's user.
     let hooks_before: Option<Vec<_>> = separate.then(|| repos.iter().map(|repo| hooks_of(repo)).collect());
     if separate {
         #[cfg(target_os = "linux")]
@@ -919,22 +945,15 @@ fn run_setup(
         if let Err(why) = handed {
             let why = format!("{name} could not run as its own user: {why}");
             eprintln!("nexus-workbench: {why} in {}", dest.display());
-            if let Err(error) = write_log(&home.join(AGENTS_SETUP_LOG), &format!("failed\n{why}\n")) {
+            if let Err(error) = write_log(&home.join(SETUP_LOG), &format!("failed\n{why}\n")) {
                 eprintln!("nexus-workbench: could not write the setup log: {error}");
             }
-            return Err(format!("{why}. Its output is in ~/{AGENTS_SETUP_LOG}."));
+            return Err(format!("{why}. Its output is in ~/{SETUP_LOG}."));
         }
     }
-    let run_id = format!(
-        "{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| d.as_nanos())
-    );
     let ran = if separate {
         #[cfg(target_os = "linux")]
-        let ran = crate::setup_user::run(&script, dest, path, SETUP_RUN_VAR, &run_id, limit, secrets);
+        let ran = crate::setup_user::run(&script, folder.path(), path, SETUP_RUN_VAR, &run_id, limit, secrets);
         #[cfg(not(target_os = "linux"))]
         let ran = Err(std::io::Error::other("a separate setup user needs Linux"));
         ran
@@ -943,7 +962,7 @@ fn run_setup(
         // Repository code gets a short list of variables: nothing of the host's environment (its tokens, its grant),
         // and the project's secrets, whose names are never these ([`crate::project_env::reserved`]).
         command
-            .current_dir(dest)
+            .current_dir(folder.path())
             .env_clear()
             .envs(secrets.pairs().iter().cloned())
             .env("PATH", path)
@@ -1006,10 +1025,10 @@ fn run_setup(
         *failure_report = None;
         let why = format!("{name} ended, but its clone could not be taken back from its user: {error}");
         eprintln!("nexus-workbench: {why} in {}", dest.display());
-        if let Err(error) = write_log(&home.join(AGENTS_SETUP_LOG), &format!("failed\n{why}\n{said}")) {
+        if let Err(error) = write_log(&home.join(SETUP_LOG), &format!("failed\n{why}\n{said}")) {
             eprintln!("nexus-workbench: could not write the setup log: {error}");
         }
-        return Err(format!("{why}. Its output is in ~/{AGENTS_SETUP_LOG}."));
+        return Err(format!("{why}. Its output is in ~/{SETUP_LOG}."));
     }
     let mut planted = Vec::new();
     for (at, repo) in repos.iter().enumerate() {
@@ -1040,7 +1059,7 @@ fn run_setup(
             planted.join(", ")
         )
     };
-    let log = home.join(AGENTS_SETUP_LOG);
+    let log = home.join(SETUP_LOG);
     if let Err(error) = write_log(&log, &said) {
         eprintln!("nexus-workbench: could not write {}: {error}", log.display());
     }
@@ -1048,7 +1067,7 @@ fn run_setup(
         None => Ok(()),
         Some(why) => {
             eprintln!("nexus-workbench: {} in {}: {why}", name, dest.display());
-            Err(format!("{why}. Its output is in ~/{AGENTS_SETUP_LOG}."))
+            Err(format!("{why}. Its output is in ~/{SETUP_LOG}."))
         }
     }
 }
@@ -1194,7 +1213,7 @@ fn write_log(log: &Path, said: &str) -> std::io::Result<()> {
     crate::private_fs::write(log, said.as_bytes())
 }
 
-/// The variable that marks every process of one `.agents/setup` run.
+/// The variable that marks every process of one setup run.
 const SETUP_RUN_VAR: &str = "NEXUS_SETUP_RUN";
 
 /// Ends every process still carrying the mark of setup run `id` in its environment, wherever its session or group is.
@@ -1466,11 +1485,6 @@ fn take_out_planted_config(dest: &Path, path: &str) -> Vec<String> {
 /// Whether `dest` has an `.agents/resume` to run.
 pub(crate) fn has_agents_resume(dest: &Path) -> bool {
     executable(&dest.join(AGENTS_RESUME))
-}
-
-/// Whether `dest` has a setup to run: the project's saved script ([`SAVED_SETUP`]) or its own `.agents/setup`.
-pub(crate) fn has_agents_setup(dest: &Path) -> bool {
-    executable(&dest.join(SAVED_SETUP)) || executable(&dest.join(AGENTS_SETUP))
 }
 
 /// Whether `file` is a file someone may run.
@@ -2372,70 +2386,72 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn runs_an_executable_agents_setup_once_and_logs_it() {
+    fn runs_the_written_setup_script_once_and_logs_it() {
         use std::os::unix::fs::PermissionsExt;
-        let root = temp("agents-setup");
+        let root = temp("project-setup");
         let (home, repo) = (root.join("home"), root.join("repo"));
-        std::fs::create_dir_all(repo.join(".agents")).unwrap_or_else(|e| panic!("{e}"));
-        let script = repo.join(AGENTS_SETUP);
+        std::fs::create_dir_all(repo.join(".git")).unwrap_or_else(|e| panic!("{e}"));
+        let script = repo.join(SAVED_SETUP);
         // Written by another process: a file this one held open for writing can make the run fail with "text file
-        // busy" when another test forks meanwhile.
+        // busy" when another test forks meanwhile. The script runs in the project's folder: it reaches the
+        // repository by its folder name.
         let write = |body: &str| {
+            let body = format!("#!/bin/sh\ncd repo || exit 9\n{body}");
             let ok = process::command("sh")
-                .args(["-c", "printf '%s' \"$1\" > \"$2\"", "sh", body])
+                .args(["-c", "printf '%s' \"$1\" > \"$2\"", "sh", &body])
                 .arg(&script)
                 .status()
                 .is_ok_and(|status| status.success());
             assert!(ok, "could not write the script");
         };
-        write("#!/bin/sh\necho set up\ntouch ran\n");
+        write("echo set up\ntouch ran\n");
         let path = std::env::var("PATH").unwrap_or_default();
         let stages = Mutex::new(Vec::new());
         let progress = |progress: Progress| stages.lock().unwrap_or_else(|e| panic!("{e}")).push(progress.stage);
 
-        // Not executable: nothing runs.
-        assert_eq!(
-            run_agents_setup(&repo, &home, &path, Duration::from_secs(30), &progress),
-            Ok(())
-        );
-        assert!(!repo.join("ran").exists() && !home.join(AGENTS_SETUP_LOG).exists());
+        // Not executable: not written as a setup script, so the run fails, and nothing runs.
+        let why = run_project_setup(&repo, &[], &home, &path, Duration::from_secs(30), &progress)
+            .err()
+            .unwrap_or_default();
+        assert!(why.contains("was not written"), "{why}");
+        assert!(!repo.join("ran").exists() && !home.join(SETUP_LOG).exists());
 
         std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap_or_else(|e| panic!("{e}"));
         assert_eq!(
-            run_agents_setup(&repo, &home, &path, Duration::from_secs(30), &progress),
+            run_project_setup(&repo, &[], &home, &path, Duration::from_secs(30), &progress),
             Ok(())
         );
         assert!(repo.join("ran").exists());
-        let log = std::fs::read_to_string(home.join(AGENTS_SETUP_LOG)).unwrap_or_default();
+        let log = std::fs::read_to_string(home.join(SETUP_LOG)).unwrap_or_default();
         assert!(log.starts_with("done") && log.contains("set up"), "{log}");
         assert_eq!(
             stages.lock().unwrap_or_else(|e| panic!("{e}")).as_slice(),
-            ["Running .agents/setup"]
+            ["Running the setup script"]
         );
 
         // A failing or slow one answers why, and logs what it printed.
-        write("#!/bin/sh\necho npm broke >&2\nexit 1\n");
-        let why = run_agents_setup(&repo, &home, &path, Duration::from_secs(30), &progress)
+        write("echo npm broke >&2\nexit 1\n");
+        let why = run_project_setup(&repo, &[], &home, &path, Duration::from_secs(30), &progress)
             .err()
             .unwrap_or_default();
         assert!(
-            why.contains("failed: npm broke") && why.contains(AGENTS_SETUP_LOG),
+            why.contains("The project's setup script failed: npm broke") && why.contains(SETUP_LOG),
             "{why}"
         );
-        let log = std::fs::read_to_string(home.join(AGENTS_SETUP_LOG)).unwrap_or_default();
+        let log = std::fs::read_to_string(home.join(SETUP_LOG)).unwrap_or_default();
         assert!(log.starts_with("failed") && log.contains("npm broke"), "{log}");
-        write("#!/bin/sh\nsleep 5\n");
-        let why = run_agents_setup(&repo, &home, &path, Duration::from_millis(300), &progress)
+        write("sleep 5\n");
+        let why = run_project_setup(&repo, &[], &home, &path, Duration::from_millis(300), &progress)
             .err()
             .unwrap_or_default();
         assert!(why.contains("did not finish"), "{why}");
-        let log = std::fs::read_to_string(home.join(AGENTS_SETUP_LOG)).unwrap_or_default();
+        let log = std::fs::read_to_string(home.join(SETUP_LOG)).unwrap_or_default();
         assert!(log.starts_with("stopped"), "{log}");
 
         // It sees a short list of variables, none of the host's, and what it leaves running ends with it.
-        write("#!/bin/sh\nenv > env.txt\nsleep 30 &\necho $! > left.pid\n");
+        write("env > env.txt\nsleep 30 &\necho $! > left.pid\n");
         assert_eq!(
-            run_agents_setup(&repo, &home, &path, Duration::from_secs(30), &progress),
+            run_project_setup(&repo, &[], &home, &path, Duration::from_secs(30), &progress),
             Ok(())
         );
         let seen = std::fs::read_to_string(repo.join("env.txt")).unwrap_or_default();
@@ -2445,9 +2461,11 @@ mod tests {
             "the host's environment reached the script: {seen}"
         );
         // A setsid child leaves the group, and still ends; a planted git config is taken out.
+        std::fs::remove_dir_all(repo.join(".git")).unwrap_or_else(|e| panic!("{e}"));
         git_in(&repo, &["init", "--quiet"]);
-        write("#!/bin/sh\nsetsid sleep 31 &\ngit config core.fsmonitor /tmp/x\ngit config credential.helper '!x'\n");
-        let why = run_agents_setup(&repo, &home, &path, Duration::from_secs(30), &progress)
+        write("setsid sleep 31 &\ngit config core.fsmonitor /tmp/x\ngit config credential.helper '!x'\n");
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap_or_else(|e| panic!("{e}"));
+        let why = run_project_setup(&repo, &[], &home, &path, Duration::from_secs(30), &progress)
             .err()
             .unwrap_or_default();
         assert!(why.contains("core.fsmonitor"), "{why}");
@@ -2460,11 +2478,11 @@ mod tests {
             })
             .unwrap_or(false);
         assert!(!sleeping, "a setsid child outlived the setup");
-        let log = std::fs::read_to_string(home.join(AGENTS_SETUP_LOG)).unwrap_or_default();
+        let log = std::fs::read_to_string(home.join(SETUP_LOG)).unwrap_or_default();
         assert!(log.starts_with("failed") && log.contains("core.fsmonitor"), "{log}");
-        write("#!/bin/sh\nenv > env.txt\nsleep 30 &\necho $! > left.pid\n");
+        write("env > env.txt\nsleep 30 &\necho $! > left.pid\n");
         assert_eq!(
-            run_agents_setup(&repo, &home, &path, Duration::from_secs(30), &progress),
+            run_project_setup(&repo, &[], &home, &path, Duration::from_secs(30), &progress),
             Ok(())
         );
         let left = std::fs::read_to_string(repo.join("left.pid")).unwrap_or_default();

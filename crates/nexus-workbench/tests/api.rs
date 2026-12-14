@@ -1500,10 +1500,10 @@ impl nexus_workbench::cloud_setup::TokenSource for Withdrawn {
     }
 }
 
-/// Try again after `.agents/setup` failed, with its clone kept, runs on that clone without asking Gateway for a token:
+/// Try again after the setup script failed, with its clone kept, runs on that clone without asking Gateway for a token:
 /// after the grant's hour Gateway refuses one, and the setup must not go `withdrawn` and leave the app a taken folder.
 #[tokio::test]
-async fn try_again_after_a_failed_agents_setup_needs_no_token() {
+async fn try_again_after_a_failed_setup_script_needs_no_token() {
     let s = setup("cloud-setup-retry");
     let clone = s.machine.home.join("web");
     std::fs::create_dir_all(&clone).unwrap_or_else(|e| panic!("{e}"));
@@ -1515,7 +1515,7 @@ async fn try_again_after_a_failed_agents_setup_needs_no_token() {
     assert!(init, "git init");
     let file = s.root.join("host/setup.json");
     std::fs::create_dir_all(s.root.join("host")).unwrap_or_else(|e| panic!("{e}"));
-    let saved = json!({ "repo": "acme/web", "state": "failed", "path": clone, "reason": ".agents/setup failed", "cloned": true });
+    let saved = json!({ "repo": "acme/web", "state": "failed", "path": clone, "reason": "The project's setup script failed", "cloned": true });
     std::fs::write(&file, saved.to_string()).unwrap_or_else(|e| panic!("{e}"));
     let asks = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     s.api

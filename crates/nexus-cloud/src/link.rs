@@ -364,7 +364,7 @@ IFS= read -r env64 || env64=-
 IFS= read -r mcp64 || mcp64=-
 IFS= read -r md64 || md64=-
 github="$(unpack "$github64")" || github=""
-# While the machine sets its repository up itself, the repository's `.agents/setup` runs as this user. Nothing
+# While the machine sets its repository up itself, the project's setup script runs as its own user. Nothing
 # secret is written until that setup is ready, failed or withdrawn (`provisioned=wait`: the app asks again). A machine
 # whose host never saved a state (an older host) holds it only while `cloud.json` is new.
 if [ -f "$root/cloud.json" ] && grep -q '"setup"' "$root/cloud.json" 2>/dev/null; then

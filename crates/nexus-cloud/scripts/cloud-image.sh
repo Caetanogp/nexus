@@ -12,7 +12,7 @@
 # same builder, it prints "unchanged" and calls boat for nothing but the two reads. FORCE=1 builds anyway.
 #
 # "Updates itself on connect" does not cover the boot: a new machine boots the image's host, and its boot setup
-# (cloud.json, the clone, .agents/setup as its own OS user) runs before any app connects. A change there on the same
+# (cloud.json, the clone, the setup script as its own OS user) runs before any app connects. A change there on the same
 # release line must still make a new image, so CI passes IMAGE_HOST_BOOT from cloud-image-boot-hash.sh: a hash of
 # those sources (cloud-image-boot-sources lists them), not of the binary, which changes on every build. Without it the
 # hash is what it was before, so a run by hand keeps working.
