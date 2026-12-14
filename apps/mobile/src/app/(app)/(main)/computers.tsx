@@ -165,7 +165,9 @@ export default function Computers() {
               value={link ? linkStateWords(link) : STATE_WORDS[state]}
               detail={linkDetail ?? STATE_DETAIL[link?.kind === "direct" || link?.kind === "relay" ? "online" : state]}
               accessory={removing === computer.computerId ? <ActivityIndicator color={theme.muted} /> : undefined}
-              href={{ pathname: "/session/[id]", params: { id: "new", computer: computer.computerId } }}
+              // Back to the chat under Settings, its composer now on this computer: a push would stack a second composer in the sheet.
+              chevron
+              onPress={() => { haptic("tap"); router.dismissTo({ pathname: "/session/[id]", params: { id: "new", computer: computer.computerId } }); }}
               onLongPress={onLongPress}
               accessibilityActions={actions.map((action) => ({ name: action.key, label: action.label }))}
               onAccessibilityAction={({ nativeEvent }) => actions.find((action) => action.key === nativeEvent.actionName)?.onPress()}
