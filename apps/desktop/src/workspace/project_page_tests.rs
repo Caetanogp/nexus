@@ -1,6 +1,6 @@
 //! The project page against a scripted Backend, drawn: each tab's load, empty, error and offline states; an admin's
 //! and a member's view; adding, changing and removing members; adding, replacing and deleting secrets; each setup
-//! state; the four chips; a 403 rolled back; an answer for another account dropped.
+//! state, and the Nexus default with no saved script; the two chips; a 403 rolled back; an answer for another account dropped.
 #[path = "project_writes_harness.rs"]
 mod harness;
 #[path = "team_sessions/test_backend.rs"]
@@ -519,7 +519,7 @@ fn each_setup_state_draws(cx: &mut TestAppContext) {
     let page = open(&workspace, "gw:web", Tab::Setup, cx);
     assert!(drawn(cx, "project-page-loading"));
     let cases: [(Value, &str); 5] = [
-        (json!({"status": "unknown"}), "project-setup-none"),
+        (json!({"status": "unknown"}), "project-setup-default"),
         (setup_answer("verifying", Some(5)), "project-setup-status"),
         (setup_answer("ok", Some(4)), "project-setup-status"),
         (setup_answer("failed", Some(5)), "project-setup-failed"),
@@ -543,34 +543,69 @@ fn each_setup_state_draws(cx: &mut TestAppContext) {
     assert!(drawn(cx, "project-setup-status"), "what it showed stays");
 }
 
-/// A check that found no script at all: no secret fixes that, so an admin is offered Write a setup, which opens the
-/// editor, and a failed script keeps its fixes with Edit beside them.
+/// SU1: a project with no saved script explains the script and shows the Nexus default, which runs. An old project's
+/// stale "No setup script" failure shows no failure.
 #[gpui_kit::test]
-fn a_check_that_found_no_script_offers_to_write_one(cx: &mut TestAppContext) {
+fn a_project_with_no_saved_script_shows_the_default_and_no_failure(cx: &mut TestAppContext) {
     let (workspace, backend, cx) = fixture(cx);
     gateway(&workspace, &backend, "acme", cx);
-    let none = json!({"projectId": "web", "status": "failed", "currentVersion": null, "script": null,
-        "failedStep": "No setup script: add .agents/setup to acme/web, or save a setup for the project"});
-    answer(&backend, &setup("web"), Ok(none.clone()), cx);
+    answer(&backend, &setup("web"), Ok(setup_answer("ok", Some(4))), cx);
     let page = open(&workspace, "gw:web", Tab::Setup, cx);
-    answer(&backend, &setup("web"), Ok(none), cx);
+    let stale = json!({"projectId": "web", "status": "failed", "failedStep": "No setup script"});
+    answer(&backend, &setup("web"), Ok(stale), cx);
     answer(&backend, &setup_versions("web"), Ok(json!({"data": []})), cx);
-    assert!(drawn(cx, "project-setup-failed"));
-    assert!(drawn(cx, "project-setup-write"), "Write a setup is offered");
-    assert!(!drawn(cx, "project-setup-add-secret"), "no secret is suggested");
-    page.update_in(cx, |page, window, cx| page.edit_setup(String::new(), window, cx));
-    assert!(drawn(cx, "project-setup-editor"));
-    // A saved script that failed: the secret, the session, Edit and Check again.
-    page.update(cx, |page, cx| {
-        page.editor = None;
-        page.retry(cx);
-    });
+    for selector in [
+        "project-setup-when",
+        "project-setup-fact-default-never-fails",
+        "project-setup-runs-saved",
+        "project-setup-runs-default-on",
+        "project-setup-default",
+        "project-setup-write",
+        "project-setup-agent-tip",
+        "project-setup-write-session",
+    ] {
+        assert!(drawn(cx, selector), "{selector} draws");
+    }
+    for selector in ["project-setup-failed", "project-setup-status", "project-setup-none"] {
+        assert!(!drawn(cx, selector), "{selector} stays hidden");
+    }
+    // Write your own: the editor starts from the default, with the quieter tip.
+    let write = cx.debug_bounds("project-setup-write").expect("the button");
+    cx.simulate_click(write.center(), gpui_kit::Modifiers::none());
     cx.run_until_parked();
-    answer(&backend, &setup("web"), Ok(setup_answer("failed", Some(5))), cx);
+    let seeded = page.read_with(cx, |page, cx| {
+        page.editor.as_ref().map(|editor| editor.read(cx).value().to_string())
+    });
+    assert_eq!(seeded.as_deref(), Some(nexus_workbench::default_setup::SCRIPT));
+    assert!(drawn(cx, "project-setup-editor") && drawn(cx, "project-setup-stuck"));
+    // Write it in a session opens a session in the project: the page closes for it.
+    let session = cx
+        .debug_bounds("project-setup-write-session")
+        .expect("the tip's button");
+    cx.simulate_click(session.center(), gpui_kit::Modifiers::none());
+    cx.run_until_parked();
+    let open = workspace.read_with(cx, |workspace, _| workspace.org_scope.project_ui.page().is_some());
+    assert!(!open, "the session takes the main area");
+}
+
+/// SU3: a saved script that passed runs, marked in Which script runs.
+#[gpui_kit::test]
+fn a_saved_script_that_passed_is_the_one_that_runs(cx: &mut TestAppContext) {
+    let (workspace, backend, cx) = fixture(cx);
+    gateway(&workspace, &backend, "acme", cx);
+    answer(&backend, &setup("web"), Ok(setup_answer("ok", Some(4))), cx);
+    open(&workspace, "gw:web", Tab::Setup, cx);
+    answer(&backend, &setup("web"), Ok(setup_answer("ok", Some(4))), cx);
     answer(&backend, &setup_versions("web"), Ok(versions()), cx);
-    assert!(drawn(cx, "project-setup-add-secret"));
-    assert!(drawn(cx, "project-setup-edit"), "a failed script can be edited");
-    assert!(!drawn(cx, "project-setup-write"));
+    for selector in [
+        "project-setup-runs-saved-on",
+        "project-setup-status",
+        "project-setup-script",
+    ] {
+        assert!(drawn(cx, selector), "{selector} draws");
+    }
+    assert!(!drawn(cx, "project-setup-when"), "the explainer folds to its line");
+    assert!(!drawn(cx, "project-setup-runs-default-on"));
 }
 
 #[gpui_kit::test]
@@ -670,11 +705,12 @@ fn a_failed_status_read_keeps_polling_a_running_check(cx: &mut TestAppContext) {
         workspace.org_scope.projects_mode.read(cx).setup_status("web")
     });
     assert_eq!(status, Some(SetupStatus::Ok));
-    assert!(drawn(cx, "project-status-ready"));
+    // A passed script needs nothing from the person: the chip goes.
+    assert!(!drawn(cx, "project-status-verifying"));
 }
 
 #[gpui_kit::test]
-fn the_four_chips_show_and_a_folded_project_keeps_failed(cx: &mut TestAppContext) {
+fn only_a_saved_script_checking_or_failed_shows_a_chip_and_folding_keeps_it(cx: &mut TestAppContext) {
     let (workspace, backend, cx) = fixture(cx);
     let list = json!({"data": [
         {"id": "web", "name": "Web App", "role": "admin"},
@@ -683,7 +719,7 @@ fn the_four_chips_show_and_a_folded_project_keeps_failed(cx: &mut TestAppContext
         {"id": "checkout", "name": "Checkout", "role": "admin"}
     ]});
     gateway_with(&workspace, &backend, "acme", list, cx);
-    assert!(!drawn(cx, "project-status-ready"), "no chip before its status is read");
+    assert!(!drawn(cx, "project-status-failed"), "no chip before its status is read");
     for (id, status) in [
         ("web", "ok"),
         ("pay", "unknown"),
@@ -697,18 +733,16 @@ fn the_four_chips_show_and_a_folded_project_keeps_failed(cx: &mut TestAppContext
             cx,
         );
     }
+    for selector in ["project-status-verifying", "project-status-failed"] {
+        assert!(drawn(cx, selector), "{selector} draws");
+    }
     for selector in [
         "project-status-ready",
         "project-status-not-checked",
-        "project-status-verifying",
-        "project-status-failed",
+        "project-status-needs-setup",
     ] {
-        assert!(drawn(cx, selector), "{selector} draws");
+        assert!(!drawn(cx, selector), "{selector} stays hidden: nothing to do");
     }
-    assert!(
-        !drawn(cx, "project-status-needs-setup"),
-        "nothing says a project needs setup"
-    );
     workspace.update(cx, |workspace, cx| {
         workspace
             .sidebar
@@ -737,7 +771,7 @@ fn the_four_chips_show_and_a_folded_project_keeps_failed(cx: &mut TestAppContext
     });
     assert_eq!(
         tip.as_ref(),
-        "Setup version 5 failed at pnpm db:migrate. Cloud sessions use version 4. Click to open Setup."
+        "Setup version 5 failed at pnpm db:migrate. New cloud sessions run it, so their setup fails too. Click to open Setup."
     );
 }
 
@@ -907,12 +941,8 @@ fn this_computer_shows_the_own_copy_and_its_run_place(cx: &mut TestAppContext) {
     let here = page.read_with(cx, |page, cx| page.here(cx).unwrap());
     assert_eq!(here.locals, ["mine"], "the linked folder is the project's copy here");
     assert!(drawn(cx, "project-here-runs"));
-    // No checked setup yet: new sessions run here, and the cloud waits for one.
-    assert!(drawn(cx, "project-here-runs-here-on"));
-    assert_eq!(
-        here.runs.and_then(|runs| runs.blocked),
-        Some("In the cloud needs a checked setup. Set it up in Setup.")
-    );
+    // No checked setup yet: new sessions still run in the cloud, and nothing blocks it.
+    assert_eq!(here.runs.map(|runs| (runs.cloud, runs.blocked)), Some((true, None)));
     // Pinning goes to this computer's groups.
     page.update_in(cx, |page, window, cx| {
         page.here_do(window, cx, |workspace, row, gateway, _, cx| {
@@ -928,8 +958,14 @@ fn a_project_with_no_setup_shows_no_chip(cx: &mut TestAppContext) {
     let (workspace, backend, cx) = fixture(cx);
     let list = json!({"data": [{"id": "fresh", "name": "Fresh", "role": "admin"}]});
     gateway_with(&workspace, &backend, "acme", list, cx);
-    // Just made: nothing saved and never checked. Setup is optional, so nothing asks for it.
-    answer(&backend, &setup("fresh"), Ok(json!({"status": "unknown"})), cx);
+    // Made before the Nexus default: nothing saved, and the Gateway's old check said "No setup script" failed. The
+    // default runs, so nothing asks for setup.
+    answer(
+        &backend,
+        &setup("fresh"),
+        Ok(json!({"status": "failed", "failedStep": "No setup script"})),
+        cx,
+    );
     for selector in [
         "project-status-ready",
         "project-status-not-checked",
@@ -940,19 +976,10 @@ fn a_project_with_no_setup_shows_no_chip(cx: &mut TestAppContext) {
         assert!(!drawn(cx, selector), "{selector} stays hidden");
     }
     let none = Setup {
-        status: Some(SetupStatus::Unknown),
+        status: Some(SetupStatus::Failed),
         ..Default::default()
     };
-    assert!(!super::projects_mode::has_setup(&none));
-    let saved = Setup {
-        status: Some(SetupStatus::Unknown),
-        current_version: Some(1),
-        ..Default::default()
-    };
-    assert!(
-        super::projects_mode::has_setup(&saved),
-        "a saved setup not checked yet still shows"
-    );
+    assert_eq!(super::projects_mode::chip_of(&none), None);
 }
 
 #[gpui_kit::test]

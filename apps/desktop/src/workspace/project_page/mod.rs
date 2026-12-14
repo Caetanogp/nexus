@@ -17,6 +17,7 @@ mod instructions;
 mod members;
 mod secrets;
 mod setup;
+mod setup_parts;
 mod view;
 
 use gpui_kit::component::input::{InputEvent, InputState, TextareaState};

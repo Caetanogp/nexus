@@ -21,7 +21,6 @@ use super::cloud_questions::{Question, Questions};
 use super::code_dock::text_button;
 use super::code_view::{ASLEEP_UNREAD, CodeView};
 use super::new_code::LaunchMenu;
-use super::project_page::Tab;
 use super::{SettingsSection, View, Workspace, glyph};
 use crate::cloud::setup_line::{self, Blocker};
 use crate::cloud::waiting::{Message, Push, Waiting};
@@ -723,15 +722,9 @@ impl Workspace {
             .edit(cx, |composer, _| composer.empty = text.trim().is_empty());
     }
 
-    /// New session opened in Gateway project `project`: its setup status is read again, and the session runs where
-    /// the project's default says until the person picks (`cloud_default.rs`).
+    /// New session opened in Gateway project `project`: the session runs where the project's default says until the
+    /// person picks (`cloud_default.rs`). The project's setup plays no part in it.
     pub(super) fn enter_project(&mut self, project: Option<InProject>, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(project) = &project {
-            let id = project.id.clone();
-            self.org_scope
-                .projects_mode
-                .update(cx, |mode, cx| mode.read_status(&id, cx));
-        }
         self.cloud_ui.enter_project(project);
         self.follow_cloud_default(window, cx);
     }
@@ -811,37 +804,15 @@ impl Workspace {
         let mode = self.org_scope.projects_mode.read(cx);
         let (checked, blocked) = self.cloud_ui.default_row(mode, &self.groups.groups)?;
         let this = cx.entity().downgrade();
-        // Why it runs here opens the project's own page on Setup, as its row's chip does (`project_link`).
-        let setup = this.clone();
-        let open_setup = self.cloud_ui.project.as_ref().map(|_| {
-            let this = setup;
-            std::rc::Rc::new(move |window: &mut Window, cx: &mut App| {
-                if let Err(error) = this.update(cx, |this, cx| this.open_project_setup(window, cx)) {
-                    eprintln!("nexus-desktop-gpui: project setup: {error}");
-                }
-            }) as std::rc::Rc<dyn Fn(&mut Window, &mut App)>
-        });
         Some(super::projects_mode::DefaultRow {
             checked,
             blocked,
-            open_setup,
             pick: std::rc::Rc::new(move |window, cx| {
                 if let Err(error) = this.update(cx, |this, cx| this.pick_project_default(window, cx)) {
                     eprintln!("nexus-desktop-gpui: cloud default: {error}");
                 }
             }),
         })
-    }
-
-    /// The project's page on Setup, opened from its row in Runs on while its setup is not checked. The launch menu
-    /// closes: the page takes the main area.
-    pub(super) fn open_project_setup(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(project) = self.cloud_ui.project.clone() else {
-            return;
-        };
-        self.overlay.close_launch_menu();
-        let row = format!("{}{}", super::gateway_groups::GATEWAY_KEY, project.id);
-        self.open_project_page(&row, Tab::Setup, window, cx);
     }
 
     /// Gateway refused a project start (`cloud/project_start.rs`): New session opens again with the message, on this

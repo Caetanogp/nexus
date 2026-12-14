@@ -11,7 +11,7 @@ use nexus_agent_memory::Sharing;
 
 use super::Workspace;
 use super::cloud_default::{RunDefault, Why, default_for};
-use crate::models::project_store::{SetupStatus, remotes_key};
+use crate::models::project_store::remotes_key;
 
 /// One repository of the project, as this computer has it.
 #[derive(Clone, Debug, PartialEq)]
@@ -51,12 +51,12 @@ pub(super) struct Here {
     pub hidden: Option<bool>,
 }
 
-/// The line under New sessions run when the cloud can't be picked.
-pub(super) fn cloud_blocked(offline: bool, status: Option<SetupStatus>) -> Option<&'static str> {
-    match default_for(offline, status, false) {
-        RunDefault::Cloud => None,
+/// The line under New sessions run when the cloud can't be picked: only while Nexus can't be reached. Setup never
+/// blocks the cloud.
+pub(super) fn cloud_blocked(offline: bool) -> Option<&'static str> {
+    match default_for(offline, false) {
         RunDefault::Here(Why::Offline) => Some("Nexus can't be reached, so new sessions run here."),
-        RunDefault::Here(_) => Some("In the cloud needs a checked setup. Set it up in Setup."),
+        RunDefault::Cloud | RunDefault::Here(Why::Kept) => None,
     }
 }
 
@@ -148,11 +148,7 @@ impl Here {
                     .and_then(|local| workspace.projects.iter().find(|project| &project.id == local))
                     .and_then(|project| remotes_key(&project.remotes));
                 here.repos = repos_in(here.folder.as_deref(), folder_key.as_deref(), &repos);
-                let status = mode
-                    .setup_of(id)
-                    .and_then(|setup| setup.status)
-                    .or_else(|| project.and_then(|project| project.setup));
-                let blocked = cloud_blocked(mode.offline(), status);
+                let blocked = cloud_blocked(mode.offline());
                 here.runs = Some(RunsHere {
                     cloud: blocked.is_none() && !workspace.groups.groups.runs_here(id),
                     blocked,
@@ -305,7 +301,7 @@ impl Here {
 
 #[cfg(test)]
 mod tests {
-    use super::{SetupStatus, cloud_blocked, repos_in};
+    use super::{cloud_blocked, repos_in};
 
     #[test]
     fn a_repository_is_cloned_when_its_folder_is_a_git_checkout_or_the_folder_is_it() {
@@ -326,14 +322,8 @@ mod tests {
     }
 
     #[test]
-    fn the_cloud_waits_for_a_checked_setup_and_the_gateway() {
-        assert_eq!(cloud_blocked(false, Some(SetupStatus::Ok)), None);
-        assert!(cloud_blocked(false, None).unwrap().contains("checked setup"));
-        assert!(cloud_blocked(false, Some(SetupStatus::Failed)).is_some());
-        assert!(
-            cloud_blocked(true, Some(SetupStatus::Ok))
-                .unwrap()
-                .contains("can't be reached")
-        );
+    fn the_cloud_waits_only_for_the_gateway() {
+        assert_eq!(cloud_blocked(false), None, "setup never blocks the cloud");
+        assert!(cloud_blocked(true).unwrap().contains("can't be reached"));
     }
 }

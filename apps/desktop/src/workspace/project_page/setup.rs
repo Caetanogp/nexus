@@ -1,7 +1,10 @@
-//! The Setup tab (boards SET-*, L-SETUP): the setup script, its check status and its versions. The Gateway reports a
-//! check only when it ends (no route gives its steps live), so Verifying shows the version and how long it has run. A
-//! failed check names the failed step (`failedStep`, no log) and offers the fixes. An admin edits the script in place
-//! (saving a version starts a check) and checks again; a member reads it and can draft a change in a session.
+//! The Setup tab (design `pag_i8xeH4ovaaSN`, boards SU1–SU4): what the setup script is, when it runs and which one
+//! runs, the script, its check status and its versions. A project with no saved script runs the Nexus default: the tab
+//! explains the script, shows the default read-only and offers to write one (SU1, SU2), with no failure whatever an
+//! older check said. A saved script shows its check: passed, checking or not checked (SU3), or the failure and its
+//! fixes (SU4). New cloud sessions run the latest saved version, checked or not. The Gateway reports a check only
+//! when it ends, so Checking shows the version and how long it has run. An admin edits the script in place (saving a
+//! version starts a check) and checks again; a member reads it and can draft a change in a session.
 
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::input::Textarea;
@@ -10,6 +13,8 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 
 use super::super::glyph;
+use super::general::{section, section_head};
+use super::setup_parts::{DEFAULT_SCRIPT, folder_of, one_line, tip, which_runs, which_script, why, write_prompt};
 use super::view::{
     actions, body, empty_box, failure, info_line, list, note, or_list, primary_small, rich, small_button, when,
 };
@@ -71,7 +76,11 @@ impl ProjectPage {
         let offline = mode.offline();
         let line = page.writes.setup_line.clone();
         let setup = &read.setup;
-        let status = setup.status.unwrap_or(SetupStatus::Unknown);
+        let repos: Vec<String> = self
+            .project(cx)
+            .map(|project| project.repos.into_iter().map(|repo| repo.full_name).collect())
+            .unwrap_or_default();
+        let example = repos.first().map(|repo| folder_of(repo).to_string());
         let mut column = v_flex();
         if let Some(line) = line {
             let (bold, rest) = line
@@ -81,7 +90,10 @@ impl ProjectPage {
         }
         if !admin {
             let admins = self.admin_names(cx);
-            let prompt = propose_prompt(&name, setup.script.as_deref());
+            let prompt = match setup.script.as_deref().filter(|_| setup.current_version.is_some()) {
+                Some(script) => propose_prompt(&name, script),
+                None => write_prompt(&name, &repos),
+            };
             column = column.child(info_line(
                 "project-setup-ask",
                 Lucide::Lock,
@@ -107,31 +119,47 @@ impl ProjectPage {
             ));
         }
         let can_write = admin && writes_on && !busy;
-        // The script, being edited.
+        let write_in_session = |id: &'static str, ghost: bool| {
+            let prompt = write_prompt(&name, &repos);
+            small_button(
+                id,
+                Some(Lucide::MessageCircle),
+                "Write it in a session",
+                ghost,
+                true,
+                palette,
+            )
+            .on_click(cx.listener(move |this, _, window, cx| this.session(prompt.clone(), window, cx)))
+            .into_any_element()
+        };
+        let side = versions(&read, |id| self.person_name(id, cx), palette);
+        // The script, being edited (SU2).
         if let Some(editor) = self.editor.as_ref().filter(|_| admin) {
             let next = setup.current_version.map_or(1, |version| version + 1);
             let editor_state = editor.clone();
+            let caption = setup
+                .current_version
+                .is_none()
+                .then(|| "Starts from the Nexus default".to_string());
             column = column
-                .child(rich(
-                    &[
-                        (&format!("Version {next}. "), true),
-                        (
-                            "Saving it starts a check on a clean cloud machine. Cloud sessions use it once it passes.",
-                            false,
-                        ),
-                    ],
+                .child(why(one_line(example.as_deref()), palette).mb(px(24.)))
+                .child(section_head(&format!("Version {next}"), caption, None, palette))
+                .child(tip(
+                    "project-setup-stuck",
+                    "Stuck?",
+                    "An agent in this project can read the repos and draft the script.",
+                    write_in_session("project-setup-write-session", true),
                     palette,
                 ))
                 .child(
                     div()
                         .id("project-setup-editor")
                         .debug_selector(|| "project-setup-editor".into())
-                        .mt(px(12.))
                         .px(px(14.))
                         .py(px(12.))
                         .rounded(px(crate::tokens::radius::CONTROL))
                         .border_1()
-                        .border_color(palette.muted)
+                        .border_color(palette.icon)
                         .bg(palette.raised)
                         .font_family(crate::pages::ui::MONO)
                         .text_size(px(12.5))
@@ -164,56 +192,66 @@ impl ProjectPage {
                                 }),
                             ),
                         ),
-                );
-            let side = versions(&read, |id| self.person_name(id, cx), palette);
+                )
+                .child(div().mt(px(12.)).child(note(
+                    Lucide::Info,
+                    "New cloud sessions run it as soon as you save it. Saving also checks it on a clean cloud machine.",
+                    palette,
+                )));
             return body(column, Some(side)).into_any_element();
         }
-        // No version saved and never checked: Needs setup.
-        if setup.current_version.is_none() && status == SetupStatus::Unknown {
-            let buttons = admin.then(|| {
-                actions(vec![
-                    primary_small(
-                        "project-setup-write",
-                        Some(Lucide::Pencil),
-                        "Write a setup",
-                        can_write,
-                        palette,
+        // No saved script: the Nexus default runs (SU1). An old check's status means nothing here.
+        let Some(current) = setup.current_version else {
+            let write = admin.then(|| {
+                primary_small(
+                    "project-setup-write",
+                    Some(Lucide::Pencil),
+                    "Write your own",
+                    can_write,
+                    palette,
+                )
+                .when(can_write, |write| {
+                    write.on_click(
+                        cx.listener(|this, _, window, cx| this.edit_setup(DEFAULT_SCRIPT.to_string(), window, cx)),
                     )
-                    .when(can_write, |write| {
-                        write.on_click(cx.listener(|this, _, window, cx| this.edit_setup(String::new(), window, cx)))
-                    })
-                    .into_any_element(),
-                    small_button(
-                        "project-setup-check-repos",
-                        None,
-                        "Check the repos' own",
-                        false,
-                        can_write,
-                        palette,
-                    )
-                    .when(can_write, |check| {
-                        check.on_click(cx.listener(|this, _, _, cx| this.save_setup(None, cx)))
-                    })
-                    .into_any_element(),
-                ])
+                })
+                .into_any_element()
             });
-            return column
-                .child(empty_box(
-                    "project-setup-none",
-                    "No setup yet",
-                    format!(
-                        "Cloud sessions in {name} run each repo's own .agents/setup, if it has one. Write a setup to install what sessions need. Nexus checks it on a clean cloud machine before sessions use it."
-                    ),
-                    buttons,
+            let (saved_runs, saved_line) = which_runs(setup, None);
+            column = column
+                .child(section(
+                    section_head("When the setup script runs", None, None, palette),
+                    None,
+                    super::setup_parts::when_it_runs(repos.len(), example.as_deref(), palette),
                     palette,
                 ))
-                .into_any_element();
-        }
-        let current = setup.current_version.unwrap_or(0);
-        let kept = setup
-            .verified_version
-            .filter(|verified| *verified != current)
-            .map(|verified| format!("version {verified}"));
+                .child(section(
+                    section_head(
+                        "Which script runs",
+                        Some("The one saved here, else the default".into()),
+                        None,
+                        palette,
+                    ),
+                    None,
+                    which_script(saved_runs, saved_line, palette),
+                    palette,
+                ))
+                .child(section_head("Nexus default", None, write, palette))
+                .children(admin.then(|| {
+                    tip(
+                        "project-setup-agent-tip",
+                        "Let an agent write it.",
+                        "In a new session here, it reads the repos and drafts a script for you to save.",
+                        write_in_session("project-setup-write-session", false),
+                        palette,
+                    )
+                }))
+                .child(script_box("project-setup-default", DEFAULT_SCRIPT, None, palette));
+            return body(column, Some(side)).into_any_element();
+        };
+        // A saved script (SU3, SU4).
+        let status = setup.status.unwrap_or(SetupStatus::Unknown);
+        column = column.child(why(one_line(example.as_deref()), palette).mb(px(24.)));
         let check_again = |id: &'static str| {
             small_button(id, Some(Lucide::RefreshCw), "Check again", true, can_write, palette)
                 .when(can_write, |check| {
@@ -234,111 +272,89 @@ impl ProjectPage {
                 edit.on_click(cx.listener(move |this, _, window, cx| this.edit_setup(script.clone(), window, cx)))
             })
         };
-        match status {
-            SetupStatus::Failed => {
-                let step = setup.failed_step.clone();
-                let keeps = match &kept {
-                    Some(kept) => format!("Cloud sessions keep using {kept}."),
-                    None => "Cloud sessions run without a checked setup.".to_string(),
-                };
-                // No script at all: no secret fixes that, so the fix is to write one. A member has Propose a change
-                // above.
-                if found_no_script(setup.script.as_deref(), step.as_deref()) {
-                    let buttons = admin.then(|| {
-                        actions(vec![
-                            primary_small(
-                                "project-setup-write",
-                                Some(Lucide::Pencil),
-                                "Write a setup",
-                                can_write,
-                                palette,
-                            )
-                            .when(can_write, |write| {
-                                write.on_click(
-                                    cx.listener(|this, _, window, cx| this.edit_setup(String::new(), window, cx)),
-                                )
-                            })
-                            .into_any_element(),
-                        ])
-                    });
-                    column = column.child(failure(
-                        "project-setup-failed",
-                        "The check found no setup script.",
-                        format!(
-                            "{keeps} Write a setup to install what sessions need, or add .agents/setup to the project's first repository."
-                        ),
-                        buttons,
+        if status == SetupStatus::Failed {
+            let step = setup.failed_step.clone();
+            let bold = match &step {
+                Some(step) => format!("Version {current} failed at {step}."),
+                None => format!("Version {current} failed."),
+            };
+            let prompt = fix_prompt(&name, setup.script.as_deref(), step.as_deref());
+            let mut buttons = vec![
+                small_button(
+                    "project-setup-fix",
+                    Some(Lucide::MessageCircle),
+                    "Fix it in a session",
+                    false,
+                    true,
+                    palette,
+                )
+                .on_click(cx.listener(move |this, _, window, cx| this.session(prompt.clone(), window, cx)))
+                .into_any_element(),
+            ];
+            if admin {
+                buttons.push(
+                    small_button(
+                        "project-setup-add-secret",
+                        Some(Lucide::KeyRound),
+                        "Add a secret",
+                        false,
+                        writes_on,
                         palette,
-                    ));
-                } else {
-                    let bold = match &step {
-                        Some(step) => format!("Version {current} failed at {step}."),
-                        None => format!("Version {current} failed."),
-                    };
-                    let prompt = fix_prompt(&name, setup.script.as_deref(), step.as_deref());
-                    let mut buttons = Vec::new();
-                    if admin {
-                        buttons.push(
-                            small_button(
-                                "project-setup-add-secret",
-                                Some(Lucide::KeyRound),
-                                "Add a secret",
-                                false,
-                                writes_on,
-                                palette,
-                            )
-                            .when(writes_on, |add| {
-                                add.on_click(cx.listener(|this, _, window, cx| {
-                                    this.open_tab(Tab::Secrets, cx);
-                                    this.add_secret(window, cx);
-                                }))
-                            })
-                            .into_any_element(),
-                        );
-                    }
-                    buttons.push(
-                        small_button(
-                            "project-setup-fix",
-                            Some(Lucide::MessageCircle),
-                            "Fix it in a session",
-                            false,
-                            true,
-                            palette,
-                        )
-                        .on_click(cx.listener(move |this, _, window, cx| this.session(prompt.clone(), window, cx)))
-                        .into_any_element(),
-                    );
-                    if admin {
-                        // A failed script is the one most often edited: Edit stays at hand.
-                        buttons.push(edit.into_any_element());
-                        buttons.push(check_again("project-setup-check").into_any_element());
-                    }
-                    column = column.child(failure(
-                        "project-setup-failed",
-                        bold,
-                        format!("{keeps} A missing secret is the usual cause."),
-                        Some(actions(buttons)),
-                        palette,
-                    ));
-                }
+                    )
+                    .when(writes_on, |add| {
+                        add.on_click(cx.listener(|this, _, window, cx| {
+                            this.open_tab(Tab::Secrets, cx);
+                            this.add_secret(window, cx);
+                        }))
+                    })
+                    .into_any_element(),
+                );
+                buttons.push(check_again("project-setup-check").into_any_element());
             }
+            column = column.child(failure(
+                "project-setup-failed",
+                bold,
+                "New cloud sessions run this version, so their machines fail setup too. A missing secret is the usual \
+                 cause.",
+                Some(actions(buttons)),
+                palette,
+            ));
+        } else {
+            let by = read
+                .versions
+                .iter()
+                .find(|version| version.version == current)
+                .filter(|version| !version.created_by.is_empty())
+                .map(|version| self.person_name(&version.created_by, cx));
+            let (saved_runs, saved_line) = which_runs(setup, by.as_deref());
+            column = column.child(section(
+                section_head("Which script runs", None, None, palette),
+                None,
+                which_script(saved_runs, saved_line, palette),
+                palette,
+            ));
+        }
+        let head_actions = admin.then(|| {
+            let mut row = h_flex().gap(px(8.));
+            if status != SetupStatus::Failed {
+                row = row.child(check_again("project-setup-check"));
+            }
+            row.child(edit).into_any_element()
+        });
+        column = column.child(section_head(&format!("Version {current}"), None, head_actions, palette));
+        match status {
+            SetupStatus::Failed => {}
             SetupStatus::Verifying => {
                 let elapsed = setup.updated_at.as_deref().map(elapsed).unwrap_or_default();
-                let keeps = match &kept {
-                    Some(kept) => format!(" Cloud sessions keep {kept} until it passes."),
-                    None => String::new(),
-                };
                 column = column.child(status_lead(
                     Lucide::LoaderCircle,
                     palette.muted,
                     &format!("Checking version {current}"),
-                    &format!(" on a clean cloud machine{elapsed}.{keeps}"),
-                    None,
+                    &format!(" on a clean cloud machine{elapsed}."),
                     palette,
                 ));
             }
             SetupStatus::Ok => {
-                let verified = setup.verified_version.unwrap_or(current);
                 let at = setup
                     .verified_at
                     .as_deref()
@@ -350,51 +366,20 @@ impl ProjectPage {
                     .as_deref()
                     .map(|commit| format!(", at commit {}", &commit[..commit.len().min(7)]))
                     .unwrap_or_default();
-                let buttons = admin.then(|| {
-                    h_flex()
-                        .gap(px(8.))
-                        .child(check_again("project-setup-check"))
-                        .child(edit)
-                        .into_any_element()
-                });
                 column = column.child(status_lead(
                     Lucide::Check,
                     palette.status_running,
-                    "Cloud ready.",
-                    &format!(" Version {verified} passed on a clean cloud machine{at}{commit}."),
-                    buttons,
+                    "Passed",
+                    &format!(" on a clean cloud machine{at}{commit}."),
                     palette,
                 ));
             }
             SetupStatus::Unknown => {
-                let buttons = admin.then(|| {
-                    h_flex()
-                        .gap(px(8.))
-                        .child(check_again("project-setup-check"))
-                        .child(
-                            small_button(
-                                "project-setup-edit",
-                                Some(Lucide::Pencil),
-                                "Edit",
-                                false,
-                                can_write,
-                                palette,
-                            )
-                            .when(can_write, |edit| {
-                                let script = setup.script.clone().unwrap_or_default();
-                                edit.on_click(
-                                    cx.listener(move |this, _, window, cx| this.edit_setup(script.clone(), window, cx)),
-                                )
-                            }),
-                        )
-                        .into_any_element()
-                });
                 column = column.child(status_lead(
                     Lucide::CircleDashed,
                     palette.icon,
-                    &format!("Version {current} isn't checked yet."),
-                    " Cloud sessions use it once a check passes.",
-                    buttons,
+                    "Not checked yet.",
+                    " New cloud sessions run it. Check it to learn whether it works on a clean machine.",
                     palette,
                 ));
             }
@@ -407,34 +392,24 @@ impl ProjectPage {
             )));
         }
         column = column.child(script_box(
+            "project-setup-script",
             setup.script.as_deref().unwrap_or(""),
             setup.failed_step.as_deref().filter(|_| status == SetupStatus::Failed),
             palette,
         ));
-        column = column.child(div().mt(px(12.)).child(note(
-            Lucide::Info,
-            if status == SetupStatus::Verifying {
-                format!("You can close this page. The chip on {name} shows the result.")
-            } else {
-                "A new version is checked on a clean cloud machine first. Cloud sessions use it once it passes."
-                    .to_string()
-            },
-            palette,
-        )));
-        let side = versions(&read, |id| self.person_name(id, cx), palette);
+        if status == SetupStatus::Verifying {
+            column = column.child(div().mt(px(12.)).child(note(
+                Lucide::Info,
+                format!("You can close this page. The chip on {name} shows the result."),
+                palette,
+            )));
+        }
         body(column, Some(side)).into_any_element()
     }
 }
 
-/// The status line over the script: its icon, a bold first part, the rest, and its buttons.
-fn status_lead(
-    icon: Lucide,
-    color: Hsla,
-    bold: &str,
-    text: &str,
-    buttons: Option<AnyElement>,
-    palette: Palette,
-) -> Div {
+/// The status line over the script: its icon, a bold first part and the rest.
+fn status_lead(icon: Lucide, color: Hsla, bold: &str, text: &str, palette: Palette) -> Div {
     h_flex()
         .debug_selector(|| "project-setup-status".into())
         .gap(px(12.))
@@ -449,11 +424,10 @@ fn status_lead(
                 .text_color(palette.muted)
                 .child(rich(&[(bold, true), (text, false)], palette)),
         )
-        .children(buttons)
 }
 
-/// The script, read-only, its failed step marked.
-fn script_box(script: &str, failed: Option<&str>, palette: Palette) -> Div {
+/// A script, read-only, its failed step marked.
+fn script_box(id: &'static str, script: &str, failed: Option<&str>, palette: Palette) -> Div {
     let lines = script.lines().map(|line| {
         let bad = failed.is_some_and(|step| !step.is_empty() && line.trim() == step.trim());
         let comment = line.trim_start().starts_with('#');
@@ -465,7 +439,7 @@ fn script_box(script: &str, failed: Option<&str>, palette: Palette) -> Div {
             .child(line.to_string())
     });
     v_flex()
-        .debug_selector(|| "project-setup-script".into())
+        .debug_selector(move || id.into())
         .py(px(12.))
         .rounded(px(crate::tokens::radius::CONTROL))
         .border_1()
@@ -513,6 +487,14 @@ fn versions(read: &SetupRead, name_of: impl Fn(&str) -> String, palette: Palette
             .child(format!("Version {}", version.version))
             .child(div().ml_auto().text_size(px(12.)).text_color(palette.faint).child(meta))
     });
+    let empty = read.versions.is_empty().then(|| {
+        div()
+            .px(px(2.))
+            .text_size(px(12.))
+            .line_height(px(17.))
+            .text_color(palette.faint)
+            .child("None yet. Saving your own script makes version 1.")
+    });
     v_flex()
         .debug_selector(|| "project-setup-versions".into())
         .child(
@@ -524,6 +506,7 @@ fn versions(read: &SetupRead, name_of: impl Fn(&str) -> String, palette: Palette
                 .child("Versions"),
         )
         .children(rows)
+        .children(empty)
         .into_any_element()
 }
 
@@ -573,33 +556,20 @@ fn elapsed(since: &str) -> String {
     }
 }
 
-/// The prompt of Propose a change: draft a new setup for an admin to save.
-fn propose_prompt(project: &str, script: Option<&str>) -> String {
-    let current = script.filter(|script| !script.trim().is_empty()).map_or_else(
-        || "It has no setup script yet.".to_string(),
-        |script| format!("Its setup script now:\n\n```sh\n{script}\n```"),
-    );
+/// The prompt of Propose a change: draft a change to the saved script for an admin to save.
+fn propose_prompt(project: &str, script: &str) -> String {
     format!(
-        "Draft a change to the cloud setup script of the project {project}, for a project admin to save. {current}\n\nSay what you would change and why, then give the whole new script."
+        "Draft a change to the cloud setup script of the project {project}, for a project admin to save. Its setup \
+         script now:\n\n```bash\n{script}\n```\n\nSay what you would change and why, then give the whole new script."
     )
-}
-
-/// How a check's failed step begins when it found no script at all: no saved one, and no `.agents/setup` in the
-/// project's first repository (nexus-host `setup_check.rs` words it so).
-const NO_SCRIPT_STEP: &str = "No setup script";
-
-/// Whether a failed check found no script to run: the project has none saved, and the step says the repository has
-/// none either. A secret fixes nothing then; writing a setup does.
-fn found_no_script(script: Option<&str>, step: Option<&str>) -> bool {
-    script.is_none_or(|script| script.trim().is_empty())
-        && step.is_some_and(|step| step.trim_start().starts_with(NO_SCRIPT_STEP))
 }
 
 /// The prompt of Fix it in a session: the script and the step that failed.
 fn fix_prompt(project: &str, script: Option<&str>, step: Option<&str>) -> String {
     let step = step.map_or_else(|| "a step".to_string(), |step| format!("`{step}`"));
     format!(
-        "The cloud setup check of the project {project} failed at {step}. Find why and fix it.\n\nThe setup script:\n\n```sh\n{}\n```",
+        "The cloud setup check of the project {project} failed at {step}. Find why and fix it. The script runs in \
+         bash, in the project's folder, where each repo is a folder by its name.\n\nThe setup script:\n\n```bash\n{}\n```",
         script.unwrap_or("")
     )
 }
@@ -611,24 +581,6 @@ mod tests {
         let prompt = super::fix_prompt("Web App", Some("pnpm i\npnpm db:migrate"), Some("pnpm db:migrate"));
         assert!(prompt.contains("failed at `pnpm db:migrate`"));
         assert!(prompt.contains("pnpm i\npnpm db:migrate"));
-        assert!(super::propose_prompt("Web App", None).contains("no setup script yet"));
-    }
-
-    #[test]
-    fn a_check_that_found_no_script_asks_for_one() {
-        let none = "No setup script: add .agents/setup to acme/web, or save a setup for the project";
-        assert!(super::found_no_script(None, Some(none)));
-        assert!(super::found_no_script(Some("  \n"), Some(none)));
-        // A saved script that failed, or another step, is fixed in the script or with a secret.
-        assert!(!super::found_no_script(Some("pnpm i"), Some(none)));
-        assert!(!super::found_no_script(
-            None,
-            Some("Running the setup script: .agents/setup failed")
-        ));
-        assert!(!super::found_no_script(
-            None,
-            Some("Cloning acme/web: Repository not found.")
-        ));
-        assert!(!super::found_no_script(None, None));
+        assert!(super::propose_prompt("Web App", "pnpm i").contains("pnpm i"));
     }
 }
