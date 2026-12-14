@@ -44,8 +44,8 @@ struct Topic {
     text: String,
 }
 
-/// The places in a topic's text that the catalog fills, and what fills each.
-fn places() -> [(&'static str, String); 7] {
+/// The places in a topic's text that the catalog fills, and what fills each. `staff` adds the staff-only text.
+fn places(staff: bool) -> [(&'static str, String); 7] {
     use crate::agent_routes::launchers;
     [
         // Every agent's name: `Claude Code, Codex, Antigravity and OpenCode`.
@@ -88,13 +88,13 @@ fn places() -> [(&'static str, String); 7] {
                 .join(", "),
         ),
         // Where errors.md suggests `nexus triage`: only in a build with the staff-only commands.
-        ("{{triage}}", triage_paragraph()),
+        ("{{triage}}", triage_paragraph(staff)),
     ]
 }
 
 /// The paragraph that suggests `nexus triage` to Nexus's own people; empty in the open-source build (`staff` off).
-fn triage_paragraph() -> String {
-    if cfg!(feature = "staff") {
+fn triage_paragraph(staff: bool) -> String {
+    if staff {
         "\nWhen the person works at Nexus and the defect is in Nexus itself, suggest `nexus triage`.\n\
          It starts an agent that reads this computer's Nexus logs, diagnoses the defect and drafts a report.\n\
          The person approves the report, then `nexus triage send <file> --yes` posts it to the Nexus team."
@@ -163,14 +163,24 @@ fn plan_agents_covers() -> String {
     )
 }
 
-/// Every topic, in the order the index lists them.
+/// Every topic, in the order the index lists them, as this build fills them.
 fn topics() -> Vec<Topic> {
-    let places = places();
+    topics_for(cfg!(feature = "staff"))
+}
+
+/// Every topic, with the staff-only text or without it.
+fn topics_for(staff: bool) -> Vec<Topic> {
+    let places = places(staff);
     vec![
         topic!(
             &places,
             "overview",
             "what Nexus is, where people use it, and the map of these topics"
+        ),
+        topic!(
+            &places,
+            "about-nexus",
+            "Nexus the product: what it is, what is open source, its apps, and its site and docs"
         ),
         topic!(
             &places,
@@ -253,6 +263,9 @@ fn topics() -> Vec<Topic> {
 const ALIASES: &[(&str, &str)] = &[
     ("nexus", "overview"),
     ("help", "overview"),
+    ("about", "about-nexus"),
+    ("open-source", "about-nexus"),
+    ("website", "about-nexus"),
     ("tui", "session"),
     ("terminal", "session"),
     ("shortcuts", "session"),
@@ -318,6 +331,28 @@ const ALIASES: &[(&str, &str)] = &[
     ("me", STATUS),
     ("whoami", STATUS),
 ];
+
+/// What the Nexus Assistant does not read: the topics about this CLI agent and its terminal, and `status`, a live
+/// Gateway read the Assistant does not have.
+const NOT_EXPORTED: [&str; 3] = ["agent", "session", STATUS];
+
+/// The knowledge base as the Nexus Assistant reads it (`tests/fixtures/knowledge.json`, of which the Assistant keeps
+/// a pinned copy): every topic but [`NOT_EXPORTED`], filled without the staff-only text since every customer's Assistant reads it, and the aliases to
+/// them. The shape is a contract with the TypeScript reader; `knowledge_json_is_fresh` keeps the file equal to it.
+#[cfg_attr(not(test), allow(dead_code))]
+pub fn export() -> Value {
+    let topics: Vec<Value> = topics_for(false)
+        .into_iter()
+        .filter(|topic| !NOT_EXPORTED.contains(&topic.name))
+        .map(|topic| json!({ "name": topic.name, "covers": topic.covers, "text": topic.text }))
+        .collect();
+    let aliases: serde_json::Map<String, Value> = ALIASES
+        .iter()
+        .filter(|(_, topic)| !NOT_EXPORTED.contains(topic))
+        .map(|(alias, topic)| (alias.to_string(), json!(topic)))
+        .collect();
+    json!({ "version": 1, "topics": topics, "aliases": aliases })
+}
 
 /// The topics' names, for the tool's description and the system prompt's tests.
 pub fn topic_names() -> Vec<&'static str> {

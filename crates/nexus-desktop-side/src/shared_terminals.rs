@@ -4,6 +4,7 @@ mod approval;
 mod batch;
 #[cfg(test)]
 mod copy_tests;
+mod countdown_rim;
 mod dispatch;
 mod finished;
 mod inline;

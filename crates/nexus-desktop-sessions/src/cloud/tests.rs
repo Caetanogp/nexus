@@ -917,21 +917,47 @@ async fn an_ended_start_makes_no_session_and_sends_nothing() {
 }
 
 #[test]
-fn a_start_is_stuck_three_minutes_after_it_left_the_queue() {
+fn a_start_is_stuck_only_after_the_machines_own_wait_in_each_step() {
+    use super::Step::{Booting, Connecting, Queued};
     let limit = super::STUCK;
     let start = std::time::Instant::now();
     let mut deadline = super::Deadline::default();
     // Queued, it waits as long as it must.
-    assert!(!deadline.passed(true, start, limit));
-    assert!(!deadline.passed(true, start + limit * 2, limit));
+    assert!(!deadline.passed(Queued, start, limit));
+    assert!(!deadline.passed(Queued, start + limit * 2, limit));
     // Out of the queue, the clock runs from then.
     let left = start + limit * 2;
-    assert!(!deadline.passed(false, left, limit));
-    assert!(!deadline.passed(false, left + limit - Duration::from_secs(1), limit));
-    assert!(deadline.passed(false, left + limit, limit));
+    assert!(!deadline.passed(Booting, left, limit));
+    assert!(!deadline.passed(Booting, left + limit - Duration::from_secs(1), limit));
+    assert!(deadline.passed(Booting, left + limit, limit));
     // Queued again, it starts over.
-    assert!(!deadline.passed(true, left + limit, limit));
-    assert!(!deadline.passed(false, left + limit * 2, limit));
+    assert!(!deadline.passed(Queued, left + limit, limit));
+    assert!(!deadline.passed(Booting, left + limit * 2, limit));
+    // Once the machine runs, connecting gets the whole wait of its own.
+    let ran = left + limit * 2 + limit - Duration::from_secs(1);
+    assert!(!deadline.passed(Connecting, ran, limit));
+    assert!(!deadline.passed(Connecting, ran + limit - Duration::from_secs(1), limit));
+    assert!(deadline.passed(Connecting, ran + limit, limit));
+}
+
+#[test]
+fn a_machine_that_boots_in_four_minutes_starts_and_a_stuck_start_names_the_real_wait() {
+    use super::Step::{Booting, Connecting};
+    // The machine's own wait is the start's: the bring-up and the connect give up first, and say why.
+    assert!(super::STUCK >= nexus_cloud::link::WAKE_DEADLINE);
+    // A boot between the old limit (3 minutes) and the machine's own (5 minutes) is not a failure.
+    let left = std::time::Instant::now();
+    let mut deadline = super::Deadline::default();
+    assert!(!deadline.passed(Booting, left, super::STUCK));
+    assert!(!deadline.passed(Booting, left + Duration::from_secs(4 * 60), super::STUCK));
+    assert_eq!(
+        super::stuck_error(Booting),
+        "The machine did not start within 5 minutes."
+    );
+    assert_eq!(
+        super::stuck_error(Connecting),
+        "The machine started, but Nexus did not connect to it within 5 minutes."
+    );
 }
 
 #[test]
@@ -1025,8 +1051,12 @@ fn a_machine_reads_in_the_nexus_desktop_words() {
         StartLine::Failed("Could not install nexus-host: the download failed.".into())
     );
     assert_eq!(
-        words::start_line(Some(&running), Some(super::STUCK_ERROR), now()),
-        StartLine::Failed("The machine did not start within 3 minutes.".into())
+        words::start_line(
+            Some(&running),
+            Some(super::stuck_error(super::Step::Booting).as_str()),
+            now()
+        ),
+        StartLine::Failed("The machine did not start within 5 minutes.".into())
     );
     // Asleep with nothing waking it: no line at all, the session reads as it was.
     assert_eq!(

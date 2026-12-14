@@ -457,12 +457,7 @@ impl Workspace {
                     })
                     .children(line_pill.take())
                     .child(self.render_mic(palette, cx))
-                    .when(!trading && super::session_voice::available(self), |bar| {
-                        bar.child(super::session_voice::button(self, palette, cx))
-                    })
-                    .when(super::chat_voice::available(self), |bar| {
-                        bar.child(super::chat_voice::button(self, palette, cx))
-                    })
+                    .children(super::session_voice::composer_button(self, trading, palette, cx))
                     .child(toolbar_slot(
                         "stop-slot",
                         busy && !trading && !editing,
@@ -526,15 +521,9 @@ impl Workspace {
                                 // A chat's pill stays in the line, before the mic; a Code session's goes to the strip.
                                 .children(line_pill)
                                 .child(self.render_mic(palette, cx))
-                                // Voice mode (`session_voice.rs`): before the send circle, as the Assistant's, wherever
-                                // this composer can send: New session, a session, or the main chat.
-                                .when(!trading && super::session_voice::available(self), |tools| {
-                                    tools.child(super::session_voice::button(self, palette, cx))
-                                })
-                                // The panel's chat has it too (`chat_voice.rs`).
-                                .when(super::chat_voice::available(self), |tools| {
-                                    tools.child(super::chat_voice::button(self, palette, cx))
-                                })
+                                // Voice mode: one button before the send circle, as the Assistant's, wherever this
+                                // composer can send (`session_voice::composer_button`).
+                                .children(super::session_voice::composer_button(self, trading, palette, cx))
                                 .child(toolbar_slot(
                                     "stop-slot",
                                     busy && !trading && !editing,
