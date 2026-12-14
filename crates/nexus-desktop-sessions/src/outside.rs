@@ -206,16 +206,35 @@ pub struct Choice {
     pub via: Via,
 }
 
+fn parse_agent(value: &Value) -> Result<SessionAgent, String> {
+    value
+        .as_str()
+        .and_then(SessionAgent::parse)
+        .ok_or_else(|| format!("Unknown agent {value}."))
+}
+
+fn start_agent(args: &Map<String, Value>, remembered: &Value) -> Result<SessionAgent, String> {
+    if args.contains_key("via") || args.contains_key("payer") {
+        return Err("Outside starts do not accept a billing route.".into());
+    }
+    match args.get("agent").or_else(|| remembered.get("agent")) {
+        Some(value) => parse_agent(value),
+        None => Ok(SessionAgent::Claude),
+    }
+}
+
 /// The choice an outside start gets (the Nexus app's `outsideChoice`): New session's remembered choices for the
 /// organization (`remembered`, `paths::new_session_defaults`), with the client's picks over them. A mode asked for is
 /// used only when it is lower. Without a saved mode, use the chosen agent's default for this start.
 /// A worktree needs a git project. Who pays follows Gateway's route, as New session's default does.
-pub fn choose(asked: &Asked, remembered: &Value, git: bool, access: Option<&AgentAccess>, local_plans: bool) -> Choice {
-    let base_agent = remembered["agent"]
-        .as_str()
-        .and_then(SessionAgent::parse)
-        .unwrap_or(SessionAgent::Claude);
-    let agent = asked.agent.unwrap_or(base_agent);
+fn choose_for(
+    agent: SessionAgent,
+    asked: &Asked,
+    remembered: &Value,
+    git: bool,
+    access: Option<&AgentAccess>,
+    local_plans: bool,
+) -> Choice {
     let base_mode = remembered["mode"].as_str().and_then(PermissionMode::parse);
     let model = asked
         .model
@@ -276,30 +295,20 @@ impl Host for GpuiOutside {
             return done;
         }
         match name {
-            tools::START => {
-                let (_, projects, facts) = self.runtime.block_on(self.api.sessions())?;
-                self.start(args, projects, facts)
-            }
+            tools::START => self.start(args),
             _ => Err(format!("Unknown tool {name}.")),
         }
     }
 }
 
 impl GpuiOutside {
-    /// Starts a session as New session does, with [`choose`]'s choices, and stops it if it came up above the mode
+    /// Starts a session as New session does, with [`choose_for`]'s choices, and stops it if it came up above the mode
     /// asked for. The answer is the session's summary, with what its agent runs with by the store owner's `facts`.
-    fn start(
-        &self,
-        args: &Map<String, Value>,
-        projects: Vec<nexus_workbench::event::Project>,
-        facts: Option<nexus_workbench::harness::RunFacts>,
-    ) -> Result<Value, String> {
+    fn start(&self, args: &Map<String, Value>) -> Result<Value, String> {
+        let remembered = crate::paths::new_session_defaults(&(self.org)());
+        let agent = start_agent(args, &remembered)?;
         let prompt = tools::text_arg(args, "prompt")?;
         let query = tools::text_arg(args, "project")?;
-        let agent = match args.get("agent").and_then(Value::as_str) {
-            Some(name) => Some(SessionAgent::parse(name).ok_or_else(|| format!("Unknown agent {name}."))?),
-            None => None,
-        };
         let model = args
             .get("model")
             .and_then(Value::as_str)
@@ -310,16 +319,17 @@ impl GpuiOutside {
         }
         let mode = tools::asked_mode(args.get("permission_mode").unwrap_or(&Value::Null))?;
         let asked = Asked {
-            agent,
+            agent: Some(agent),
             model: model.map(String::from),
             mode,
             worktree: args.get("worktree").and_then(Value::as_bool),
             name: tools::name_arg(args)?,
         };
+        let (_, projects, facts) = self.runtime.block_on(self.api.sessions())?;
         let project = tools::in_sight(tools::find_project(&projects, &query)?)?.clone();
-        let remembered = crate::paths::new_session_defaults(&(self.org)());
         let access = (self.client)().map(|client| self.runtime.block_on(crate::code_run::read_access(&client)));
-        let choice = choose(
+        let choice = choose_for(
+            agent,
             &asked,
             &remembered,
             project.branch.is_some(),
@@ -363,6 +373,45 @@ impl GpuiOutside {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn choose(asked: &Asked, remembered: &Value, git: bool, access: Option<&AgentAccess>, local_plans: bool) -> Choice {
+        let mut args = Map::new();
+        if let Some(agent) = asked.agent {
+            args.insert("agent".into(), json!(agent));
+        }
+        choose_for(
+            start_agent(&args, remembered).expect("valid choices"),
+            asked,
+            remembered,
+            git,
+            access,
+            local_plans,
+        )
+    }
+
+    #[test]
+    fn explicit_agent_overrides_stale_choices() {
+        let saved = json!({"agent":"future","via":{"codex":"other"}});
+        let args = Map::from_iter([("agent".into(), json!("codex"))]);
+        assert_eq!(start_agent(&args, &saved), Ok(SessionAgent::Codex));
+        assert_eq!(
+            start_agent(&Map::new(), &json!({"via":"unused"})),
+            Ok(SessionAgent::Claude)
+        );
+    }
+
+    #[test]
+    fn reject_unknown_choices_before_reading_access() {
+        for saved in [
+            json!({"agent":"future"}),
+            json!({"agent":"future","via":{"future":"other"}}),
+        ] {
+            assert!(start_agent(&Map::new(), &saved).is_err());
+        }
+        for value in [json!("future"), json!(42), Value::Null] {
+            assert!(start_agent(&Map::from_iter([("agent".into(), value)]), &Value::Null).is_err());
+        }
+    }
 
     #[test]
     fn a_start_takes_the_remembered_choices_and_the_clients_picks_never_above_the_mode() {

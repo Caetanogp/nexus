@@ -27,10 +27,10 @@ pub(super) const WATCH_TURNS_INDEX: &str = concat!(
 );
 
 pub(super) const ARMED_PARENTS_WITH_RESULTS: &str = concat!(
-    "select p.id from threads p
+    "select p.id from known_threads p
 where p.scope = ?1 and p.idle_reaped = 1 and p.archived = 0 and p.halt is null
   and exists (
-    select 1 from threads c where c.parent_thread_id = p.id and (
+    select 1 from known_threads c where c.parent_thread_id = p.id and (
       exists (select 1 from linked_reports r where r.thread_id = c.id)
       or (
         (c.delivered_seq = 0
@@ -229,7 +229,7 @@ impl Reader {
             let mut query = db
                 .prepare_cached(
                     "select distinct t.parent_thread_id from linked_reports r
-                 join threads t on t.id = r.thread_id where t.parent_thread_id is not null",
+                 join known_threads t on t.id = r.thread_id join known_threads p on p.id=t.parent_thread_id",
                 )
                 .map_err(sql)?;
             let rows = query.query_map([], |row| row.get(0)).map_err(sql)?;

@@ -46,8 +46,16 @@ mod startup_memory;
 #[path = "terminal/storage.rs"]
 mod terminal_history;
 
+pub mod custom;
+#[cfg(test)]
+mod custom_tests;
+mod identity;
+#[cfg(test)]
+mod identity_tests;
 #[path = "store/linked_reports.rs"]
 mod linked_reports;
+pub(crate) use identity::ChildIdentity;
+pub use identity::UnknownThread;
 
 #[path = "store/inbox.rs"]
 mod inbox;
@@ -241,9 +249,12 @@ const LINK_INDEX: &str = "create index if not exists threads_parent on threads (
 /// A file from before it fills it once, at its next start.
 const SETUP_INDEX: &str =
     "create index if not exists events_setup on events (thread_id, seq) where body like '{\"kind\":\"setup\"%';";
-/// Each setup event, by session and in order. Its condition is the index's, word for word, so it reads the index.
-const SETUP_EVENTS: &str =
-    "select thread_id, body from events where body like '{\"kind\":\"setup\"%' order by thread_id, seq";
+/// Setup logs can outlive their thread. Leave logs owned by an unknown identity for a compatible reader.
+/// Match the partial index predicate so startup only scans setup events.
+const SETUP_EVENTS: &str = "select thread_id, body from events
+    where body like '{\"kind\":\"setup\"%'
+    and not exists (select 1 from threads where threads.id = events.thread_id and not known_identity(agent, via))
+    order by thread_id, seq";
 /// A session's name is unique among the store's sessions regardless of case (session_name.rs); most sessions have
 /// none. A file from before case mattered has the exact-case `threads_name` index: it goes, and this one replaces it.
 const NAME_INDEX: &str = "drop index if exists threads_name;
@@ -306,11 +317,11 @@ const SEARCH: &str = "
 with best as (
   select f.rowid as hit, t.updated_at as updated_at,
          row_number() over (partition by f.thread_id order by f.rank) as place
-  from events_fts f join threads t on t.id = f.thread_id
+  from events_fts f join known_threads t on t.id = f.thread_id
   where events_fts match ?2 and t.scope in (?1, ?4)
 )
 select f.thread_id, f.seq, snippet(events_fts, 0, char(2), char(3), '…', 48), t.updated_at
-from events_fts f join threads t on t.id = f.thread_id
+from events_fts f join known_threads t on t.id = f.thread_id
 where events_fts match ?2 and f.rowid in (select hit from best where place = 1 order by updated_at desc limit ?3)
 order by t.updated_at desc
 ";
@@ -417,6 +428,7 @@ impl Target {
         db.busy_timeout(std::time::Duration::from_secs(5)).map_err(sql)?;
         // A reader never writes. In a shared in-memory database it also takes no table locks, so a write in progress
         // never makes it fail (a file's write-ahead log already lets readers and the writer pass each other).
+        identity::install(&db)?;
         db.pragma_update(None, "query_only", true).map_err(sql)?;
         db.pragma_update(None, "read_uncommitted", true).map_err(sql)?;
         Ok(db)
@@ -512,7 +524,10 @@ impl Reader {
     pub fn side_chats(&self, session_id: &str) -> Result<Vec<ThreadRecord>> {
         self.with(|db| {
             let mut statement = db
-                .prepare_cached(&format!("select {} from threads {SIDE_CHATS}", Store::THREAD_COLUMNS))
+                .prepare_cached(&format!(
+                    "select {} from known_threads {SIDE_CHATS}",
+                    Store::THREAD_COLUMNS
+                ))
                 .map_err(sql)?;
             let rows = statement.query_map([session_id], Store::read_thread).map_err(sql)?;
             rows.collect::<std::result::Result<Vec<_>, _>>().map_err(sql)
@@ -533,7 +548,10 @@ impl Reader {
     pub fn children(&self, parent_id: &str) -> Result<Vec<ThreadRecord>> {
         self.with(|db| {
             let mut statement = db
-                .prepare_cached(&format!("select {} from threads {CHILDREN}", Store::THREAD_COLUMNS))
+                .prepare_cached(&format!(
+                    "select {} from known_threads {CHILDREN}",
+                    Store::THREAD_COLUMNS
+                ))
                 .map_err(sql)?;
             let rows = statement.query_map([parent_id], Store::read_thread).map_err(sql)?;
             rows.collect::<std::result::Result<Vec<_>, _>>().map_err(sql)
@@ -770,6 +788,7 @@ impl Store {
         db.busy_timeout(std::time::Duration::from_secs(5)).map_err(sql)?;
         db.execute_batch(SCHEMA).map_err(sql)?;
         db.execute_batch(session_sync::SCHEMA).map_err(sql)?;
+        db.execute_batch(custom::SCHEMA).map_err(sql)?;
         db.execute_batch(code_control::SCHEMA).map_err(sql)?;
         code_control::migrate(&db)?;
         db.execute_batch(computer::SCHEMA).map_err(sql)?;
@@ -853,6 +872,7 @@ impl Store {
         // A session saved before acted_at keeps its place: it reads as made when the person last acted on it.
         db.execute("update threads set acted_at = created_at where acted_at is null", [])
             .map_err(sql)?;
+        identity::install(&db)?;
         session_sync::unbind_unsynced_agents(&db)?;
         hash_plain_schedule_tokens(&db)?;
         db.execute_batch(LINK_INDEX).map_err(sql)?;
@@ -1443,7 +1463,7 @@ impl Store {
             .db
             .execute(
                 "update threads set archived=1, idle_reaped=0, worktree=null, name=null, limit_stop=null, updated_at=?3
-             where id=?1 and native_id=?2 and archived=0 and orchestration=1 and halt is null",
+             where id=?1 and native_id=?2 and known_identity(agent,via) and archived=0 and orchestration=1 and halt is null",
                 params![old.summary.id, old.native_id, handoff_at],
             )
             .map_err(sql)?;
@@ -1462,7 +1482,7 @@ impl Store {
         let children = self.children(&old.summary.id)?;
         self.db
             .execute(
-                "update threads set parent_thread_id=?2 where parent_thread_id=?1",
+                "update threads set parent_thread_id=?2 where parent_thread_id=?1 and known_identity(agent,via)",
                 params![old.summary.id, next.summary.id],
             )
             .map_err(sql)?;
@@ -1511,7 +1531,7 @@ impl Store {
     /// a record read before the person's message cannot move it back. Receipt updates own `delivered_seq`.
     pub fn save_thread(&self, record: &ThreadRecord) -> Result<()> {
         let s = &record.summary;
-        self.db
+        let changed=self.db
             .prepare_cached(
                 "update threads set title = ?2, model = ?3, permission_mode = ?4, via = ?5, status = ?6, cost_usd = ?7,
                    native_started = ?8, nexus_sessions = ?9, context_tokens = ?10, context_window = ?11,
@@ -1523,7 +1543,7 @@ impl Store {
                    pull_requests = ?38, fast = ?39,
                    acted_at = nullif(max(coalesce(?40, 0), coalesce(acted_at, 0)), 0), provider = ?41, handoff_from = ?42,
                    merged_head = ?43, idle_reaped = case when ?13 or ?26 is not null then 0 else idle_reaped end
-                 where id = ?1",
+                 where id = ?1 and known_identity(agent,via)",
             )
             .map_err(sql)?
             .execute(params![
@@ -1572,6 +1592,10 @@ impl Store {
                 s.aside.merged_head,
             ])
             .map_err(name_clash)?;
+        if changed == 0 {
+            // A newer writer can change the identity after this reader loaded the session.
+            self.thread(&s.id)?;
+        }
         Ok(())
     }
 
@@ -1626,12 +1650,12 @@ impl Store {
                 project_id: row.get(1)?,
                 title: row.get(3)?,
                 name: row.get(40)?,
-                agent: SessionAgent::parse(&agent).unwrap_or(SessionAgent::Claude),
+                agent: SessionAgent::parse(&agent).ok_or_else(|| identity::unknown(&agent, &via))?,
                 model: row.get(5)?,
                 permission_mode: PermissionMode::parse(&mode).unwrap_or(PermissionMode::Default),
                 effort: row.get::<_, Option<String>>(18)?.as_deref().and_then(Effort::parse),
                 fast: row.get(42)?,
-                via: Via::parse(&via).unwrap_or(Via::Nexus),
+                via: Via::parse(&via).ok_or_else(|| identity::unknown(&agent, &via))?,
                 provider: row.get::<_, Option<String>>(44)?.map(nexus_providers::InstanceId::new),
                 status: ThreadStatus::parse(&status),
                 cost_usd: row.get(9)?,
@@ -1747,7 +1771,7 @@ impl Store {
         let mut statement = self
             .db
             .prepare_cached(
-                "select id, limit_stop from threads where scope = ?1 and archived = 0 and limit_stop is not null",
+                "select id, limit_stop from known_threads where scope = ?1 and archived = 0 and limit_stop is not null",
             )
             .map_err(sql)?;
         let rows = statement
@@ -1770,7 +1794,10 @@ impl Store {
     pub fn children(&self, parent_id: &str) -> Result<Vec<ThreadRecord>> {
         let mut statement = self
             .db
-            .prepare_cached(&format!("select {} from threads {CHILDREN}", Store::THREAD_COLUMNS))
+            .prepare_cached(&format!(
+                "select {} from known_threads {CHILDREN}",
+                Store::THREAD_COLUMNS
+            ))
             .map_err(sql)?;
         let rows = statement.query_map([parent_id], Store::read_thread).map_err(sql)?;
         rows.collect::<std::result::Result<Vec<_>, _>>().map_err(sql)
@@ -1872,7 +1899,7 @@ impl Store {
         let mut statement = self
             .db
             .prepare(&format!(
-                "select {} from threads where parent_thread_id is not null",
+                "select {} from known_threads where parent_thread_id is not null",
                 Store::THREAD_COLUMNS
             ))
             .map_err(sql)?;
@@ -1885,7 +1912,7 @@ impl Store {
         let mut statement = self
             .db
             .prepare(&format!(
-                "select {} from threads where status in ('starting', 'running', 'approval')",
+                "select {} from known_threads where status in ('starting', 'running', 'approval')",
                 Store::THREAD_COLUMNS
             ))
             .map_err(sql)?;
@@ -2003,7 +2030,12 @@ impl Store {
     pub fn open_sessions(&self) -> Result<Vec<(String, i64)>> {
         let open = self
             .ledger()
-            .prepare("select session_id, started_at from open_sessions")
+            .prepare(if self.ledger.is_some() {
+                "select session_id, started_at from open_sessions"
+            } else {
+                "select session_id, started_at from open_sessions o where not exists
+                    (select 1 from threads t where t.id=o.thread_id and not known_identity(t.agent,t.via))"
+            })
             .map_err(sql)?
             .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
             .map_err(sql)?
@@ -2070,7 +2102,7 @@ fn read_git(project: &mut Project) {
 fn threads(db: &Connection, scope: &str) -> Result<Vec<ThreadRecord>> {
     let mut statement = db
         .prepare(&format!(
-            "select {} from threads {THREADS_IN_SCOPE}",
+            "select {} from known_threads {THREADS_IN_SCOPE}",
             Store::THREAD_COLUMNS
         ))
         .map_err(sql)?;
@@ -2142,7 +2174,7 @@ pub struct EventText {
 
 fn logged_threads(db: &Connection) -> Result<Vec<LoggedThread>> {
     let mut statement = db
-        .prepare("select id, archived, (select max(seq) from events where events.thread_id = threads.id) from threads")
+        .prepare("select id, archived, (select max(seq) from events where events.thread_id = threads.id) from known_threads threads")
         .map_err(sql)?;
     let rows = statement
         .query_map([], |row| {
@@ -2165,7 +2197,7 @@ fn logged_threads(db: &Connection) -> Result<Vec<LoggedThread>> {
 
 fn event_texts_after(db: &Connection, thread_id: &str, after: i64, limit: usize) -> Result<Vec<EventText>> {
     let mut statement = db
-        .prepare_cached("select seq, at, body from events where thread_id = ?1 and seq > ?2 order by seq limit ?3")
+        .prepare_cached("select seq, at, body from events where thread_id = ?1 and seq > ?2 and exists (select 1 from known_threads where id=?1) order by seq limit ?3")
         .map_err(sql)?;
     let limit = i64::try_from(limit).unwrap_or(i64::MAX);
     let rows = statement
@@ -2376,7 +2408,7 @@ mod tests {
         assert_eq!(store.linked_threads().unwrap_or_else(|e| panic!("{e}")).len(), 1);
     }
 
-    fn record(id: &str, scope: &str) -> ThreadRecord {
+    pub(super) fn record(id: &str, scope: &str) -> ThreadRecord {
         ThreadRecord {
             summary: ThreadSummary {
                 name: None,
@@ -2907,6 +2939,10 @@ mod tests {
         }
         let plan = details.join(" | ");
         assert!(plan.contains("USING INDEX events_setup"), "{plan}");
+        assert!(
+            plan.contains("SEARCH threads") && !plan.contains("SCAN threads"),
+            "{plan}"
+        );
         Ok(())
     }
 
@@ -2930,8 +2966,8 @@ mod tests {
             PROJECT_BY_ID,
             PROJECT_BY_PATH,
             ARCHIVE_PROJECT_THREADS,
-            &format!("select id from threads {THREADS_IN_SCOPE}"),
-            &format!("select id from threads {CHILDREN}"),
+            &format!("select id from known_threads {THREADS_IN_SCOPE}"),
+            &format!("select id from known_threads {CHILDREN}"),
         ] {
             let plan = plan(query)?;
             assert!(

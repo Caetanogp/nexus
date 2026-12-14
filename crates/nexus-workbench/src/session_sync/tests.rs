@@ -42,6 +42,8 @@ struct FakeBackend {
     delay_ms: AtomicU64,
     calls: AtomicUsize,
     key_calls: AtomicUsize,
+    launches: AtomicUsize,
+    credentials: AtomicUsize,
     server: Mutex<Server>,
     entered: tokio::sync::Notify,
     key_gate: AtomicBool,
@@ -91,6 +93,8 @@ impl FakeBackend {
             delay_ms: AtomicU64::new(0),
             calls: AtomicUsize::new(0),
             key_calls: AtomicUsize::new(0),
+            launches: AtomicUsize::new(0),
+            credentials: AtomicUsize::new(0),
             server: Mutex::new(Server::default()),
             entered: tokio::sync::Notify::new(),
             key_gate: AtomicBool::new(false),
@@ -423,7 +427,15 @@ impl Host for TestHost {
         Some(QUEUE_READS.clone())
     }
     fn launch(&self, _: LaunchRequest) -> BoxFuture<'static, Result<Launch>> {
+        if let Some(backend) = self.0.lock().expect("backend").as_ref() {
+            backend.launches.fetch_add(1, Ordering::SeqCst);
+        }
         Box::pin(async { Err("no process".into()) })
+    }
+    fn remember_app_tool_credential(&self, _: SessionAgent, _: &str) {
+        if let Some(backend) = self.0.lock().expect("backend").as_ref() {
+            backend.credentials.fetch_add(1, Ordering::SeqCst);
+        }
     }
     fn ended(&self, _: String, _: ProcessEnd) -> BoxFuture<'static, bool> {
         Box::pin(async { true })
@@ -1923,4 +1935,45 @@ async fn remote_creation_rechecks_scope_after_the_creation_gate() {
         assert!(f.wb.store().sync_target(&local).expect("binding").is_none());
         assert!(f.backend.attempts().is_empty());
     }
+}
+
+#[tokio::test]
+async fn unknown_identity_blocks_restart_send_fork_and_sync() {
+    let f = Fixture::new();
+    let db = rusqlite::Connection::open(f.root.join("test.sqlite3")).expect("fixture");
+    for (agent, via) in [("future", "nexus"), ("claude", "other"), ("future", "other")] {
+        let id = format!("{agent}-{via}");
+        f.thread(&id);
+        f.event(&id, "private");
+        db.execute(
+            "update threads set agent=?2, via=?3,status='running', native_started=1 where id=?1",
+            rusqlite::params![id, agent, via],
+        )
+        .expect("future identity");
+    }
+    for status in ["running", "starting", "approval"] {
+        let mut known = record(status, &f.backend.identity.scope);
+        known.summary.status = ThreadStatus::parse(status);
+        f.wb.store().insert_thread(&known).expect("built-in");
+    }
+    let wb = f.reopen();
+    for id in ["running", "starting", "approval"] {
+        assert_eq!(
+            wb.record(id).expect("recovered").summary.status,
+            ThreadStatus::Interrupted
+        );
+    }
+    let rows = wb.reader().unknown_threads(&f.backend.identity.scope).expect("display");
+    assert_eq!(rows.len(), 3);
+    for row in rows {
+        assert!(wb.send(&row.id, "resume").await.is_err());
+        assert!(wb.fork_thread(&row.id, None).await.is_err());
+        assert!(wb.store().sync_target(&row.id).expect("target").is_none());
+    }
+
+    assert!(wb.sync_sessions_once().await.failures.is_empty());
+    assert_eq!(f.backend.launches.load(Ordering::SeqCst), 0);
+    assert_eq!(f.backend.credentials.load(Ordering::SeqCst), 0);
+    assert_eq!(f.backend.calls.load(Ordering::SeqCst), 0);
+    assert_eq!(f.backend.key_calls.load(Ordering::SeqCst), 0);
 }

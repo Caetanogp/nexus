@@ -745,7 +745,10 @@ impl Api {
         let wb = self.workbench();
         let mut choices = Vec::new();
         for project in overview.projects.into_iter().filter(|p| !p.archived).take(100) {
-            let defaults = wb.project_defaults(&project.id)?;
+            let Some(defaults) = crate::project_defaults::phone_defaults(wb.store().project_defaults(&project.id)?)
+            else {
+                continue;
+            };
             let prior = wb
                 .store()
                 .computer_prior(&backend.identity().scope, &backend.identity().user, &project.id)?;
