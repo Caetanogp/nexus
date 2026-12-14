@@ -17,6 +17,8 @@ pub struct Existing {
     pub mcp_servers: Vec<String>,
     /// The person's instructions as saved.
     pub instructions: String,
+    /// The account keeps no instructions (its Gateway has no such routes): instructions rows add nothing.
+    pub no_instructions: bool,
 }
 
 impl Existing {
@@ -33,6 +35,7 @@ impl Existing {
                 .iter()
                 .any(|name| name.eq_ignore_ascii_case(&draft.name))
                 .then_some("A server with this name is already in Nexus"),
+            Item::Instructions(_) if self.no_instructions => Some("Your Nexus account does not keep instructions yet"),
             Item::Instructions(text) => self
                 .instructions
                 .contains(text.trim())

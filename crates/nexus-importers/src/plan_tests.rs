@@ -78,6 +78,7 @@ fn what_nexus_already_has_is_skipped_not_replaced() {
         skills: vec!["PDF-Tools".into()],
         mcp_servers: vec!["linear".into()],
         instructions: String::new(),
+        no_instructions: false,
     };
     let plan = plan(&found, &all(&found), &existing);
     assert!(!plan.skills.iter().any(|s| s.name == "pdf-tools"));
@@ -99,4 +100,24 @@ fn instructions_past_the_bound_are_not_planned() {
     let plan = plan(&found, &all(&found), &existing);
     assert_eq!(plan.instructions, None);
     assert!(plan.skipped.iter().any(|(key, _)| key == "instructions"));
+}
+
+#[test]
+fn an_account_without_instructions_still_imports_the_rest() {
+    let found = found();
+    let existing = Existing {
+        no_instructions: true,
+        ..Existing::default()
+    };
+    let plan = plan(&found, &all(&found), &existing);
+    assert_eq!(plan.instructions, None);
+    assert!(!plan.skills.is_empty());
+    assert!(!plan.mcp_servers.is_empty());
+    let instruction_rows = found.iter().filter(|row| matches!(row.item, Item::Instructions(_)));
+    for row in instruction_rows {
+        assert_eq!(
+            existing.already(row),
+            Some("Your Nexus account does not keep instructions yet")
+        );
+    }
 }

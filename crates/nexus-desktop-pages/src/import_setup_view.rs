@@ -30,9 +30,12 @@ impl Render for ImportSetupPage {
         }
         match (&self.found, &self.existing) {
             (Load::Failed(error), _) | (_, Load::Failed(error)) => {
+                // In a row, so the button keeps its own width instead of the page's.
                 return page.child(ui::error_line(error.clone(), palette)).child(
-                    ui::button("import-setup-retry", "Try again", palette)
-                        .on_click(cx.listener(|this, _, _, cx| this.refresh(cx))),
+                    h_flex().child(
+                        ui::button("import-setup-retry", "Try again", palette)
+                            .on_click(cx.listener(|this, _, _, cx| this.refresh(cx))),
+                    ),
                 );
             }
             (Load::Ready(found), Load::Ready(existing)) => {

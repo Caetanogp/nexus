@@ -296,11 +296,15 @@ async fn read_existing(
         .into_iter()
         .map(|skill| skill.name)
         .collect();
-    let instructions = gateway
+    // A Gateway without instructions answers 404 or 405: the rest still imports, and instructions rows say why not.
+    let (instructions, no_instructions) = match gateway
         .request_typed(Verb::Get, nexus_client::agent_instructions::MINE.into(), None)
         .await
-        .map_err(crate::instructions::problem)?;
-    let instructions = crate::instructions::Saved::of(&instructions).text;
+    {
+        Ok(value) => (crate::instructions::Saved::of(&value).text, false),
+        Err(nexus_client::Error::Core(core)) if matches!(core.status, 404 | 405) => (String::new(), true),
+        Err(error) => return Err(crate::instructions::problem(error)),
+    };
     let mcp_servers = executor
         .spawn(async { crate::desktop_settings::load().mcp_servers })
         .await
@@ -311,6 +315,7 @@ async fn read_existing(
         skills,
         mcp_servers,
         instructions,
+        no_instructions,
     })
 }
 
