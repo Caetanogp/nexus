@@ -221,6 +221,7 @@ pub const COMMANDS: &[&str] = &[
     "wb_app_action_answer",
     "wb_app_action",
     "wb_project_setup_set",
+    "wb_folder_setup_run_set",
     "wb_project_scripts",
     "wb_project_scripts_set",
     "wb_project_defaults",
@@ -436,6 +437,13 @@ struct ProjectArg {
 struct SetupSetArgs {
     project_id: String,
     script: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct FolderRunSetArgs {
+    folder: String,
+    run: crate::folder_setup::FolderRun,
 }
 
 /// `wb_project_update`'s arguments: a field left out stays as it is.
@@ -1000,6 +1008,10 @@ impl Api {
             "wb_project_setup_set" => {
                 let a: SetupSetArgs = args_of(name, args)?;
                 json(self.project_setup_set(a.project_id, a.script).await)
+            }
+            "wb_folder_setup_run_set" => {
+                let a: FolderRunSetArgs = args_of(name, args)?;
+                json(self.folder_setup_run_set(a.folder, a.run).await)
             }
             "wb_project_scripts" => {
                 let a: ProjectArg = args_of(name, args)?;
@@ -1973,6 +1985,12 @@ impl Api {
     pub async fn project_setup_set(&self, project_id: String, script: Option<String>) -> Result<Option<String>> {
         let wb = self.wb.clone();
         blocking(move || wb.set_project_setup(&project_id, script.as_deref())).await
+    }
+
+    /// Keeps `run` as folder `folder`'s last setup run ([`crate::folder_setup`]), for Project settings › This computer.
+    pub async fn folder_setup_run_set(&self, folder: String, run: crate::folder_setup::FolderRun) -> Result<()> {
+        let wb = self.wb.clone();
+        blocking(move || wb.store().set_folder_setup_run(&folder, &run)).await
     }
 
     /// The project's commands ([`crate::scripts`]), run on request in a session's terminal.

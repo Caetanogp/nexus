@@ -165,6 +165,13 @@ impl Projects {
         })
     }
 
+    /// Keep `run` as folder `folder`'s last setup run (`nexus_workbench::folder_setup`).
+    pub fn keep_folder_setup_run(&self, folder: String, run: nexus_workbench::folder_setup::FolderRun) -> Answer<()> {
+        ask(&self.api, &self.runtime, move |api| async move {
+            api.folder_setup_run_set(folder, run).await
+        })
+    }
+
     /// Replace the commands; the workbench refuses a list it could not run and says why.
     pub fn set_scripts(&self, project: String, scripts: Vec<ProjectScript>) -> Answer<Vec<ProjectScript>> {
         ask(&self.api, &self.runtime, move |api| async move {

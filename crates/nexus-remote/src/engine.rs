@@ -995,6 +995,23 @@ impl Engine {
         }
     }
 
+    /// Keep `run` as folder `folder`'s last setup run (`nexus_workbench::folder_setup`).
+    pub async fn folder_setup_run_set(
+        &self,
+        folder: String,
+        run: nexus_workbench::folder_setup::FolderRun,
+    ) -> Result<(), String> {
+        match &self.service {
+            Some(remote) => {
+                let args = json!({ "folder": folder, "run": run });
+                Self::relay::<Value>(remote, "wb_folder_setup_run_set", args)
+                    .await
+                    .map(drop)
+            }
+            None => self.api.folder_setup_run_set(folder, run).await,
+        }
+    }
+
     /// Replace the project's commands (an empty list takes them away); answers with what was saved.
     pub async fn project_scripts_set(
         &self,

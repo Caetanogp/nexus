@@ -60,6 +60,17 @@ pub(crate) fn read(db: &Connection, gateway: &str) -> crate::Result<Vec<ProjectL
     rows.collect::<Result<Vec<_>, _>>().map_err(sql)
 }
 
+/// Whether local project `local` is a Gateway project's own copy here: the person put it in one (a manual link), in
+/// any Gateway. A folder that only shares a repository with a project (an automatic link) is not.
+pub(crate) fn own_copy(db: &Connection, local: &str) -> crate::Result<bool> {
+    db.query_row(
+        "select exists(select 1 from project_links where local_project_id = ?1 and manual = 1)",
+        [local],
+        |row| row.get(0),
+    )
+    .map_err(sql)
+}
+
 /// Replace `gateway`'s automatic links with the automatic ones in `links`, in one transaction. Manual links stay. A
 /// manual link in `links` is saved: it moves its folder's earlier manual link, if any. An automatic link that names the
 /// same pair as a manual one is dropped. A link that was there keeps when it was made.
@@ -156,6 +167,26 @@ mod tests {
         replace(&db, "g1", &[link("p1", "l1", 99)]);
         assert_eq!(links(&db, "g1"), vec![link("p1", "l1", 10)]);
         assert_eq!(links(&db, "g2"), vec![link("p9", "l1", 10)]);
+    }
+
+    #[test]
+    fn only_a_folder_the_person_put_in_a_project_is_its_own_copy() {
+        let db = db();
+        replace(
+            &db,
+            "g1",
+            &[
+                link("p1", "shares-a-repo", 10),
+                ProjectLink {
+                    manual: true,
+                    ..link("p1", "own", 10)
+                },
+            ],
+        );
+        let own = |local: &str| own_copy(&db, local).expect("the links read");
+        assert!(own("own"));
+        assert!(!own("shares-a-repo"));
+        assert!(!own("plain"));
     }
 
     #[test]

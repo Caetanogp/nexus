@@ -1,7 +1,8 @@
 //! The This computer tab (design `pag_8x0WthVvlrT8`, board S5): the person's own settings for the project here, admin
 //! or not. Its folder (the project's own copy) with which repositories are cloned in it, where its new sessions run,
-//! whether agents trust the folder and share memory from it, and how the sidebar shows it. The window reads and
-//! changes them (`project_settings_here.rs`); the page only draws them.
+//! the setup each new session's worktree runs here (`computer_setup.rs`, boards TC2 and TC3), whether agents trust the
+//! folder and share memory from it, and how the sidebar shows it. The window reads and changes them
+//! (`project_settings_here.rs`); the page only draws them.
 
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::tooltip::Tooltip;
@@ -33,6 +34,9 @@ impl ProjectPage {
         }
         if let Some(runs) = here.runs {
             column = column.child(self.render_runs(runs, palette, cx));
+        }
+        if let (true, Some(local)) = (gateway, here.locals.first()) {
+            column = column.child(self.render_here_setup(local, palette, cx));
         }
         column
             .child(self.render_agents(&here, palette, cx))
@@ -211,27 +215,25 @@ impl ProjectPage {
                 .child(label)
         };
         let (here_id, cloud_id) = (id.clone(), id);
+        let on_here = option(
+            "project-here-runs-here",
+            Lucide::Laptop,
+            "On this computer",
+            !runs.cloud,
+            true,
+        )
+        .on_click(cx.listener(move |this, _, window, cx| {
+            let id = here_id.clone();
+            this.here_do(window, cx, move |workspace, _, _, _, cx| {
+                Here::set_runs(workspace, &id, false, cx)
+            });
+        }));
         let segmented = h_flex()
             .debug_selector(|| "project-here-runs".into())
             .p(px(2.))
             .gap(px(2.))
             .rounded_full()
             .bg(palette.hover)
-            .child(
-                option(
-                    "project-here-runs-here",
-                    Lucide::Laptop,
-                    "On this computer",
-                    !runs.cloud,
-                    true,
-                )
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    let id = here_id.clone();
-                    this.here_do(window, cx, move |workspace, _, _, _, cx| {
-                        Here::set_runs(workspace, &id, false, cx)
-                    });
-                })),
-            )
             .child({
                 let enabled = runs.blocked.is_none();
                 option(
@@ -249,7 +251,8 @@ impl ProjectPage {
                         });
                     }))
                 })
-            });
+            })
+            .child(on_here);
         section(
             section_head("New sessions run", None, None, palette),
             None,

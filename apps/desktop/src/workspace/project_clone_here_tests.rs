@@ -1,12 +1,13 @@
-//! The set-up dialog (`project_clone_here.rs`) with a stand-in cloner: every repository clones into the one folder,
-//! a failure leaves the others going, and Retry clones only the failed one.
+//! The set-up dialog (`project_clone_here.rs`) with a stand-in cloner: it clones every repository into the one folder
+//! and says Ready; a failure leaves the others going and Try again clones only it; Cancel closes it mid-clone. The
+//! setup runs once in the folder after the clones and before Ready, and a failed one still reaches Ready.
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use gpui_kit::{AppContext as _, Entity, TestAppContext};
 
-use super::project_clone_here::{CloneHereDialog, CloneHereEvent, clone_label};
+use super::project_clone_here::{CloneHereDialog, CloneHereEvent, Phase};
 use crate::models::local_clone::{CloneState, Cloner};
 
 /// Clones by making `<folder>/<name>`; a name in `fail` fails once.
@@ -46,7 +47,7 @@ fn dialog(
             cx,
         );
         dialog.cloner = cloner;
-        dialog.chosen_folder = Some(folder);
+        dialog.folder = Some(folder);
         let seen = seen.clone();
         cx.subscribe_self(move |_, event: &CloneHereEvent, _| seen.lock().unwrap().push(event.clone()))
             .detach();
@@ -62,11 +63,15 @@ fn temp(name: &str) -> PathBuf {
 }
 
 #[gpui_kit::test]
-fn every_repository_clones_into_the_one_folder(cx: &mut TestAppContext) {
+fn cloning_ends_ready_with_every_repository_in_the_one_folder(cx: &mut TestAppContext) {
     let folder = temp("all");
     let cloned = Arc::new(Mutex::new(Vec::new()));
     let (dialog, events) = dialog(cx, folder.clone(), cloner(Arc::default(), cloned.clone()));
-    dialog.update(cx, |dialog, cx| dialog.start(cx));
+    dialog.read_with(cx, |dialog, _| assert_eq!(dialog.phase(), Phase::Idle));
+    dialog.update(cx, |dialog, cx| {
+        dialog.start(cx);
+        assert_eq!(dialog.phase(), Phase::Cloning);
+    });
     cx.run_until_parked();
     assert_eq!(
         *cloned.lock().unwrap(),
@@ -76,12 +81,13 @@ fn every_repository_clones_into_the_one_folder(cx: &mut TestAppContext) {
     for name in ["checkout-web", "checkout-api", "web"] {
         assert!(folder.join(name).is_dir());
     }
+    dialog.read_with(cx, |dialog, _| assert_eq!(dialog.phase(), Phase::Done));
     assert_eq!(*events.lock().unwrap(), [CloneHereEvent::Ready(folder.clone())]);
     let _ = std::fs::remove_dir_all(folder);
 }
 
 #[gpui_kit::test]
-fn a_failed_clone_leaves_the_others_and_retry_clones_only_it(cx: &mut TestAppContext) {
+fn a_failed_clone_leaves_the_others_and_try_again_clones_only_it(cx: &mut TestAppContext) {
     let folder = temp("retry");
     let fail = Arc::new(Mutex::new(vec!["acme/checkout-api".to_string()]));
     let cloned = Arc::new(Mutex::new(Vec::new()));
@@ -89,16 +95,18 @@ fn a_failed_clone_leaves_the_others_and_retry_clones_only_it(cx: &mut TestAppCon
     dialog.update(cx, |dialog, cx| dialog.start(cx));
     cx.run_until_parked();
     dialog.read_with(cx, |dialog, _| {
+        assert_eq!(dialog.phase(), Phase::Failed);
         let clones = dialog.clones.as_ref().unwrap();
-        assert_eq!(clones.failed(), 1);
         assert!(matches!(
             clones.state("github.com/acme/checkout-api"),
             Some(CloneState::Failed(_))
         ));
         assert_eq!(clones.state("github.com/acme/web"), Some(&CloneState::Done));
     });
-    assert!(events.lock().unwrap().is_empty(), "nothing opens until the person says");
-    // The dialog can't close while git runs, but can now.
+    assert!(
+        events.lock().unwrap().is_empty(),
+        "nothing opens with a repository missing"
+    );
     dialog.update(cx, |dialog, cx| dialog.retry(cx));
     cx.run_until_parked();
     assert_eq!(cloned.lock().unwrap().len(), 3, "only the failed one again");
@@ -107,17 +115,116 @@ fn a_failed_clone_leaves_the_others_and_retry_clones_only_it(cx: &mut TestAppCon
 }
 
 #[gpui_kit::test]
-fn the_folder_is_the_project_s_own_by_default(cx: &mut TestAppContext) {
-    let dialog = cx.new(|cx| CloneHereDialog::new("chk".into(), "Checkout".into(), Vec::new(), cx));
-    dialog.read_with(cx, |dialog, _| {
-        let folder = dialog.folder().expect("a default folder");
-        assert!(folder.ends_with("projects/Checkout"), "{folder:?}");
+fn cancel_closes_it_while_it_clones(cx: &mut TestAppContext) {
+    let folder = temp("cancel");
+    let (dialog, events) = dialog(cx, folder.clone(), cloner(Arc::default(), Arc::default()));
+    dialog.update(cx, |dialog, cx| {
+        dialog.start(cx);
+        // A click away does nothing while it clones; Cancel does.
+        dialog.close(cx);
+        assert!(events.lock().unwrap().is_empty());
+        dialog.cancel(cx);
     });
+    cx.run_until_parked();
+    assert_eq!(
+        *events.lock().unwrap(),
+        [CloneHereEvent::Closed],
+        "no Ready after Cancel"
+    );
+    let _ = std::fs::remove_dir_all(folder);
 }
 
-#[test]
-fn the_button_counts_the_repositories() {
-    assert_eq!(clone_label(1).as_ref(), "Clone 1 repository");
-    assert_eq!(clone_label(3).as_ref(), "Clone 3 repositories");
-    assert_eq!(clone_label(0).as_ref(), "Make the folder");
+/// The setup step. Windows skips the Nexus default (it is `sh`), so these run elsewhere.
+#[cfg(not(windows))]
+mod setup_step {
+    use super::*;
+    use nexus_workbench::event::SetupStatus;
+
+    use super::super::folder_setup_run::{SetupRunner, ran};
+    use super::super::project_clone_here_setup::SetupStep;
+
+    /// A setup stand-in that says what it saw when it ran: the script, whether every repository was in, and whether
+    /// Ready had gone yet. It ends as `status`.
+    fn setup(
+        status: SetupStatus,
+        folder: PathBuf,
+        events: Arc<Mutex<Vec<CloneHereEvent>>>,
+        saw: Arc<Mutex<Vec<(String, bool, bool)>>>,
+    ) -> SetupRunner {
+        Arc::new(move |at: &Path, script: &str| {
+            assert_eq!(at, folder, "it runs in the project's folder");
+            let all_in = ["checkout-web", "checkout-api", "web"]
+                .iter()
+                .all(|name| at.join(name).is_dir());
+            let ready = !events.lock().unwrap().is_empty();
+            saw.lock().unwrap().push((script.to_string(), all_in, ready));
+            ran(status, "npm ERR! missing lockfile\n")
+        })
+    }
+
+    #[gpui_kit::test]
+    fn the_setup_runs_in_the_folder_after_the_clones_and_before_ready(cx: &mut TestAppContext) {
+        let folder = temp("setup");
+        let (dialog, events) = dialog(cx, folder.clone(), cloner(Arc::default(), Arc::default()));
+        let saw = Arc::new(Mutex::new(Vec::new()));
+        dialog.update(cx, |dialog, cx| {
+            dialog.setup_runner = setup(SetupStatus::Done, folder.clone(), events.clone(), saw.clone());
+            dialog.start(cx);
+        });
+        cx.run_until_parked();
+        // A folder that is no project yet runs the Nexus default, the same as the cloud's.
+        assert_eq!(
+            *saw.lock().unwrap(),
+            [(nexus_workbench::default_setup::SCRIPT.to_string(), true, false)],
+            "once, with every repository in, before Ready"
+        );
+        assert_eq!(*events.lock().unwrap(), [CloneHereEvent::Ready(folder.clone())]);
+        dialog.read_with(cx, |dialog, _| {
+            assert_eq!(dialog.phase(), Phase::Done);
+            assert!(matches!(&dialog.setup, SetupStep::Ended(run) if !run.failed()));
+            assert!(!dialog.setup_failed(), "the dialog goes with Ready");
+        });
+        let _ = std::fs::remove_dir_all(folder);
+    }
+
+    #[gpui_kit::test]
+    fn a_failed_setup_still_reaches_ready_and_keeps_its_log(cx: &mut TestAppContext) {
+        let folder = temp("setup-fails");
+        let (dialog, events) = dialog(cx, folder.clone(), cloner(Arc::default(), Arc::default()));
+        let saw = Arc::new(Mutex::new(Vec::new()));
+        dialog.update(cx, |dialog, cx| {
+            dialog.setup_runner = setup(SetupStatus::Failed, folder.clone(), events.clone(), saw.clone());
+            dialog.start(cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(saw.lock().unwrap().len(), 1);
+        assert_eq!(
+            *events.lock().unwrap(),
+            [CloneHereEvent::Ready(folder.clone())],
+            "the session starts anyway"
+        );
+        dialog.read_with(cx, |dialog, _| {
+            assert_eq!(dialog.phase(), Phase::Done);
+            assert!(dialog.setup_failed(), "the dialog stays to say so");
+            assert_eq!(dialog.setup.log(), Some("npm ERR! missing lockfile\n"));
+        });
+        // Close, once it said so.
+        dialog.update(cx, |dialog, cx| dialog.close(cx));
+        assert_eq!(
+            *events.lock().unwrap(),
+            [CloneHereEvent::Ready(folder.clone()), CloneHereEvent::Closed]
+        );
+        let _ = std::fs::remove_dir_all(folder);
+    }
+}
+
+#[gpui_kit::test]
+fn the_folder_is_the_project_s_default_one(cx: &mut TestAppContext) {
+    let dialog = cx.new(|cx| CloneHereDialog::new("chk".into(), "Checkout".into(), Vec::new(), cx));
+    dialog.read_with(cx, |dialog, _| {
+        let folder = dialog.folder.clone().expect("a default folder");
+        let name = folder.file_name().unwrap().to_string_lossy().into_owned();
+        assert!(folder.parent().unwrap().ends_with("projects"), "{folder:?}");
+        assert!(name == "Checkout" || name.starts_with("Checkout-"), "{folder:?}");
+    });
 }

@@ -1277,6 +1277,10 @@ async fn every_shared_command_takes_the_contracts_arguments() {
         ),
         ("wb_app_action", json!({ "client": "test", "id": "session.list" })),
         ("wb_project_setup_set", json!({ "projectId": p, "script": null })),
+        (
+            "wb_folder_setup_run_set",
+            json!({ "folder": "/srv/shop", "run": { "atMs": 1, "status": "done", "exitCode": 0, "log": "" } }),
+        ),
         ("wb_project_scripts", json!({ "projectId": p })),
         (
             "wb_project_scripts_set",

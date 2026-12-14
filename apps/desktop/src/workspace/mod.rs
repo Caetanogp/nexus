@@ -227,6 +227,7 @@ mod artifact_switcher;
 mod dispatch;
 #[cfg(test)]
 mod dispatch_tests;
+pub(crate) mod folder_setup_run;
 mod notice_host;
 mod open_chat;
 mod opencode_rows;
@@ -263,6 +264,8 @@ mod picker_navigation;
 mod place_links;
 mod plans_off;
 mod project_clone_here;
+mod project_clone_here_folder;
+mod project_clone_here_setup;
 #[cfg(test)]
 mod project_clone_here_tests;
 mod project_delete;

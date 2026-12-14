@@ -11,6 +11,7 @@
 //! The page holds only what it shows (its tab, menus, dialog and fields); the parts are the projects model's.
 
 mod computer;
+mod computer_setup;
 mod dialogs;
 mod general;
 mod instructions;
@@ -64,6 +65,12 @@ pub(super) enum PageEvent {
     /// A new session in the project (`row`, the sidebar's id), with `prompt` in its composer.
     Session {
         row: String,
+        prompt: String,
+    },
+    /// A new session on this computer in the project's own copy (`local`), with `prompt` in its composer: This
+    /// computer's Write it in a session.
+    HereSession {
+        local: String,
         prompt: String,
     },
 }
@@ -140,6 +147,8 @@ pub(super) struct ProjectPage {
     pub editor: Option<Entity<TextareaState>>,
     /// The project's instructions, being edited.
     pub instructions_editor: Option<Entity<TextareaState>>,
+    /// This computer's setup script for the project's own copy here.
+    here_setup: computer_setup::HereSetup,
     /// General's name field.
     pub name_field: Entity<InputState>,
     /// The name General last sent, and when the project first showed it saved: its Saved mark counts from there.
@@ -192,6 +201,7 @@ impl ProjectPage {
         if let Some(workspace) = host.upgrade() {
             subscriptions.push(cx.observe(&workspace, |this, _, cx| {
                 if this.tab == Tab::Computer {
+                    this.sync_here_setup(cx);
                     cx.notify();
                 }
             }));
@@ -208,6 +218,7 @@ impl ProjectPage {
             dialog: None,
             editor: None,
             instructions_editor: None,
+            here_setup: computer_setup::HereSetup::default(),
             name_field,
             name_sent: None,
             host,
@@ -311,12 +322,23 @@ impl ProjectPage {
                 self.gateway_id().map(str::to_string),
                 self.host.clone(),
             );
-            cx.spawn(async move |_, cx| {
+            cx.spawn(async move |this, cx| {
                 let _ = host.update(cx, |workspace, cx| Here::read(workspace, &row, gateway.as_deref(), cx));
+                let _ = this.update(cx, |this, cx| this.sync_here_setup(cx));
             })
             .detach();
         }
         cx.notify();
+    }
+
+    /// Read the setup script of the Gateway project's own copy here, once it has one.
+    fn sync_here_setup(&mut self, cx: &mut Context<Self>) {
+        if self.gateway_id().is_none() {
+            return;
+        }
+        if let Some(local) = self.here(cx).and_then(|here| here.locals.first().cloned()) {
+            self.read_here_setup(local, cx);
+        }
     }
 
     // General.
@@ -434,7 +456,10 @@ impl ProjectPage {
         if self.menu.take().is_some() || self.picker.take().is_some() {
         } else if self.dialog.is_some() {
             self.close_dialog(cx);
-        } else if self.editor.take().is_some() || self.instructions_editor.take().is_some() {
+        } else if self.editor.take().is_some()
+            || self.instructions_editor.take().is_some()
+            || self.here_setup.editor.take().is_some()
+        {
         } else {
             self.close(window, cx);
             return;

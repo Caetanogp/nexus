@@ -633,6 +633,17 @@ impl Workspace {
                     .text
                     .update(cx, |state, cx| state.set_value(prompt, window, cx));
             }
+            PageEvent::HereSession { local, prompt } => {
+                this.close_project_page(cx);
+                this.open_new_code_in(local.clone(), window, cx);
+                // This session runs here, whatever the project's default; the default itself stays.
+                this.cloud_ui.run_picked = true;
+                this.leave_cloud(cx);
+                let prompt = prompt.clone();
+                this.composer
+                    .text
+                    .update(cx, |state, cx| state.set_value(prompt, window, cx));
+            }
         });
         self.org_scope.project_ui.open(page, subscription);
         cx.notify();

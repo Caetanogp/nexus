@@ -1173,6 +1173,16 @@ export interface Receipt {
 /** `timedOut`: stopped after ten minutes. `stopped`: stopped by the person (`wb_setup_stop`). `failed` also covers a script that could not start. */
 export type SetupStatus = "running" | "done" | "failed" | "timedOut" | "stopped";
 
+/** How a Gateway project's folder setup last ran on this computer. */
+export interface FolderRun {
+  /** When it ended, in ms since the epoch. */
+  atMs: number;
+  status: SetupStatus;
+  exitCode: number | null;
+  /** The end of what it printed. */
+  log: string;
+}
+
 export interface StoredEvent {
   threadId: string;
   /** From 1 per session, no gaps. */
@@ -1386,6 +1396,8 @@ export interface Commands {
   wb_project_setup: { args: { projectId: string }; result: string | null };
   /** Sets it (trimmed; blank or null takes it away) and answers with what was saved. Applies to worktrees made from now on. */
   wb_project_setup_set: { args: { projectId: string; script: string | null }; result: string | null };
+  /** Keeps how a Gateway project's folder setup last ran on this computer: once after its repos are cloned, and on Run again. */
+  wb_folder_setup_run_set: { args: { folder: string; run: FolderRun }; result: null };
   /** The project's commands, in the person's order. Empty: none. */
   wb_project_scripts: { args: { projectId: string }; result: ProjectScript[] };
   /**

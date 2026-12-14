@@ -771,7 +771,7 @@ impl Workspace {
         if let Some(project) = in_project {
             self.open_new_code(window, cx);
             self.code_form.project = None;
-            let (repo, id, name) = (project.repo.clone(), project.id.clone(), project.name.clone());
+            let (id, name) = (project.id.clone(), project.name.clone());
             self.enter_project(Some(project), window, cx);
             if !self.cloud_ui.on {
                 let summary = self
@@ -781,7 +781,7 @@ impl Workspace {
                     .gateway_projects()
                     .and_then(|listed| listed.projects.iter().find(|project| project.id == id).cloned());
                 if let Some(summary) = summary {
-                    super::project_clone_here::CloneHere::open(self, &summary, name, repo, window, cx);
+                    super::project_clone_here::CloneHere::open(self, &summary, name, window, cx);
                 }
             }
             self.focus_composer(window, cx);

@@ -283,7 +283,7 @@ impl Here {
         let name = mode.name_of(&project);
         let here = Here::of(workspace, row, Some(id), cx);
         match here.folder {
-            None => super::project_clone_here::CloneHere::open(workspace, &project, name, None, window, cx),
+            None => super::project_clone_here::CloneHere::open(workspace, &project, name, window, cx),
             Some(folder) => {
                 let missing: Vec<String> = here
                     .repos
