@@ -1,4 +1,40 @@
 use super::*;
+use crate::event::ThreadSummary;
+use crate::store::{Store, ThreadRecord};
+
+pub(super) fn terminal_test_store(scope: &str, mode: &str, threads: &[&str]) -> Store {
+    let store = Store::in_memory().expect("fixture store");
+    let project = store.add_project(&std::env::temp_dir(), 100).expect("fixture project");
+    for thread in threads {
+        let summary: ThreadSummary = serde_json::from_value(json!({
+            "id":thread, "projectId":project.id, "title":"Terminal fixture", "agent":"claude",
+            "model":null, "permissionMode":mode, "via":"nexus", "status":"idle", "costUsd":0.,
+            "nexusSessions":[], "createdAt":100, "updatedAt":100, "archived":false
+        }))
+        .expect("fixture thread summary");
+        store
+            .insert_thread(&ThreadRecord {
+                summary,
+                native_id: "native".into(),
+                native_started: false,
+                scope: scope.into(),
+                fork_from: None,
+                seed: None,
+                automatic_title: false,
+                delivered_seq: 0,
+                halt: None,
+            })
+            .expect("fixture thread");
+    }
+    store
+}
+
+pub(super) fn test_terminals(scope: &str, threads: &[&str]) -> Terminals {
+    let store = terminal_test_store(scope, "default", threads);
+    let terminals = Terminals::with_store(Arc::new(Mutex::new(store))).expect("terminal fixture");
+    terminals.context(scope, None);
+    terminals
+}
 
 #[test]
 fn bounded_output_reports_the_gap_and_preserves_byte_cursors() {
@@ -29,7 +65,7 @@ fn control_bytes_are_valid_input_and_commands_reject_nul() {
 
 #[test]
 fn terminal_ownership_and_account_boundaries_are_enforced() {
-    let terminals = Terminals::default();
+    let terminals = test_terminals("org", &["thread"]);
     terminals.context("org", Some("person-a".into()));
     let args = json!({"command":"echo hello","request_id":"one"});
     let entry = terminals
@@ -45,16 +81,16 @@ fn terminal_ownership_and_account_boundaries_are_enforced() {
             .id,
         entry.info().id
     );
-    assert!(
-        terminals
-            .stage(
-                "org",
-                "thread",
-                PathBuf::from("/unused"),
-                &json!({"command":"echo different","request_id":"one"})
-            )
-            .is_err()
-    );
+    let conflict = terminals
+        .stage(
+            "org",
+            "thread",
+            PathBuf::from("/unused"),
+            &json!({"command":"echo different","request_id":"one"}),
+        )
+        .err()
+        .expect("refuse a different command with the same request ID");
+    assert!(conflict.starts_with("terminal_request_conflict:"));
     terminals.context("org", Some("person-b".into()));
     assert!(terminals.find("org", "thread", &entry.info().id).is_err());
     assert_eq!(entry.info().status, "cancelled");
@@ -164,24 +200,113 @@ fn a_terminal_command_never_carries_a_runs_mark() {
 
 #[test]
 fn an_evicted_execution_is_not_run_again_on_retry() {
-    let terminals = Terminals::default();
+    let terminals = test_terminals("", &["thread"]);
+    let cwd = PathBuf::from("/unused");
     let args = json!({"command":"echo once","request_id":"one"});
     let entry = terminals
-        .stage("", "thread", PathBuf::from("/unused"), &args)
-        .expect("stage fixture execution");
-    entry.state().info.status = "completed".into();
-    // Output eviction leaves an execution receipt.
-    terminals.0.lock().expect("terminal registry lock").entries.clear();
+        .stage("", "thread", cwd.clone(), &args)
+        .expect("stage original");
+    let id = entry.info().id;
+    {
+        let mut state = entry.state();
+        state.info.status = "completed".into();
+        state.info.exit_code = Some(0);
+        entry.persist(&state, "exited").expect("record completion");
+    }
+
+    for i in 0..MAX_PER_THREAD {
+        let args = json!({"command":"echo later","request_id":format!("later-{i}")});
+        terminals
+            .stage("", "thread", cwd.clone(), &args)
+            .expect("stage later command")
+            .stop();
+    }
+    let retry = terminals
+        .stage("", "thread", cwd, &args)
+        .expect("restore the evicted receipt");
+    let info = retry.info();
+    assert!(info.restored);
+    assert_eq!(info.id, id);
+    assert_eq!(info.command, "echo once");
+    assert_eq!(info.status, "completed");
+    assert_eq!(info.exit_code, Some(0));
+}
+
+#[test]
+fn staging_more_than_4096_commands_keeps_the_first_receipt() {
+    let terminals = test_terminals("", &["thread"]);
+    let cwd = PathBuf::from("/unused");
+    let first = json!({"command":"echo first","request_id":"1"});
+    let original = terminals
+        .stage("", "thread", cwd.clone(), &first)
+        .expect("stage first command");
+    original.stop();
+    for i in 2..=4097 {
+        let args = json!({"command":"echo later","request_id":i.to_string()});
+        let entry = terminals
+            .stage("", "thread", cwd.clone(), &args)
+            .expect("stage later command");
+        entry.stop();
+    }
+
+    let retry = terminals
+        .stage("", "thread", cwd, &first)
+        .expect("restore the first receipt");
+    let info = retry.info();
+    assert!(info.restored);
+    assert_eq!(info.id, original.info().id);
+    assert_eq!(info.command, "echo first");
+    assert_eq!(info.status, "cancelled");
+}
+
+#[test]
+fn a_stale_retry_cannot_stage_after_session_deletion() {
+    let terminals = test_terminals("", &["thread"]);
+    let cwd = PathBuf::from("/unused");
+    let args = json!({"command":"echo once","request_id":"one"});
+    let original = terminals
+        .stage("", "thread", cwd.clone(), &args)
+        .expect("stage original");
+    {
+        let mut state = original.state();
+        state.info.status = "completed".into();
+        original.persist(&state, "exited").expect("record completion");
+    }
+    terminals.close_thread("thread");
+    terminals
+        .1
+        .as_ref()
+        .expect("store")
+        .lock()
+        .expect("store lock")
+        .delete_thread("thread")
+        .expect("delete session and its receipts");
+
+    // The caller resolved the session and folder before the delete.
+    let error = terminals
+        .stage("", "thread", cwd, &args)
+        .err()
+        .expect("refuse stale retry");
+    assert!(error.starts_with("terminal_not_found:"));
+}
+
+#[test]
+fn staging_requires_a_command_history_store() {
+    let terminals = Terminals::default();
+    let args = json!({"command":"echo once","request_id":"one"});
     let error = terminals
         .stage("", "thread", PathBuf::from("/unused"), &args)
         .err()
-        .expect("expired execution must be refused");
-    assert!(error.starts_with("terminal_execution_expired"));
+        .expect("refuse to stage without a store");
+    assert_eq!(
+        error,
+        "terminal_history_unavailable: Staging a terminal requires a command history store."
+    );
 }
 
 #[test]
 fn input_requires_the_current_lease_full_access_and_agent_control() {
-    let terminals = Terminals::default();
+    let terminals = test_terminals("", &["t"]);
     let entry = terminals
         .stage(
             "",

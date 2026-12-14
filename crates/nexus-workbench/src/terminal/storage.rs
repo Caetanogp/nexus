@@ -37,8 +37,17 @@ impl Store {
         // A receipt and its first event commit together, before a process can start.
         let body = serde_json::to_string(&info.for_storage()).map_err(sql)?;
         let tx = self.db.unchecked_transaction().map_err(sql)?;
-        tx.execute("insert into terminal_commands (id, scope, identity, thread_id, request_id, digest, body) values (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-            params![info.id, scope, identity, thread, key, digest, body]).map_err(sql)?;
+        // Session deletion removes receipts. A stale request can only record a receipt while its session exists.
+        let inserted = tx
+            .execute(
+                "insert into terminal_commands (id, scope, identity, thread_id, request_id, digest, body)
+             select ?1, ?2, ?3, ?4, ?5, ?6, ?7 where exists (select 1 from threads where id = ?4)",
+                params![info.id, scope, identity, thread, key, digest, body],
+            )
+            .map_err(sql)?;
+        if inserted == 0 {
+            return Err("terminal_not_found: This session is no longer available.".into());
+        }
         tx.execute(
             "insert into terminal_command_events (command_id, seq, at, kind, body) values (?1, 1, ?2, 'recorded', ?3)",
             params![info.id, crate::now_ms(), body],
