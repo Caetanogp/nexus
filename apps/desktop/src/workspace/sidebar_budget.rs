@@ -1,7 +1,7 @@
 //! The budget card at the sidebar's foot, as Nexus UI's `SidebarBudget` (`shell.tsx`) draws it: always the person's
 //! own figures, never the organization's budget, which owners and admins read in Usage. A member sees what is left for
-//! them (`GET /v1/spend`). An owner or an admin sees their own month (`GET /v1/people/me/budget`): what is left of
-//! their limit with a meter, or what they spent without one. A click opens Budgets.
+//! them (`GET /v1/spend`). An owner or an admin sees their own month (`GET /v1/people/me/budget`): how much of their
+//! limit is used, with a meter of it, or what they spent without one. A click opens Budgets.
 
 use crate::ui::format::count;
 use gpui_kit::component::v_flex;
@@ -92,12 +92,12 @@ fn next_month_start(now: chrono::DateTime<chrono::Utc>) -> String {
     format!("{year:04}-{month:02}-01T00:00:00Z")
 }
 
-/// The card's words: the figure in bold, the rest of its line, the meter's share left, and the caption.
+/// The card's words: the figure in bold, the rest of its line, the meter's share used, and the caption.
 #[derive(Debug, PartialEq)]
 pub(super) struct Words {
     pub figure: String,
     pub rest: String,
-    pub left_share: Option<f32>,
+    pub used_share: Option<f32>,
     pub caption: String,
 }
 
@@ -108,7 +108,7 @@ pub(super) fn words(card: &Card, now: chrono::DateTime<chrono::Utc>) -> Words {
             Words {
                 figure: budget_text(*left),
                 rest: "left for you".into(),
-                left_share: None,
+                used_share: None,
                 caption: match resets.as_deref().and_then(short_day) {
                     Some(day) => format!("{name} · resets {day}"),
                     None => name.into(),
@@ -120,20 +120,24 @@ pub(super) fn words(card: &Card, now: chrono::DateTime<chrono::Utc>) -> Words {
                 .map(|day| format!(" · resets {day}"))
                 .unwrap_or_default();
             match (limit, left) {
-                (Some(limit), Some(left)) => Words {
-                    figure: cents(*left),
-                    rest: format!("left of {}", budget_text(*limit)),
-                    left_share: Some(if *limit > 0 {
-                        (*left as f64 / *limit as f64).clamp(0., 1.) as f32
-                    } else {
-                        0.
-                    }),
-                    caption: format!("Your budget{resets}"),
-                },
+                (Some(limit), Some(left)) => {
+                    // Used is what the limit no longer has, so it agrees with Gateway's remaining figure.
+                    let used = (*limit - *left).max(0);
+                    Words {
+                        figure: cents(used),
+                        rest: format!("used of {}", budget_text(*limit)),
+                        used_share: Some(if *limit > 0 {
+                            (used as f64 / *limit as f64).clamp(0., 1.) as f32
+                        } else {
+                            1.
+                        }),
+                        caption: format!("Your budget{resets}"),
+                    }
+                }
                 _ => Words {
                     figure: cents(*spent),
                     rest: "spent this month".into(),
-                    left_share: None,
+                    used_share: None,
                     caption: format!("No limit of your own{resets}"),
                 },
             }
@@ -179,7 +183,7 @@ impl Workspace {
                                     .child(words.rest),
                             ),
                         )
-                        .children(words.left_share.map(|share| {
+                        .children(words.used_share.map(|share| {
                             div()
                                 .w_full()
                                 .h(px(3.))
@@ -230,10 +234,10 @@ mod tests {
             }
         );
         let said = words(&card, at("2026-11-12T10:00:00Z"));
-        assert_eq!(said.figure, "$37.50");
-        assert_eq!(said.rest, "left of $50");
+        assert_eq!(said.figure, "$12.50");
+        assert_eq!(said.rest, "used of $50");
         assert_eq!(said.caption, "Your budget · resets Dec 1");
-        assert_eq!(said.left_share, Some(0.75));
+        assert_eq!(said.used_share, Some(0.25));
         assert!(!format!("{said:?}").contains("$30"));
     }
 
@@ -248,7 +252,7 @@ mod tests {
             ("$20.97", "spent this month")
         );
         assert_eq!(said.caption, "No limit of your own · resets Jan 1");
-        assert_eq!(said.left_share, None);
+        assert_eq!(said.used_share, None);
     }
 
     #[test]

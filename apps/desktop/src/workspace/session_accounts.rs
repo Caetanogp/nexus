@@ -249,9 +249,10 @@ fn account_row(ix: usize, row: &Row<'_>, moves: bool, now: i64, palette: Palette
         })
 }
 
-/// A limit's name and share left over a thin bar of what is left; amber when little is.
+/// A limit's name and share used over a thin bar of what is used; amber when little is left.
 fn meter(limit: &Limit, palette: Palette) -> Div {
-    let left = 100 - subscriptions::used_pct(limit);
+    let used = subscriptions::used_pct(limit);
+    let left = 100 - used;
     let color = if left <= LOW_LEFT {
         palette.warning
     } else {
@@ -269,14 +270,14 @@ fn meter(limit: &Limit, palette: Palette) -> Div {
                 .text_size(px(11.5))
                 .text_color(palette.muted)
                 .child(name)
-                .child(div().text_color(color).child(format!("{left}% left"))),
+                .child(div().text_color(color).child(format!("{used}% used"))),
         )
         .child(
             div().h(px(3.)).w_full().rounded(px(1.5)).bg(palette.selected).child(
                 div()
                     .h_full()
                     .rounded(px(1.5))
-                    .w(relative((left as f32 / 100.).clamp(0.02, 1.)))
+                    .w(relative((used as f32 / 100.).clamp(0.02, 1.)))
                     .bg(color),
             ),
         )

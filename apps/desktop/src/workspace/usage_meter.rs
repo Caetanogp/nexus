@@ -253,7 +253,7 @@ impl Workspace {
                     )
                     .child(words.rest),
             )
-            .children(words.left_share.map(|left| bar(left, false, palette)))
+            .children(words.used_share.map(|used| bar(used, false, palette)))
             .child(quiet(words.caption, palette))
             .child(quiet("Provider plan allowances are separate.", palette))
             .into_any_element()
