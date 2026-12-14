@@ -13,7 +13,7 @@ const ENTER: Duration = crate::motion::UI_LONG;
 const LEAVE: Duration = Duration::from_millis(240);
 /// The most finished cards the tray shows at once; an older one gives way to a newer one.
 const MOST: usize = 3;
-/// The card's corner radius; the countdown bar is inset by it.
+/// The card's corner radius; the countdown rim follows it.
 const CARD_RADIUS: f32 = 12.;
 
 pub(super) struct Finished {
@@ -225,22 +225,9 @@ impl SharedTerminals {
         let failed = list::tone(&card.entry) == Tone::Failed;
         let enter = card.enter(now, reduced);
         let leave = card.leave(now);
-        // As on the tray's card: the bar lies on the row's top edge, inset by the row's corner radius, so it reads as
-        // the row's own edge and not as a line between rows.
-        let bar = div()
-            .absolute()
-            .top_0()
-            .left(px(super::rows::ROW_RADIUS))
-            .right(px(super::rows::ROW_RADIUS))
-            .h(px(2.))
-            .rounded_full()
-            .bg(palette.hover)
-            .opacity(enter)
-            .child(div().h_full().rounded_full().w(relative(card.left(now))).bg(if failed {
-                palette.destructive
-            } else {
-                palette.muted
-            }));
+        // As on the tray's card: the bar is the row's top rim and runs into its corners, so it reads as the row's own
+        // edge and not as a line between rows.
+        let bar = super::countdown_rim::rim(super::rows::ROW_RADIUS, card.left(now), failed, palette).opacity(enter);
         v_flex()
             .id(SharedString::from(format!("lingering-{id}")))
             .debug_selector({
@@ -288,21 +275,8 @@ impl SharedTerminals {
         } else {
             entry.status()
         };
-        // The bar lies on the straight part of the card's top edge, inset by the corner radius: GPUI clips to a
-        // rectangle, not to the rounded corners, so a full-width bar would run past the card's curve.
-        let bar = div()
-            .absolute()
-            .top_0()
-            .left(px(CARD_RADIUS))
-            .right(px(CARD_RADIUS))
-            .h(px(2.))
-            .rounded_full()
-            .bg(palette.hover)
-            .child(div().h_full().rounded_full().w(relative(card.left(now))).bg(if failed {
-                palette.destructive
-            } else {
-                palette.muted
-            }));
+        // The bar is the card's top rim and runs into its corners.
+        let bar = super::countdown_rim::rim(CARD_RADIUS, card.left(now), failed, palette);
         let row = h_flex()
             .h(px(36.))
             .pl(px(10.))

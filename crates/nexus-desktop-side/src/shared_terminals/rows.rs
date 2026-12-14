@@ -6,7 +6,7 @@ use crate::well;
 /// How long a row that just arrived, or a mark that just changed, keeps its entrance.
 const FRESH: Duration = Duration::from_millis(400);
 pub(crate) const ROW: f32 = 34.;
-/// The row's corner radius; a finished row's countdown bar is inset by it.
+/// The row's corner radius; a finished row's countdown rim follows it.
 pub(crate) const ROW_RADIUS: f32 = 6.;
 /// The space between a row's parts.
 const ROW_GAP: f32 = 8.;
