@@ -3,13 +3,46 @@
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
-use nexus_importers::catalog::Row;
+use nexus_importers::catalog::{Contents, Kind, Row};
 use nexus_importers::plan::Existing;
+use nexus_workbench::mcp_servers::CustomName;
 
 use super::import_setup::{ImportSetupPage, Outcome};
 use super::import_setup_install::{Adding, Install, Item};
 use super::{Load, PageId, ui};
 use crate::palette::Palette;
+
+/// The Add action saves the filtered plan, even when the preview lists more entries.
+#[derive(Debug, PartialEq, Eq)]
+enum SetupAction<'a> {
+    Add,
+    Disabled(&'a str),
+}
+
+fn setup_action(contents: &Contents) -> SetupAction<'_> {
+    if !contents.plan.is_empty() {
+        SetupAction::Add
+    } else if let Some((_, reason)) = contents.plan.skipped.first() {
+        SetupAction::Disabled(reason)
+    } else if contents.rows.is_empty()
+        || contents
+            .rows
+            .iter()
+            .any(|row| row.kind == Kind::Mcp && CustomName::parse(&row.name).is_err())
+    {
+        SetupAction::Disabled("No entries are available to add.")
+    } else {
+        SetupAction::Disabled("Everything in it is already in Nexus.")
+    }
+}
+
+fn alternate_name_note(original: &str, proposed: &str) -> String {
+    if CustomName::parse(original).is_err() {
+        format!("The name {original} is unavailable. Add this server as {proposed}.")
+    } else {
+        format!("A server named {original} is already in Nexus. Add this one as {proposed}, or leave yours as it is.")
+    }
+}
 
 impl ImportSetupPage {
     pub(crate) fn render_install(&self, install: &Install, palette: Palette, cx: &mut Context<Self>) -> Div {
@@ -45,31 +78,28 @@ impl ImportSetupPage {
         if item.is_mcp() {
             return self.render_mcp(install, card, block, web, &existing, palette, cx);
         }
-        if let Some(contents) = install.contents(&existing) {
-            for row in &contents.rows {
-                card = card.child(ui::card_rule(palette)).child(content_row(row, palette));
-            }
-            if contents.rows.is_empty() {
-                card = card
-                    .child(ui::card_rule(palette))
-                    .child(ui::card_row().child(ui::note("This setup is empty.", palette)));
-            } else if !matches!(install.adding, Adding::Done(_)) {
-                card = card.child(ui::card_rule(palette)).child(ui::card_row().child(effects(
-                    &contents.plan,
-                    &item.version.to_string(),
-                    palette,
-                )));
-            }
+        let contents = install.contents(&existing).unwrap_or_default();
+        for row in &contents.rows {
+            card = card.child(ui::card_rule(palette)).child(content_row(row, palette));
+        }
+        if contents.rows.is_empty() {
+            card = card
+                .child(ui::card_rule(palette))
+                .child(ui::card_row().child(ui::note("This setup has no usable entries.", palette)));
+        } else if !contents.plan.is_empty() && !matches!(install.adding, Adding::Done(_)) {
+            card = card.child(ui::card_rule(palette)).child(ui::card_row().child(effects(
+                &contents.plan,
+                &item.version.to_string(),
+                palette,
+            )));
         }
         let block = block.child(card);
         match &install.adding {
             Adding::Done(outcome) => block.child(done(outcome, palette, cx)),
             adding => {
                 let ready = matches!(self.existing, Load::Ready(_));
-                let adds = install
-                    .contents(&existing)
-                    .is_some_and(|contents| contents.rows.iter().any(|row| row.adds));
-                let button = match (adding, ready && adds) {
+                let action = setup_action(&contents);
+                let button = match (adding, ready && action == SetupAction::Add) {
                     (Adding::Busy, _) => ui::disabled_button("install-add", "Adding…", palette),
                     (_, false) => ui::disabled_button("install-add", "Add to Nexus", palette),
                     (_, true) => ui::primary_button("install-add", "Add to Nexus", palette)
@@ -79,8 +109,11 @@ impl ImportSetupPage {
                     ui::ghost_button("install-view-web", "View on the web", palette)
                         .on_click(move |_, _, cx| crate::external_link::open(&web, cx)),
                 );
-                if ready && !adds {
-                    line = line.child(ui::footnote("Everything in it is already in Nexus.", palette));
+                if ready
+                    && !contents.rows.is_empty()
+                    && let SetupAction::Disabled(reason) = action
+                {
+                    line = line.child(ui::footnote(reason.to_owned(), palette));
                 }
                 let mut block = block.child(line);
                 if let Adding::Failed(why) = adding {
@@ -134,13 +167,7 @@ impl ImportSetupPage {
         }
         let finished = matches!(install.adding, Adding::Done(_));
         if let Some(name) = offer.add_as.as_ref().filter(|_| !finished) {
-            lines = lines.child(ui::footnote(
-                format!(
-                    "A server named {} is already in Nexus. Add this one as {name}, or leave yours as it is.",
-                    offer.draft.name
-                ),
-                palette,
-            ));
+            lines = lines.child(ui::footnote(alternate_name_note(&offer.draft.name, name), palette));
         }
         lines = lines.child(ui::footnote(copy_note(&item_version(install)), palette));
         card = card.child(ui::card_rule(palette)).child(ui::card_row().child(lines));
@@ -341,4 +368,61 @@ fn done(outcome: &Outcome, palette: Palette, cx: &mut Context<ImportSetupPage>) 
         block = block.child(ui::footnote(problem.clone(), palette));
     }
     block
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{SetupAction, alternate_name_note, setup_action};
+    use nexus_importers::{
+        catalog,
+        plan::{Existing, MAX_INSTRUCTIONS},
+    };
+    use serde_json::json;
+
+    #[test]
+    fn distinguishes_unavailable_names_from_existing_servers() {
+        assert_eq!(
+            alternate_name_note("Nexus", "custom-mcp-1"),
+            "The name Nexus is unavailable. Add this server as custom-mcp-1."
+        );
+        assert!(alternate_name_note("docs", "docs-2").contains("already in Nexus"));
+    }
+
+    #[test]
+    fn explains_why_a_setup_has_no_eligible_entries() {
+        let existing = Existing {
+            mcp_servers: vec!["docs".into(), "Nexus".into()],
+            ..Default::default()
+        };
+        let setup = |name| {
+            catalog::setup(
+                &json!({"mcpServers":[{"name":name,"command":"example"}]}),
+                "example",
+                &existing,
+            )
+        };
+        assert_eq!(
+            setup_action(&setup("docs")),
+            SetupAction::Disabled("Everything in it is already in Nexus.")
+        );
+        assert_eq!(
+            setup_action(&setup("Nexus")),
+            SetupAction::Disabled("No entries are available to add.")
+        );
+        assert_eq!(setup_action(&setup("other")), SetupAction::Add);
+    }
+
+    #[test]
+    fn skipped_instructions_disable_add_only_when_nothing_else_can_install() {
+        let mut manifest = json!({"rules":[{"name":"Style","content":"a".repeat(MAX_INSTRUCTIONS)}]});
+        let contents = catalog::setup(&manifest, "example", &Existing::default());
+        assert!(contents.rows[0].adds);
+        assert_eq!(
+            setup_action(&contents),
+            SetupAction::Disabled(&contents.plan.skipped[0].1)
+        );
+        manifest["mcpServers"] = json!([{"name":"docs","command":"example"}]);
+        let mixed = catalog::setup(&manifest, "example", &Existing::default());
+        assert_eq!(setup_action(&mixed), SetupAction::Add);
+    }
 }

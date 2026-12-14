@@ -30,7 +30,11 @@ fn approved(plugins_dir: &Path, approvals: &BTreeMap<String, Approval>, settings
     installed
         .into_iter()
         .filter(|plugin| approval::state(&plugin.manifest, approvals) == State::Approved { enabled: true })
-        .filter(|plugin| !settings.iter().any(|server| server.name == plugin.manifest.id))
+        .filter(|plugin| {
+            !settings
+                .iter()
+                .any(|server| server.name.eq_ignore_ascii_case(&plugin.manifest.id))
+        })
         .map(|plugin| nexus_workbench::plugins::server(&plugin.manifest, &plugin.folder))
         .collect()
 }
@@ -120,8 +124,10 @@ mod tests {
         let root = scratch("taken");
         let mut approvals = BTreeMap::new();
         approval::approve(&install(&root, "acme-notes", &[]), &mut approvals);
-        let started = approved(&root.join("plugins"), &approvals, &[settings_server("acme-notes")]);
-        assert!(started.is_empty());
+        for name in ["acme-notes", "Acme-Notes"] {
+            let started = approved(&root.join("plugins"), &approvals, &[settings_server(name)]);
+            assert!(started.is_empty(), "{name}");
+        }
         let _ = std::fs::remove_dir_all(root);
     }
 }

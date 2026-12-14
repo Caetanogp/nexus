@@ -542,6 +542,8 @@ mod tests {
         use std::cell::RefCell;
         let servers: Vec<McpServer> = serde_json::from_value(serde_json::json!([{
             "name": "db", "command": "start-db", "secrets": ["DB_TOKEN"]
+        }, {
+            "name":"nexus", "command":"nexus", "args":["mcp"], "secrets":["DB_TOKEN"]
         }]))
         .expect("MCP settings");
         let values = Values::from([(
@@ -584,6 +586,7 @@ mod tests {
         assert!(!configured.contains("DB_TOKEN"));
         assert!(!launch.spawn.env.contains_key("DB_TOKEN"));
         let launchables = grant.into_inner().expect("launcher grant");
+        assert!(!launchables.contains_key("nexus"));
         let server = &launchables["db"];
         assert_eq!(
             server.env,

@@ -4,7 +4,7 @@
 //!
 //! - Skills: `POST /v1/skills`, one per skill.
 //! - Instructions: the picked files appended to the person's instructions (`PUT /v1/agent-instructions`).
-//! - MCP servers: added to Settings' list as the MCP servers page saves it (`mcp::save_list`), with no values.
+//! - MCP servers: appended to Settings (`mcp::save_list`), with no values.
 //! - Publish: `POST /v1/profile/items`, a setup of one skill. The button shows only when `GET /v1/profile/items`
 //!   answered, so a Gateway without the catalog shows none.
 //! - Add from a link: a catalog item opened from `nexus://install/…`, saved the same way (`import_setup_install.rs`).
@@ -149,7 +149,12 @@ impl ImportSetupPage {
         let gateway = self.ctx.gateway.clone();
         let executor = cx.background_executor().clone();
         cx.spawn(async move |this, cx| {
-            let found = scan.await;
+            let mut found = scan.await;
+            for row in &mut found {
+                if let Some(reason) = exclusion(row) {
+                    row.notes.push(reason);
+                }
+            }
             let existing = read_existing(&gateway, &executor).await;
             this.update(cx, |this, cx| {
                 if this.epoch != epoch {
@@ -216,6 +221,10 @@ impl ImportSetupPage {
             return;
         }
         if !self.picked.remove(key) {
+            let Load::Ready(found) = &self.found else { return };
+            if !found.iter().any(|row| row.key == key && exclusion(row).is_none()) {
+                return;
+            }
             self.picked.insert(key.to_string());
         }
         cx.notify();
@@ -224,7 +233,7 @@ impl ImportSetupPage {
     /// The plan for what is picked now; None until both loads are ready.
     pub(crate) fn plan(&self) -> Option<Plan> {
         match (&self.found, &self.existing) {
-            (Load::Ready(found), Load::Ready(existing)) => Some(nexus_importers::plan(found, &self.picked, existing)),
+            (Load::Ready(found), Load::Ready(existing)) => Some(selected_plan(found, &self.picked, existing)),
             _ => None,
         }
     }
@@ -291,6 +300,38 @@ impl ImportSetupPage {
     }
 }
 
+fn exclusion(row: &Found) -> Option<String> {
+    let nexus_importers::Item::Mcp(draft) = &row.item else {
+        return None;
+    };
+    nexus_workbench::mcp_servers::CustomName::parse(&draft.name).err()
+}
+
+fn selected_plan(found: &[Found], picked: &BTreeSet<String>, existing: &Existing) -> Plan {
+    // Filter before the importer assigns source suffixes to duplicate names.
+    let mut selected = picked.clone();
+    let mut skipped = Vec::new();
+    for row in found {
+        if picked.contains(&row.key)
+            && let Some(reason) = exclusion(row)
+        {
+            selected.remove(&row.key);
+            skipped.push((row.key.clone(), reason));
+        }
+    }
+    let mut plan = nexus_importers::plan(found, &selected, existing);
+    // A source suffix can push an otherwise valid name past the harness limit.
+    plan.mcp_servers.retain(|draft| {
+        if let Err(reason) = nexus_workbench::mcp_servers::CustomName::parse(&draft.name) {
+            skipped.push((draft.name.clone(), reason));
+            return false;
+        }
+        true
+    });
+    plan.skipped.extend(skipped);
+    plan
+}
+
 impl ImportSetupPage {
     /// "Publish as a setup": the skills and MCP servers this import saved, as one setup on the person's profile.
     pub(crate) fn publish_setup(&mut self, cx: &mut Context<Self>) {
@@ -355,7 +396,7 @@ pub(crate) fn setup_body(outcome: &Outcome) -> Option<(Value, Vec<String>)> {
 pub(crate) fn default_picks(found: &[Found], existing: &Existing) -> BTreeSet<String> {
     found
         .iter()
-        .filter(|row| row.picked && existing.already(row).is_none())
+        .filter(|row| row.picked && exclusion(row).is_none() && existing.already(row).is_none())
         .map(|row| row.key.clone())
         .collect()
 }
@@ -434,11 +475,7 @@ pub(crate) async fn save(
         let servers = plan.mcp_servers;
         let drafts = servers.clone();
         let written = executor
-            .spawn(async move {
-                let mut all = crate::desktop_settings::load().mcp_servers;
-                all.extend(servers.into_iter().map(server));
-                crate::mcp::save_list(all)
-            })
+            .spawn(async move { crate::mcp::save_list(servers.into_iter().map(server).collect()) })
             .await;
         match written {
             Ok(()) => {

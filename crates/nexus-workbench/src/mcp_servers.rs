@@ -14,6 +14,8 @@ use crate::harness::{LauncherDelivery, McpDelivery, harness};
 mod codex_delivery;
 pub(crate) mod codex_fallback;
 pub mod codex_memory;
+mod identity;
+pub use identity::CustomName;
 
 /// By server, then by variable or header name.
 pub type Values = BTreeMap<String, BTreeMap<String, String>>;
@@ -145,7 +147,7 @@ pub struct SessionServers {
 
 impl SessionServers {
     /// Adds `key=value` to the built-in server's environment ([`builtin`]: named nexus, started with [`SERVE_ARG`]
-    /// alone), if it is one of them. A Settings server of the same name replaces it, and gets nothing.
+    /// alone), if it is one of them. Custom servers cannot use this name.
     pub(crate) fn builtin_env(&mut self, key: &str, value: &str) {
         if let Some(server) = self
             .launchable
@@ -413,6 +415,12 @@ pub fn configure_local(
     let Some(run) = launch.local_run.as_deref() else {
         return;
     };
+    let custom: Vec<_> = servers
+        .iter()
+        .filter(|server| server.active_custom())
+        .cloned()
+        .collect();
+    let servers = custom.as_slice();
     let program = program.map(Path::to_string_lossy);
     if let Some(session) = session(agent, servers, values) {
         launch.session_mcp = match program.as_deref().and_then(|program| {
@@ -544,7 +552,7 @@ pub const REPLY_WAIT: Duration = Duration::from_secs(15);
 
 /// The Nexus server every session gets: this app's own binary with [`SERVE_ARG`], signed in as the app. The Gateway
 /// and the token reach it as its secrets do, through the agent's environment, which already holds the token on both
-/// routes. `None` when Settings has a server of the same name: the person's wins.
+/// routes. A machine configuration can already supply the server.
 pub fn builtin(servers: &[McpServer], program: &str, gateway: &str, token: &str) -> Option<(McpServer, Values)> {
     if named(servers, BUILTIN) {
         return None;
@@ -677,13 +685,12 @@ pub const BROWSER_WAIT: Duration = Duration::from_secs(10 * 60);
 /// How long the agent waits for one browser tool: the person's answer, and a little more.
 pub const BROWSER_TOOL_TIMEOUT_SEC: u64 = 660;
 
-/// Whether Settings has a server named `name`: then the person's wins over the app's own.
+/// Whether a configuration already supplies this server.
 pub fn named(servers: &[McpServer], name: &str) -> bool {
     servers.iter().any(|server| server.name.eq_ignore_ascii_case(name))
 }
 
-/// The browser server for one run, with the app's socket and the run's credential, unless Settings has a server of
-/// the same name.
+/// Build the browser server with the run credential unless the configuration already supplies one.
 pub fn browser(servers: &[McpServer], program: &str, address: &str, token: &str) -> Option<(McpServer, Values)> {
     if named(servers, BROWSER) {
         return None;
@@ -708,6 +715,7 @@ pub fn browser(servers: &[McpServer], program: &str, address: &str, token: &str)
 /// Settings' servers as an app hands them to its background service (nexus-host's `local`): the enabled servers, and
 /// only the values their secrets name. The service keeps them in memory, never on disk.
 #[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(from = "identity::Incoming")]
 pub struct Handed {
     #[serde(default)]
     pub servers: Vec<McpServer>,
@@ -769,18 +777,14 @@ pub const SERVICE_CALL: &str = "host_mcp_servers";
 
 /// What an app hands its service for Settings' `servers`, given every saved value (`values`, from the keychain).
 pub fn handed(servers: &[McpServer], values: &Values) -> Handed {
-    let servers: Vec<McpServer> = servers.iter().filter(|server| server.enabled).cloned().collect();
+    let servers: Vec<McpServer> = servers
+        .iter()
+        .filter(|server| server.active_custom())
+        .cloned()
+        .collect();
     let values = servers
         .iter()
-        .filter_map(|server| {
-            let saved = values.get(&server.name)?;
-            let own: BTreeMap<String, String> = server
-                .secrets
-                .iter()
-                .filter_map(|secret| Some((secret.clone(), saved.get(secret)?.clone())))
-                .collect();
-            (!own.is_empty()).then(|| (server.name.clone(), own))
-        })
+        .filter_map(|server| server.declared_values(values))
         .collect();
     Handed {
         servers,
@@ -850,6 +854,20 @@ mod tests {
     }
 
     #[test]
+    fn reserved_identity_filters_legacy_handoffs_in_both_directions() {
+        for name in ["nexus", "Nexus.App", "nexus_browser", "nexus_app__x", "nexus__x"] {
+            let servers = [server(name, true, &["KEY"]), server("ok", true, &[])];
+            let values = Values::from([(name.into(), BTreeMap::from([("KEY".into(), "sentinel".into())]))]);
+            let old: Handed = serde_json::from_value(serde_json::json!({"servers":servers,"values":values}))
+                .expect("decode legacy handoff");
+            for clean in [old, handed(&servers, &values)] {
+                assert_eq!(clean.servers, servers[1..]);
+                assert!(clean.values.is_empty());
+            }
+        }
+    }
+
+    #[test]
     fn the_service_gets_the_enabled_servers_and_only_their_named_values() {
         let servers = [server("db", true, &["DB_TOKEN"]), server("off", false, &["OFF_TOKEN"])];
         let values = Values::from([
@@ -874,7 +892,7 @@ mod tests {
 
     #[test]
     fn codex_forwards_the_memory_choice_through_a_settings_launcher() {
-        let mut nexus = server("nexus", true, &["NEXUS_TEAM"]);
+        let mut nexus = server("notes", true, &["NEXUS_TEAM"]);
         nexus.command = Some("nexus".into());
         nexus.args = vec!["mcp".into()];
         let linear = server("linear", true, &["LINEAR_KEY"]);
@@ -893,12 +911,12 @@ mod tests {
             arg.starts_with("mcp_servers.linear=") && !arg.contains(nexus_agent_memory::tools::SHARING_ENV)
         }));
         assert!(config.args.iter().any(|arg| {
-            arg.contains("mcp_servers.nexus=")
-                && arg.contains("--mcp-launch=nexus")
+            arg.contains("mcp_servers.notes=")
+                && arg.contains("--mcp-launch=notes")
                 && arg.contains(nexus_agent_memory::tools::SHARING_ENV)
         }));
-        assert_eq!(launchable["nexus"].command, "nexus");
-        assert_eq!(launchable["nexus"].args, ["mcp"]);
+        assert_eq!(launchable["notes"].command, "nexus");
+        assert_eq!(launchable["notes"].args, ["mcp"]);
     }
 
     #[test]

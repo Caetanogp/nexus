@@ -12,6 +12,7 @@ use gpui_kit::*;
 use nexus_desktop_core::install_link::{self, InstallLink};
 use nexus_importers::catalog::{self, Contents, McpOffer};
 use nexus_importers::plan::Existing;
+use nexus_workbench::mcp_servers::CustomName;
 use serde_json::{Value, json};
 
 use super::import_setup::{ImportSetupPage, Outcome};
@@ -96,7 +97,20 @@ impl Install {
     pub(crate) fn contents(&self, existing: &Existing) -> Option<Contents> {
         match (&self.link, &self.item) {
             (Ok(link), Load::Ready(item)) if item.kind == "setup" => {
-                Some(catalog::setup(&item.manifest, &link.name(), existing))
+                let mut contents = catalog::setup(&item.manifest, &link.name(), existing);
+                for row in &mut contents.rows {
+                    if row.kind == catalog::Kind::Mcp
+                        && let Err(reason) = CustomName::parse(&row.name)
+                    {
+                        row.adds = false;
+                        row.note = Some(reason);
+                    }
+                }
+                contents
+                    .plan
+                    .mcp_servers
+                    .retain(|draft| CustomName::parse(&draft.name).is_ok());
+                Some(contents)
             }
             _ => None,
         }
@@ -105,7 +119,19 @@ impl Install {
     /// An MCP item's server, against the servers Nexus has.
     pub(crate) fn mcp(&self, existing: &Existing) -> Option<McpOffer> {
         match &self.item {
-            Load::Ready(item) if item.is_mcp() => catalog::mcp_item(&item.manifest, existing),
+            Load::Ready(item) if item.is_mcp() => {
+                let mut offer = catalog::mcp_item(&item.manifest, existing)?;
+                if CustomName::parse(offer.name()).is_err() {
+                    // A suffix cannot escape a reserved double delimiter. Use a separate stem.
+                    let taken: std::collections::BTreeSet<_> =
+                        existing.mcp_servers.iter().map(|n| n.to_ascii_lowercase()).collect();
+                    let name = (1..=taken.len() + 1)
+                        .map(|n| format!("custom-mcp-{n}"))
+                        .find(|name| !taken.contains(name) && CustomName::parse(name).is_ok())?;
+                    offer.add_as = Some(name);
+                }
+                Some(offer)
+            }
             _ => None,
         }
     }
@@ -204,14 +230,21 @@ impl ImportSetupPage {
             return;
         }
         let Load::Ready(existing) = &self.existing else { return };
-        let existing = existing.clone();
         let link = link.clone();
-        // An MCP item: the name it goes in under and the values typed for it, read now, before the fields can change.
-        let mcp = item.is_mcp();
-        let values = install
-            .mcp(&existing)
-            .map(|offer| install.typed(offer.name(), cx))
-            .unwrap_or_default();
+        let reviewed = item.manifest.clone();
+        let selection = if item.is_mcp() {
+            let Some(offer) = install.mcp(existing) else { return };
+            let values = install.typed(offer.name(), cx);
+            Selection::Server(offer, values)
+        } else {
+            let Some(contents) = install.contents(existing) else {
+                return;
+            };
+            if contents.plan.is_empty() {
+                return;
+            }
+            Selection::Setup(contents.plan)
+        };
         install.adding = Adding::Busy;
         self.busy = true;
         let body = match &link.referrer {
@@ -230,18 +263,13 @@ impl ImportSetupPage {
                 )
                 .await;
             let result = match answer {
-                Ok(value) if mcp => {
-                    let manifest = value.get("manifest").cloned().unwrap_or(Value::Null);
-                    match catalog::mcp_item(&manifest, &existing) {
-                        Some(offer) => Ok(add_server(&offer, values, &executor).await),
-                        None => Err("Nexus answered with no server to add.".into()),
-                    }
+                Ok(value) if !matches_review(&reviewed, &value) => {
+                    Err("The item changed. Open the link again to review it.".into())
                 }
-                Ok(value) => {
-                    let manifest = value.get("manifest").cloned().unwrap_or(Value::Null);
-                    let plan = catalog::setup(&manifest, &link.name(), &existing).plan;
-                    Ok(super::import_setup::save(plan, &gateway, &executor).await)
-                }
+                Ok(_) => match selection {
+                    Selection::Server(offer, values) => Ok(add_server(&offer, values, &executor).await),
+                    Selection::Setup(plan) => Ok(super::import_setup::save(plan, &gateway, &executor).await),
+                },
                 Err(error) => Err(install_problem(&error)),
             };
             this.update(cx, |this, cx| {
@@ -264,6 +292,15 @@ impl ImportSetupPage {
         .detach();
         cx.notify();
     }
+}
+
+enum Selection {
+    Server(McpOffer, nexus_desktop_services::mcp::Values),
+    Setup(nexus_importers::Plan),
+}
+
+fn matches_review(reviewed: &Value, answer: &Value) -> bool {
+    answer.get("manifest") == Some(reviewed)
 }
 
 /// Save an MCP item's server under its free name, with the values typed for it.

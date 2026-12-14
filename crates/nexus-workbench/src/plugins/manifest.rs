@@ -116,6 +116,8 @@ impl Manifest {
                 "id {:?}: 3 to 40 characters, lower-case letters, digits and -, starting with a letter",
                 self.id
             ));
+        } else if let Err(problem) = crate::mcp_servers::CustomName::parse(&self.id) {
+            problems.push(format!("id {problem}"));
         }
         if self.name.trim().is_empty() || self.name.chars().count() > 60 {
             problems.push("name: 1 to 60 characters".into());
@@ -316,6 +318,12 @@ mod tests {
         assert!(refused(&with(json!({ "permisions": {} })))[0].contains("permisions"));
         let typo = with(json!({ "permissions": { "netwrok": ["a.example"] } }));
         assert!(refused(&typo)[0].contains("netwrok"));
+    }
+
+    #[test]
+    fn reserved_identity_excludes_builtin_plugins() {
+        assert!(Manifest::parse(&with(json!({"id":"nexus"}))).is_err());
+        assert!(Manifest::parse(&with(json!({"id":"nexus-notes"}))).is_ok());
     }
 
     #[test]

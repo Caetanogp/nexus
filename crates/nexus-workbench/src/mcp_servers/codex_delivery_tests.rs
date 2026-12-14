@@ -61,7 +61,14 @@ fn signed_in_codex_isolates_duplicate_tokens() {
 
 #[test]
 fn subscription_codex_isolates_duplicate_tokens() {
-    let (servers, values) = duplicate_tokens();
+    let (mut servers, mut values) = duplicate_tokens();
+    let mut reserved = servers[0].clone();
+    reserved.name = "Nexus".into();
+    values.insert(
+        reserved.name.clone(),
+        BTreeMap::from([("TOKEN".into(), "reserved-value".into())]),
+    );
+    servers.push(reserved);
     let mut granted = Default::default();
     let mut launch = crate::Launch {
         attribution: None,
@@ -99,6 +106,8 @@ fn subscription_codex_isolates_duplicate_tokens() {
             Some(("socket".into(), "grant".into()))
         },
     );
+    assert!(!granted.contains_key("Nexus"));
+    assert!(!launch.spawn.args.iter().any(|arg| arg.contains("mcp_servers.Nexus=")));
     check(&launch.spawn.args, launch.spawn.env.into_iter().collect(), granted);
 }
 

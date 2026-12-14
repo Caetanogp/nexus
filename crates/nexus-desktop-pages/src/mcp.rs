@@ -1,14 +1,13 @@
-//! Settings › MCP servers (the Nexus app's `mcp-settings.tsx`): the servers every Code session gets, on top of the
-//! agent's own, from the Nexus app's `settings.json` (`mcpServers`), as `src/services/mcp.rs` passes them to this build's
-//! sessions. Each row says what is known without starting the server: Off, Needs a value (a variable or header with
-//! nothing in the keychain), or Ready. Values are never read into the page, only which names have one.
+//! Settings shows each MCP server's configuration without starting it.
+//! Invalid names and plugin origins mark inactive servers. Other rows show Off, Needs a value, or Ready.
+//! The page receives the names of saved credentials and never displays their values.
 //!
 //! Two settings cards: Included with Nexus (the built-in server and the way to Connectors), then the person's servers,
 //! where Edit opens the editor in the row's place and Remove sits in the editor's footer.
 //!
 //! Add, Edit, Remove and the switch save the list as the Nexus app does (`wb_mcp_servers_set`), while this build owns
 //! the store: `nexus-desktop-mcp`'s `mcp::check` first, then the keychain entry with `mcp::merge` (an empty value
-//! keeps the saved one), then `settings.json`. A change reaches a session the next time its agent starts.
+//! keeps the saved one under the same name), then `settings.json`. A change reaches a session the next time its agent starts.
 //!
 //! Under the list, while this build owns the store: Outside access, as the Nexus app has it on this page
 //! (`outside_access.rs`).
@@ -21,16 +20,17 @@ use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use nexus_desktop_core::settings::Settings;
+use nexus_workbench::mcp_servers::CustomName;
 
 use super::desktop_app::{off_thread, read_only_note};
 use super::{DeviceCtx, Load, palette, ui};
 use crate::palette::Palette;
-use nexus_desktop_services::mcp::{McpServer, VAULT_ACCOUNT, Values};
+use nexus_desktop_services::mcp::{McpServer, SettingsEligibility, VAULT_ACCOUNT, Values, settings_eligibility};
 
 /// Whether the settings nav opens this page here (true) or in the browser.
 pub const NATIVE: bool = true;
 
-/// The server every session gets from the app itself, unless one of the person's has its name (`mcp::builtin`).
+/// The built-in server shown in Settings.
 const BUILTIN: &str = "nexus";
 
 pub fn build(ctx: DeviceCtx, _window: &mut Window, cx: &mut App) -> Option<AnyView> {
@@ -53,6 +53,8 @@ pub fn build(ctx: DeviceCtx, _window: &mut Window, cx: &mut App) -> Option<AnyVi
 /// What a row says (`mcpStatus`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Status {
+    InvalidName,
+    PluginOrigin,
     Off,
     NeedsValue,
     Configured,
@@ -61,6 +63,7 @@ enum Status {
 impl Status {
     fn label(self) -> &'static str {
         match self {
+            Status::InvalidName | Status::PluginOrigin => "Inactive",
             Status::Off => "Off",
             Status::NeedsValue => "Needs a value",
             Status::Configured => "Ready",
@@ -72,7 +75,7 @@ impl Status {
     fn color(self, palette: Palette) -> Hsla {
         match self {
             Status::Off => palette.icon,
-            Status::NeedsValue => palette.waiting(),
+            Status::InvalidName | Status::PluginOrigin | Status::NeedsValue => palette.waiting(),
             Status::Configured => Palette::success(),
         }
     }
@@ -87,12 +90,12 @@ struct Row {
 
 impl Row {
     fn status(&self) -> Status {
-        if !self.server.enabled {
-            Status::Off
-        } else if self.missing().is_empty() {
-            Status::Configured
-        } else {
-            Status::NeedsValue
+        match settings_eligibility(&self.server) {
+            SettingsEligibility::PluginOrigin => Status::PluginOrigin,
+            SettingsEligibility::InvalidName => Status::InvalidName,
+            SettingsEligibility::Off => Status::Off,
+            SettingsEligibility::Active if self.missing().is_empty() => Status::Configured,
+            SettingsEligibility::Active => Status::NeedsValue,
         }
     }
 
@@ -117,19 +120,47 @@ impl Row {
     }
 }
 
-/// Which names have a value, from the keychain entry's `{"<server>": {"<name>": "<value>"}}`: the values are dropped.
-fn saved_names(values: &Values, server: &str) -> BTreeSet<String> {
-    values
-        .get(server)
-        .map(|names| names.keys().cloned().collect())
-        .unwrap_or_default()
+fn valid_settings_identity(server: &McpServer) -> bool {
+    matches!(
+        settings_eligibility(server),
+        SettingsEligibility::Active | SettingsEligibility::Off
+    )
+}
+
+/// The editor can show saved fields for disabled servers without enabling them for sessions.
+fn shows_saved_fields(server: &McpServer) -> bool {
+    !server.secrets.is_empty() && valid_settings_identity(server)
+}
+
+fn saved_names(values: &Values, server: &McpServer) -> BTreeSet<String> {
+    if !shows_saved_fields(server) {
+        return BTreeSet::new();
+    }
+    let Some(saved) = values.get(&server.name) else {
+        return BTreeSet::new();
+    };
+    server
+        .secrets
+        .iter()
+        .filter(|name| saved.get(*name).is_some_and(|value| !value.is_empty()))
+        .cloned()
+        .collect()
+}
+
+fn settings_rows(settings: Settings, vault: &nexus_desktop_core::secrets::Vault) -> Vec<Row> {
+    let values = if settings.mcp_servers.iter().any(shows_saved_fields) {
+        nexus_desktop_mcp::mcp::values(vault)
+    } else {
+        Values::new()
+    };
+    rows(settings.mcp_servers, &values)
 }
 
 fn rows(servers: Vec<McpServer>, values: &Values) -> Vec<Row> {
     servers
         .into_iter()
         .map(|server| Row {
-            saved: saved_names(values, &server.name),
+            saved: saved_names(values, &server),
             server,
         })
         .collect()
@@ -144,7 +175,7 @@ struct Draft {
     /// One argument per line.
     args: String,
     url: String,
-    /// Each variable's (or header's) name, and a value typed now; empty keeps the saved one.
+    /// Each variable's (or header's) name, and a value typed now; empty keeps the saved one under the same name.
     secrets: Vec<(String, String)>,
 }
 
@@ -230,48 +261,161 @@ fn with_server(servers: &[McpServer], index: Option<usize>, server: McpServer) -
     servers
 }
 
-/// The list in the settings, checked first as the Nexus app checks it.
-fn apply(settings: &mut Settings, servers: Vec<McpServer>) -> Result<(), String> {
-    nexus_desktop_mcp::mcp::check(&servers)?;
-    settings.mcp_servers = servers;
-    Ok(())
+/// Keep exact legacy rows during unrelated changes. Each persisted row can match only once.
+fn apply(settings: &mut Settings, servers: Vec<McpServer>) -> Result<Vec<McpServer>, String> {
+    let mut conflicts: Vec<_> = settings
+        .mcp_servers
+        .iter()
+        .filter(|s| !valid_settings_identity(s))
+        .collect();
+    let mut valid = Vec::new();
+    for server in &servers {
+        if !valid_settings_identity(server)
+            && let Some(index) = conflicts.iter().position(|old| *old == server)
+        {
+            conflicts.swap_remove(index);
+        } else {
+            valid.push(server.clone());
+        }
+    }
+    nexus_desktop_mcp::mcp::check(&valid)?;
+    for plugin in servers.iter().filter(|row| row.plugin.is_some()) {
+        if let Some(server) = valid.iter().find(|row| row.name.eq_ignore_ascii_case(&plugin.name))
+            && !settings.mcp_servers.contains(server)
+        {
+            return Err(format!(
+                "Remove the invalid plugin entry before using the name {}.",
+                server.name
+            ));
+        }
+    }
+    Ok(std::mem::replace(&mut settings.mcp_servers, servers))
 }
 
-/// Save the list and the values typed now (the Nexus app's `wb_mcp_servers_set`): checked, then the keychain entry,
-/// then the file. Answers the rows as saved.
-fn write(servers: Vec<McpServer>, given: Values) -> Result<Vec<Row>, String> {
+enum Change {
+    Edit {
+        expected: Vec<McpServer>,
+        updated: Vec<McpServer>,
+    },
+    Append(Vec<McpServer>),
+}
+
+impl Change {
+    fn resolve(self, current: &[McpServer]) -> Result<Vec<McpServer>, String> {
+        match self {
+            Self::Edit { expected, updated } if current == expected => Ok(updated),
+            Self::Edit { .. } => Err("MCP servers changed. Reopen Settings before editing them.".into()),
+            Self::Append(added) => {
+                let mut all = current.to_vec();
+                all.extend(added);
+                Ok(all)
+            }
+        }
+    }
+}
+
+fn write(change: Change, given: Values) -> Result<Vec<Row>, String> {
     if !crate::desktop_settings::writable() {
         return Err(crate::desktop_settings::READ_ONLY.into());
     }
-    nexus_desktop_mcp::mcp::check(&servers)?;
     let vault = crate::keychain::vault();
-    let saved = nexus_desktop_services::mcp::saved_values();
-    let kept = nexus_desktop_mcp::mcp::merge(&servers, &saved, &given);
-    if kept != saved {
-        if kept.is_empty() {
-            vault.delete(VAULT_ACCOUNT)?;
-        } else {
-            vault.set(VAULT_ACCOUNT, &serde_json::to_string(&kept).unwrap_or_default())?;
-        }
-    }
-    let (settings, ()) = crate::desktop_settings::update(|settings| apply(settings, servers))?;
+    let (settings, kept) =
+        crate::desktop_settings::update_with_rollback(|settings| save(settings, change, &given, &vault))?;
     Ok(rows(settings.mcp_servers, &kept))
 }
 
-/// Save `servers` as the whole list, keeping every saved value (Bring your setup, `import_setup.rs`).
-pub(crate) fn save_list(servers: Vec<McpServer>) -> Result<(), String> {
-    write(servers, Values::new()).map(|_| ())
+/// Vault ownership uses exact names. New server names must also avoid case variants of unowned entries.
+fn preserve_unowned(
+    previous: &[McpServer],
+    current: &[McpServer],
+    saved: &Values,
+    mut kept: Values,
+) -> Result<Values, String> {
+    let owned: BTreeSet<_> = previous.iter().map(|server| server.name.as_str()).collect();
+    let claimed: BTreeSet<_> = current
+        .iter()
+        .filter(|server| server.plugin.is_none() && !owned.contains(server.name.as_str()))
+        .map(|server| server.name.to_ascii_lowercase())
+        .collect();
+    for (name, values) in saved {
+        if owned.contains(name.as_str()) {
+            continue;
+        }
+        if claimed.contains(&name.to_ascii_lowercase()) {
+            return Err(
+                "Saved credentials already use this name. Restore your settings or choose another server name.".into(),
+            );
+        }
+        kept.insert(name.clone(), values.clone());
+    }
+    Ok(kept)
 }
 
-/// Add `server` at the end of the list with the values typed for it (an MCP item from an install link). Refuses a
-/// name the list already has, whatever its case: the install view offers a free name first.
-pub(crate) fn add_one(server: McpServer, given: Values) -> Result<(), String> {
-    let mut servers = crate::desktop_settings::load().mcp_servers;
-    if servers.iter().any(|s| s.name.eq_ignore_ascii_case(&server.name)) {
-        return Err(format!("Nexus already has a server named {}.", server.name));
+fn save<'a>(
+    settings: &mut Settings,
+    change: Change,
+    given: &Values,
+    vault: &'a nexus_desktop_core::secrets::Vault,
+) -> Result<(Values, impl FnOnce() -> Result<(), String> + use<'a>), String> {
+    // The settings lock covers validation, vault access and the file write.
+    let servers = change.resolve(&settings.mcp_servers)?;
+    let mut previous = apply(settings, servers)?;
+    for name in given.keys() {
+        CustomName::parse(name)?;
+        if settings
+            .mcp_servers
+            .iter()
+            .any(|server| server.name == *name && server.plugin.is_some())
+        {
+            return Err("Remove the invalid plugin entry before saving credentials.".into());
+        }
     }
-    servers.push(server);
-    write(servers, given).map(|_| ())
+    // Plugin entries never own Settings credentials, even under the same name.
+    previous.retain(|old| old.plugin.is_none());
+    const UNREADABLE: &str = "Nexus could not read the saved MCP credentials. It stopped the save to preserve them.";
+    let original = vault.try_get(VAULT_ACCOUNT).map_err(|_| UNREADABLE)?;
+    let saved: Values = original
+        .as_deref()
+        .map(|text| serde_json::from_str(text).map_err(|_| UNREADABLE))
+        .transpose()?
+        .unwrap_or_default();
+    // Only previously declared keys at the exact persisted name can supply an editor value.
+    let existing = nexus_desktop_mcp::mcp::merge(&previous, &saved, &Values::new());
+    let kept = nexus_desktop_mcp::mcp::merge(&settings.mcp_servers, &existing, given);
+    let persisted = preserve_unowned(&previous, &settings.mcp_servers, &saved, kept.clone())?;
+    let changed = persisted != saved;
+    if changed {
+        if persisted.is_empty() {
+            vault.delete(VAULT_ACCOUNT)?;
+        } else {
+            vault.set(
+                VAULT_ACCOUNT,
+                &serde_json::to_string(&persisted).map_err(|_| "Could not encode MCP credentials.")?,
+            )?;
+        }
+    }
+    let rollback = move || {
+        if !changed {
+            return Ok(());
+        }
+        match original {
+            Some(text) => vault.set(VAULT_ACCOUNT, &text),
+            None => vault.delete(VAULT_ACCOUNT),
+        }
+        .map_err(|_| {
+            "Could not restore MCP credentials. Check the credential store before starting a session.".to_string()
+        })
+    };
+    Ok((kept, rollback))
+}
+
+/// Append reviewed names under the settings lock. A concurrent name clash fails validation.
+pub(crate) fn save_list(servers: Vec<McpServer>) -> Result<(), String> {
+    write(Change::Append(servers), Values::new()).map(|_| ())
+}
+
+pub(crate) fn add_one(server: McpServer, given: Values) -> Result<(), String> {
+    write(Change::Append(vec![server]), given).map(|_| ())
 }
 
 /// The open editor: `index` None for a new server.
@@ -337,9 +481,11 @@ impl Editor {
             })
         };
         let value = cx.new(|cx| {
-            InputState::new(window, cx)
-                .masked(true)
-                .placeholder(if saved { "Saved; type to replace" } else { "Value" })
+            InputState::new(window, cx).masked(true).placeholder(if saved {
+                "Saved. Re-enter if renamed"
+            } else {
+                "Value"
+            })
         });
         self.secrets.push((name_field, value, saved));
     }
@@ -378,12 +524,7 @@ impl McpPage {
         self.servers = Load::Loading;
         off_thread(
             cx,
-            || {
-                let servers = crate::desktop_settings::load().mcp_servers;
-                // The keychain is read only when an enabled server has a secret (`mcp::values`).
-                let values = nexus_desktop_services::mcp::values(&servers);
-                rows(servers, &values)
-            },
+            || settings_rows(crate::desktop_settings::load(), &crate::keychain::vault()),
             |this, rows, _| this.servers = Load::Ready(rows),
         );
     }
@@ -403,9 +544,13 @@ impl McpPage {
         self.saving = true;
         self.error = None;
         let saved = self.ctx.settings_saved.clone();
+        let change = Change::Edit {
+            expected: self.current(),
+            updated: servers,
+        };
         off_thread(
             cx,
-            move || write(servers, given),
+            move || write(change, given),
             move |this, written, cx| {
                 this.saving = false;
                 this.confirm_remove = None;
@@ -513,7 +658,16 @@ impl McpPage {
                     .truncate()
                     .child(row.line()),
             );
-        if status == Status::NeedsValue {
+        if status == Status::PluginOrigin {
+            line = line.child(div().flex_none().child("· Invalid plugin source. Remove and re-add."));
+        } else if status == Status::InvalidName {
+            let reason = if CustomName::reserved(&name) {
+                "Reserved name"
+            } else {
+                "Invalid name"
+            };
+            line = line.child(div().flex_none().child(format!("· {reason}. Rename or remove.")));
+        } else if status == Status::NeedsValue {
             line = line.child(
                 div()
                     .flex_none()
@@ -741,10 +895,8 @@ impl McpPage {
             .child(footer)
     }
 
-    /// The Included with Nexus card: the built-in server, or the note that a server of the person's replaces it, and
-    /// the row that opens Connectors, where Nexus's own tools are managed.
-    fn render_builtin(&self, rows: &[Row], palette: Palette) -> Div {
-        let replaced = rows.iter().any(|row| row.server.name.eq_ignore_ascii_case(BUILTIN));
+    /// The built-in server and the link to Connectors.
+    fn render_builtin(&self, palette: Palette) -> Div {
         let builtin = ui::card_row()
             .child(ui::mark_tile(crate::assets::APP_MARK, None, palette))
             .child(
@@ -752,19 +904,14 @@ impl McpPage {
                     .flex_1()
                     .min_w(px(0.))
                     .gap(px(2.))
-                    .when(replaced, |column| column.opacity(0.6))
                     .child(
                         h_flex()
                             .gap(px(6.))
                             .child(div().text_size(px(13.)).text_color(palette.strong).child(BUILTIN))
-                            .child(ui::pill(if replaced { "Replaced" } else { "Built in" }, palette)),
+                            .child(ui::pill("Built in", palette)),
                     )
                     .child(ui::setting_detail(
-                        if replaced {
-                            "Your server named nexus replaces it. Its configuration decides which Nexus tools your agents receive."
-                        } else {
-                            "Nexus tools and connectors, signed in as this app."
-                        },
+                        "Nexus tools and connectors, signed in as this app.",
                         palette,
                     )),
             );
@@ -884,7 +1031,7 @@ impl Render for McpPage {
                             .into_any_element(),
                     ));
                 }
-                page.child(self.render_builtin(rows, palette))
+                page.child(self.render_builtin(palette))
                     .child(servers_head(Some(rows.len()), cx))
                     .child(ui::group(items, palette))
                     .children(
@@ -893,8 +1040,7 @@ impl Render for McpPage {
                             .map(|error| ui::error_line(error, palette).mt(px(8.))),
                     )
                     .child(ui::footnote(
-                        "Saved values stay in the OS credential store and are never shown again. A server named nexus \
-                         replaces the built-in one.",
+                        "Saved values stay in the OS credential store. If you rename a server, enter its values again.",
                         palette,
                     ))
             }
@@ -916,7 +1062,7 @@ fn values_note(remote: bool) -> &'static str {
     if remote {
         "The coding agent sends these headers itself. Commands it runs can read their values."
     } else {
-        "Values go to the keychain. An empty field keeps the saved value."
+        "An empty field keeps the saved value for the same server and field names. After a rename, enter the value again."
     }
 }
 
@@ -934,6 +1080,29 @@ mod tests {
             args: "-y\n\nlinear-mcp\n".into(),
             url: String::new(),
             secrets: vec![("LINEAR_KEY".into(), "s3cret".into()), (" ".into(), String::new())],
+        }
+    }
+
+    #[test]
+    fn reserved_names_are_inactive_even_when_enabled_or_missing_values() {
+        for name in [
+            "NEXUS",
+            "nexus_app",
+            "nexus_browser",
+            "nexus__alias",
+            "nexus_app_terminal",
+        ] {
+            let mut server = linear().server(true);
+            server.name = name.into();
+            let mut row = Row {
+                server,
+                saved: BTreeSet::new(),
+            };
+            assert_eq!(row.status(), Status::InvalidName);
+            row.saved.insert("LINEAR_KEY".into());
+            assert_eq!(row.status().label(), "Inactive");
+            row.server.enabled = false;
+            assert_eq!(row.status(), Status::InvalidName);
         }
     }
 
@@ -1011,3 +1180,7 @@ mod tests {
         assert!(nexus_desktop_core::settings::load(file.path()).mcp_servers.is_empty());
     }
 }
+
+#[cfg(test)]
+#[path = "mcp_recovery_tests.rs"]
+mod recovery_tests;

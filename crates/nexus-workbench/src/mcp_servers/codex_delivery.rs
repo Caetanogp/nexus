@@ -9,7 +9,7 @@ pub(super) fn prepare(
     app: AppServers,
     grant: impl FnOnce(crate::app_socket::Launchables) -> Option<(String, String)>,
 ) -> LauncherLaunch {
-    // The caller records which built-ins it added after checking for Settings overrides.
+    // The caller records which built-ins it added after filtering custom servers.
     let needs_grant = |server: &McpServer| {
         server.command.is_some() && !(app.nexus && server.name == BUILTIN) && !(app.browser && server.name == BROWSER)
     };

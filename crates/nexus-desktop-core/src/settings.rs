@@ -942,19 +942,41 @@ pub fn path(config_dir: &Path) -> PathBuf {
 /// The saved settings. A Gateway saved on a retired host (`nexus_client::config::moved_gateway`) moves to
 /// production's, and the file is saved with it (best effort).
 pub fn load(path: &Path) -> Settings {
-    let mut settings: Settings = std::fs::read_to_string(path)
-        .ok()
-        .and_then(|text| serde_json::from_str(&text).ok())
-        .unwrap_or_default();
+    let mut settings = read_settings(path).unwrap_or_default();
+    if migrate_gateway(&mut settings) {
+        let _ = save(path, &settings);
+    }
+    settings
+}
+
+/// Read settings under the caller's write lock. Only the final save persists migrations.
+pub fn read_for_update(path: &Path) -> Result<Settings, &'static str> {
+    let mut settings = read_settings(path)?;
+    migrate_gateway(&mut settings);
+    Ok(settings)
+}
+
+fn read_settings(path: &Path) -> Result<Settings, &'static str> {
+    match std::fs::read_to_string(path) {
+        Ok(text) => {
+            serde_json::from_str(&text).map_err(|_| "The settings file is invalid. Repair it before saving changes.")
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Settings::default()),
+        Err(_) => Err("Nexus could not read the settings file. Check file access and try again."),
+    }
+}
+
+fn migrate_gateway(settings: &mut Settings) -> bool {
     if let Some(moved) = settings
         .gateway_url
         .as_deref()
         .and_then(nexus_client::config::moved_gateway)
     {
         settings.gateway_url = Some(moved.to_string());
-        let _ = save(path, &settings);
+        true
+    } else {
+        false
     }
-    settings
 }
 
 /// Saves `settings` to `path`, only its owner may read it (0600). The new text replaces the file in one rename, so a

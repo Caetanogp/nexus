@@ -1245,7 +1245,7 @@ impl CodeRunner {
         // The service on this computer gets the approved plugins too; a server over SSH has none of their folders.
         let allow_reads = settings.opencode_allows_mcp_reads();
         let _ = self.hand_mcp_servers(crate::mcp::session_servers(settings), allow_reads);
-        self.hand_server_mcp_servers(machines, settings.mcp_servers.clone(), allow_reads);
+        self.hand_server_mcp_servers(machines, crate::mcp::settings_servers(settings), allow_reads);
         self.hand_accounts(settings);
     }
 
@@ -2703,7 +2703,7 @@ impl Host for GpuiHost {
                 usage_data: nexus_desktop_core::usage::allowed(),
                 configure: move |session_id: String, mut args: Vec<String>| async move {
                     let mut env = agent_env();
-                    // A memory server the person configured themselves (one named nexus) inherits the session's mode too.
+                    // A custom Nexus memory command inherits the session's sharing mode.
                     env.insert(
                         nexus_agent_memory::tools::SHARING_ENV.into(),
                         request.memory_sharing.as_str().into(),
@@ -2716,7 +2716,7 @@ impl Host for GpuiHost {
                     };
                     let mut values = crate::mcp::values(&servers);
                     let mut app_servers = nexus_workbench::mcp_servers::AppServers::default();
-                    // Nexus's own tools, unless Settings has a server named nexus: on the agent's tools key while this app's
+                    // Nexus tools run on the agent's tools key while this app's
                     // socket serves the run, under this app's sign-in otherwise. The tools key makes its own connector link.
                     let sign_in = nexus_workbench::session_choice::sign_in_identity(token);
                     let app_grant = app

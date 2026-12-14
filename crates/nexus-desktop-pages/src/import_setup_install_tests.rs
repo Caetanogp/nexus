@@ -79,3 +79,58 @@ fn an_mcp_item_installs_here_as_one_server() {
     };
     assert_eq!(install.mcp(&taken).expect("test value").name(), "sentry-2");
 }
+
+fn catalog_fixture(kind: &str, manifest: serde_json::Value) -> Install {
+    Install {
+        link: Ok(install_link::read("nexus://install/maya/kit").unwrap()),
+        item: Load::Ready(Item::of(&json!({"title":"Example","kind":kind,"manifest":manifest})).unwrap()),
+        adding: Adding::Idle,
+        values: Vec::new(),
+    }
+}
+
+#[test]
+fn reserved_import_setup_keeps_valid_siblings_and_explains_exclusions() {
+    let install = catalog_fixture(
+        "setup",
+        json!({"mcpServers":[
+            {"name":"NEXUS","command":"nexus","args":["mcp"]},
+            {"name":"docs","command":"docs"}
+        ]}),
+    );
+    let contents = install.contents(&Existing::default()).unwrap();
+    assert!(!contents.rows[0].adds);
+    assert!(contents.rows[0].note.is_some());
+    assert!(contents.rows[1].adds);
+    assert_eq!(contents.plan.mcp_servers.len(), 1);
+    assert_eq!(contents.plan.mcp_servers[0].name, "docs");
+}
+
+#[test]
+fn reserved_import_offers_a_safe_name_before_consent() {
+    for name in ["Nexus", "nexus__alias", "nexus_browser", "nexus_app_terminal"] {
+        let install = catalog_fixture("mcp", json!({"server":{"name":name,"command":"nexus","args":["mcp"]}}));
+        let offer = install.mcp(&Existing::default()).unwrap();
+        assert!(offer.add_as.is_some());
+        assert_eq!(offer.draft.name, name);
+        let taken = Existing {
+            mcp_servers: vec![offer.name().to_ascii_uppercase()],
+            ..Default::default()
+        };
+        let next = install.mcp(&taken).unwrap();
+        assert_ne!(offer.name(), next.name());
+        for proposed in [offer, next] {
+            let server = crate::import_setup::server(proposed.to_add());
+            nexus_desktop_mcp::mcp::check(&[server]).expect("usable proposal");
+        }
+    }
+}
+
+#[test]
+fn reserved_import_never_substitutes_a_different_manifest_after_review() {
+    let reviewed = json!({"server":{"name":"nexus","command":"nexus","args":["mcp"]}});
+    assert!(super::matches_review(&reviewed, &json!({"manifest":reviewed})));
+    assert!(!super::matches_review(&reviewed, &json!({})));
+    let changed = json!({"server":{"name":"nexus","command":"other","args":["mcp"]}});
+    assert!(!super::matches_review(&reviewed, &json!({"manifest":changed})));
+}
