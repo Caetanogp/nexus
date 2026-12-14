@@ -1,0 +1,9 @@
+{
+  "numStartups": 4,
+  "mcpServers": {
+    "github": { "command": "npx", "args": ["-y", "@modelcontextprotocol/server-github"], "env": { "GITHUB_TOKEN": "fixture-not-a-real-value" } }
+  },
+  "projects": {
+    "/nowhere/project": { "mcpServers": { "pg": { "command": "pg-mcp", "args": ["--password", "fixture-not-a-real-value", "--db", "app"] } } }
+  }
+}

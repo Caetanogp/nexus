@@ -32,6 +32,8 @@ nexus-desktop-keep-awake = { path = "../nexus-desktop-keep-awake" }
 nexus-desktop-setup = { path = "../nexus-desktop-setup" }
 nexus-desktop-gateway = { path = "../nexus-desktop-gateway" }
 nexus-desktop-mcp = { path = "../nexus-desktop-mcp" }
+# Bring your setup: Claude Code, Cursor and Codex setups found on this computer (`import_setup.rs`).
+nexus-importers = { path = "../nexus-importers" }
 nexus-desktop-record = { path = "../nexus-desktop-record" }
 nexus-pull-requests = { path = "../nexus-pull-requests" }
 nexus-desktop-updates = { path = "../nexus-desktop-updates", features = ["net"] }

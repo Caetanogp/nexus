@@ -1,0 +1,429 @@
+//! Settings › Skills › Bring your setup: Claude Code, Cursor and Codex setups found on this computer, imported into
+//! Nexus in one press. `nexus-importers` finds them and plans the import; this page loads what Nexus has, saves the
+//! plan and offers to publish each imported skill on the person's profile.
+//!
+//! - Skills: `POST /v1/skills`, one per skill.
+//! - Instructions: the picked files appended to the person's instructions (`PUT /v1/agent-instructions`).
+//! - MCP servers: added to Settings' list as the MCP servers page saves it (`mcp::save_list`), with no values.
+//! - Publish: `POST /v1/profile/items`, a setup of one skill. The button shows only when `GET /v1/profile/items`
+//!   answered, so a Gateway without the catalog shows none.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::PathBuf;
+
+use gpui_kit::*;
+use nexus_importers::plan::Existing;
+use nexus_importers::{Found, McpDraft, Places, Plan, SkillDraft};
+use serde_json::{Value, json};
+
+use super::{Ctx, Load, Verb, fetch, ui};
+
+pub const NATIVE: bool = true;
+
+pub fn build(ctx: Ctx, window: &mut Window, cx: &mut App) -> Option<AnyView> {
+    Some(cx.new(|cx| ImportSetupPage::new(ctx, window, cx)).into())
+}
+
+pub(super) fn build_locked(cx: &mut App) -> AnyView {
+    ui::locked_page(cx, |palette| {
+        gpui_kit::component::v_flex()
+            .gap(px(12.))
+            .child(ui::lead(LEAD, palette))
+            .child(ui::disabled_button("import-setup-run", "Import", palette))
+            .into_any_element()
+    })
+}
+
+pub(crate) const LEAD: &str = "Bring your Claude Code, Cursor and Codex setup into Nexus: skills, instructions and \
+     MCP servers. Nothing leaves this computer until you press Import. Keys and tokens never do: a server's values \
+     stay blank for you to fill in.";
+
+/// A skill saved by this import, for its row's Publish button.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Imported {
+    pub name: String,
+    pub description: String,
+    pub id: String,
+    pub version: u64,
+}
+
+/// What one press of Import did.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub(crate) struct Outcome {
+    pub skills: Vec<Imported>,
+    pub instructions: bool,
+    pub servers: Vec<String>,
+    /// Rows left out or that failed, with why.
+    pub problems: Vec<String>,
+}
+
+/// Whether this account can publish: unknown until `GET /v1/profile/items` answers.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum Publishing {
+    Unknown,
+    Available,
+    Hidden,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum Published {
+    Busy,
+    /// The item's public link, when its owner has a handle.
+    Done(Option<String>),
+    Failed(String),
+}
+
+pub(crate) struct ImportSetupPage {
+    pub(crate) ctx: Ctx,
+    marker: Option<String>,
+    pub(crate) project: Option<PathBuf>,
+    pub(crate) found: Load<Vec<Found>>,
+    pub(crate) existing: Load<Existing>,
+    pub(crate) picked: BTreeSet<String>,
+    pub(crate) busy: bool,
+    pub(crate) problem: Option<String>,
+    pub(crate) outcome: Option<Outcome>,
+    pub(crate) publishing: Publishing,
+    pub(crate) published: BTreeMap<String, Published>,
+    /// Bumped on each scan, so an older scan's answer is dropped.
+    epoch: u64,
+}
+
+impl ImportSetupPage {
+    fn new(ctx: Ctx, _window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let marker = ctx.gateway.marker();
+        let mut page = Self {
+            ctx,
+            marker,
+            project: None,
+            found: Load::Loading,
+            existing: Load::Loading,
+            picked: BTreeSet::new(),
+            busy: false,
+            problem: None,
+            outcome: None,
+            publishing: Publishing::Unknown,
+            published: BTreeMap::new(),
+            epoch: 0,
+        };
+        page.refresh(cx);
+        page.probe_publishing(cx);
+        page
+    }
+
+    pub(crate) fn current(&self) -> bool {
+        self.marker.is_some() && self.marker == self.ctx.gateway.marker()
+    }
+
+    /// Scan this computer and read what Nexus has, then pick the rows that add something.
+    pub(crate) fn refresh(&mut self, cx: &mut Context<Self>) {
+        if !self.current() || self.busy {
+            return;
+        }
+        self.epoch += 1;
+        let epoch = self.epoch;
+        self.found = Load::Loading;
+        self.existing = Load::Loading;
+        let places = Places {
+            home: dirs::home_dir().unwrap_or_default(),
+            project: self.project.clone(),
+        };
+        let scan = cx
+            .background_executor()
+            .spawn(async move { nexus_importers::scan(&places) });
+        let gateway = self.ctx.gateway.clone();
+        let executor = cx.background_executor().clone();
+        cx.spawn(async move |this, cx| {
+            let found = scan.await;
+            let existing = read_existing(&gateway, &executor).await;
+            this.update(cx, |this, cx| {
+                if this.epoch != epoch {
+                    return;
+                }
+                this.picked = match &existing {
+                    Ok(existing) => default_picks(&found, existing),
+                    Err(_) => BTreeSet::new(),
+                };
+                this.found = Load::Ready(found);
+                this.existing = match existing {
+                    Ok(existing) => Load::Ready(existing),
+                    Err(error) => Load::Failed(error.into()),
+                };
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn probe_publishing(&mut self, cx: &mut Context<Self>) {
+        let request = self
+            .ctx
+            .gateway
+            .request_typed(Verb::Get, nexus_client::profile::ITEMS.into(), None);
+        fetch(cx, request, |this, result, cx| {
+            this.publishing = if result.is_ok() {
+                Publishing::Available
+            } else {
+                Publishing::Hidden
+            };
+            cx.notify();
+        });
+    }
+
+    /// "Choose folder…": also look in a project folder.
+    pub(crate) fn choose_project(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.busy {
+            return;
+        }
+        let picked = cx.prompt_for_paths(PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some("Look in this project".into()),
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let Ok(Ok(Some(paths))) = picked.await else { return };
+            let Some(folder) = paths.into_iter().next() else { return };
+            this.update(cx, |this, cx| {
+                this.project = Some(folder);
+                this.outcome = None;
+                this.refresh(cx);
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    pub(crate) fn toggle(&mut self, key: &str, cx: &mut Context<Self>) {
+        if self.busy {
+            return;
+        }
+        if !self.picked.remove(key) {
+            self.picked.insert(key.to_string());
+        }
+        cx.notify();
+    }
+
+    /// The plan for what is picked now; None until both loads are ready.
+    pub(crate) fn plan(&self) -> Option<Plan> {
+        match (&self.found, &self.existing) {
+            (Load::Ready(found), Load::Ready(existing)) => Some(nexus_importers::plan(found, &self.picked, existing)),
+            _ => None,
+        }
+    }
+
+    /// Save the plan: skills, then instructions, then MCP servers. Each step goes on when one before it failed.
+    pub(crate) fn import(&mut self, cx: &mut Context<Self>) {
+        if !self.current() || self.busy {
+            return;
+        }
+        let Some(plan) = self.plan().filter(|plan| !plan.is_empty()) else {
+            return;
+        };
+        self.busy = true;
+        self.problem = None;
+        self.outcome = None;
+        let gateway = self.ctx.gateway.clone();
+        let executor = cx.background_executor().clone();
+        let saved = self.ctx.settings_saved.clone();
+        cx.spawn(async move |this, cx| {
+            let outcome = save(plan, &gateway, &executor).await;
+            this.update(cx, |this, cx| {
+                this.busy = false;
+                if !outcome.servers.is_empty() {
+                    saved(&crate::desktop_settings::load(), cx);
+                }
+                this.outcome = Some(outcome);
+                // What Nexus has now changed: read it again, so the rows say "Already in Nexus".
+                this.refresh(cx);
+            })
+            .ok();
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// "Publish to your profile" on an imported skill.
+    pub(crate) fn publish(&mut self, skill: &Imported, cx: &mut Context<Self>) {
+        if !self.current()
+            || matches!(
+                self.published.get(&skill.id),
+                Some(Published::Busy | Published::Done(_))
+            )
+        {
+            return;
+        }
+        self.published.insert(skill.id.clone(), Published::Busy);
+        let id = skill.id.clone();
+        let site = self.ctx.gateway.site_url();
+        let request = self.ctx.gateway.request_typed(
+            Verb::Post,
+            nexus_client::profile::ITEMS.into(),
+            Some(publish_body(skill)),
+        );
+        fetch(cx, request, move |this, result, cx| {
+            let state = match result {
+                Ok(value) => Published::Done(published_link(&site, &value)),
+                Err(error) => Published::Failed(publish_problem(error)),
+            };
+            this.published.insert(id, state);
+            cx.notify();
+        });
+        cx.notify();
+    }
+}
+
+/// The rows picked when the list opens: those picked by default that add something to Nexus.
+pub(crate) fn default_picks(found: &[Found], existing: &Existing) -> BTreeSet<String> {
+    found
+        .iter()
+        .filter(|row| row.picked && existing.already(row).is_none())
+        .map(|row| row.key.clone())
+        .collect()
+}
+
+async fn read_existing(
+    gateway: &crate::gateway::account::AccountGateway,
+    executor: &BackgroundExecutor,
+) -> Result<Existing, String> {
+    let skills = gateway
+        .request_typed(Verb::Get, nexus_client::skills::SKILLS.into(), None)
+        .await
+        .map_err(|error| format!("Nexus did not list your skills: {error}"))?;
+    let skills = crate::skills::model::own(skills)?
+        .into_iter()
+        .map(|skill| skill.name)
+        .collect();
+    let instructions = gateway
+        .request_typed(Verb::Get, nexus_client::agent_instructions::MINE.into(), None)
+        .await
+        .map_err(crate::instructions::problem)?;
+    let instructions = crate::instructions::Saved::of(&instructions).text;
+    let mcp_servers = executor
+        .spawn(async { crate::desktop_settings::load().mcp_servers })
+        .await
+        .into_iter()
+        .map(|server| server.name)
+        .collect();
+    Ok(Existing {
+        skills,
+        mcp_servers,
+        instructions,
+    })
+}
+
+async fn save(plan: Plan, gateway: &crate::gateway::account::AccountGateway, executor: &BackgroundExecutor) -> Outcome {
+    let mut outcome = Outcome {
+        problems: plan.skipped.iter().map(|(key, why)| format!("{key}: {why}")).collect(),
+        ..Outcome::default()
+    };
+    for skill in plan.skills {
+        let body = json!({ "content": skill.content });
+        match gateway
+            .request_typed(Verb::Post, nexus_client::skills::SKILLS.into(), Some(body))
+            .await
+        {
+            Ok(value) => outcome.skills.push(imported(&skill, &value)),
+            Err(error) => outcome.problems.push(format!("Skill {}: {error}", skill.name)),
+        }
+    }
+    if let Some(text) = plan.instructions {
+        match gateway
+            .request_typed(
+                Verb::Put,
+                nexus_client::agent_instructions::MINE.into(),
+                Some(json!({ "text": text })),
+            )
+            .await
+        {
+            Ok(_) => outcome.instructions = true,
+            Err(error) => outcome
+                .problems
+                .push(format!("Instructions: {}", crate::instructions::problem(error))),
+        }
+    }
+    if !plan.mcp_servers.is_empty() {
+        let names: Vec<String> = plan.mcp_servers.iter().map(|server| server.name.clone()).collect();
+        let servers = plan.mcp_servers;
+        let written = executor
+            .spawn(async move {
+                let mut all = crate::desktop_settings::load().mcp_servers;
+                all.extend(servers.into_iter().map(server));
+                crate::mcp::save_list(all)
+            })
+            .await;
+        match written {
+            Ok(()) => outcome.servers = names,
+            Err(error) => outcome.problems.push(format!("MCP servers: {error}")),
+        }
+    }
+    outcome
+}
+
+/// An imported server as Settings keeps it: on, with its secrets named and no values.
+pub(crate) fn server(draft: McpDraft) -> nexus_desktop_core::settings::McpServer {
+    nexus_desktop_core::settings::McpServer {
+        name: draft.name,
+        enabled: true,
+        command: draft.command,
+        args: draft.args,
+        url: draft.url,
+        secrets: draft.secrets,
+        tool_timeout_sec: None,
+        plugin: None,
+    }
+}
+
+/// The saved skill from `POST /v1/skills`'s answer (`{ "id", "latestVersion", … }`, or the skill under `skill`).
+pub(crate) fn imported(draft: &SkillDraft, value: &Value) -> Imported {
+    let skill = value.get("skill").unwrap_or(value);
+    Imported {
+        name: draft.name.clone(),
+        description: draft.description.clone(),
+        id: skill.get("id").and_then(Value::as_str).unwrap_or_default().to_string(),
+        version: skill
+            .get("latestVersion")
+            .or_else(|| skill.get("version"))
+            .and_then(Value::as_u64)
+            .unwrap_or(1),
+    }
+}
+
+/// A setup of one skill, as the web's Skills page publishes it (`setupRequest`).
+pub(crate) fn publish_body(skill: &Imported) -> Value {
+    let summary: String = skill.description.chars().take(280).collect();
+    json!({
+        "slug": skill.name,
+        "kind": "setup",
+        "title": skill.name,
+        "summary": summary,
+        "visibility": "public",
+        "manifest": { "skills": [{ "id": skill.id, "version": skill.version }] },
+    })
+}
+
+/// `<site>/<handle>/<slug>`, or None while the person has no handle.
+pub(crate) fn published_link(site: &str, value: &Value) -> Option<String> {
+    let handle = value.get("handle").and_then(Value::as_str)?;
+    let slug = value.get("slug").and_then(Value::as_str)?;
+    Some(format!("{}/{handle}/{slug}", site.trim_end_matches('/')))
+}
+
+fn publish_problem(error: nexus_client::Error) -> String {
+    match &error {
+        nexus_client::Error::Core(core) if core.status == 409 => {
+            "You already published something with this name.".into()
+        }
+        nexus_client::Error::Core(core) => match core.code.as_deref() {
+            Some("person_required") => "Sign in with your own account to publish.".into(),
+            _ => core.message.clone(),
+        },
+        other => other.to_string(),
+    }
+}
+
+#[cfg(test)]
+#[path = "import_setup_tests.rs"]
+mod tests;

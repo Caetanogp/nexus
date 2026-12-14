@@ -258,6 +258,11 @@ fn write(servers: Vec<McpServer>, given: Values) -> Result<Vec<Row>, String> {
     Ok(rows(settings.mcp_servers, &kept))
 }
 
+/// Save `servers` as the whole list, keeping every saved value (Bring your setup, `import_setup.rs`).
+pub(crate) fn save_list(servers: Vec<McpServer>) -> Result<(), String> {
+    write(servers, Values::new()).map(|_| ())
+}
+
 /// The open editor: `index` None for a new server.
 struct Editor {
     index: Option<usize>,

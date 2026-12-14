@@ -1,7 +1,7 @@
 //! Native personal Skills, scoped Library and version-pinned promotion requests and reviews.
 //! Uses the same Gateway routes as SkillsPage; personal ownership is established by the scoped own-list.
 #[path = "skills_model.rs"]
-mod model;
+pub(crate) mod model;
 #[path = "skills_promotions.rs"]
 mod promotions;
 #[path = "skills_routes.rs"]

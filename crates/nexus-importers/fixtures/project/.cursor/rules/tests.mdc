@@ -1,0 +1,7 @@
+---
+description: Test rules
+globs: "**/*.test.ts"
+alwaysApply: false
+---
+
+Name tests after behaviour.

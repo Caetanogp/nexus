@@ -30,6 +30,8 @@ pub enum PageId {
     Skills,
     /// The person's instructions, which every agent session Nexus starts for them gets.
     Instructions,
+    /// "Bring your setup": Claude Code, Cursor and Codex setups found on this computer, imported into Nexus.
+    ImportSetup,
     // You: this computer.
     Gateways,
     Worktrees,
@@ -57,7 +59,7 @@ pub enum PageId {
 }
 
 impl PageId {
-    pub const ALL: [PageId; 39] = [
+    pub const ALL: [PageId; 40] = [
         PageId::Overview,
         PageId::Usage,
         PageId::Agent,
@@ -76,6 +78,7 @@ impl PageId {
         PageId::Mcp,
         PageId::Skills,
         PageId::Instructions,
+        PageId::ImportSetup,
         PageId::Gateways,
         PageId::Worktrees,
         PageId::Subsessions,
@@ -145,6 +148,7 @@ impl PageId {
             PageId::Mcp => "MCP servers",
             PageId::Skills => "Skills",
             PageId::Instructions => "Instructions",
+            PageId::ImportSetup => "Bring your setup",
             PageId::Gateways => "Gateways",
             PageId::Worktrees => "Projects & worktrees",
             PageId::Subsessions => "Subsessions",
@@ -193,6 +197,8 @@ impl PageId {
             PageId::Skills => "skills",
             // Desktop only: Nexus UI has no page for it yet.
             PageId::Instructions => "settings/instructions",
+            // Desktop only: it reads this computer's files.
+            PageId::ImportSetup => "settings/import-setup",
             PageId::Gateways => "settings/gateways",
             PageId::Worktrees => "settings/worktrees",
             PageId::Subsessions => "settings/subsessions",
