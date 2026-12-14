@@ -396,7 +396,11 @@ impl AppTools {
         fence: &[(String, String)],
     ) -> Launched {
         let Some(relay) = self.relay.as_ref() else {
-            return Launched::default();
+            let mut launched = Launched::default();
+            if agent == SessionAgent::Codex {
+                launched.session = mcp_servers::SessionMcp::without_codex_relay(&lock(&self.servers).servers);
+            }
+            return launched;
         };
         let in_session = mcp_servers::in_session(agent);
         if !in_session && !nexus_workbench::harness::harness(agent).app_tools().offered() {
@@ -438,10 +442,11 @@ impl AppTools {
             }
         }
         // Claude Code starts each local server through the launcher, which keeps the token out of it (`mcp_launch`).
-        let launched = mcp_servers::through_launcher_or_builtin(agent, &program, &servers, &values, |launchable| {
-            let token = relay.grant_launch(thread, scope, run, &sign_in, launchable);
-            Some((address.clone(), token))
-        });
+        let launched =
+            mcp_servers::through_launcher_or_builtin(agent, &program, &servers, &values, app_servers, |launchable| {
+                let token = relay.grant_launch(thread, scope, run, &sign_in, launchable);
+                Some((address.clone(), token))
+            });
         let left_out = launched
             .as_ref()
             .map(|launched| launched.left_out.clone())
@@ -478,6 +483,7 @@ impl AppTools {
 #[cfg(test)]
 mod tests {
     use super::*;
+    mod codex_runs;
     use nexus_workbench::app_socket::INVALID;
     use nexus_workbench::mcp_servers::{APP_ADDRESS_VAR, APP_TOKEN_VAR, PULL_REQUEST_TOOLS};
 
@@ -925,7 +931,11 @@ mod tests {
         assert_eq!(db["result"]["args"], json!(["--ro"]));
         assert_eq!(db["result"]["env"]["DB_TOKEN"], "s3cret");
 
-        // Codex takes them as `-c` overrides, before its own options.
+        tools.set_servers(handed(
+            json!([{"name":"db","command":"db-mcp","secrets":["DB_TOKEN"]},
+                   {"name":"other","command":"other-mcp","secrets":["DB_TOKEN"]}]),
+            json!({"db":{"DB_TOKEN":"db-own"},"other":{"DB_TOKEN":"other-own"}}),
+        ));
         let codex = tools.launch(
             SessionAgent::Codex,
             "t1",
@@ -937,12 +947,19 @@ mod tests {
             Default::default(),
             &[],
         );
-        assert!(
-            codex
-                .args
-                .iter()
-                .any(|arg| arg.starts_with("mcp_servers.db={command=\"db-mcp\""))
-        );
+        assert!(env_value(&codex.env, "DB_TOKEN").is_none());
+        let token = env_value(&codex.env, mcp_servers::LAUNCH_TOKEN_VAR).expect("launch grant");
+        for (name, value) in [("db", "db-own"), ("other", "other-own")] {
+            assert!(
+                codex
+                    .args
+                    .iter()
+                    .any(|arg| arg.contains(&format!("--mcp-launch={name}")))
+            );
+            let reply = ask_launch(&relay, &token, name);
+            assert_eq!(reply["result"]["env"], json!({"DB_TOKEN":value}));
+            assert!(ask_launch(&relay, &token, name)["error"].is_object());
+        }
 
         // The person's own server named nexus wins over the built-in one, as in the app.
         tools.set_servers(handed(json!([{"name": "Nexus", "url": "https://mine/mcp"}]), json!({})));

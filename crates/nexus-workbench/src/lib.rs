@@ -6167,6 +6167,13 @@ impl Workbench {
                 .cancel_launch(&thread_id, &live, launch.nexus_session, &exited_tx)
                 .await;
         }
+        if agent == SessionAgent::Codex
+            && let Err(error) = mcp_servers::codex_fallback::check(&launch.spawn, &launch.session_mcp.left_out).await
+        {
+            drop(local_run.take());
+            self.end_unspawned(launch.nexus_session.clone()).await;
+            return fail(self, error, None);
+        }
         // An agent that takes its servers in its session says which it skipped itself; for the others, the host lists
         // the servers it could not start (`mcp_servers::through_launcher_or_builtin`).
         if !mcp_servers::in_session(agent)

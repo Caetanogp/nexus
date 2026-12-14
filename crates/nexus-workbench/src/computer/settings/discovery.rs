@@ -418,7 +418,7 @@ pub(crate) async fn check_spawn_payer(
     agent: SessionAgent,
     via: Via,
     program: PathBuf,
-    env: HashMap<String, String>,
+    mut env: HashMap<String, String>,
     cwd: PathBuf,
 ) -> Result<()> {
     let Some(payer) = payer else {
@@ -435,6 +435,7 @@ pub(crate) async fn check_spawn_payer(
         return Err("This session's selected payer no longer matches its route.".into());
     }
     let agent = agent.coding().ok_or("This agent cannot use direct provider billing.")?;
+    crate::agent_launch::remove_mcp_grants(&mut env);
     let login = tokio::task::spawn_blocking(move || {
         nexus_client::local_agents::login_with(agent, &program, &env, &cwd)
             .map_or(Login::Unknown, |(login, _, _)| login)

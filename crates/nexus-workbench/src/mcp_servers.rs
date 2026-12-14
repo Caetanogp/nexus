@@ -11,6 +11,8 @@ use serde::{Deserialize, Serialize};
 use crate::event::SessionAgent;
 use crate::harness::{LauncherDelivery, McpDelivery, harness};
 
+mod codex_delivery;
+pub(crate) mod codex_fallback;
 pub mod codex_memory;
 
 /// By server, then by variable or header name.
@@ -126,7 +128,7 @@ pub enum InheritedEnv {
     /// All of it but every credential variable ([`crate::credential_env`]).
     #[serde(rename = "no_credentials")]
     NoCredentials,
-    /// OpenCode's session servers receive neither inherited credentials nor the runner fence.
+    /// Servers with this policy receive neither inherited credentials nor the runner fence.
     #[serde(rename = "no_credentials_or_fence")]
     NoCredentialsOrFence,
 }
@@ -231,6 +233,17 @@ pub struct SessionMcp {
 }
 
 impl SessionMcp {
+    /// Keep omitted names for the native fallback check when the host has no app socket.
+    pub fn without_codex_relay(servers: &[McpServer]) -> Self {
+        Self {
+            left_out: enabled(servers)
+                .filter(|(_, server)| server.command.is_some())
+                .map(|(_, server)| server.name.clone())
+                .collect(),
+            ..Self::default()
+        }
+    }
+
     /// The app could not grant this session's launcher access to its local servers.
     pub fn unstarted(servers: &SessionServers) -> Self {
         Self {
@@ -326,26 +339,31 @@ pub struct LauncherLaunch {
     pub left_out: Vec<String>,
 }
 
-/// The servers of an agent that starts them through the launcher, None for any other agent. `grant` makes the run's
-/// launch credential for the servers it is given, and answers the app socket's address and the credential. Without
-/// one, there is no launcher, and only the built-in server starts, directly: no other server starts with the agent's
-/// environment. An agent that starts its servers itself (Codex) still starts each local plugin through the launcher
-/// ([`direct_with_plugins`]); it gets None only when there is no plugin.
+/// Replace grants inherited from a parent process before installing the current run's credentials.
+pub fn install_run_env(env: &mut std::collections::HashMap<String, String>, current: Vec<(String, String)>) {
+    crate::agent_launch::remove_mcp_grants(env);
+    env.extend(current);
+}
+
+/// Prepare the run's servers. Codex starts app-provided servers directly and needs a grant for other local servers.
+/// Claude uses a grant for all local servers and falls back to its built-in server.
+/// Other agents use their own delivery paths and receive None.
 pub fn through_launcher_or_builtin(
     agent: SessionAgent,
     program: &str,
     servers: &[McpServer],
     values: &Values,
+    app: AppServers,
     grant: impl FnOnce(crate::app_socket::Launchables) -> Option<(String, String)>,
 ) -> Option<LauncherLaunch> {
-    let Some(LauncherConfig {
+    if agent == SessionAgent::Codex {
+        return Some(codex_delivery::prepare(program, servers, values, app, grant));
+    }
+    let LauncherConfig {
         args,
         mut env,
         launchable,
-    }) = launcher_config(agent, program, servers, values)
-    else {
-        return direct_with_plugins(agent, program, servers, values, grant);
-    };
+    } = launcher_config(agent, program, servers, values)?;
     if let Some((address, token)) = grant(launchable) {
         env.push((APP_ADDRESS_VAR.into(), address));
         env.push((APP_TOKEN_VAR.into(), token));
@@ -367,68 +385,6 @@ pub fn through_launcher_or_builtin(
     Some(LauncherLaunch { args, env, left_out })
 }
 
-/// For an agent that starts its servers itself (Codex): its servers, with each local plugin replaced by the
-/// launcher's entry, `program --mcp-launch=<id>`. Codex gives a server only a base environment and the variables its
-/// `env_vars` names, so the entry names the launch credential's own two ([`LAUNCH_ADDRESS_VAR`],
-/// [`LAUNCH_TOKEN_VAR`]). The launcher adds the plugin's values from the app and strips every credential variable;
-/// the values never reach Codex's environment. `grant` gets the plugins as the launcher starts them. Without a
-/// credential, no plugin starts and the other servers start as before. None when the agent has no local plugin, or
-/// does not start its servers so.
-fn direct_with_plugins(
-    agent: SessionAgent,
-    program: &str,
-    servers: &[McpServer],
-    values: &Values,
-    grant: impl FnOnce(crate::app_socket::Launchables) -> Option<(String, String)>,
-) -> Option<LauncherLaunch> {
-    let plugins: Vec<McpServer> = servers
-        .iter()
-        .filter(|server| server.enabled && server.launcher_only())
-        .cloned()
-        .collect();
-    let starts_its_own = matches!(
-        harness(agent).mcp_servers(&[], &Values::new()),
-        McpDelivery::Args { .. }
-    );
-    if plugins.is_empty() || !starts_its_own {
-        return None;
-    }
-    let launchable = session_servers(&plugins, values).launchable;
-    let names: Vec<String> = launchable.keys().cloned().collect();
-    let mut direct: Vec<McpServer> = servers
-        .iter()
-        .filter(|server| !server.launcher_only())
-        .cloned()
-        .collect();
-    let mut values = values.clone();
-    let credential = if program.is_empty() { None } else { grant(launchable) };
-    let left_out = match credential {
-        Some((address, token)) => {
-            for name in names {
-                let own = BTreeMap::from([
-                    (LAUNCH_ADDRESS_VAR.to_string(), address.clone()),
-                    (LAUNCH_TOKEN_VAR.to_string(), token.clone()),
-                ]);
-                values.insert(name.clone(), own);
-                direct.push(McpServer {
-                    args: vec![launch_arg(&name)],
-                    name,
-                    enabled: true,
-                    command: Some(program.into()),
-                    url: None,
-                    secrets: vec![LAUNCH_ADDRESS_VAR.into(), LAUNCH_TOKEN_VAR.into()],
-                    tool_timeout_sec: None,
-                    plugin: None,
-                });
-            }
-            Vec::new()
-        }
-        None => names,
-    };
-    let (args, env) = launch(agent, &direct, &values);
-    Some(LauncherLaunch { args, env, left_out })
-}
-
 pub(crate) fn check_credential_name(servers: &[McpServer], variable: &str) -> Result<(), String> {
     if let Some((_, server)) = enabled(servers).find(|(_, server)| {
         server.command.is_some()
@@ -443,34 +399,6 @@ pub(crate) fn check_credential_name(servers: &[McpServer], variable: &str) -> Re
         ));
     }
     Ok(())
-}
-
-fn codex_launcher(program: &str, servers: &[McpServer], values: &Values) -> LauncherConfig {
-    let entries: Vec<_> = servers
-        .iter()
-        .cloned()
-        .map(|mut server| {
-            if server.command.is_some() {
-                let forwards_memory = codex_memory::is_nexus_server(&server);
-                server.command = Some(program.into());
-                server.args = vec![launch_arg(&server.name)];
-                server.secrets = vec![APP_ADDRESS_VAR.into(), APP_TOKEN_VAR.into()];
-                if forwards_memory {
-                    server.secrets.push(nexus_agent_memory::tools::SHARING_ENV.into());
-                }
-                // The entry is the launcher now; the launcher runs the plugin in its folder (`launchable`).
-                server.plugin = None;
-            }
-            server
-        })
-        .collect();
-    let (args, _) = launch(SessionAgent::Codex, &entries, &Values::new());
-    let env = header_env(servers, values);
-    let mut launchable = session_servers(servers, values).launchable;
-    for server in launchable.values_mut() {
-        server.inherited = InheritedEnv::NoCredentials;
-    }
-    LauncherConfig { args, env, launchable }
 }
 
 /// Configures Settings servers for a signed-out run. The socket only grants server starts.
@@ -498,24 +426,22 @@ pub fn configure_local(
     }
 
     let exe = program.as_deref().unwrap_or_default();
-    let config = if launch.local_provider.is_some() && agent == SessionAgent::Codex {
-        Some(codex_launcher(exe, servers, values))
-    } else {
-        launcher_config(agent, exe, servers, values)
-    };
+    if agent == SessionAgent::Codex {
+        let configured = codex_delivery::prepare(exe, servers, values, AppServers::default(), |entries| {
+            grant(run, entries)
+        });
+        launch.session_mcp.left_out = configured.left_out;
+        launch.spawn.args.splice(0..0, configured.args);
+        install_run_env(&mut launch.spawn.env, configured.env);
+        return;
+    }
+    let config = launcher_config(agent, exe, servers, values);
     let Some(config) = config else {
         if launch.local_provider.is_some() {
             launch.session_mcp.left_out = enabled(servers).map(|(_, server)| server.name.clone()).collect();
             return;
         }
-        let direct = direct_with_plugins(agent, exe, servers, values, |launchable| grant(run, launchable));
-        let (args, env) = match direct {
-            Some(launched) => {
-                launch.session_mcp.left_out = launched.left_out;
-                (launched.args, launched.env)
-            }
-            None => self::launch(agent, servers, values),
-        };
+        let (args, env) = self::launch(agent, servers, values);
         launch.spawn.args.splice(0..0, args);
         launch.spawn.env.extend(env);
         return;
@@ -603,8 +529,8 @@ pub const TOKEN_VAR: &str = nexus_credentials::machine_key::CLOUD_TOOLS_ENV;
 /// `request_secret`.
 pub const APP_ADDRESS_VAR: &str = "NEXUS_MCP_APP_ADDR";
 pub const APP_TOKEN_VAR: &str = nexus_credentials::loopback_grant::APP_ENV;
-/// The app's socket and the run's launch credential, for a plugin's launcher under an agent that starts its servers
-/// itself (Codex, [`through_launcher_or_builtin`]). Their own names: the built-in server's [`APP_TOKEN_VAR`] holds
+/// The app's socket and the run's launch credential, for Codex's launcher. Codex starts its built-ins
+/// directly ([`through_launcher_or_builtin`]). The built-in server's [`APP_TOKEN_VAR`] holds
 /// another credential in the same environment. The launcher reads these first.
 pub const LAUNCH_ADDRESS_VAR: &str = "NEXUS_MCP_LAUNCH_ADDR";
 pub const LAUNCH_TOKEN_VAR: &str = nexus_credentials::loopback_grant::LAUNCH_ENV;
@@ -952,7 +878,17 @@ mod tests {
         nexus.command = Some("nexus".into());
         nexus.args = vec!["mcp".into()];
         let linear = server("linear", true, &["LINEAR_KEY"]);
-        let config = codex_launcher("/opt/nexus", &[nexus, linear], &Values::new());
+        let mut launchable = Default::default();
+        let config = codex_delivery::prepare(
+            "/opt/nexus",
+            &[nexus, linear],
+            &Values::new(),
+            AppServers::default(),
+            |entries| {
+                launchable = entries;
+                Some(("socket".into(), "token".into()))
+            },
+        );
         assert!(config.args.iter().any(|arg| {
             arg.starts_with("mcp_servers.linear=") && !arg.contains(nexus_agent_memory::tools::SHARING_ENV)
         }));
@@ -961,8 +897,8 @@ mod tests {
                 && arg.contains("--mcp-launch=nexus")
                 && arg.contains(nexus_agent_memory::tools::SHARING_ENV)
         }));
-        assert_eq!(config.launchable["nexus"].command, "nexus");
-        assert_eq!(config.launchable["nexus"].args, ["mcp"]);
+        assert_eq!(launchable["nexus"].command, "nexus");
+        assert_eq!(launchable["nexus"].args, ["mcp"]);
     }
 
     #[test]
@@ -1136,10 +1072,17 @@ mod tests {
         assert_eq!(agy.launchable["db"].inherited, InheritedEnv::AppCredentialOnly);
 
         // With the launcher's credential, the agent gets the socket and the credential, and every server starts.
-        let launched = through_launcher_or_builtin(SessionAgent::Claude, "/opt/nexus", &servers, &values, |servers| {
-            assert_eq!(servers.keys().collect::<Vec<_>>(), ["db"]);
-            Some(("127.0.0.1:4123".into(), "launch_tok".into()))
-        })
+        let launched = through_launcher_or_builtin(
+            SessionAgent::Claude,
+            "/opt/nexus",
+            &servers,
+            &values,
+            AppServers::default(),
+            |servers| {
+                assert_eq!(servers.keys().collect::<Vec<_>>(), ["db"]);
+                Some(("127.0.0.1:4123".into(), "launch_tok".into()))
+            },
+        )
         .expect("Claude's");
         assert!(launched.left_out.is_empty());
         assert!(
@@ -1148,10 +1091,6 @@ mod tests {
                 .contains(&(APP_ADDRESS_VAR.into(), "127.0.0.1:4123".into()))
         );
         assert!(launched.env.contains(&(APP_TOKEN_VAR.into(), "launch_tok".into())));
-        assert_eq!(
-            through_launcher_or_builtin(SessionAgent::Codex, "/opt/nexus", &servers, &values, |_| None),
-            None
-        );
     }
 
     /// Without the launcher's credential, only the built-in server starts, directly; no other server starts with
@@ -1164,8 +1103,15 @@ mod tests {
         remote.url = Some("https://mcp.example.test".into());
         let servers = [nexus, server("db", true, &["DB_TOKEN"]), remote];
         values.insert("db".into(), BTreeMap::from([("DB_TOKEN".into(), "db-secret".into())]));
-        let launched = through_launcher_or_builtin(SessionAgent::Claude, "/opt/nexus", &servers, &values, |_| None)
-            .expect("Claude's");
+        let launched = through_launcher_or_builtin(
+            SessionAgent::Claude,
+            "/opt/nexus",
+            &servers,
+            &values,
+            AppServers::default(),
+            |_| None,
+        )
+        .expect("Claude's");
         assert_eq!(launched.left_out, ["db", "remote"]);
         let mcp: serde_json::Value =
             serde_json::from_str(launched.args[0].strip_prefix("--mcp-config=").expect("a config")).expect("JSON");
@@ -1238,3 +1184,6 @@ mod tests {
         assert!(!session.launchable["db"].env.contains_key(CLIENT_VAR));
     }
 }
+
+#[cfg(test)]
+mod codex_delivery_tests;

@@ -182,9 +182,9 @@ impl Grants {
     }
 
     /// The answer to a [`LAUNCH_TOOLS`] call with an authorized `token`: the named server's command, arguments and
-    /// environment, values included, once. The agent stores the credential in plain text, so a second ask (anything
-    /// else that read it while the run lives) gets nothing; the agent starts each server once per run. A credential
-    /// that was not made for launching starts nothing.
+    /// environment, values included. Each grant allows one start per server.
+    /// An agent can store the credential in plain text. Reject repeat requests to prevent replay during the run.
+    /// A credential that was not made for launching starts nothing.
     pub fn launch(&mut self, token: &str, message: &Value) -> Value {
         let name = message["params"]["name"].as_str().unwrap_or_default();
         match self.launches.get_mut(token).and_then(|servers| servers.remove(name)) {

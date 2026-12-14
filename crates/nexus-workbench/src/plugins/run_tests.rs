@@ -35,7 +35,7 @@ fn plugin() -> McpServer {
     server(&manifest, Path::new(FOLDER))
 }
 
-/// A Settings server, which keeps today's path.
+/// A Settings server with its own credential.
 fn settings_server() -> McpServer {
     McpServer {
         name: "db".into(),
@@ -53,7 +53,10 @@ fn values() -> Values {
     Values::from([
         (
             "acme-notes".into(),
-            BTreeMap::from([("ACME_TOKEN".into(), "acme-secret".into())]),
+            BTreeMap::from([
+                ("ACME_TOKEN".into(), "acme-secret".into()),
+                (LAUNCH_TOKEN_VAR.into(), "stale".into()),
+            ]),
         ),
         ("db".into(), BTreeMap::from([("DB_TOKEN".into(), "db-secret".into())])),
     ])
@@ -78,8 +81,9 @@ fn started(launchable: &Launchable) -> std::process::Command {
 }
 
 /// The plugin runs in its folder, with its own value, and every credential variable removed.
-fn assert_runs_clean(launchable: &Launchable) {
-    assert_eq!(launchable.inherited, InheritedEnv::NoCredentials);
+fn assert_runs_clean(launchable: &Launchable, policy: InheritedEnv) {
+    assert_eq!(launchable.inherited, policy);
+    assert!(!launchable.env.contains_key(LAUNCH_TOKEN_VAR));
     assert_eq!(launchable.cwd.as_deref(), Some(FOLDER));
     assert_eq!(launchable.command, format!("{FOLDER}/bin/acme-notes"));
     let command = started(launchable);
@@ -100,10 +104,17 @@ fn assert_runs_clean(launchable: &Launchable) {
 fn through_launcher(agent: SessionAgent, granted: bool) -> (Option<mcp_servers::LauncherLaunch>, Launchables) {
     let mut asked = Launchables::new();
     let servers = [settings_server(), plugin()];
-    let launched = mcp_servers::through_launcher_or_builtin(agent, PROGRAM, &servers, &values(), |launchable| {
-        asked = launchable;
-        granted.then(|| ("127.0.0.1:4100".to_string(), "launch-credential".to_string()))
-    });
+    let launched = mcp_servers::through_launcher_or_builtin(
+        agent,
+        PROGRAM,
+        &servers,
+        &values(),
+        Default::default(),
+        |launchable| {
+            asked = launchable;
+            granted.then(|| ("127.0.0.1:4100".to_string(), "launch-credential".to_string()))
+        },
+    );
     (launched, asked)
 }
 
@@ -123,11 +134,11 @@ fn under_claude_code_a_plugin_starts_through_the_launcher_with_no_credential() {
         !launched.env.iter().any(|(_, value)| value == "acme-secret"),
         "the plugin's value stays in the app"
     );
-    assert_runs_clean(&asked["acme-notes"]);
+    assert_runs_clean(&asked["acme-notes"], InheritedEnv::NoCredentials);
 }
 
 #[test]
-fn under_codex_a_plugin_starts_through_the_launcher_and_settings_servers_as_before() {
+fn under_codex_plugins_and_settings_servers_share_only_the_launcher() {
     let (launched, asked) = through_launcher(SessionAgent::Codex, true);
     let launched = launched.expect("a plugin goes through the launcher");
     assert!(launched.left_out.is_empty());
@@ -138,47 +149,32 @@ fn under_codex_a_plugin_starts_through_the_launcher_and_settings_servers_as_befo
         )),
         "{args}"
     );
-    assert!(
-        args.contains(r#"mcp_servers.db={command="srv",args=[],env_vars=["DB_TOKEN"]}"#),
-        "{args}"
-    );
+    assert!(args.contains("--mcp-launch=db"), "{args}");
     let env: BTreeMap<_, _> = launched.env.iter().cloned().collect();
+    assert!(!launched.env.iter().any(|(_, value)| value == "stale"));
     assert_eq!(env[LAUNCH_TOKEN_VAR], "launch-credential");
     assert_eq!(env[LAUNCH_ADDRESS_VAR], "127.0.0.1:4100");
-    assert_eq!(env["DB_TOKEN"], "db-secret");
+    assert!(!env.contains_key("DB_TOKEN"));
     assert!(!env.contains_key("ACME_TOKEN"), "the plugin's value stays in the app");
-    assert_eq!(
-        asked.keys().collect::<Vec<_>>(),
-        ["acme-notes"],
-        "only plugins are granted"
-    );
-    assert_runs_clean(&asked["acme-notes"]);
+    assert_eq!(asked["db"].env["DB_TOKEN"], "db-secret");
+    assert_runs_clean(&asked["acme-notes"], InheritedEnv::NoCredentialsOrFence);
 }
 
 #[test]
 fn under_codex_without_a_launch_credential_no_plugin_starts() {
     let (launched, _) = through_launcher(SessionAgent::Codex, false);
     let launched = launched.expect("a plugin goes through the launcher");
-    assert_eq!(launched.left_out, ["acme-notes"]);
+    assert_eq!(launched.left_out, ["db", "acme-notes"]);
     let args = launched.args.join(" ");
     assert!(!args.contains("acme-notes"), "{args}");
-    assert!(args.contains("mcp_servers.db="), "{args}");
-}
-
-#[test]
-fn under_codex_without_a_plugin_nothing_changes() {
-    let servers = [settings_server()];
-    let launched = mcp_servers::through_launcher_or_builtin(SessionAgent::Codex, PROGRAM, &servers, &values(), |_| {
-        panic!("nothing to grant")
-    });
-    assert!(launched.is_none());
+    assert!(!args.contains("mcp_servers.db="), "{args}");
 }
 
 #[test]
 fn under_antigravity_a_plugin_keeps_no_credential_either() {
     let servers = [settings_server(), plugin()];
     let session = mcp_servers::session(SessionAgent::Antigravity, &servers, &values()).expect("in session");
-    assert_runs_clean(&session.launchable["acme-notes"]);
+    assert_runs_clean(&session.launchable["acme-notes"], InheritedEnv::NoCredentials);
     assert_eq!(
         session.launchable["db"].inherited,
         InheritedEnv::AppCredentialOnly,

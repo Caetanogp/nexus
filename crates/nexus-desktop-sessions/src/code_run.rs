@@ -2775,6 +2775,7 @@ impl Host for GpuiHost {
                         &launcher,
                         &servers,
                         &values,
+                        app_servers,
                         |launchable| {
                             let app = app.as_ref().filter(|_| !launcher.is_empty())?;
                             let (address, launch_token) = app.grant_launch(
@@ -2796,7 +2797,7 @@ impl Host for GpuiHost {
                         None => crate::mcp::launch(request.agent, &servers, &values),
                     };
                     args.splice(0..0, mcp_args);
-                    env.extend(mcp_env);
+                    nexus_workbench::mcp_servers::install_run_env(&mut env, mcp_env);
                     // agy writes its servers' environment to disk: it gets the launcher and a launch credential, and the
                     // values stay here (`app_socket.rs` answers the launcher).
                     let session_mcp = match nexus_workbench::mcp_servers::session(request.agent, &servers, &values) {

@@ -1135,7 +1135,7 @@ impl Host for HeadlessHost {
                         &fence_env,
                     );
                     args.splice(0..0, launched.args);
-                    env.extend(launched.env);
+                    nexus_workbench::mcp_servers::install_run_env(&mut env, launched.env);
                     app_names = launched.names;
                     session_mcp = launched.session;
                 } else if let Some(source) = cloud_tools.as_ref().filter(|_| offers_tools) {
@@ -1169,6 +1169,8 @@ impl Host for HeadlessHost {
                     env.extend(launched.env);
                     app_names = launched.names;
                     session_mcp = launched.session;
+                } else if !cloud {
+                    nexus_workbench::mcp_servers::install_run_env(&mut env, Vec::new());
                 }
                 // An agent that takes its servers in its session gets only the launched ones: not `mcp.json`'s, and not
                 // the remote servers it skipped.
