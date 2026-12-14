@@ -266,6 +266,8 @@ struct Registry {
     restarted: Vec<watch::restart::Restarted>,
     /// Restart notices a session's agent gets with its next message, by session.
     owed_notices: HashMap<String, Vec<String>>,
+    /// Why no exit notice reached a watched command's session, by command id, for its parent's stall report.
+    no_notice: HashMap<String, watch::NoNotice>,
 }
 
 #[derive(Default)]

@@ -565,12 +565,15 @@ fn facts(text: String, palette: Palette) -> Div {
         .child(text)
 }
 
-/// How a child ended: a check when it finished, a red cross when it failed, a square when it was stopped.
+/// How a child ended: a check when it finished, a red cross when it failed, a square when it was stopped, an alert
+/// in the needs-you hue when it stalled, and a clock in the waiting hue for a report sent while it still waits.
 fn status_mark(status: ResultStatus, palette: Palette) -> Icon {
     match status {
         ResultStatus::Completed => glyph(Lucide::Check, Palette::success()),
         ResultStatus::Failed => glyph(Lucide::X, palette.status_failed),
         ResultStatus::Stopped => glyph(Lucide::Square, palette.faint),
+        ResultStatus::Stalled => glyph(Lucide::CircleAlert, palette.status_info),
+        ResultStatus::Waiting => glyph(Lucide::Clock, palette.status_waiting),
     }
 }
 

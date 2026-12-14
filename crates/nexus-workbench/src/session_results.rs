@@ -46,6 +46,8 @@ impl ReadResult {
             ResultStatus::Completed => "Completed",
             ResultStatus::Failed => "Failed",
             ResultStatus::Stopped => "Stopped",
+            ResultStatus::Stalled => "Stalled",
+            ResultStatus::Waiting => "Waiting",
         }
     }
 }
@@ -114,6 +116,8 @@ fn frame(text: &str) -> Option<(ReadResult, &str)> {
         "completed" => ResultStatus::Completed,
         "stopped" => ResultStatus::Stopped,
         "failed" => ResultStatus::Failed,
+        "stalled" => ResultStatus::Stalled,
+        "waiting" => ResultStatus::Waiting,
         _ => return None,
     };
     let rest = rest.strip_prefix(" seq=\"")?;

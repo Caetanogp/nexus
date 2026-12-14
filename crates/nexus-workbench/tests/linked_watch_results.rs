@@ -14,7 +14,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use nexus_workbench::event::{PermissionMode, SessionAgent, ThreadSummary, WbEvent};
-use nexus_workbench::{Config, NewThread, StartChild, Wait, WaitAnswer, WaitMode, WatchNoticeLimit};
+use nexus_workbench::{Config, NewThread, ResultStatus, StartChild, Wait, WaitAnswer, WaitMode, WatchNoticeLimit};
 use serde_json::json;
 use support::watch::*;
 use support::*;
@@ -317,6 +317,14 @@ async fn declining_a_staged_watched_command_releases_the_child() {
     let name = held.and_then(|r| r.watching.clone()).unwrap_or_default();
     assert!(name.ends_with("(awaiting approval)"), "{answer:?}");
 
+    // A report sent while the command holds the child says more is to come.
+    s.workbench
+        .report_to_parent(&child.id, "The tests wait for approval")
+        .unwrap_or_else(|e| panic!("{e:?}"));
+    let answer = wait_on(&s, &lead.id, &child.id, Duration::from_secs(20)).await;
+    assert_eq!(answer.results.len(), 1, "{answer:?}");
+    assert_eq!(answer.results[0].status, ResultStatus::Waiting, "{answer:?}");
+
     let shown_before = summaries_of(&s, &child.id);
     s.workbench
         .terminal(&child.id, "decline", json!({"id": command}), true)
@@ -328,7 +336,20 @@ async fn declining_a_staged_watched_command_releases_the_child() {
     })
     .await;
     let answer = wait_on(&s, &lead.id, &child.id, Duration::from_secs(20)).await;
-    assert_eq!(answer.results.len(), 1, "{answer:?}");
+    // The report again, as no receipt confirmed it, and the turn's result.
+    assert_eq!(answer.results.len(), 2, "{answer:?}");
+    // No notice comes for a declined command: the child will do nothing more, and its parent is told so.
+    let result = answer
+        .results
+        .iter()
+        .find(|result| result.seq > 0)
+        .unwrap_or_else(|| panic!("{answer:?}"));
+    assert_eq!(result.status, ResultStatus::Stalled, "{answer:?}");
+    assert!(
+        result.last_message.contains(&format!("({command}) was declined.")),
+        "{}",
+        result.last_message
+    );
     s.workbench.shutdown().await;
     let _ = std::fs::remove_dir_all(&s.root);
 }

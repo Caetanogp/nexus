@@ -62,6 +62,10 @@ pub fn card_state(status: Option<Status>, asks: bool, result: Option<ResultStatu
         (Some(ResultStatus::Completed), _) => CardState::Completed,
         (Some(ResultStatus::Failed), _) => CardState::Failed,
         (Some(ResultStatus::Stopped), _) => CardState::Stopped,
+        // It stopped short of its work, and does nothing more until someone messages it.
+        (Some(ResultStatus::Stalled), _) => CardState::Needs,
+        // A report sent while a watched command or a sub-agent still holds it: more is to come.
+        (Some(ResultStatus::Waiting), _) => CardState::Running,
         (None, Some(Status::Failed)) => CardState::Failed,
         // Its turn ended and its result is on its way to the parent.
         (None, Some(_)) => CardState::Completed,

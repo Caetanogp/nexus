@@ -39,6 +39,9 @@ impl Workbench {
                 }
             }
             live.state().steered_notices.forget(&text);
+            if let Some(notice) = super::watch_notice(&text) {
+                self.inner.terminals.missed(&notice.id, super::NoNotice::Unread);
+            }
             if let Some(row) = unread_notice(&text) {
                 self.note_watch(id, row);
             }

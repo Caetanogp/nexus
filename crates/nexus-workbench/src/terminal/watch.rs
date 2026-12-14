@@ -20,6 +20,8 @@ mod queue;
 pub(crate) mod redeliver;
 #[path = "watch_restart.rs"]
 pub(crate) mod restart;
+#[path = "watch_silence.rs"]
+pub(crate) mod silence;
 #[cfg(test)]
 #[path = "watch_tests.rs"]
 mod tests;
@@ -51,6 +53,8 @@ pub(super) struct Watch {
     seen_end: bool,
     /// The notice was claimed and is being sent: its turn is not started yet, and may never start.
     delivering: bool,
+    /// The session was told the running command printed nothing for a while ([`silence`]).
+    pub(super) quiet_told: bool,
 }
 
 impl Watch {
@@ -256,11 +260,22 @@ impl Terminals {
 }
 
 impl Terminals {
-    /// The watched command of session `thread` whose notice can still wake it, named for a parent to read: its name,
-    /// or its id, and "awaiting approval" when the person has not answered it. None: no notice will come. While one
-    /// can, an idle linked session is still at work ([`Watch::pending`]). With several, the most recently started
-    /// one: the command the session waits on now, not an older one still in flight.
+    /// [`Terminals::pending_watch_command`]'s label alone.
+    #[cfg(test)]
     pub(crate) fn pending_watch(&self, scope: &str, thread: &str, limit: WatchNoticeLimit) -> Option<String> {
+        self.pending_watch_command(scope, thread, limit).map(|(_, label)| label)
+    }
+
+    /// The watched command of session `thread` whose notice can still wake it: its id, and its label for a parent to
+    /// read (its name, or its id, and "awaiting approval" when the person has not answered it). None: no notice will
+    /// come. While one can, an idle linked session is still at work ([`Watch::pending`]). With several, the most
+    /// recently started one: the command the session waits on now, not an older one still in flight.
+    pub(crate) fn pending_watch_command(
+        &self,
+        scope: &str,
+        thread: &str,
+        limit: WatchNoticeLimit,
+    ) -> Option<(String, String)> {
         let registry = self.0.lock().unwrap_or_else(|p| p.into_inner());
         let room = registry.watch_budget.has_room(thread, limit);
         let pending = registry.entries.iter().enumerate().filter_map(|(order, entry)| {
@@ -282,9 +297,54 @@ impl Terminals {
             } else {
                 name
             };
-            Some(((started, order), label))
+            Some(((started, order), (state.info.id.clone(), label)))
         });
-        pending.max_by_key(|(key, _)| *key).map(|(_, label)| label)
+        pending.max_by_key(|(key, _)| *key).map(|(_, command)| command)
+    }
+
+    /// Why no exit notice reached the session for command `id`, when Nexus knows. The session's wake-up limit counts
+    /// when its budget has no room now.
+    pub(crate) fn no_notice(&self, thread: &str, id: &str, limit: WatchNoticeLimit) -> Option<NoNotice> {
+        let registry = self.0.lock().unwrap_or_else(|p| p.into_inner());
+        registry
+            .no_notice
+            .get(id)
+            .copied()
+            .or_else(|| (!registry.watch_budget.has_room(thread, limit)).then_some(NoNotice::Limit))
+    }
+
+    fn missed(&self, id: &str, why: NoNotice) {
+        let mut registry = self.0.lock().unwrap_or_else(|p| p.into_inner());
+        registry.no_notice.insert(id.into(), why);
+    }
+
+    /// Command `id` of session `thread` as it is now, live or from history.
+    pub(crate) fn command_info(&self, scope: &str, thread: &str, id: &str) -> Option<super::Info> {
+        self.history(scope, thread).ok()?.into_iter().find(|info| info.id == id)
+    }
+}
+
+/// Why no exit notice reached a session.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum NoNotice {
+    /// The session's wake-up limit for watched commands was spent.
+    Limit,
+    /// Its agent was not running, or the session was halted, when the notice was due.
+    Undelivered,
+    /// The notice went, and went again, but no turn read it ([`redeliver`]).
+    Unread,
+}
+
+impl NoNotice {
+    /// The sentence a parent reads.
+    pub(crate) fn why(self) -> &'static str {
+        match self {
+            NoNotice::Limit => "No notice reached it: the session reached its wake-up limit for watched commands.",
+            NoNotice::Undelivered => {
+                "No notice reached it: its agent was not running, or the session was halted, when the command ended."
+            }
+            NoNotice::Unread => "No notice reached it: its turns ended before it read the notice, even after retries.",
+        }
     }
 }
 
@@ -500,14 +560,14 @@ impl Workbench {
         self.child_moved(thread_id);
     }
 
-    /// The watched command a notice of which can still wake `thread_id`, so an idle linked session is still at work
-    /// ([`Terminals::pending_watch`]). A halted session refuses notices, so none can wake it.
-    pub(crate) fn watch_hold(&self, thread_id: &str, halted: bool) -> Option<String> {
+    /// The watched command a notice of which can still wake `thread_id`, by id and label, so an idle linked session is
+    /// still at work ([`Terminals::pending_watch_command`]). A halted session refuses notices, so none can wake it.
+    pub(crate) fn watch_hold_command(&self, thread_id: &str, halted: bool) -> Option<(String, String)> {
         if halted {
             return None;
         }
         let terminals = &self.inner.terminals;
-        terminals.pending_watch(&self.config().scope, thread_id, self.watch_notice_limit())
+        terminals.pending_watch_command(&self.config().scope, thread_id, self.watch_notice_limit())
     }
 
     /// A lowered wake-up limit can leave a session with no notice to wait for: every running session shows it again
@@ -529,6 +589,7 @@ impl Workbench {
                 "nexus-workbench: {thread_id}: no Tokio runtime, so the exit notice of watched command {} was not sent",
                 exit.id
             );
+            self.inner.terminals.missed(&exit.id, NoNotice::Undelivered);
             self.note_watch(thread_id, undelivered_notice(exit));
             return;
         }
@@ -537,6 +598,7 @@ impl Workbench {
                 "nexus-workbench: {thread_id}: sending the exit notice of watched command {} panicked",
                 exit.id
             );
+            self.inner.terminals.missed(&exit.id, NoNotice::Undelivered);
             self.note_watch(thread_id, undelivered_notice(exit));
         }
     }
@@ -563,10 +625,14 @@ impl Workbench {
                      wake-up limit for watched commands was reached",
                     exit.id
                 );
+                terminals.missed(&exit.id, NoNotice::Limit);
                 self.note_watch(thread_id, BUDGET_SPENT.into());
                 return;
             }
-            Slot::Dropped => return,
+            Slot::Dropped => {
+                terminals.missed(&exit.id, NoNotice::Limit);
+                return;
+            }
         };
         let Err(error) = self.deliver_notice(
             thread_id,
@@ -576,6 +642,7 @@ impl Workbench {
             return;
         };
         terminals.watch_budget(|budget| budget.refund(thread_id, epoch));
+        terminals.missed(&exit.id, NoNotice::Undelivered);
         eprintln!(
             "nexus-workbench: {thread_id}: the exit notice of watched command {} was not delivered: {error}",
             exit.id

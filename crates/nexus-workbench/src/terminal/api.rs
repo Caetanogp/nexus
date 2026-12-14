@@ -149,7 +149,7 @@ impl Workbench {
                 // Marked when staged, so a command the person approves in Ask first mode keeps it. A shell the agent
                 // opens is one the person may type into, so it keeps the person's pager.
                 state.info.agent_written = !human && !state.info.interactive;
-                // A refused watch is never requested, so no reader expects a notice for it (`pending_watch`).
+                // A refused watch is never requested, so no reader expects a notice for it (`pending_watch_command`).
                 state.watch.requested = wants_watch && !watch_refused;
                 state.info.watched = state.watch.requested;
                 state.keep_running = keep_running && !human;

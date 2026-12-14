@@ -12,6 +12,7 @@
 mod notes;
 #[cfg(test)]
 mod owed_tests;
+pub(crate) mod stalls;
 mod watch_results;
 
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -64,6 +65,11 @@ pub enum ResultStatus {
     Stopped,
     /// An error, a crash, or a start that failed before the agent ran.
     Failed,
+    /// It ended a turn while a watched command held it, and no notice woke it again: it did not finish its work, and
+    /// will do nothing more by itself ([`stalls`]).
+    Stalled,
+    /// A report it sent while a watched command or a background sub-agent still holds it: more is to come.
+    Waiting,
 }
 
 impl ResultStatus {
@@ -80,6 +86,8 @@ impl ResultStatus {
             ResultStatus::Completed => "completed",
             ResultStatus::Stopped => "stopped",
             ResultStatus::Failed => "failed",
+            ResultStatus::Stalled => "stalled",
+            ResultStatus::Waiting => "waiting",
         }
     }
 }
@@ -434,6 +442,8 @@ pub(crate) struct Links {
     next: u64,
     /// What each parent's last answer listed as blocked: a wait returns early on a blocked set only when it changed.
     blocked: HashMap<String, Vec<(String, BlockReason)>>,
+    /// The turn a watched command held, by session ([`stalls`]).
+    held_ends: HashMap<String, stalls::HeldEnd>,
 }
 
 /// Shared by direct report delivery and sweeps. A slot lasts through the launch, and overflow stays queued.
@@ -1050,8 +1060,10 @@ impl Workbench {
         let mut snap = snapshot();
         // Only an idle session with nothing else holding it can be held for a notice.
         let mut watching = None;
+        let mut held_by = None;
         if snap.as_ref().is_some_and(|snap| snap.idle && !snap.held) {
-            watching = self.watch_hold(id, record.halt.is_some());
+            held_by = self.watch_hold_command(id, record.halt.is_some());
+            watching = held_by.as_ref().map(|(_, label)| label.clone());
             if watching.is_none() {
                 // A notice that just went out has started its turn by now: look again.
                 snap = snapshot();
@@ -1072,6 +1084,9 @@ impl Workbench {
             && self.pending_checkpoint(id).is_some();
         let finished = !starting && finished_live && !measuring;
         let end = self.last_end(&record.summary.id)?;
+        if let (Some((command, label)), Some(end), true) = (&held_by, &end, background) {
+            self.note_held_end(id, end.seq, command, label);
+        }
         // Owed while measuring too (`has_result`), but not offered until measured ([`Workbench::pending_of`]).
         let reply_end = if !starting && finished_live {
             self.reply_end(&record, end.as_ref())?
@@ -1153,7 +1168,12 @@ impl Workbench {
                         session_id: summary.id.clone(),
                         title: summary.title.clone(),
                         agent: summary.agent,
-                        status: ResultStatus::Completed,
+                        // Sent while a watched command or a sub-agent holds it: the parent knows more is to come.
+                        status: if view.background {
+                            ResultStatus::Waiting
+                        } else {
+                            ResultStatus::Completed
+                        },
                         tests: tests_line(&report.text),
                         last_message: report.text,
                         cost_usd: summary.cost_usd,
@@ -1231,6 +1251,11 @@ impl Workbench {
         // Its final message's own Tests line, whole even when the joined text is cut.
         let tests = tests_line(&text);
         let text = self.with_held_turns(&view.record, end, text)?;
+        // A turn a watched command held, and nothing woke again: the parent is told it stalled, and why.
+        let (status, text) = match self.stall_of(view, end) {
+            Some(why) => (ResultStatus::Stalled, format!("{why}\n\nIts last message:\n{text}")),
+            None => (status, text),
+        };
         let (branch, base, changes) = worktree_fields(summary);
         Ok(SessionResult {
             session_id: summary.id.clone(),
@@ -1978,8 +2003,11 @@ impl Workbench {
         self.offer_results(id);
     }
 
-    /// Lets expired owed turns go and retries child results for live and armed parents.
+    /// Tells sessions about silent watched commands, lets expired owed turns go, and retries child results for live
+    /// and armed parents.
     pub(crate) fn sweep_links(&self) {
+        // A watched command that never exits sends no notice: its session hears that it may be hung.
+        self.sweep_hung_watches(crate::terminal::watch::silence::WATCH_SILENCE);
         for (id, live) in self.all_live() {
             let (owed, notice) = {
                 let mut state = live.state();
