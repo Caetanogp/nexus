@@ -21,6 +21,7 @@ mod assistant_title;
 mod backdrop;
 mod backdrop_live;
 mod blocked_models;
+mod bulk_delete;
 mod chat_attachments;
 mod chat_choices;
 mod chat_column;

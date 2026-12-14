@@ -344,13 +344,12 @@ impl Workspace {
         self.bulk_update(move |args| args.pinned = Some(pin), cx);
     }
 
-    /// Delete the picked sessions, as a row's Delete does each one (a cloud session goes with its machine).
+    /// Delete the picked sessions after the one confirmation, with no further question (`bulk_delete.rs`).
     fn bulk_delete(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.overlay.close_session_menu();
         let ids = self.picked_ids(self.sidebar.state(cx));
         self.clear_picked(cx);
-        for id in ids {
-            self.delete_session(id, window, cx);
-        }
+        self.delete_confirmed(ids, window, cx);
     }
 
     /// Select mode's head over the list: the three-state check for the rows shown, the count, and Done.
@@ -552,7 +551,11 @@ impl Workspace {
                         })),
                     ),
             ),
-            Some(BulkMenu::Delete) => Some(
+            Some(BulkMenu::Delete) => Some({
+                // Confirming deletes them all, worktrees and uncommitted changes too: nothing asks again.
+                let worktrees = picked.iter().filter(|session| session.has_worktree).count();
+                let (what, worktrees) = super::bulk_delete::confirm_lines(count, worktrees);
+                let line = |text: String| div().px(px(8.)).pb(px(6.)).text_color(palette.muted).child(text);
                 bulk_menu_box(BulkMenu::Delete, palette)
                     .child(
                         div()
@@ -567,10 +570,8 @@ impl Workspace {
                                 format!("Delete {count} sessions?").into()
                             }),
                     )
-                    .child(div().px(px(8.)).pb(px(6.)).text_color(palette.muted).child(tr(
-                        "The sessions and their history go away for everyone. Branches and pull requests \
-                                 stay on GitHub.",
-                    )))
+                    .child(line(what))
+                    .children(worktrees.map(line))
                     .when(running > 0, |body| {
                         body.child(
                             div()
@@ -606,8 +607,8 @@ impl Workspace {
                                     }),
                                 ),
                             ),
-                    ),
-            ),
+                    )
+            }),
             None => None,
         };
         let popup = body.map(|body| {

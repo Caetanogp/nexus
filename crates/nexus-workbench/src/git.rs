@@ -11,6 +11,9 @@ use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
 pub mod editor;
+mod force_remove;
+
+pub(crate) use force_remove::force_drop_worktree;
 
 /// The checked-out branch of the repository at `path` (a worktree too), or None for a detached HEAD or no repository.
 pub fn branch(path: &Path) -> Option<String> {
@@ -953,18 +956,15 @@ pub fn remove_worktree_beyond(repo: &Path, dir: &Path, pushed: Option<&str>) -> 
 
 /// [`remove_worktree`] without its check for work: for a caller that made it. git still refuses a folder that is not
 /// one of the repository's worktrees.
+/// The person's confirmed delete uses [`force_drop_worktree`] instead.
 pub fn drop_worktree(repo: &Path, dir: &Path) -> Result<(), String> {
-    drop_worktree_with_force(repo, dir, false)
-}
-
-pub(crate) fn drop_worktree_with_force(repo: &Path, dir: &Path, discard_uncommitted: bool) -> Result<(), String> {
     if !dir.exists() {
         return changing_worktrees(repo, || git(repo, &["worktree", "prune"])).map(drop);
     }
     let path = dir.to_string_lossy();
     let mut args = vec!["worktree", "remove", path.as_ref()];
     // git refuses to remove a worktree with submodules unless forced; `would_lose_work` checked them already.
-    if discard_uncommitted || dir.join(".gitmodules").exists() {
+    if dir.join(".gitmodules").exists() {
         args.push("--force");
     }
     changing_worktrees(repo, || git(repo, &args)).map(drop)

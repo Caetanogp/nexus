@@ -3779,7 +3779,8 @@ impl Workbench {
         Ok(Some(format!("The session is deleted. {}", left.join(" "))))
     }
 
-    /// With confirmation, remove the entire session worktree. Its local branch stays.
+    /// With confirmation (`discard_uncommitted`), remove the entire session worktree, whatever it holds or however git
+    /// refuses ([`git::force_drop_worktree`]). Its local branch stays.
     pub async fn delete_thread_with_options(&self, thread_id: &str, discard_uncommitted: bool) -> Result<Vec<String>> {
         let record = self.record(thread_id)?;
         let project = self.store().project(&record.summary.project_id)?;
@@ -3823,7 +3824,13 @@ impl Workbench {
                     if !discard_uncommitted && git::is_worktree(&dir) {
                         git::would_lose_work(&dir)?;
                     }
-                    if let Err(error) = git::drop_worktree_with_force(repo, &dir, discard_uncommitted) {
+                    // Confirmed: dirty, untracked, locked or moved, the worktree goes (`git/force_remove.rs`).
+                    let dropped = if discard_uncommitted {
+                        git::force_drop_worktree(repo, &dir)
+                    } else {
+                        git::drop_worktree(repo, &dir)
+                    };
+                    if let Err(error) = dropped {
                         if discard_uncommitted && git::is_worktree(&dir) {
                             return Err(error);
                         }
@@ -3853,7 +3860,8 @@ impl Workbench {
         self.checkpoints().remove(thread_id);
         for side in side_chats {
             // Another window may have closed the side chat while the parent was stopping.
-            if let Err(error) = Box::pin(self.delete_thread_with_options(&side.summary.id, false)).await
+            // A confirmed delete covers its side chats too: they share its folder.
+            if let Err(error) = Box::pin(self.delete_thread_with_options(&side.summary.id, discard_uncommitted)).await
                 && self.store().thread(&side.summary.id)?.is_some()
             {
                 return Err(error);

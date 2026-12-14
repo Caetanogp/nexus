@@ -1216,19 +1216,7 @@ impl Workspace {
             },
             move |this, ended, window, cx| match ended {
                 Ok(crate::cloud::Ended::Gone) => {
-                    // Ended while it started: its waiting messages go, and so does its start.
-                    let ours = |start: &CloudStart| start.is_session(&session);
-                    if let Some(start) = this.cloud_ui.starting.take_if(|start| ours(start)) {
-                        start.waiting.end();
-                        this.code_form.starting = None;
-                    }
-                    let open = this.starting_cloud().filter(|start| ours(start));
-                    if let Some(start) = open {
-                        start.waiting.end();
-                    }
-                    if open.is_some() || matches!(&this.view, View::Code(open) if open.id == session) {
-                        this.open_new_code(window, cx);
-                    }
+                    this.cloud_session_gone(&session, window, cx);
                     this.composer.edit(cx, |composer, _| {
                         composer.note = Some(words::ended_text(&title, end).into())
                     });
@@ -1252,6 +1240,23 @@ impl Workspace {
                 }
             },
         );
+    }
+
+    /// Cloud session `session` and its machine are gone. Ended while it started: its waiting messages go, and so does
+    /// its start. On screen, New session takes its place.
+    pub(super) fn cloud_session_gone(&mut self, session: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let ours = |start: &CloudStart| start.is_session(session);
+        if let Some(start) = self.cloud_ui.starting.take_if(|start| ours(start)) {
+            start.waiting.end();
+            self.code_form.starting = None;
+        }
+        let open = self.starting_cloud().filter(|start| ours(start));
+        if let Some(start) = open {
+            start.waiting.end();
+        }
+        if open.is_some() || matches!(&self.view, View::Code(open) if open.id == session) {
+            self.open_new_code(window, cx);
+        }
     }
 
     /// The cloud machine holding session `session` (`machineForSession`), when one does.

@@ -4496,13 +4496,11 @@ async fn deleting_a_dirty_worktree_requires_confirmation_and_preserves_local_com
     git(path, &["switch", "--detach", "--quiet"]);
     git(path, &["commit", "--quiet", "-m", "detached worktree changes"]);
 
+    // A confirmed delete goes through a lock too, with the side chat that shares the folder.
     let side = workbench.side_chat(&created.id).await.expect("create side chat");
+    assert_eq!(workbench.folder(&side.id).expect("side chat exists"), path);
     let path_arg = path.to_str().expect("worktree path");
     git(&repo, &["worktree", "lock", path_arg]);
-    assert!(workbench.delete_thread_with_options(&created.id, true).await.is_err());
-    assert_eq!(workbench.folder(&side.id).expect("side chat still exists"), path);
-    assert!(draft.exists() && nested.join(".git").exists() && submodule.join("scratch.txt").exists());
-    git(&repo, &["worktree", "unlock", path_arg]);
 
     workbench
         .delete_thread_with_options(&created.id, true)
