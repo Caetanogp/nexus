@@ -29,7 +29,7 @@ use serde_json::{Map, Value};
 
 use super::code_view::CodeView;
 use super::queue_drag::{QueuedDrag, grip};
-use super::{View, Workspace, glyph, transcript};
+use super::{View, Workspace, transcript};
 use crate::agents::modes::{MODES, mode_words};
 use crate::code::{Block, CodeSession, Todo, TodoStatus};
 use crate::i18n::tr;
@@ -45,7 +45,9 @@ pub(super) use crate::models::agent_questions::{
     questions_of,
 };
 pub(super) use crate::models::permission_rules::describe_all;
-pub(super) use crate::ui::card_buttons::{answer_button, answer_button_with, reason_field, text_button};
+pub(super) use crate::ui::card_buttons::{
+    answer_button, answer_button_with, card, card_head, reason_field, text_button,
+};
 pub(super) use crate::ui::dock_pieces::{action_button, effort_chip, queue_line, queued_chip, queued_header};
 
 use crate::models::effort::raw_id;
@@ -181,7 +183,7 @@ impl Dock {
                 }
             }),
         ];
-        let (secret, typed) = super::secret_card::SecretCard::new(window, cx);
+        let (secret, typed) = super::secret_card::new_card(window, cx);
         subscriptions.push(typed);
         for (ix, other) in others.iter().enumerate() {
             subscriptions.push(cx.subscribe_in(
@@ -1865,27 +1867,6 @@ impl Workspace {
             None => div().into_any_element(),
         }
     }
-}
-
-/// A dock card (`.composer.wb-approval`).
-pub(super) fn card(palette: Palette) -> Div {
-    v_flex()
-        .w_full()
-        .p(px(16.))
-        .gap(px(10.))
-        .rounded(px(16.))
-        .bg(palette.raised)
-        .border_1()
-        .border_color(palette.faint)
-}
-
-pub(super) fn card_head(icon: Lucide, title: String, palette: Palette) -> impl IntoElement {
-    h_flex()
-        .gap(px(8.))
-        .text_size(px(14.))
-        .font_weight(FontWeight::MEDIUM)
-        .child(glyph(icon, palette.foreground))
-        .child(title)
 }
 
 /// An option's number key, which is also its mark: filled when picked, round for one choice, square for many.

@@ -5770,6 +5770,7 @@ dependencies = [
  "gpui-pre",
  "log",
  "nexus-desktop-composer",
+ "nexus-desktop-mcp",
  "nexus-desktop-models",
  "nexus-desktop-services",
  "nexus-desktop-sessions",

@@ -3,9 +3,10 @@
 //! app's `CodeView` through [`nav::NavView`]. Then the view's small states (`state.rs`), a jump to an event
 //! (`jump.rs`), what the view keeps per turn and message (`answer_files.rs`, `auto_page.rs`, `sent_images.rs`), the
 //! cards and helpers it holds (`start_card.rs`, `action_card.rs`, `agent_switch.rs`, `auto_browser.rs`, `cite.rs`),
-//! find's state, rules and query (`find.rs`, `find_query.rs`), the subsession cards (`subsession_card`), and the dock's
-//! tool requests and their keys (`permission_queue.rs`, `approval_keys.rs`). The app's `workspace/code_view.rs` still
-//! holds the view, draws these and drives them; its files re-export what moved here at the old paths.
+//! find's state, rules and query (`find.rs`, `find_query.rs`), the subsession cards (`subsession_card`), the dock's
+//! tool requests and their keys, and a request for a secret (`permission_queue.rs`, `approval_keys.rs`,
+//! `secret_card.rs`). The app's `workspace/code_view.rs` still holds the view, draws these and drives them; its files
+//! re-export what moved here at the old paths.
 
 pub mod action_card;
 pub mod agent_switch;
@@ -20,6 +21,7 @@ pub mod jump;
 pub mod nav;
 pub mod permission_queue;
 pub mod scrollback;
+pub mod secret_card;
 pub mod sent_images;
 pub mod start_card;
 pub mod state;

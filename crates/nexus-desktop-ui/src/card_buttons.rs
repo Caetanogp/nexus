@@ -1,13 +1,14 @@
-//! The buttons and the reason box on a Code session's cards (questions, approvals, plans) and on queued chips.
+//! The frame, head, buttons and reason box of a Code session's cards (questions, approvals, plans) and on queued chips.
 
-use gpui_kit::component::h_flex;
 use gpui_kit::component::input::{Input, InputState};
+use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
 use gpui_kit::assets::IconName as Lucide;
 use nexus_workbench::event::PermissionMode;
 
+use crate::buttons::glyph;
 use crate::palette::Palette;
 
 /// A control that takes the keyboard: a button for screen readers, a stop on Tab, and a `ring` border while focused
@@ -127,4 +128,26 @@ pub fn mode_icon(mode: PermissionMode) -> Lucide {
         PermissionMode::Plan => Lucide::Map,
         PermissionMode::BypassPermissions => Lucide::ShieldOff,
     }
+}
+
+/// A dock card (`.composer.wb-approval`): a question, a plan, a secret.
+pub fn card(palette: Palette) -> Div {
+    v_flex()
+        .w_full()
+        .p(px(16.))
+        .gap(px(10.))
+        .rounded(px(16.))
+        .bg(palette.raised)
+        .border_1()
+        .border_color(palette.faint)
+}
+
+/// A dock card's head: its icon and title.
+pub fn card_head(icon: Lucide, title: String, palette: Palette) -> impl IntoElement {
+    h_flex()
+        .gap(px(8.))
+        .text_size(px(14.))
+        .font_weight(FontWeight::MEDIUM)
+        .child(glyph(icon, palette.foreground))
+        .child(title)
 }

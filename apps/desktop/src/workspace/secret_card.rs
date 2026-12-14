@@ -1,57 +1,36 @@
-//! An agent's request for a secret, in its session's dock in place of the composer (the Nexus app's
-//! `secret-request-card.tsx`): what the secret is and why, a password field, Decline and Provide.
-//!
-//! The value stays in the card's masked field until Provide hands it to the runner (`code_run/secret_request.rs`), which
-//! writes it to a private file and gives the agent only the path. It never enters the transcript, a draft, the
-//! notification or a log. Decline ends the request with no file. The field empties after either answer, and when the
-//! card changes to another request.
+//! An agent's request for a secret, in its session's dock in place of the composer. The card's state and drawing are
+//! `nexus_desktop_code_view::secret_card`; this file makes its field, follows the open request and sends the answer
+//! to the runner (`code_run/secret_request.rs`).
 
-use gpui_kit::assets::IconName as Lucide;
-use gpui_kit::component::input::{Input, InputEvent, InputState};
-use gpui_kit::component::{h_flex, v_flex};
-use gpui_kit::prelude::*;
+use std::rc::Rc;
+
+use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::*;
 use nexus_desktop_mcp::secret_request::SecretRequest;
 
-use super::code_dock::{agent_name, answer_button, card, card_head};
+pub(super) use nexus_desktop_code_view::secret_card::SecretCard;
+
+use super::code_dock::agent_name;
 use super::{View, Workspace};
 use crate::palette::Palette;
 
-/// The card's state, kept with the open session's dock.
-pub(super) struct SecretCard {
-    /// The password field.
-    field: Entity<InputState>,
-    /// The request the field was typed for.
-    for_id: Option<String>,
-    sending: bool,
-    problem: Option<SharedString>,
-}
-
-impl SecretCard {
-    pub fn new(window: &mut Window, cx: &mut Context<Workspace>) -> (SecretCard, Subscription) {
-        let field = cx.new(|cx| {
-            InputState::new(window, cx)
-                .masked(true)
-                .placeholder("Paste the secret…")
-        });
-        // Enter provides it, as the Nexus app's form submits; typing turns Provide on.
-        let subscription = cx.subscribe_in(
-            &field,
-            window,
-            |this: &mut Workspace, _, event: &InputEvent, window, cx| match event {
-                InputEvent::PressEnter { .. } => this.answer_secret(true, window, cx),
-                InputEvent::Change => cx.notify(),
-                _ => {}
-            },
-        );
-        let card = SecretCard {
-            field,
-            for_id: None,
-            sending: false,
-            problem: None,
-        };
-        (card, subscription)
-    }
+/// The card around a masked field, and the field's subscription: Enter provides it, typing turns Provide on.
+pub(super) fn new_card(window: &mut Window, cx: &mut Context<Workspace>) -> (SecretCard, Subscription) {
+    let field = cx.new(|cx| {
+        InputState::new(window, cx)
+            .masked(true)
+            .placeholder("Paste the secret…")
+    });
+    let subscription = cx.subscribe_in(
+        &field,
+        window,
+        |this: &mut Workspace, _, event: &InputEvent, window, cx| match event {
+            InputEvent::PressEnter { .. } => this.answer_secret(true, window, cx),
+            InputEvent::Change => cx.notify(),
+            _ => {}
+        },
+    );
+    (SecretCard::new(field), subscription)
 }
 
 impl Workspace {
@@ -69,20 +48,9 @@ impl Workspace {
         let View::Code(view) = &mut self.view else {
             return;
         };
-        let card = &mut view.dock.secret;
-        if card.for_id == request {
-            return;
+        if view.dock.secret.follow(request, window, cx) {
+            cx.notify();
         }
-        card.for_id = request.clone();
-        card.sending = false;
-        card.problem = None;
-        card.field.update(cx, |state, cx| {
-            state.set_value("", window, cx);
-            if request.is_some() {
-                state.focus(window, cx);
-            }
-        });
-        cx.notify();
     }
 
     /// Provide the value typed (`provide`), or decline.
@@ -93,14 +61,10 @@ impl Workspace {
         let (View::Code(view), Some(runner)) = (&mut self.view, &self.runner) else {
             return;
         };
-        let card = &mut view.dock.secret;
-        let value = card.field.read(cx).value().to_string();
-        if card.sending || (provide && value.is_empty()) {
+        let Some(value) = view.dock.secret.begin(provide, cx) else {
             return;
-        }
-        card.sending = true;
-        card.problem = None;
-        let answered = runner.answer_secret(request.id, provide.then_some(value));
+        };
+        let answered = runner.answer_secret(request.id, value);
         cx.notify();
         cx.spawn_in(window, async move |this, cx| {
             let result = answered
@@ -110,12 +74,7 @@ impl Workspace {
                 let View::Code(view) = &mut this.view else {
                     return;
                 };
-                let card = &mut view.dock.secret;
-                card.sending = false;
-                match result {
-                    Ok(()) => card.field.update(cx, |state, cx| state.set_value("", window, cx)),
-                    Err(error) => card.problem = Some(error.into()),
-                }
+                view.dock.secret.landed(result, window, cx);
                 cx.notify();
             });
         })
@@ -129,81 +88,16 @@ impl Workspace {
         palette: Palette,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let card_state = &view.dock.secret;
         let name = self
             .code_session()
             .map(|session| agent_name(session.agent))
             .unwrap_or("The agent");
-        let typed = !card_state.field.read(cx).value().is_empty();
-        let sending = card_state.sending;
-        card(palette)
-            .child(card_head(
-                Lucide::KeyRound,
-                format!("{name} asks for a secret"),
-                palette,
-            ))
-            .child(
-                v_flex()
-                    .gap(px(2.))
-                    .child(
-                        div()
-                            .text_size(px(14.))
-                            .font_weight(FontWeight::MEDIUM)
-                            .child(request.name.clone()),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(13.))
-                            .text_color(palette.muted)
-                            .child(request.reason.clone()),
-                    ),
-            )
-            .child(
-                div()
-                    .w_full()
-                    .h(px(32.))
-                    .px(px(10.))
-                    .flex()
-                    .items_center()
-                    .rounded(px(8.))
-                    .border_1()
-                    .border_color(palette.border)
-                    .bg(palette.background)
-                    .text_size(px(13.))
-                    .child(Input::new(&card_state.field).appearance(false).disabled(sending)),
-            )
-            .child(div().text_size(px(12.5)).text_color(palette.faint).child(
-                "The agent gets a private file that holds it, never the value. The file is deleted when the agent \
-                 stops, or after 15 minutes.",
-            ))
-            .when_some(card_state.problem.clone(), |card, problem| {
-                card.child(div().text_size(px(13.)).text_color(palette.destructive).child(problem))
-            })
-            .child(
-                h_flex()
-                    .gap(px(8.))
-                    .child(
-                        div()
-                            .flex_1()
-                            .text_size(px(12.5))
-                            .text_color(palette.faint)
-                            .child("This agent is waiting for your answer."),
-                    )
-                    .child(
-                        answer_button("secret-decline", "Decline", false, !sending, palette)
-                            .on_click(cx.listener(|this, _, window, cx| this.answer_secret(false, window, cx))),
-                    )
-                    .child(
-                        answer_button(
-                            "secret-provide",
-                            if sending { "Providing…" } else { "Provide" },
-                            true,
-                            typed && !sending,
-                            palette,
-                        )
-                        .on_click(cx.listener(|this, _, window, cx| this.answer_secret(true, window, cx))),
-                    ),
-            )
-            .into_any_element()
+        let this = cx.weak_entity();
+        let on_answer = Rc::new(move |provide: bool, window: &mut Window, cx: &mut App| {
+            if let Some(this) = this.upgrade() {
+                this.update(cx, |this, cx| this.answer_secret(provide, window, cx));
+            }
+        });
+        view.dock.secret.render(name, request, palette, on_answer, cx)
     }
 }
