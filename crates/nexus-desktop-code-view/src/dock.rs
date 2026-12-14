@@ -26,6 +26,13 @@ pub enum Menu {
     Mode,
 }
 
+/// A row of the composer's queue, by its message: one sent into the running turn, or one queued behind it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum QueueRow {
+    Sent(i64),
+    Queued(i64),
+}
+
 /// The dock's own state, kept with the open session: the text fields, a question's picks, the open menu.
 pub struct Dock {
     pub tray_layout: nexus_desktop_command_tray::Layout,
@@ -44,6 +51,8 @@ pub struct Dock {
     /// Queued messages sent now or taken back whose request has not answered: a second press does nothing. A failed
     /// request clears them (the app's `on_code_events`).
     pub acting: HashSet<i64>,
+    /// The queue's row under the pointer: it opens to its whole message (`dock_pieces::queue_text`).
+    pub hovered: Option<QueueRow>,
     /// Nexus commands typed during the turn, in order: they run when it ends (the app's `slash.rs`).
     pub commands: Vec<nexus_desktop_models::slash::QueuedCommand>,
     /// The options picked, by question.
@@ -90,6 +99,7 @@ impl Dock {
             queued_edit: None,
             fresh: None,
             acting: HashSet::new(),
+            hovered: None,
             commands: Vec::new(),
             picked: HashMap::new(),
             custom: HashMap::new(),

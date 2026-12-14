@@ -26,25 +26,86 @@ pub fn queued_header(count: usize, when: &'static str, palette: Palette) -> Div 
         .child(div().text_color(palette.faint).child(when))
 }
 
-/// A queued message's chip: its place in the queue and its first words. Its actions follow.
-pub fn queued_chip(id: impl Into<ElementId>, ix: usize, text: &str, palette: Palette) -> Stateful<Div> {
-    queued_chip_led(id, ix, text, None, palette)
+/// A queued message's line height.
+pub const QUEUE_LINE: f32 = 20.;
+/// How many lines a queued message opens to under the pointer. The rest scrolls inside its row.
+pub const QUEUE_OPEN_LINES: f32 = 8.;
+/// How much taller than its one line an open queued message can be. A queue list's own cap grows by this while one
+/// of its rows is open, so the open row is never clipped by the list.
+pub const QUEUE_OPEN_EXTRA: f32 = QUEUE_LINE * (QUEUE_OPEN_LINES - 1.);
+
+/// Whether a queued message opens to its whole text under the pointer: only one with words ("Image" has no more).
+pub fn queue_opens(text: &str) -> bool {
+    !text.trim().is_empty()
 }
 
-/// A queued chip with `lead` before its number: the side chat's reorder grip (`queue_drag::grip`).
+/// A queued row's words: `preview` on one line, or, `open`, the whole of `full` wrapped in place, as a stacked reply
+/// opens. The height eases over `COLLAPSE` (`motion::reveal`); the line fades out as the whole text fades in. Up to
+/// `QUEUE_OPEN_LINES` lines show; more scroll. Pad it to the row's line: the row keeps its other parts on that line.
+pub fn queue_text(
+    id: impl Into<ElementId>,
+    preview: impl Into<SharedString>,
+    full: &str,
+    open: bool,
+    palette: Palette,
+) -> Stateful<Div> {
+    let preview: SharedString = preview.into();
+    let line = div().absolute().top_0().left_0().right_0().truncate().child(preview);
+    let whole = open.then(|| {
+        div()
+            .id("queue-text-whole")
+            .w_full()
+            .max_h(px(QUEUE_LINE * QUEUE_OPEN_LINES))
+            .overflow_y_scroll()
+            .text_color(palette.foreground)
+            .child(full.trim().to_string())
+            .into_any_element()
+    });
+    div()
+        .id(id)
+        .relative()
+        .flex_1()
+        .min_w(px(0.))
+        .min_h(px(QUEUE_LINE))
+        .line_height(px(QUEUE_LINE))
+        .child(crate::motion::fade_to(
+            line,
+            "queue-text-line",
+            if open { 0. } else { 1. },
+        ))
+        .child(crate::motion::reveal("queue-text-open", open, whole))
+}
+
+/// A queued row's actions after its words, `height` tall: they keep the row's first line however far its words open.
+pub fn queue_actions(height: f32) -> Div {
+    h_flex().flex_none().h(px(height)).gap(px(8.))
+}
+
+/// A queued message's chip: its place in the queue and its first words. Its actions follow.
+pub fn queued_chip(id: impl Into<ElementId>, ix: usize, text: &str, palette: Palette) -> Stateful<Div> {
+    queued_chip_led(id, ix, text, None, false, palette)
+}
+
+/// A queued chip's line inside its hairline: its actions go in `queue_actions(QUEUED_CHIP_LINE)`.
+pub const QUEUED_CHIP_LINE: f32 = 30.;
+
+/// A queued chip with `lead` before its number: the side chat's reorder grip (`queue_drag::grip`). `open`: its whole
+/// message shows (`queue_text`).
 pub fn queued_chip_led(
     id: impl Into<ElementId>,
     ix: usize,
     text: &str,
     lead: Option<AnyElement>,
+    open: bool,
     palette: Palette,
 ) -> Stateful<Div> {
-    let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
-    let line = if line.is_empty() { tr("Image").to_string() } else { line };
+    let slot = || h_flex().flex_none().h(px(QUEUED_CHIP_LINE));
+    let pad = (QUEUED_CHIP_LINE - QUEUE_LINE) / 2.;
     h_flex()
         .id(id)
         .w_full()
-        .h(px(32.))
+        .min_h(px(QUEUED_CHIP_LINE + 2.))
+        .items_start()
         .px(px(10.))
         .gap(px(8.))
         .rounded(px(10.))
@@ -52,16 +113,15 @@ pub fn queued_chip_led(
         .border_color(palette.border)
         .bg(palette.raised)
         .text_size(px(13.))
-        .children(lead)
+        .children(lead.map(|lead| slot().child(lead)))
         .child(
-            div()
-                .flex_none()
+            slot()
                 .font_family("Geist Mono")
                 .text_size(px(11.5))
                 .text_color(palette.faint)
                 .child((ix + 1).to_string()),
         )
-        .child(div().flex_1().min_w(px(0.)).truncate().child(line))
+        .child(queue_text("queued-chip-text", queue_line(text), text, open, palette).py(px(pad)))
 }
 
 /// A labelled button with an optional icon before it, as the Nexus app's `head-action`; `primary` is its strong one.
@@ -103,6 +163,10 @@ pub fn action_button(
         })
         .child(label)
 }
+
+#[cfg(test)]
+#[path = "dock_pieces_tests.rs"]
+mod tests;
 
 /// The effort after the model: its word alone, in the faint ink.
 pub fn effort_chip(

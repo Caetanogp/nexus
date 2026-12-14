@@ -46,11 +46,12 @@ pub(super) use crate::models::permission_rules::describe_all;
 pub(super) use crate::ui::card_buttons::{
     answer_button, answer_button_with, card, card_head, reason_field, text_button,
 };
+use crate::ui::dock_pieces::{QUEUE_LINE, QUEUE_OPEN_EXTRA, QUEUED_CHIP_LINE, queue_actions, queue_opens, queue_text};
 pub(super) use crate::ui::dock_pieces::{action_button, effort_chip, queue_line, queued_chip, queued_header};
 
 use crate::models::effort::raw_id;
 pub(super) use crate::models::effort::{self, EFFORTS};
-pub(super) use nexus_desktop_code_view::dock::{Dock, Menu, QUESTIONS, plan_title};
+pub(super) use nexus_desktop_code_view::dock::{Dock, Menu, QUESTIONS, QueueRow, plan_title};
 pub(super) use nexus_desktop_composer::marks::chip;
 
 /// The canon's answers to a plan (`canon_transcript.py`, Claude's plan approval), each with the mode it sets. The first
@@ -238,6 +239,25 @@ impl Workspace {
         match &mut self.view {
             View::Code(view) => Some(&mut view.dock),
             _ => None,
+        }
+    }
+
+    /// The pointer came onto a queue row, or left it: the row under it opens to its whole message. A drag opens none.
+    fn queue_row_hovered(&mut self, row: QueueRow, hovered: bool, cx: &mut Context<Self>) {
+        let dragging = cx.has_active_drag();
+        let Some(dock) = self.dock_mut() else {
+            return;
+        };
+        let next = if hovered && !dragging {
+            Some(row)
+        } else if dock.hovered == Some(row) {
+            None
+        } else {
+            return;
+        };
+        if dock.hovered != next {
+            dock.hovered = next;
+            cx.notify();
         }
     }
 
@@ -862,11 +882,19 @@ impl Workspace {
         if sent.is_empty() && queued.is_empty() && view.dock.commands.is_empty() {
             return None;
         }
-        // Nexus commands typed during the turn: they run when it ends, after the messages above. Only X applies.
+        // Nexus commands typed during the turn: they run when it ends, after the messages above. Only X applies. A
+        // command is one short line: it never opens.
         let command_rows = view.dock.commands.iter().map(|command| {
             let id = command.id;
-            on_queue_row(("queued-command", id), &command.line(), None, palette)
-                .child(
+            let line = command.line();
+            on_queue_row(
+                ("queued-command", id),
+                on_queue_words(queue_line(&line), &line, false, palette),
+                None,
+                palette,
+            )
+            .child(
+                queue_actions(ON_QUEUE_LINE).child(
                     icon_button(("queued-command-take-back", id), Lucide::X, palette)
                         .tooltip(|window, cx| {
                             gpui_kit::component::tooltip::Tooltip::new(tr("Take back")).build(window, cx)
@@ -875,9 +903,16 @@ impl Workspace {
                             this.take_back_command(id, cx);
                             this.focus_composer(window, cx);
                         })),
-                )
-                .into_any_element()
+                ),
+            )
+            .into_any_element()
         });
+        // The row under the pointer opens to its whole message, as a stacked reply does; none opens while a rewrite
+        // holds the queue or a row is dragged.
+        let rewriting = view.dock.rewriting();
+        let still = rewriting.is_none() && !cx.has_active_drag();
+        let open = |row: QueueRow, text: &str| still && view.dock.hovered == Some(row) && queue_opens(text);
+        let mut any_open = false;
         let agent: SharedString = self
             .code_session()
             .map(|session| nexus_workbench::driver::label(session.agent).into())
@@ -885,117 +920,161 @@ impl Workspace {
         let next_step: SharedString = tr("Sent: {agent} reads it at its next step")
             .replace("{agent}", &agent)
             .into();
-        let sent_rows = sent.iter().map(|message| {
-            let tip = next_step.clone();
-            on_queue_row(
-                ("on-queue-sent", message.seq as u64),
-                &message.chip_text(),
-                None,
-                palette,
-            )
-            .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx))
-            .into_any_element()
-        });
+        let sent_rows: Vec<AnyElement> = sent
+            .iter()
+            .map(|message| {
+                let tip = next_step.clone();
+                let row = QueueRow::Sent(message.seq);
+                let opened = open(row, &message.text);
+                any_open |= opened;
+                on_queue_row(
+                    ("on-queue-sent", message.seq as u64),
+                    on_queue_words(message.chip_text(), &message.text, opened, palette),
+                    None,
+                    palette,
+                )
+                .on_hover(cx.listener(move |this, hovered: &bool, _, cx| this.queue_row_hovered(row, *hovered, cx)))
+                .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx))
+                .into_any_element()
+            })
+            .collect();
         let thread = view.id.clone();
         // While one is rewritten in the composer (`queued_edit.rs`), it says so in its place and the others rest: dimmed,
         // their actions off, until Save or Cancel.
-        let rewriting = view.dock.rewriting();
         let classic = !crate::paths::minimal_composer();
-        let queued_rows = queued.iter().enumerate().map(|(ix, &(seq, text))| {
-            if rewriting == Some(seq) {
-                return super::queued_edit::editing_row(("queued", ix), classic, palette)
-                    .child(
-                        icon_button(("queued-edit-cancel", ix), Lucide::X, palette)
-                            .tooltip(|window, cx| {
-                                gpui_kit::component::tooltip::Tooltip::new(tr("Cancel the edit")).build(window, cx)
-                            })
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.cancel_queued_edit(window, cx);
-                            })),
+        let queued_rows: Vec<AnyElement> = queued
+            .iter()
+            .enumerate()
+            .map(|(ix, &(seq, text))| {
+                if rewriting == Some(seq) {
+                    return super::queued_edit::editing_row(("queued", ix), classic, palette)
+                        .child(
+                            icon_button(("queued-edit-cancel", ix), Lucide::X, palette)
+                                .tooltip(|window, cx| {
+                                    gpui_kit::component::tooltip::Tooltip::new(tr("Cancel the edit")).build(window, cx)
+                                })
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.cancel_queued_edit(window, cx);
+                                })),
+                        )
+                        .into_any_element();
+                }
+                if rewriting.is_some() {
+                    // The row's words, at rest, faded with its neighbours over `motion::HOVER` (`motion::fade_to`).
+                    let resting = on_queue_row(
+                        ("queued", ix),
+                        on_queue_words(queue_line(text), text, false, palette),
+                        None,
+                        palette,
                     )
-                    .into_any_element();
-            }
-            if rewriting.is_some() {
-                // The row's words, at rest, faded with its neighbours over `motion::HOVER` (`motion::fade_to`).
-                let resting = on_queue_row(("queued", ix), text, None, palette)
-                    .child(text_button(("queued-steer", ix), tr("Send now"), false, palette).cursor_default())
-                    .child(icon_button(("queued-edit", ix), Lucide::Pencil, palette).cursor_default())
-                    .child(icon_button(("queued-take-back", ix), Lucide::X, palette).cursor_default());
-                return motion::fade_to(resting, ("queued-resting", ix), super::queued_edit::RESTING_OPACITY)
-                    .into_any_element();
-            }
-            let (steer, cancel, edit) = (thread.clone(), thread.clone(), text.to_string());
-            let acting = view.dock.acting.contains(&seq);
-            let send_now: SharedString = tr("Send now: {agent} reads it at its next step")
-                .replace("{agent}", &agent)
-                .into();
-            // A queue of two or more reorders: drag a row's grip onto another row.
-            let drag = (queued.len() > 1 && !acting).then(|| {
-                let drag = QueuedDrag::new(thread.clone(), seq, queue_line(text).into(), palette);
-                grip(("queued-grip", ix), drag, palette).tooltip(|window, cx| {
-                    gpui_kit::component::tooltip::Tooltip::new(tr("Drag to reorder")).build(window, cx)
-                })
-            });
-            let target = palette.hover;
-            let fresh = view.dock.fresh == Some(seq);
-            let row = on_queue_row(("queued", ix), text, drag, palette)
-                .when(acting, |row| row.opacity(0.5))
-                // The row a drop would land on lights up; the dragged row itself does not.
-                .drag_over::<QueuedDrag>(move |style, drag, _, _| {
-                    if drag.seq() == seq {
-                        style
-                    } else {
-                        style.rounded(px(8.)).bg(target)
-                    }
-                })
-                .on_drop(cx.listener(move |this, drag: &QueuedDrag, _, cx| this.drop_queued(drag, seq, cx)))
-                .child(
-                    text_button(("queued-steer", ix), tr("Send now"), false, palette)
-                        .tooltip(move |window, cx| {
-                            gpui_kit::component::tooltip::Tooltip::new(send_now.clone()).build(window, cx)
-                        })
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            if !this.begin_queue_action(seq) {
-                                return;
-                            }
-                            if let Some(runs) = this.runs(&steer) {
-                                runs.queue_steer(steer.clone(), seq);
-                            }
-                            cx.notify();
-                        })),
-                )
-                .child(
-                    icon_button(("queued-edit", ix), Lucide::Pencil, palette)
-                        .tooltip(|window, cx| gpui_kit::component::tooltip::Tooltip::new(tr("Edit")).build(window, cx))
-                        .on_click(cx.listener(move |this, _, window, cx| this.edit_queued(seq, &edit, window, cx))),
-                )
-                .child(
-                    icon_button(("queued-take-back", ix), Lucide::X, palette)
-                        .tooltip(|window, cx| {
-                            gpui_kit::component::tooltip::Tooltip::new(tr("Take back")).build(window, cx)
-                        })
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            if !this.begin_queue_action(seq) {
-                                return;
-                            }
-                            if let Some(runs) = this.runs(&cancel) {
-                                runs.queue_cancel(cancel.clone(), seq);
-                            }
-                            this.focus_composer(window, cx);
-                            cx.notify();
-                        })),
-                );
-            // A rewrite just saved: the row's new words fade in once (`motion::fade_in`, `motion::UI`).
-            if fresh {
-                motion::fade_in(row, ("queued-fresh", seq as u64)).into_any_element()
-            } else {
-                row.into_any_element()
-            }
-        });
+                    .child(
+                        queue_actions(ON_QUEUE_LINE)
+                            .child(text_button(("queued-steer", ix), tr("Send now"), false, palette).cursor_default())
+                            .child(icon_button(("queued-edit", ix), Lucide::Pencil, palette).cursor_default())
+                            .child(icon_button(("queued-take-back", ix), Lucide::X, palette).cursor_default()),
+                    );
+                    return motion::fade_to(resting, ("queued-resting", ix), super::queued_edit::RESTING_OPACITY)
+                        .into_any_element();
+                }
+                let (steer, cancel, edit) = (thread.clone(), thread.clone(), text.to_string());
+                let acting = view.dock.acting.contains(&seq);
+                let send_now: SharedString = tr("Send now: {agent} reads it at its next step")
+                    .replace("{agent}", &agent)
+                    .into();
+                // A queue of two or more reorders: drag a row's grip onto another row.
+                let drag = (queued.len() > 1 && !acting).then(|| {
+                    let drag = QueuedDrag::new(thread.clone(), seq, queue_line(text).into(), palette);
+                    grip(("queued-grip", ix), drag, palette).tooltip(|window, cx| {
+                        gpui_kit::component::tooltip::Tooltip::new(tr("Drag to reorder")).build(window, cx)
+                    })
+                });
+                let target = palette.hover;
+                let fresh = view.dock.fresh == Some(seq);
+                let hover = QueueRow::Queued(seq);
+                let opened = !acting && open(hover, text);
+                any_open |= opened;
+                // The whole message, open: a click on it rewrites it, as a stacked reply's text does.
+                let rewrite = text.to_string();
+                let words = on_queue_words(queue_line(text), text, opened, palette).when(opened, |words| {
+                    words
+                        .debug_selector(move || format!("queued-words-{seq}"))
+                        .cursor_text()
+                        .on_click(cx.listener(move |this, _, window, cx| this.edit_queued(seq, &rewrite, window, cx)))
+                });
+                let row = on_queue_row(("queued", ix), words, drag, palette)
+                    .debug_selector(move || format!("queued-row-{seq}"))
+                    .on_hover(
+                        cx.listener(move |this, hovered: &bool, _, cx| this.queue_row_hovered(hover, *hovered, cx)),
+                    )
+                    .when(acting, |row| row.opacity(0.5))
+                    // The row a drop would land on lights up; the dragged row itself does not.
+                    .drag_over::<QueuedDrag>(move |style, drag, _, _| {
+                        if drag.seq() == seq {
+                            style
+                        } else {
+                            style.rounded(px(8.)).bg(target)
+                        }
+                    })
+                    .on_drop(cx.listener(move |this, drag: &QueuedDrag, _, cx| this.drop_queued(drag, seq, cx)))
+                    .child(
+                        queue_actions(ON_QUEUE_LINE)
+                            .child(
+                                text_button(("queued-steer", ix), tr("Send now"), false, palette)
+                                    .tooltip(move |window, cx| {
+                                        gpui_kit::component::tooltip::Tooltip::new(send_now.clone()).build(window, cx)
+                                    })
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        if !this.begin_queue_action(seq) {
+                                            return;
+                                        }
+                                        if let Some(runs) = this.runs(&steer) {
+                                            runs.queue_steer(steer.clone(), seq);
+                                        }
+                                        cx.notify();
+                                    })),
+                            )
+                            .child(
+                                icon_button(("queued-edit", ix), Lucide::Pencil, palette)
+                                    .tooltip(|window, cx| {
+                                        gpui_kit::component::tooltip::Tooltip::new(tr("Edit")).build(window, cx)
+                                    })
+                                    .on_click(
+                                        cx.listener(move |this, _, window, cx| {
+                                            this.edit_queued(seq, &edit, window, cx)
+                                        }),
+                                    ),
+                            )
+                            .child(
+                                icon_button(("queued-take-back", ix), Lucide::X, palette)
+                                    .tooltip(|window, cx| {
+                                        gpui_kit::component::tooltip::Tooltip::new(tr("Take back")).build(window, cx)
+                                    })
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        if !this.begin_queue_action(seq) {
+                                            return;
+                                        }
+                                        if let Some(runs) = this.runs(&cancel) {
+                                            runs.queue_cancel(cancel.clone(), seq);
+                                        }
+                                        this.focus_composer(window, cx);
+                                        cx.notify();
+                                    })),
+                            ),
+                    );
+                // A rewrite just saved: the row's new words fade in once (`motion::fade_in`, `motion::UI`).
+                if fresh {
+                    motion::fade_in(row, ("queued-fresh", seq as u64)).into_any_element()
+                } else {
+                    row.into_any_element()
+                }
+            })
+            .collect();
         // In a classic box a hairline under the rows parts them from the text; in the minimal composer's tray nothing
-        // is under them. A long queue scrolls (about five rows show), as chat's. In the tray, a rewrite adds a note that
-        // the queue waits; the classic box says it in the composer's head instead.
+        // is under them. A long queue scrolls (about five rows show), as chat's; while a row is open the cap grows by as
+        // much as it can open, so the list never clips it. In the tray, a rewrite adds a note that the queue waits; the
+        // classic box says it in the composer's head instead.
         let held = (rewriting.is_some() && !classic).then(|| super::queued_edit::hold_note(palette));
+        let cap = ON_QUEUE_CAP + if any_open { QUEUE_OPEN_EXTRA } else { 0. };
         Some(
             v_flex()
                 .id("code-on-queue")
@@ -1007,7 +1086,7 @@ impl Workspace {
                     v_flex()
                         .id("code-on-queue-rows")
                         .w_full()
-                        .max_h(px(168.))
+                        .max_h(px(cap))
                         .overflow_y_scroll()
                         .children(sent_rows)
                         .children(queued_rows)
@@ -1028,8 +1107,10 @@ impl Workspace {
         let rows = texts.iter().enumerate().map(|(ix, (id, text))| {
             let id = *id;
             queued_chip(("waiting", id as usize), ix, text, palette).child(
-                icon_button(("waiting-take-back", id as usize), Lucide::X, palette)
-                    .on_click(cx.listener(move |this, _, window, cx| this.take_back_waiting(id, window, cx))),
+                queue_actions(QUEUED_CHIP_LINE).child(
+                    icon_button(("waiting-take-back", id as usize), Lucide::X, palette)
+                        .on_click(cx.listener(move |this, _, window, cx| this.take_back_waiting(id, window, cx))),
+                ),
             )
         });
         Some(
@@ -1761,19 +1842,36 @@ fn enter_hint(palette: Palette) -> impl IntoElement {
 /// "1. Question → answer" (`ui::receipt_row`).
 pub(super) use crate::ui::receipt_row::receipt_row;
 
-/// A row of the composer's queue: its grip when it can move, the "On queue" tag and the message's first words, or
-/// "Image". Its actions follow.
-fn on_queue_row(id: impl Into<ElementId>, text: &str, grip: Option<Stateful<Div>>, palette: Palette) -> Stateful<Div> {
+/// A row of the composer's queue's first line: its grip, tag and actions stay on it when its words open.
+const ON_QUEUE_LINE: f32 = 32.;
+/// How tall the queue's rows grow before they scroll (about five rows).
+const ON_QUEUE_CAP: f32 = 168.;
+
+/// A row of the composer's queue: its grip when it can move, the "On queue" tag and its `words` (`on_queue_words`).
+/// Its actions follow, in `queue_actions(ON_QUEUE_LINE)`.
+fn on_queue_row(
+    id: impl Into<ElementId>,
+    words: Stateful<Div>,
+    grip: Option<Stateful<Div>>,
+    palette: Palette,
+) -> Stateful<Div> {
+    let slot = || h_flex().flex_none().h(px(ON_QUEUE_LINE));
     h_flex()
         .id(id)
         .w_full()
-        .h(px(32.))
+        .min_h(px(ON_QUEUE_LINE))
+        .items_start()
         .gap(px(8.))
         .text_size(px(13.5))
         .text_color(palette.muted)
-        .children(grip)
-        .child(on_queue_tag(palette))
-        .child(div().flex_1().min_w(px(0.)).truncate().child(queue_line(text)))
+        .children(grip.map(|grip| slot().child(grip)))
+        .child(slot().child(on_queue_tag(palette)))
+        .child(words)
+}
+
+/// A queue row's words: `preview` on one line, or, `open`, the whole of `full` (`dock_pieces::queue_text`).
+fn on_queue_words(preview: impl Into<SharedString>, full: &str, open: bool, palette: Palette) -> Stateful<Div> {
+    queue_text("on-queue-words", preview, full, open, palette).py(px((ON_QUEUE_LINE - QUEUE_LINE) / 2.))
 }
 
 /// "On queue": a small hairline pill, so the row reads as waiting, not as typed text.
@@ -1994,6 +2092,10 @@ mod tests;
 #[cfg(test)]
 #[path = "code_dock_focus_tests.rs"]
 mod focus_tests;
+
+#[cfg(test)]
+#[path = "queued_hover_tests.rs"]
+mod queued_hover_tests;
 
 /// The agent's plan above the composer: a 28 chip, "2 of 5 done" and, faint,
 /// what it does now; a click opens the whole plan in a box over the chip: done steps checked and muted, the current

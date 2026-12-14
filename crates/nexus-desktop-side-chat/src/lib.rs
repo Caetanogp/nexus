@@ -106,6 +106,8 @@ pub struct SideChat {
     rewrite: Option<composer::Rewrite>,
     /// The queued message a rewrite just saved: its new words fade in (`motion::fade_in`).
     fresh: Option<i64>,
+    /// The queued message under the pointer: its chip opens to its whole text (`dock_pieces::queue_text`).
+    hovered_queued: Option<i64>,
     runs: Runs,
     events: Vec<StoredEvent>,
     blocks: Vec<Block>,
@@ -228,6 +230,7 @@ impl SideChat {
             catalog_problem: None,
             rewrite: None,
             fresh: None,
+            hovered_queued: None,
             summary,
             parent_title,
             menu_open: false,
