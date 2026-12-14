@@ -1034,6 +1034,17 @@ impl Workspace {
                         },
                     )
                 });
+            // In select mode its round check takes the count's place and picks the project's sessions
+            // (`sidebar_select.rs`).
+            let check = self.group_check(
+                sb,
+                &project.id,
+                &project.name,
+                active.iter().map(|session| session.id.clone()).collect(),
+                palette,
+                cx,
+            );
+            let checked = check.is_some();
             let head = h_flex()
                 .id(SharedString::from(format!("project-{}", project.id)))
                 .debug_selector(|| format!("project-{}", project.id))
@@ -1079,16 +1090,19 @@ impl Workspace {
                     })
                 })
                 // The actions slide in on hover, so a press can land where "+" is going before its hitbox is there.
-                // This fixed zone, painted under them, keeps that press from folding the project instead.
-                .child(
-                    div()
-                        .absolute()
-                        .top_0()
-                        .bottom_0()
-                        .right(px(8.))
-                        .w(px(action_width))
-                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()),
-                )
+                // This fixed zone, painted under them, keeps that press from folding the project instead. In select
+                // mode the actions stay out, so the check holds still under the pointer.
+                .when(!checked, |row| {
+                    row.child(
+                        div()
+                            .absolute()
+                            .top_0()
+                            .bottom_0()
+                            .right(px(8.))
+                            .w(px(action_width))
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()),
+                    )
+                })
                 // A project just made or added scrolls the list to its head (sidebar crate, `reveal.rs`).
                 .children(sb.reveal.marker(
                     |key| key == project.id || members.iter().any(|member| member == key),
@@ -1119,8 +1133,10 @@ impl Workspace {
                     row.child(status_mark(&format!("project-{}", project.id), state, palette))
                 })
                 .when(project.pinned, |row| row.child(glyph(Lucide::Pin, palette.faint)))
+                // In select mode the group's check takes the count's place.
+                .when_some(check, |row, check| row.child(check))
                 // A project with no sessions has no count, and no empty space for one next to the actions.
-                .when(total > 0, |row| {
+                .when(total > 0 && !checked, |row| {
                     let selector = format!("project-count-{}", project.id);
                     row.child(
                         div()
@@ -1132,19 +1148,21 @@ impl Workspace {
                             .child(hint(total.to_string(), palette)),
                     )
                 })
-                .child({
-                    let frame = div().flex_none().overflow_hidden().child(actions);
-                    let reveal = if menu_open {
-                        super::folder_motion::Transition::settled(1.)
-                    } else {
-                        reveal
-                    };
-                    reveal.draw(frame, format!("project-actions-{}", project.id), move |frame, value| {
-                        // Cancel the row gap when closed, so the count rests at the original right edge.
-                        frame
-                            .w(px(action_width * value))
-                            .ml(px(-8. * (1. - value)))
-                            .opacity(value)
+                .when(!checked, |row| {
+                    row.child({
+                        let frame = div().flex_none().overflow_hidden().child(actions);
+                        let reveal = if menu_open {
+                            super::folder_motion::Transition::settled(1.)
+                        } else {
+                            reveal
+                        };
+                        reveal.draw(frame, format!("project-actions-{}", project.id), move |frame, value| {
+                            // Cancel the row gap when closed, so the count rests at the original right edge.
+                            frame
+                                .w(px(action_width * value))
+                                .ml(px(-8. * (1. - value)))
+                                .opacity(value)
+                        })
                     })
                 })
                 .when(menu_open, |head| {

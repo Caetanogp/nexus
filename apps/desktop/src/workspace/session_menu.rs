@@ -550,22 +550,8 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let open_id = match &self.view {
-            View::Code(open) => Some(open.id.as_str()),
-            _ => None,
-        };
-        let groups = [Aside::Snoozed, Aside::Settled].map(|group| {
-            let sessions: Vec<&CodeSession> = self
-                .projects
-                .iter()
-                .flat_map(|project| &project.sessions)
-                .filter(|session| {
-                    let open = Some(session.id.as_str()) == open_id;
-                    session.shown_aside(now, open) == Some(group)
-                })
-                .collect();
-            (group, sessions)
-        });
+        // The same members select mode reads for its order and the group's check (`sidebar_select.rs`).
+        let groups = [Aside::Snoozed, Aside::Settled].map(|group| (group, self.aside_members(group, now)));
         let mut drawn: Vec<AnyElement> = groups
             .into_iter()
             .map(|(group, sessions)| self.render_aside_slot(sb, group, sessions, palette, window, cx))
@@ -594,7 +580,7 @@ impl Workspace {
             // An empty group opens only while a dragged session could go in it: a place to drop it.
             if sessions.is_empty() {
                 let open = self.drag_could_land(sb, &place, cx);
-                let head = self.history_head(sb, group.label(), icon, None, false, palette);
+                let head = self.history_head(sb, group.label(), icon, None, false, None, palette);
                 let zone = self.drop_zone(
                     sb,
                     head.into_any_element(),
@@ -634,8 +620,16 @@ impl Workspace {
             .get(&group)
             .copied()
             .unwrap_or_else(|| super::folder_motion::Transition::settled(if open { 1. } else { 0. }));
+        let check = self.group_check(
+            sb,
+            group.label(),
+            group.label(),
+            sessions.iter().map(|session| session.id.clone()).collect(),
+            palette,
+            cx,
+        );
         let head = self
-            .history_head(sb, group.label(), icon, Some(sessions.len()), open, palette)
+            .history_head(sb, group.label(), icon, Some(sessions.len()), open, check, palette)
             .on_click(sb.on(move |sb, _, _, cx| {
                 if !sb.open_aside.remove(&group) {
                     sb.open_aside.insert(group);

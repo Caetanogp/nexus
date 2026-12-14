@@ -697,7 +697,16 @@ impl Workspace {
                 .child(tr("Move sessions here from their ⋯ menu, or drag them."))
         });
         let target = || Target::Section(section.id.clone());
-        let head = self.render_section_head(sb, section, hidden_state, palette, cx);
+        // In select mode the head's round check picks the section's sessions (`sidebar_select.rs`).
+        let check = self.group_check(
+            sb,
+            &key,
+            &section.name,
+            active.iter().map(|session| session.id.clone()).collect(),
+            palette,
+            cx,
+        );
+        let head = self.render_section_head(sb, section, hidden_state, check, palette, cx);
         // The head and foot take a drop. Only the head stays a target once the section folds.
         let head = self.drop_target(sb, head, format!("section-head-{}", section.id), target());
         let foot = expansion.visible().then(|| {
@@ -769,11 +778,13 @@ impl Workspace {
     /// (board M2). A section just made arrives over `motion::arrive`. On hover its ⋯ slides in, one button wide, as a
     /// project head's actions do (board H3); ⋯ or a right-click opens its menu. A click elsewhere on it folds the
     /// section or opens it, as a project head's does; folded, it shows `hidden_state`, the loudest state of its rows.
+    /// In select mode `check`, the section's round check, sits at the head's end, where a project's count is.
     fn render_section_head(
         &self,
         sb: &Sidebar,
         section: &Section,
         hidden_state: Option<Status>,
+        check: Option<AnyElement>,
         palette: Palette,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -861,6 +872,7 @@ impl Workspace {
             },
         );
         let renamed = renaming.is_some();
+        let checked = check.is_some();
         let head = group_head_frame(palette)
             // The section keeps the frame's gap over it, outside its drop light (`render_section`).
             .mt_0()
@@ -899,22 +911,26 @@ impl Workspace {
                 })
             })
             // The actions slide in on hover, so a press can land where "+" is going before its hitbox is there. This
-            // fixed zone, painted under them, keeps that press from folding the section instead, as on a project's.
-            .child(
-                div()
-                    .absolute()
-                    .top_0()
-                    .bottom_0()
-                    .right(px(4.))
-                    .w(px(ACTIONS))
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()),
-            )
+            // fixed zone, painted under them, keeps that press from folding the section instead, as on a project's. In
+            // select mode the actions stay out, so the check holds still under the pointer.
+            .when(!checked, |head| {
+                head.child(
+                    div()
+                        .absolute()
+                        .top_0()
+                        .bottom_0()
+                        .right(px(4.))
+                        .w(px(ACTIONS))
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()),
+                )
+            })
             .child(name)
             .when_some(hidden_state, |head, state| {
                 let mark = format!("{}{}", super::sidebar_edge_cue::SECTION_MARK, section.id);
                 head.child(super::sidebar::status_mark(&mark, state, palette))
             })
-            .child(actions)
+            .children(check)
+            .when(!checked, |head| head.child(actions))
             // A section just made scrolls the list to its head (sidebar crate, `reveal.rs`).
             .children(
                 sb.reveal

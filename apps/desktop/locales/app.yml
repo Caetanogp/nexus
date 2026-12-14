@@ -407,6 +407,21 @@ _version: 2
 "Clear the rows shown":
   es: "Quitar la selección de las filas visibles"
   pt-BR: "Desmarcar as linhas visíveis"
+"Clear {group}":
+  es: "Quitar la selección de {group}"
+  pt-BR: "Desmarcar {group}"
+"Select the session in {group}":
+  es: "Seleccionar la sesión de {group}"
+  pt-BR: "Selecionar a sessão de {group}"
+"Select all {count} in {group}":
+  es: "Seleccionar las {count} de {group}"
+  pt-BR: "Selecionar as {count} de {group}"
+"All in Archived":
+  es: "Todas las archivadas"
+  pt-BR: "Todas as arquivadas"
+"Restore from the archive":
+  es: "Restaurar del archivo"
+  pt-BR: "Restaurar do arquivo"
 "Delete 1 session?":
   es: "¿Eliminar 1 sesión?"
   pt-BR: "Excluir 1 sessão?"

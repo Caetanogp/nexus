@@ -318,8 +318,21 @@ impl Workspace {
     ) -> impl IntoElement {
         let now = code::now_ms();
         let open = sb.archived_open;
+        // In select mode, its check picks the archived Code sessions; archived chats never take part.
+        let check = self.group_check(
+            sb,
+            "archived",
+            "Archived",
+            self.code_list
+                .archived
+                .iter()
+                .map(|session| session.id.clone())
+                .collect(),
+            palette,
+            cx,
+        );
         let head = self
-            .history_head(sb, "Archived", Lucide::Archive, None, open, palette)
+            .history_head(sb, "Archived", Lucide::Archive, None, open, check, palette)
             .on_click(sb.on(|sb, _, _, cx| {
                 sb.archived_open = !sb.archived_open;
                 sb.save_folds();
