@@ -123,10 +123,15 @@ fn entering_an_organization_lists_its_bots_with_nexus_pinned(cx: &mut TestAppCon
         assert_eq!(bots.status("bot_a"), Some(Status::Idle));
     });
     assert_eq!(f.take_events(), [BotsEvent::Reset, BotsEvent::Listed]);
+    // The sidebar's rows read their bots' newest runs, for their state; Nexus has the Assistant's row.
+    assert_eq!(
+        f.gateway.paths(),
+        ["/v1/bots", "/v1/bots/bot_a/runs", "/v1/bots/bot_b/runs"]
+    );
 
     // The same organization again reads nothing new.
     f.enter("acme", cx);
-    assert_eq!(f.gateway.paths().len(), 1);
+    assert_eq!(f.gateway.paths().len(), 3);
 }
 
 #[gpui_kit::test]
@@ -193,10 +198,8 @@ fn runs_and_memory_load_per_bot_and_runs_set_the_status(cx: &mut TestAppContext)
     cx.run_until_parked();
     f.take_events();
 
-    f.bots.update(cx, |bots, cx| {
-        bots.load_runs("bot_a", cx);
-        bots.load_memory("bot_a", cx);
-    });
+    // The list read each row's runs already.
+    f.bots.update(cx, |bots, cx| bots.load_memory("bot_a", cx));
     f.gateway.answer(
         "/v1/bots/bot_a/runs",
         Ok(json!({ "runs": [{ "id": "r1", "botId": "bot_a", "status": "needs_decision", "queuedAt": "t" }] })),
@@ -211,7 +214,7 @@ fn runs_and_memory_load_per_bot_and_runs_set_the_status(cx: &mut TestAppContext)
         assert_eq!(bots.runs("bot_a").ready().map(Vec::len), Some(1));
         assert_eq!(bots.memory("bot_a").ready().map(Vec::len), Some(1));
         assert_eq!(bots.status("bot_a"), Some(Status::NeedsDecision));
-        assert_eq!(bots.runs("bot_b"), &Load::Idle);
+        assert_eq!(bots.runs("bot_b"), &Load::Loading);
     });
     let mut events = f.take_events();
     events.sort_by_key(|event| format!("{event:?}"));
@@ -228,6 +231,7 @@ fn the_new_bot_form_checks_then_sends_and_the_bot_joins_the_list(cx: &mut TestAp
     f.gateway.answer("/v1/bots", Ok(listed()));
     cx.run_until_parked();
     f.take_events();
+    let before = f.gateway.paths().len();
 
     let mut draft = NewBot {
         name: "  ".into(),
@@ -238,7 +242,7 @@ fn the_new_bot_form_checks_then_sends_and_the_bot_joins_the_list(cx: &mut TestAp
     f.bots.read_with(cx, |bots, _| {
         assert_eq!(bots.creating(), &WriteState::Failed(NewBotError::NoName.line().into()))
     });
-    assert_eq!(f.gateway.paths().len(), 1, "nothing is sent");
+    assert_eq!(f.gateway.paths().len(), before, "nothing is sent");
 
     draft.name = " Triage ".into();
     draft.job = "Sort new issues".into();
@@ -259,6 +263,57 @@ fn the_new_bot_form_checks_then_sends_and_the_bot_joins_the_list(cx: &mut TestAp
         assert!(bots.bot("bot_t").is_some());
     });
     assert_eq!(f.take_events(), [BotsEvent::Created("bot_t".into())]);
+}
+
+#[gpui_kit::test]
+fn a_new_bot_saves_its_look_and_triggers_and_a_failed_trigger_says_so(cx: &mut TestAppContext) {
+    use nexus_client::bot_triggers::{BotTriggerRequest, TriggerKind};
+    let f = fixture(cx);
+    f.enter("acme", cx);
+    f.gateway.answer("/v1/bots", Ok(json!({ "bots": [] })));
+    cx.run_until_parked();
+
+    let trigger = |kind| BotTriggerRequest {
+        kind,
+        prompt: "Check CI".into(),
+        ..Default::default()
+    };
+    let draft = NewBot {
+        name: "CI Doctor".into(),
+        job: "Watch CI".into(),
+        agent: "claude".into(),
+        avatar: Some("diamond".into()),
+        triggers: vec![trigger(TriggerKind::Github), trigger(TriggerKind::Time)],
+        ..Default::default()
+    };
+    f.bots
+        .update(cx, |bots, cx| bots.create(&draft, cx))
+        .expect("checks out");
+    let body = f.gateway.sent.borrow().last().cloned().and_then(|(_, _, body)| body);
+    assert_eq!(body.as_ref().and_then(|body| body["avatar"].as_str()), Some("diamond"));
+    assert!(
+        body.as_ref().is_some_and(|body| body.get("triggers").is_none()),
+        "triggers go after"
+    );
+
+    f.gateway.answer("/v1/bots", Ok(bot("bot_t", "custom", "CI Doctor")));
+    cx.run_until_parked();
+    f.bots
+        .read_with(cx, |bots, _| assert_eq!(bots.saving("bot_t"), &WriteState::Sending));
+    f.gateway.answer("/v1/bots/bot_t/triggers", Ok(json!({})));
+    cx.run_until_parked();
+    f.gateway.answer("/v1/bots/bot_t/triggers", offline());
+    cx.run_until_parked();
+    let posted = f
+        .gateway
+        .paths()
+        .iter()
+        .filter(|path| path.as_str() == "/v1/bots/bot_t/triggers")
+        .count();
+    assert_eq!(posted, 2);
+    f.bots.read_with(cx, |bots, _| {
+        assert!(matches!(bots.saving("bot_t"), WriteState::Failed(line) if line.contains("trigger was not saved")))
+    });
 }
 
 #[gpui_kit::test]
@@ -302,6 +357,38 @@ fn the_sidebar_pins_nexus_and_orders_the_rest_by_name_then_id() {
     let ids: Vec<_> = rows.bots.iter().map(|bot| bot.id.as_str()).collect();
     assert_eq!(ids, ["a", "b1", "b2"]);
     assert_eq!(sidebar(&[]), Sidebar::default());
+}
+
+#[test]
+fn the_persons_bots_come_before_company_bots_and_six_rows_show() {
+    let mut company = bot("c", "custom", "aardvark");
+    company["ownerKind"] = json!("company");
+    let mut list = vec![company];
+    for i in 0..7 {
+        list.push(bot(&format!("p{i}"), "custom", &format!("mine {i}")));
+    }
+    let list = nexus_client::bots::read_list(&json!({ "bots": list }));
+    let rows = sidebar(&list);
+    let ids: Vec<_> = rows.bots.iter().map(|bot| bot.id.as_str()).collect();
+    assert_eq!(ids, ["p0", "p1", "p2", "p3", "p4", "p5", "p6", "c"]);
+    let (shown, more) = rows.shown();
+    assert_eq!((shown.len(), more), (crate::bots_rows::SIDEBAR_ROWS, 2));
+    assert_eq!(sidebar(&list[..1]).shown().1, 0);
+}
+
+#[test]
+fn a_failed_newest_run_shows_until_a_later_run_and_a_pause_wins() {
+    let list = nexus_client::bots::read_list(&json!({ "bots": [bot("a", "custom", "A")] }));
+    let runs = |status: &str| {
+        nexus_client::bots::read_runs(
+            &json!({ "runs": [{ "id": "r", "botId": "a", "status": status, "queuedAt": "t" }] }),
+        )
+    };
+    assert_eq!(status(&list[0], Some(&runs("failed"))), Status::Failed);
+    assert_eq!(status(&list[0], Some(&runs("done"))), Status::Idle);
+    let mut paused = list[0].clone();
+    paused.paused = true;
+    assert!(matches!(status(&paused, Some(&runs("failed"))), Status::Paused(_)));
 }
 
 #[test]

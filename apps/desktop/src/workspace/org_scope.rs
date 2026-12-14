@@ -269,6 +269,29 @@ impl Workspace {
             _ if bots.read(cx).org().is_some() => bots.update(cx, |bots, cx| bots.leave(cx)),
             _ => {}
         }
+        // A bot's page stays only while bots show for this organization.
+        if matches!(self.view, View::Bot(_)) && bots.read(cx).org().is_none() {
+            self.set_view(View::Chat, cx);
+        }
+    }
+
+    /// Open bot `id`'s page (its sidebar row). Its page again does nothing; without bots shown, nothing opens.
+    pub(super) fn open_bot(&mut self, id: &str, cx: &mut Context<Self>) {
+        let Some(bots) = self.org_scope.bots.clone().filter(|_| self.bots_shown(cx)) else {
+            return;
+        };
+        if matches!(&self.view, View::Bot(page) if page.read(cx).id() == id) {
+            return;
+        }
+        let org_name: SharedString = self
+            .org_scope
+            .account(cx)
+            .map(|account| account.org_name.clone().into())
+            .unwrap_or_default();
+        self.reset_chat(cx);
+        let page = cx.new(|cx| crate::pages::bots::BotPage::new(bots, id.to_string(), org_name, cx));
+        self.set_view(View::Bot(page), cx);
+        cx.notify();
     }
 
     /// Whether the window shows bots now: the model exists (`NEXUS_UI_BOTS`) and entered an organization, which it does

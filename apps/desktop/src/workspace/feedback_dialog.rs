@@ -262,6 +262,7 @@ impl Workspace {
             View::Docs => "/docs".into(),
             View::Issues => format!("/app/{org}/issues"),
             View::Models => format!("/app/{org}/models"),
+            View::Bot(_) => format!("/app/{org}/bots/:id"),
             View::Page(id) | View::Settings(super::settings_view::SettingsSection::Page(id)) => {
                 format!("/app/{org}/{}", id.web_path())
             }

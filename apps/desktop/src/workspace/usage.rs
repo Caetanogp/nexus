@@ -28,6 +28,7 @@ pub(super) fn surface(panel: bool, view: &View) -> Surface {
         | View::Issues
         | View::Settings(_)
         | View::Models
+        | View::Bot(_)
         | View::Page(_) => Surface::Other,
     }
 }

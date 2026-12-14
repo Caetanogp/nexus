@@ -62,6 +62,8 @@ pub mod ui;
 pub mod agent;
 /// The Assistant's views beside its chat: Discover, What Nexus knows and Approvals.
 pub mod assistant_views;
+/// A bot's page (`NEXUS_UI_BOTS`).
+pub mod bots;
 /// A Code session's pull request page: not a page of Nexus UI, so it has no [`PageId`].
 pub mod pull_request;
 

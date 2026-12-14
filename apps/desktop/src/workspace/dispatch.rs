@@ -584,6 +584,7 @@ pub(super) fn view_state(view: &View) -> Value {
         View::Settings(section) => json!({"kind": "settings", "section": settings_address(*section)}),
         View::Page(page) => json!({"kind": "page", "page": page.web_path()}),
         View::Pull(_) => kind("pull_request"),
+        View::Bot(_) => kind("bot"),
     }
 }
 

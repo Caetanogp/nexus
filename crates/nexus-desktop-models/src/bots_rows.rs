@@ -1,8 +1,9 @@
 //! The plain rules the bots screens draw with: the sidebar's order, a bot's status line, and the New bot form's checks.
 //! No state and no Gateway: the [`Bots`](super::bots::Bots) model and the views call these.
 
+use nexus_client::bot_triggers::BotTriggerRequest;
 use nexus_client::bots::{
-    Bot, BotOwnerKind, BotPauseReason, BotPays, BotRun, BotRunStatus, BotRunsOn, CreateBotRequest,
+    Bot, BotAudience, BotOwnerKind, BotPauseReason, BotPays, BotRun, BotRunStatus, BotRunsOn, CreateBotRequest,
 };
 
 /// Whether the window shows bots for a sign-in: the desktop's `NEXUS_UI_BOTS` is on (`flag`), and bots are on for the
@@ -20,17 +21,30 @@ pub struct Sidebar<'a> {
     pub bots: Vec<&'a Bot>,
 }
 
-/// Nexus first, then the other bots by name (case folded), then by id so equal names keep one order.
+/// The bot rows the sidebar shows before "All bots" takes the rest.
+pub const SIDEBAR_ROWS: usize = 6;
+
+/// Nexus first, then the person's own bots, then company bots, each by name (case folded), then by id so equal names
+/// keep one order. One flat list: company bots carry a glyph, not a header, until teams exist.
 pub fn sidebar(bots: &[Bot]) -> Sidebar<'_> {
     let nexus = bots.iter().find(|bot| bot.is_nexus());
     let mut rest: Vec<&Bot> = bots.iter().filter(|bot| !bot.is_nexus()).collect();
     rest.sort_by(|a, b| {
-        a.name
-            .to_lowercase()
-            .cmp(&b.name.to_lowercase())
+        let company = |bot: &Bot| bot.owner_kind == BotOwnerKind::Company;
+        company(a)
+            .cmp(&company(b))
+            .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
             .then_with(|| a.id.cmp(&b.id))
     });
     Sidebar { nexus, bots: rest }
+}
+
+impl Sidebar<'_> {
+    /// The rows drawn, and how many more "All bots" counts.
+    pub fn shown(&self) -> (&[&Bot], usize) {
+        let cut = self.bots.len().min(SIDEBAR_ROWS);
+        (&self.bots[..cut], self.bots.len() - cut)
+    }
 }
 
 /// What a bot is doing, for its sidebar dot and its Overview.
@@ -42,6 +56,8 @@ pub enum Status {
     Running,
     /// Its newest run waits for the owner's decision.
     NeedsDecision,
+    /// Its newest run failed.
+    Failed,
     /// Paused. [`BotPauseReason::by_hand`] says whether resume can lift it.
     Paused(BotPauseReason),
 }
@@ -55,6 +71,7 @@ pub fn status(bot: &Bot, runs: Option<&[BotRun]>) -> Status {
     match runs.and_then(|runs| runs.first()).map(|run| run.status) {
         Some(BotRunStatus::Queued | BotRunStatus::Running) => Status::Running,
         Some(BotRunStatus::NeedsDecision) => Status::NeedsDecision,
+        Some(BotRunStatus::Failed) => Status::Failed,
         _ => Status::Idle,
     }
 }
@@ -74,6 +91,12 @@ pub struct NewBot {
     /// None takes Gateway's default: `Plan` for a person, `Credits` for the company.
     pub pays: Option<BotPays>,
     pub projects: Vec<String>,
+    /// Its Facets look's key (`nexus_desktop_ui::facet::Look::key`).
+    pub avatar: Option<String>,
+    /// Who can see it; None takes Gateway's default (project members).
+    pub audience: Option<BotAudience>,
+    /// When it runs, saved once the bot is made (`POST /v1/bots/{id}/triggers` each). Messaging it always works.
+    pub triggers: Vec<BotTriggerRequest>,
 }
 
 /// Why the New bot form cannot be sent yet. Each names the one field to fix.
@@ -135,6 +158,8 @@ impl NewBot {
                 .flatten(),
             pays: self.pays,
             projects: self.projects.clone(),
+            avatar: text(&self.avatar),
+            audience: self.audience,
             ..Default::default()
         })
     }

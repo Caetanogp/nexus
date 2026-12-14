@@ -25,6 +25,7 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use gpui_kit::{Context, EventEmitter, Task};
+use nexus_client::bot_triggers::{self, BotTriggerRequest};
 use nexus_client::bots::{self, Bot, BotMemoryItem, BotRun};
 use nexus_desktop_services::gateway_call::{DetailedRequest, Verb};
 use serde_json::Value;
@@ -112,6 +113,7 @@ enum Call {
     Memory(String),
     Create,
     Toggle(String),
+    Save(String),
 }
 
 /// One window's bots for one organization.
@@ -124,6 +126,7 @@ pub struct Bots {
     memory: HashMap<String, Load<Vec<BotMemoryItem>>>,
     creating: WriteState,
     toggling: HashMap<String, WriteState>,
+    saving: HashMap<String, WriteState>,
     calls: HashMap<Call, Task<()>>,
 }
 
@@ -211,6 +214,11 @@ impl Bots {
         self.list.start();
         self.call(Call::List, request, cx, |this, answer, cx| {
             this.list.finish(answer.map(|value| bots::read_list(&value)));
+            // The sidebar's rows show each bot's state, which its newest run tells: read those runs.
+            let shown: Vec<String> = this.sidebar().shown().0.iter().map(|bot| bot.id.clone()).collect();
+            for id in shown {
+                this.load_runs(&id, cx);
+            }
             cx.emit(BotsEvent::Listed);
         });
         cx.notify();
@@ -266,12 +274,14 @@ impl Bots {
         let body = serde_json::to_value(&request).ok();
         let call = gateway.write_keyed(Verb::Post, bots::BOTS.into(), body, uuid::Uuid::new_v4().to_string());
         self.creating = WriteState::Sending;
-        self.call(Call::Create, call, cx, |this, answer, cx| {
+        let triggers = draft.triggers.clone();
+        self.call(Call::Create, call, cx, move |this, answer, cx| {
             match answer.map(|value| bots::read_bot(&value)) {
                 Ok(Some(bot)) => {
                     this.creating = WriteState::Idle;
                     let id = bot.id.clone();
                     this.put(bot);
+                    this.add_triggers(&id, triggers, cx);
                     cx.emit(BotsEvent::Created(id));
                 }
                 Ok(None) => this.creating = WriteState::Failed("Nexus answered with no bot. Try again.".into()),
@@ -304,6 +314,50 @@ impl Bots {
             cx.emit(BotsEvent::Updated(key));
         });
         cx.notify();
+    }
+
+    /// Bot `id`'s last settings write: its triggers after New bot, and later edits ([`WriteState::Failed`] has the
+    /// line its page shows).
+    pub fn saving(&self, id: &str) -> &WriteState {
+        self.saving.get(id).unwrap_or(&WriteState::Idle)
+    }
+
+    /// Save `triggers` on bot `id`, one call each, in order. The first that fails stops the rest and says which.
+    fn add_triggers(&mut self, id: &str, triggers: Vec<BotTriggerRequest>, cx: &mut Context<Self>) {
+        let Some(gateway) = self.gateway.clone() else {
+            return;
+        };
+        if triggers.is_empty() {
+            return;
+        }
+        let key = id.to_string();
+        let path = bot_triggers::triggers(id);
+        self.saving.insert(key.clone(), WriteState::Sending);
+        let org = self.org.clone();
+        let task = cx.spawn(async move |this, cx| {
+            let mut state = WriteState::Idle;
+            for trigger in triggers {
+                let body = serde_json::to_value(&trigger).ok();
+                let sent = gateway
+                    .write_keyed(Verb::Post, path.clone(), body, uuid::Uuid::new_v4().to_string())
+                    .await;
+                if let Err(error) = sent {
+                    state = WriteState::Failed(format!(
+                        "The bot was made, but a trigger was not saved: {error}. Add it again from Overview."
+                    ));
+                    break;
+                }
+            }
+            let _ = this.update(cx, |this, cx| {
+                if this.org != org {
+                    return;
+                }
+                this.saving.insert(key.clone(), state);
+                cx.emit(BotsEvent::Updated(key));
+                cx.notify();
+            });
+        });
+        self.calls.insert(Call::Save(id.to_string()), task);
     }
 
     /// Put `bot` in the list in place of the one with its id, or add it. No list read yet makes a list of it.

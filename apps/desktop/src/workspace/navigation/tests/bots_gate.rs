@@ -3,7 +3,9 @@
 
 use super::*;
 use crate::models::bots::Bots;
+use crate::workspace::sidebar::SidebarEvent;
 use gpui_kit::AppContext as _;
+use serde_json::Value;
 
 /// The fixture's account with Gateway's `features.bots` as given.
 fn account_with_bots(served: bool) -> Account {
@@ -80,4 +82,64 @@ fn with_the_flag_on_bots_follow_what_gateway_serves_the_sign_in(cx: &mut TestApp
     cx.run_until_parked();
     workspace.update(cx, |workspace, cx| assert!(!workspace.bots_shown(cx)));
     assert_eq!(bot_reads(&backend), vec![nexus_client::bots::BOTS.to_string()]);
+}
+
+fn bot_json(id: &str, name: &str, owner: &str) -> Value {
+    json!({
+        "id": id, "kind": "custom", "name": name, "job": "Watches CI.", "ownerKind": owner, "agent": "claude",
+        "runsOn": "cloud", "audience": "projects", "trust": "ask_first",
+        "limits": {"runsPerHour": 20, "maxWorkers": 2}, "grants": {"merge": false, "deploy": false},
+        "paused": false, "skippedCount": 0, "createdAt": "t", "updatedAt": "t"
+    })
+}
+
+#[gpui_kit::test]
+fn a_bot_row_opens_its_page_and_rows_read_their_state(cx: &mut TestAppContext) {
+    let backend = BackendProbe::new();
+    backend.answers.lock().expect("fixture answers").push((
+        crate::gateway::Verb::Get,
+        nexus_client::bots::BOTS.into(),
+        json!({"bots": [bot_json("bot_c", "Docs Sync", "company"), bot_json("bot_p", "CI Doctor", "person")]}),
+    ));
+    let (workspace, cx) = fixture(cx, &backend);
+    workspace.update(cx, |workspace, cx| {
+        workspace.org_scope.bots = Some(cx.new(|_| Bots::default()));
+        workspace.org_scope.put_account(Some(account_with_bots(true)), cx);
+    });
+    cx.run_until_parked();
+    // The rows: the person's bot, then the company's, and each reads its newest runs for its state.
+    workspace.update(cx, |workspace, cx| {
+        let bots = workspace.org_scope.bots.clone().expect("the bots model");
+        let names: Vec<String> = bots
+            .read(cx)
+            .sidebar()
+            .bots
+            .iter()
+            .map(|bot| bot.name.clone())
+            .collect();
+        assert_eq!(names, ["CI Doctor", "Docs Sync"]);
+    });
+    let mut reads = bot_reads(&backend);
+    reads.sort();
+    let runs = |id| nexus_client::bots::runs(id, None);
+    assert_eq!(
+        reads,
+        [nexus_client::bots::BOTS.to_string(), runs("bot_c"), runs("bot_p")]
+    );
+
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.on_sidebar_event(&SidebarEvent::OpenBot("bot_p".into()), window, cx);
+        assert!(matches!(&workspace.view, View::Bot(page) if page.read(cx).id() == "bot_p"));
+    });
+
+    // Bots turned off for the sign-in: the open bot page closes, and a row's click opens nothing.
+    workspace.update(cx, |workspace, cx| {
+        workspace.org_scope.put_account(Some(account_with_bots(false)), cx);
+    });
+    cx.run_until_parked();
+    workspace.update_in(cx, |workspace, window, cx| {
+        assert!(!matches!(&workspace.view, View::Bot(_)), "the bot page closed");
+        workspace.on_sidebar_event(&SidebarEvent::OpenBot("bot_c".into()), window, cx);
+        assert!(!matches!(&workspace.view, View::Bot(_)));
+    });
 }

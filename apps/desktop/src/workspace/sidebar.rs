@@ -139,6 +139,7 @@ impl Workspace {
             SidebarEvent::OpenSearch => self.open_palette(window, cx),
             SidebarEvent::OpenInbox => self.open_inbox(window, cx),
             SidebarEvent::OpenLibrary => self.open_library(window, cx),
+            SidebarEvent::OpenBot(id) => self.open_bot(id, cx),
             SidebarEvent::OpenChat(chat) => self.open(chat, window, cx),
             SidebarEvent::PreloadChat(id) => self.preload_chat(id, cx),
             SidebarEvent::LoadArchived => self.load_archived(cx),
@@ -422,6 +423,16 @@ impl Workspace {
                     // Its moving marks are drawn over the sidebar, not in this list (`sidebar_marks.rs`).
                     .children(sb.marks.clone().collect(|| {
                         let mut groups = Vec::new();
+                        // Bots first, above the projects, while the window shows them (`sidebar_bots.rs`).
+                        if !self.filtering(sb)
+                            && let Some(bots) = self.org_scope.bots.as_ref()
+                        {
+                            let open = match &self.view {
+                                View::Bot(page) => Some(page.read(cx).id().to_string()),
+                                _ => None,
+                            };
+                            groups.extend(super::sidebar_bots::group(bots, open.as_deref(), sb, palette, cx));
+                        }
                         // The sidebar's order: the sections, then one group per project. The chats in no project
                         // and the sessions in the empty workspace are in the default section (`session_sections.rs`).
                         groups.push(self.render_projects(sb, palette, window, cx).into_any_element());
