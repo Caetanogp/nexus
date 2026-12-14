@@ -27,7 +27,8 @@ tokio = { version = "=1.53.3", features = ["rt-multi-thread", "sync", "time", "p
 regex = "=1.13.1"
 unicode-normalization = "=0.1.26"
 smallvec = "1"
-# The approval answers' words and session rule (`subsession_card`).
+# The approval answers' words and session rule (`subsession_card`); question and plan tools, a request's id
+# (`permission_queue.rs`).
 nexus-desktop-models = { path = "../nexus-desktop-models" }
 # A `start_session` call's input (`subsession_card/block.rs`).
 serde_json = { version = "=1.0.157", features = ["preserve_order"] }
