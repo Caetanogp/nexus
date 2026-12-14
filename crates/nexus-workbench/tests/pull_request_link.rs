@@ -222,6 +222,87 @@ async fn an_agent_attaches_and_detaches_several_pull_requests() {
     let _ = std::fs::remove_dir_all(&s.root);
 }
 
+/// A settled session that gets a new pull request comes back to the list: new work. The merge that settled it still
+/// does not settle it again.
+#[tokio::test]
+async fn a_new_pull_request_brings_a_settled_session_back() {
+    let s = setup("pull-request-unsettle", bounded());
+    let own = root(
+        &s,
+        nexus_workbench::NewThread {
+            worktree: Some(NewWorktree::default()),
+            ..new_root(&s.project, "In a worktree")
+        },
+    )
+    .await;
+    let shared = root(&s, new_root(&s.project, "In the folder")).await;
+    let settle = |id: &str| {
+        s.workbench
+            .settle_merged(id, 42)
+            .unwrap_or_else(|e| panic!("{e}"))
+            .unwrap_or_else(|| panic!("an idle session settles on its merge"))
+    };
+
+    settle(&own.id);
+    let linked = s
+        .workbench
+        .link_pull_request(&own.id, SECOND)
+        .unwrap_or_else(|e| panic!("{e}"))
+        .unwrap_or_else(|| panic!("a new pull request is saved"));
+    assert_eq!(linked.aside.settled_at, None, "a new pull request unsettles it");
+    assert_eq!(linked.aside.settled_by, Some(42), "the merge that settled it is kept");
+    assert_eq!(thread(&s.workbench, &own.id).aside.settled_at, None, "in the store");
+
+    settle(&shared.id);
+    let created = s
+        .workbench
+        .link_created_pull_request(&shared.id, SECOND)
+        .unwrap_or_else(|e| panic!("{e}"))
+        .unwrap_or_else(|| panic!("the agent's new pull request is saved"));
+    assert_eq!(
+        created.aside.settled_at, None,
+        "the agent's new pull request unsettles it"
+    );
+    assert_eq!(created.aside.settled_by, Some(42));
+
+    s.workbench.shutdown().await;
+    let _ = std::fs::remove_dir_all(&s.root);
+}
+
+/// An orchestrator is idle while its subsession works: its merge does not settle it then (snooze.rs `free`).
+#[tokio::test]
+async fn a_merge_does_not_settle_a_session_whose_subsession_works() {
+    let s = setup("pull-request-busy-child", bounded());
+    let lead = root(&s, new_root(&s.project, "Plan the release")).await;
+    let builder = start(
+        &s,
+        &lead.id,
+        nexus_workbench::event::SessionAgent::Claude,
+        "Builder",
+        "slow Build it",
+    )
+    .await;
+    wait_for(&s.workbench, &builder.id, |e| {
+        e.iter()
+            .any(|e| matches!(e.event, nexus_workbench::event::WbEvent::TurnStart { .. }))
+    })
+    .await;
+    assert!(!thread(&s.workbench, &lead.id).status.busy(), "the lead is idle");
+    assert!(
+        s.workbench
+            .settle_merged(&lead.id, 7)
+            .unwrap_or_else(|e| panic!("{e}"))
+            .is_none(),
+        "its subsession still works"
+    );
+    assert_eq!(thread(&s.workbench, &lead.id).aside.settled_at, None);
+
+    s.workbench.stop(&builder.id).unwrap_or_else(|e| panic!("{e}"));
+    until_stopped(&s.workbench, &builder.id).await;
+    s.workbench.shutdown().await;
+    let _ = std::fs::remove_dir_all(&s.root);
+}
+
 #[test]
 fn removing_a_pull_request_leaves_the_last_one_as_the_latest() {
     let mut worktree = nexus_workbench::event::Worktree {

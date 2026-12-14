@@ -11,6 +11,10 @@
 //! settles its session once (`settled_by` keeps its number), so a session the person resumed on the same branch is not
 //! settled again by the same merge. A busy session never settles: the watch reads the pull request again when its turn
 //! ends. "Keep in list" (`keep_listed`) opts the session out, and brings a settled one back.
+//!
+//! A merge settles only a session with no work left ([`free`]): an orchestrator is idle while it waits on its
+//! subsessions, a wake-up, background work or CI. The watch adds the pull request side: none of the session's or its
+//! subsessions' pull requests is open, and the agent had a turn to react to a merge the watch told it of.
 
 use serde::{Deserialize, Serialize};
 
@@ -53,6 +57,29 @@ pub fn settles(summary: &ThreadSummary, number: u64) -> bool {
         && aside.settled_at.is_none()
         && !aside.keep_listed
         && aside.settled_by != Some(number)
+}
+
+/// Whether the session still has work it committed to, from its live fields: a wait on its subsessions, their unread
+/// results, background work, a wake-up it set, or a start choice the person has not answered. An orchestrator is idle
+/// while it waits on these, so idle alone does not mean done.
+pub fn committed(summary: &ThreadSummary) -> bool {
+    !summary.waits_on.is_empty()
+        || summary.pending_results > 0
+        || summary.in_background
+        || summary.background_total > 0
+        || !summary.background.is_empty()
+        || summary.wake.is_some()
+        || !summary.start_choices.is_empty()
+}
+
+/// Whether the session has no work left after a merge: nothing it committed to ([`committed`]), and no subsession
+/// still at work. A subsession is at work while it is busy or has commitments of its own; an archived one is done.
+/// `summary` and `children` need their live fields (`Workbench::fill_live_fields`).
+pub fn free(summary: &ThreadSummary, children: &[ThreadSummary]) -> bool {
+    !committed(summary)
+        && !children
+            .iter()
+            .any(|child| !child.archived && (child.status.busy() || committed(child)))
 }
 
 /// Parse the custom form's local date and time. Reject unreadable, nonexistent, or past times.
@@ -152,6 +179,58 @@ mod tests {
         let mut kept = summary();
         kept.aside.keep_listed = true;
         assert!(!settles(&kept, 1), "Keep in list opts it out");
+    }
+
+    #[test]
+    fn work_the_session_committed_to_keeps_it_from_settling() {
+        let idle = summary();
+        assert!(free(&idle, &[]), "nothing left: free");
+        type Case = (&'static str, fn(&mut ThreadSummary));
+        let cases: [Case; 6] = [
+            ("a wait on subsessions", |t| t.waits_on = vec!["t_2".into()]),
+            ("unread results", |t| t.pending_results = 1),
+            ("a background hold", |t| t.in_background = true),
+            ("background work counted", |t| t.background_total = 2),
+            ("background work listed", |t| {
+                t.background = vec![crate::event::BackgroundWork {
+                    kind: crate::event::BackgroundKind::Agent,
+                    title: "CI".into(),
+                    started_at: None,
+                }]
+            }),
+            ("a wake-up", |t| {
+                t.wake = Some(crate::event::Wake {
+                    at: 9,
+                    set_at: 1,
+                    reason: "CI".into(),
+                })
+            }),
+        ];
+        for (what, set) in cases {
+            let mut thread = summary();
+            set(&mut thread);
+            assert!(committed(&thread), "{what}");
+            assert!(!free(&thread, &[]), "{what} keeps it");
+        }
+    }
+
+    #[test]
+    fn a_subsession_at_work_keeps_its_parent_from_settling() {
+        let parent = summary();
+        let mut child = summary();
+        child.id = "t_2".into();
+        child.parent_thread_id = Some("t_1".into());
+        assert!(free(&parent, std::slice::from_ref(&child)), "an idle child is done");
+        child.status = ThreadStatus::Running;
+        assert!(!free(&parent, std::slice::from_ref(&child)), "a busy child");
+        child.status = ThreadStatus::Idle;
+        child.in_background = true;
+        assert!(
+            !free(&parent, std::slice::from_ref(&child)),
+            "a child with background work"
+        );
+        child.archived = true;
+        assert!(free(&parent, &[child]), "an archived child is done");
     }
 
     #[test]

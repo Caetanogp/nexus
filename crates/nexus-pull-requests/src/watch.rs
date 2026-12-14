@@ -27,8 +27,9 @@
 //! switch, but counts toward [`MAX_WAKES`]. The person sees it in the Pull request section and can turn it off.
 //!
 //! The watch also puts sessions aside and back (nexus-workbench's snooze.rs): a read that finds the pull
-//! request merged settles its session ([`settle`]), unless it is busy; its turn's end reads it again. News wakes a
-//! snoozed session early.
+//! request merged settles its session ([`settle`], `settling`), unless it still has work; its turn's end reads it
+//! again. An agent the watch told of the merge reacts first: the session settles after its next turn ends. News wakes
+//! a snoozed session early.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
@@ -49,6 +50,7 @@ use tokio::sync::Notify;
 use crate::pull_request::{self, Check, PullRequestStatus, Review};
 
 mod session_tools;
+mod settling;
 
 /// How often a watched pull request is read.
 pub const EVERY: Duration = Duration::from_secs(120);
@@ -712,6 +714,8 @@ struct Registry {
     /// Sessions whose turn ended inside [`PROBE_EVERY`] of the last look: a look is set for when it ends.
     deferred: HashSet<String>,
     missing_until: Option<Instant>,
+    /// Sessions whose agent the watch told of a merge: they settle once its next turn ends.
+    acks: settling::Acks,
 }
 
 /// The watches, as the app keeps them ([`Shell::watches`]).
@@ -943,22 +947,29 @@ async fn tick(shell: &impl Shell, thread_id: &str, watch: &mut Watch) -> Option<
     if let Some(primary) = &primary {
         link(shell, &session, primary).await;
     }
-    settle(shell, thread_id, &state.pulls).await;
     if step.missing
         && let Some(mut registry) = registry(shell)
     {
         registry.missing_until = Some(Instant::now() + MISSING_FOR);
     }
+    let mut told_merge = false;
     if let Some(primary) = &primary
         && !step.news.is_empty()
     {
-        tell(shell, &session, &state, primary, &step.news).await;
+        let woke = tell(shell, &session, &state, primary, &step.news).await;
+        told_merge |= settling::told_merge(&step.news, woke);
     }
     for (status, news) in &told {
         if !news.is_empty() {
-            tell(shell, &session, &state, status, news).await;
+            let woke = tell(shell, &session, &state, status, news).await;
+            told_merge |= settling::told_merge(news, woke);
         }
     }
+    // After the tells: an agent told of the merge reacts before the session settles.
+    if told_merge && let Some(mut registry) = registry(shell) {
+        registry.acks.told(thread_id);
+    }
+    settle(shell, thread_id).await;
     // A merge or a close ends the agent's watch too, once it was told.
     if closed
         && auto_wake(shell, thread_id).agent
@@ -1016,10 +1027,35 @@ fn links(worktree: Option<&Worktree>, explicit: Option<&str>, url: &str) -> bool
             .is_some_and(|worktree| !worktree.removed && worktree.review.is_none() && !worktree.pulls().contains(&url))
 }
 
-/// The session's pull requests all ended and one merged: the session settles, unless it is busy or the person keeps it
-/// in the list. With "Archive merged sessions" on, it archives instead. One still open keeps it in the list.
-async fn settle(shell: &impl Shell, thread_id: &str, pulls: &[PullRequestStatus]) {
-    let Some(number) = merged(pulls) else {
+/// The session's and its subsessions' pull requests all ended and one of its own merged (`settling`): the session
+/// settles, unless its agent has yet to react to a merge it was told of. The workbench refuses a session with work
+/// left: busy, waiting on subsessions, a wake-up, background work. With "Archive merged sessions" on, it archives
+/// instead, under the same gate.
+async fn settle(shell: &impl Shell, thread_id: &str) {
+    // Most reads find one open, or none merged: no need to read the sessions.
+    let ended = registry(shell)
+        .and_then(|registry| {
+            let pulls = &registry.states.get(thread_id)?.pulls;
+            Some(
+                pulls.iter().any(|status| status.state == "MERGED")
+                    && !pulls.iter().any(|status| status.state == "OPEN"),
+            )
+        })
+        .unwrap_or(false);
+    if !ended {
+        return;
+    }
+    let Some(threads) = shell.threads() else {
+        return;
+    };
+    let Some(session) = threads.iter().find(|thread| thread.id == thread_id) else {
+        return;
+    };
+    let children: Vec<&ThreadSummary> = threads
+        .iter()
+        .filter(|thread| thread.parent_thread_id.as_deref() == Some(thread_id) && !thread.archived)
+        .collect();
+    let Some(number) = merged(shell, session, &children) else {
         return;
     };
     let archive = shell.settings().archives_merged();
@@ -1028,21 +1064,35 @@ async fn settle(shell: &impl Shell, thread_id: &str, pulls: &[PullRequestStatus]
     }
 }
 
-/// The number the session settles by: the newest merged pull request, once none is open.
-fn merged(pulls: &[PullRequestStatus]) -> Option<u64> {
-    if pulls.iter().any(|status| status.state == "OPEN") {
+/// The number the session settles by ([`settling::merged`]), from the watches' last reads; None while it waits for its
+/// agent to react to a merge.
+fn merged(shell: &impl Shell, session: &ThreadSummary, children: &[&ThreadSummary]) -> Option<u64> {
+    let registry = registry(shell)?;
+    if registry.acks.waits(&session.id) {
         return None;
     }
-    pulls
-        .iter()
-        .filter(|status| status.state == "MERGED")
-        .map(|status| status.number)
-        .max()
+    fn pulls<'a>(registry: &'a Registry, thread: &'a ThreadSummary) -> settling::Pulls<'a> {
+        settling::Pulls {
+            saved: thread.pulls(),
+            read: registry
+                .states
+                .get(&thread.id)
+                .map_or(&[][..], |state| state.pulls.as_slice()),
+        }
+    }
+    let children: Vec<settling::Pulls> = children.iter().map(|child| pulls(&registry, child)).collect();
+    settling::merged(&pulls(&registry, session), &children)
 }
 
 /// Tells the person what needs fixing on `status`, one of the session's pull requests, and the agent when it armed the
-/// watch or the session's switch is on.
-async fn tell(shell: &impl Shell, session: &ThreadSummary, state: &PullWatch, status: &PullRequestStatus, news: &News) {
+/// watch or the session's switch is on. Whether the message reached the agent.
+async fn tell(
+    shell: &impl Shell,
+    session: &ThreadSummary,
+    state: &PullWatch,
+    status: &PullRequestStatus,
+    news: &News,
+) -> bool {
     // `tick` reached here with the sessions readable: it read the session.
     if let Err(error) = shell.wake(&session.id).await {
         eprintln!("nexus-desktop: pull request watch: {error}");
@@ -1081,7 +1131,7 @@ async fn tell(shell: &impl Shell, session: &ThreadSummary, state: &PullWatch, st
     };
     if !news.for_person() {
         // A green run, a remark or a merge: the agent's to know, nothing to notify.
-        return;
+        return woke;
     }
     if woke {
         body.push_str(" Sent to the agent.");
@@ -1092,6 +1142,7 @@ async fn tell(shell: &impl Shell, session: &ThreadSummary, state: &PullWatch, st
     // The person's pull request level decides whether a change the agent took still notifies.
     let moment = nexus_desktop_core::notify::Moment::PullRequest { taken: woke };
     shell.show_as(moment, None, &session.id, &session.title, &body);
+    woke
 }
 
 /// Runs the watch until it stops. `first`: wait this long before the first read (it was just read).
@@ -1125,6 +1176,11 @@ fn ensure(shell: &impl Shell, thread_id: &str) {
 
 /// A turn of a session on this computer ended: the agent may have pushed, or opened a pull request.
 pub fn turn_ended(shell: &impl Shell, thread_id: &str) {
+    // The agent told of a merge had its turn to react: the session may settle now, from the last reads.
+    if registry(shell).is_some_and(|mut registry| registry.acks.turn_ended(thread_id)) {
+        let (later, id) = (shell.clone(), thread_id.to_string());
+        shell.spawn(Box::pin(async move { settle(&later, &id).await }));
+    }
     {
         let Some(mut registry) = registry(shell) else {
             return;
@@ -1584,6 +1640,13 @@ mod tests {
 
     #[test]
     fn a_session_settles_once_all_its_pull_requests_ended_by_the_newest_merge() {
+        let merged = |read: &[PullRequestStatus]| {
+            let own = settling::Pulls {
+                saved: read.iter().map(|status| status.url.as_str()).collect(),
+                read,
+            };
+            settling::merged(&own, &[])
+        };
         assert_eq!(merged(&[]), None);
         assert_eq!(
             merged(&[pull(41, "MERGED", vec![]), pull(42, "OPEN", vec![])]),
