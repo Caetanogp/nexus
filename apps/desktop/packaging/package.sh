@@ -21,7 +21,13 @@
 #   APPLE_API_KEY_PATH, APPLE_API_KEY, APPLE_API_ISSUER            also notarize and staple the app and the .dmg (needs jq)
 # The release workflow sets both, from Nexus's signing secrets.
 #
-# What keeps the package small: the `dist` profile (thin LTO, stripped), only CEF's English locale
+# Beside each package, its binary's debug symbols, for naming a crash's or a hang's frames (scripts/ui_stacks.py):
+# Linux target/package/nexus-desktop-<version>-linux-x86_64.debug.tar.xz (`nexus-desktop-gpui.debug`, split off with
+# objcopy, the same build id), macOS nexus-desktop-<version>-macos-<arch>.dSYM.tar.xz (the `.dSYM` that rustc's
+# dsymutil wrote beside the binary, when the build set CARGO_PROFILE_DIST_SPLIT_DEBUGINFO=packed). The package's
+# binary is stripped.
+#
+# What keeps the package small: the binary stripped here, only CEF's English locale
 # (crates/nexus-desktop-web/src/host.rs sets it), xz or LZMA compression instead of gzip or zip, and on macOS one small
 # helper binary (src/helper.rs) in the four helper apps instead of four copies of the app.
 # Windows: packaging/package.ps1.
@@ -125,7 +131,9 @@ package_linux() {
   stage="$out/$name"
   mkdir -p "$stage"
   cp "$built/$bin" "$stage/"
-  strip "$stage/$bin"
+  # The debug file keeps the line tables and the symbols; the shipped binary keeps the build id and a link to it.
+  objcopy --only-keep-debug "$stage/$bin" "$out/$bin.debug"
+  objcopy --strip-all --add-gnu-debuglink="$out/$bin.debug" "$stage/$bin"
   copy_cef_runtime "$dir" "$stage"
   # Linux's libcef.so ships with its debug info and symbol table: 1.4 GB, against 280 MB without.
   strip --strip-unneeded "$stage"/*.so "$stage"/*.so.*
@@ -146,6 +154,8 @@ package_linux() {
   fi
   # xz makes CEF about a third smaller than gzip does (libcef.so: 74 MB against 107).
   tar -C "$out" -cf - "$name" | xz -9 -T0 > "$out/$name.tar.xz"
+  tar -C "$out" -cf - "$bin.debug" | xz -T0 > "$out/$name.debug.tar.xz"
+  rm "$out/$bin.debug"
   echo "$out/$name.tar.xz"
 }
 
@@ -224,7 +234,8 @@ package_macos() {
   contents="$app/Contents"
   mkdir -p "$contents/MacOS" "$contents/Frameworks" "$contents/Resources"
   cp "$built/$bin" "$contents/MacOS/"
-  strip -x "$contents/MacOS/$bin"
+  # -S drops the debug map that a build with line tables leaves in the binary. The .dSYM keeps them.
+  strip -S -x "$contents/MacOS/$bin"
   cp -R "$framework" "$contents/Frameworks/"
   # Only English: see `locale` in crates/nexus-desktop-web/src/host.rs. The framework keeps each locale in
   # `Resources/<locale>.lproj`.
@@ -244,7 +255,7 @@ package_macos() {
     id="xyz.nexus.desktop-gpui.helper$(echo "$suffix" | tr -d ' ()' | tr '[:upper:]' '[:lower:]' | sed 's/^./.&/')"
     mkdir -p "$helper_app/Contents/MacOS"
     cp "$built/$bin-helper" "$helper_app/Contents/MacOS/$helper_name"
-    strip -x "$helper_app/Contents/MacOS/$helper_name"
+    strip -S -x "$helper_app/Contents/MacOS/$helper_name"
     write_plist "$helper_app/Contents/Info.plist" "$helper_name" "$id" "$helper_name" 1
   done
   # Signatures from the inside out: Apple silicon runs no unsigned code, and a bundle's signature covers what it holds.
@@ -271,6 +282,12 @@ package_macos() {
   fi
   # A disk image with LZMA compression (ULMO), smaller than a zip, with the usual Applications link to drag onto.
   name="nexus-desktop-$version-macos-$arch"
+  if [[ -d "$built/$bin.dSYM" ]]; then
+    # -h: a local cargo build leaves the .dSYM as a symbolic link into deps/. Archive the folder, not the link.
+    tar -C "$built" -chf - "$bin.dSYM" | xz -T0 > "$out/$name.dSYM.tar.xz"
+  else
+    echo "no $built/$bin.dSYM (build with CARGO_PROFILE_DIST_SPLIT_DEBUGINFO=packed): no debug symbols" >&2
+  fi
   local dmg_root="$out/dmg" dmg="$out/$name.dmg"
   mkdir -p "$dmg_root"
   mv "$app" "$dmg_root/"

@@ -97,16 +97,18 @@ incremental = true
 opt-level = 1
 codegen-units = 256
 
-# Shipped builds (`packaging/`): thin LTO across every crate, 16 codegen units, no debug info, symbols stripped.
-# Fat LTO with one codegen unit compiled the app crate on one core: 19.7 minutes of the 8-core Windows release
+# Shipped builds (`packaging/`): thin LTO across every crate, 16 codegen units, line tables and symbols kept. The
+# packaging scripts split them into a debug file per platform (Linux `.debug`, macOS `.dSYM`, Windows `.pdb`) keyed by
+# the binary's build id, publish it beside the packages, and strip the binary they ship. Debug info does not change
+# the generated code. Fat LTO with one codegen unit compiled the app crate on one core: 19.7 minutes of the 8-core Windows release
 # build, against 5.2 with these settings, for packages 1 to 2.5% larger. Panics still unwind: `abort`
 # would end the app on a panic in any background thread.
 [profile.dist]
 inherits = "release"
 lto = "thin"
 codegen-units = 16
-debug = false
-strip = "symbols"
+debug = "line-tables-only"
+strip = "none"
 
 # nexus-host's release build (`cargo build --profile host -p nexus-host`, the release workflow): thin LTO, stripped, and a panic ends the process.
 [profile.host]

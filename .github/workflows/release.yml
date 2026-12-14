@@ -403,7 +403,9 @@ jobs:
         run: |
           apps/desktop/packaging/package.sh
           mkdir -p "$RUNNER_TEMP/out"
-          mv "apps/desktop/target/package/nexus-desktop-$NEXUS_DESKTOP_BUILD_VERSION-linux-x86_64.tar.xz" "$RUNNER_TEMP/out/"
+          for file in tar.xz debug.tar.xz; do
+            mv "apps/desktop/target/package/nexus-desktop-$NEXUS_DESKTOP_BUILD_VERSION-linux-x86_64.$file" "$RUNNER_TEMP/out/"
+          done
       - name: Package (Windows)
         if: matrix.platform == 'windows'
         shell: pwsh
@@ -411,15 +413,19 @@ jobs:
           ./apps/desktop/packaging/package.ps1
           New-Item -ItemType Directory -Force -Path "$env:RUNNER_TEMP\out" | Out-Null
           # Full path: package.ps1 runs in this shell and leaves it in apps\desktop, so a relative path would miss.
-          Move-Item "$env:GITHUB_WORKSPACE\apps\desktop\target\package\nexus-desktop-$env:NEXUS_DESKTOP_BUILD_VERSION-windows-x86_64.exe" "$env:RUNNER_TEMP\out\"
+          foreach ($file in 'exe', 'pdb.zip') {
+            Move-Item "$env:GITHUB_WORKSPACE\apps\desktop\target\package\nexus-desktop-$env:NEXUS_DESKTOP_BUILD_VERSION-windows-x86_64.$file" "$env:RUNNER_TEMP\out\"
+          }
       # tar keeps the framework's symbolic links and the binaries' modes. An artifact alone drops both. A cross build
-      # (matrix.target) writes target/<target>/dist, where package.sh reads it through CARGO_BUILD_TARGET.
+      # (matrix.target) writes target/<target>/dist, where package.sh reads it through CARGO_BUILD_TARGET. `packed`
+      # makes rustc run dsymutil, while the object files are still here: the app's .dSYM, which package.sh publishes.
       - name: Build (macOS)
         if: matrix.platform == 'macos'
         working-directory: apps/desktop
         env:
           TARGET: ${{ matrix.target }}
           ARCH: ${{ matrix.arch }}
+          CARGO_PROFILE_DIST_SPLIT_DEBUGINFO: packed
         run: |
           dist=dist
           if [[ -n "$TARGET" ]]; then
@@ -432,8 +438,19 @@ jobs:
             archs="$(lipo -archs "target/$dist/$binary")"
             [[ " $archs " == *" $ARCH "* ]] || { echo "::error::$binary is built for $archs, not $ARCH."; exit 1; }
           done
+          # Cargo leaves the .dSYM in target/<profile> as a symbolic link into deps/, which tar would keep as a link
+          # to a folder the tarball does not hold. Replace it with the folder, and stop if its DWARF is empty.
+          dsym="target/$dist/nexus-desktop-gpui.dSYM"
+          if [[ -L "$dsym" ]]; then
+            cp -RL "$dsym" "$dsym.copy"
+            rm "$dsym"
+            mv "$dsym.copy" "$dsym"
+          fi
+          # The DWARF file is named after the deps/ binary that dsymutil read; debuggers match it by UUID.
+          find "$dsym/Contents/Resources/DWARF" -type f -size +0 | grep -q . || { echo "::error::$dsym holds no DWARF."; exit 1; }
           mkdir -p "$RUNNER_TEMP/out"
-          tar -C target -cf "$RUNNER_TEMP/out/macos-unsigned.tar" "$dist/nexus-desktop-gpui" "$dist/nexus-desktop-gpui-helper" cef
+          tar -C target -cf "$RUNNER_TEMP/out/macos-unsigned.tar" "$dist/nexus-desktop-gpui" "$dist/nexus-desktop-gpui.dSYM" \
+            "$dist/nexus-desktop-gpui-helper" cef
       # The Intel binary starts under Rosetta: it loads its libraries and exits cleanly. `resources --help` prints its
       # usage and exits 2, before any window or CEF. GitHub's Apple silicon images may come without Rosetta.
       - name: Start the Intel build under Rosetta
@@ -778,9 +795,9 @@ jobs:
           unset APPLE_API_KEY_P8
           # The arm64 build is the runner's own, in target/dist. The Intel one is in target/x86_64-apple-darwin/dist.
           apps/desktop/packaging/package.sh
-          mv "apps/desktop/target/package/nexus-desktop-$VERSION-macos-arm64.dmg" "$OUT/"
+          mv "apps/desktop/target/package/nexus-desktop-$VERSION-macos-arm64".{dmg,dSYM.tar.xz} "$OUT/"
           CARGO_BUILD_TARGET=x86_64-apple-darwin apps/desktop/packaging/package.sh
-          mv "apps/desktop/target/package/nexus-desktop-$VERSION-macos-x86_64.dmg" "$OUT/"
+          mv "apps/desktop/target/package/nexus-desktop-$VERSION-macos-x86_64".{dmg,dSYM.tar.xz} "$OUT/"
           rm -f "$RUNNER_TEMP/notary.p8"
       # minisign at a fixed release, checked by its SHA-256 before it runs next to the keys: not whatever a package
       # manager serves today. The hash is of minisign-0.12-macos.zip (an arm64 binary), whose own minisign signature

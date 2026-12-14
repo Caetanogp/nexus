@@ -42,6 +42,16 @@ each disk image with `package.sh` (`CARGO_BUILD_TARGET` picks the arch). Each Ma
 universal app would carry CEF twice. `feed.py` refuses a release without every package, and the Homebrew cask gives
 each arch its own `url` and `sha256` (`on_arm`, `on_intel`).
 
+Each package also has a debug file: its binary's line tables and symbols, split off before the binary is stripped.
+They name a crash's or a hang's frames without a rebuild. They are signed and listed in `SHA256SUMS`, but they are
+not in `latest.json`, and no installer holds them.
+
+| Package | Debug file | Keyed by |
+| --- | --- | --- |
+| macOS | `nexus-desktop-<version>-macos-<arch>.dSYM.tar.xz` | the binary's UUID (`dwarfdump --uuid`) |
+| Windows | `nexus-desktop-<version>-windows-x86_64.pdb.zip` | the exe's PDB GUID and age |
+| Linux | `nexus-desktop-<version>-linux-x86_64.debug.tar.xz` | the GNU build id (`readelf -n`) |
+
 ## Cut a beta
 
 1. Make sure the commit is on `main` and its checks are green.

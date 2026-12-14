@@ -4,8 +4,9 @@
 GPUI runs every frame on the process's main thread, so a window that shows "Not Responding" or does not draw has that
 thread busy. This samples the thread's stack with `eu-stack` (elfutils) about ten times a second, then names the
 app's code that was running, with the source line. It works on a shipped build too: the samples are only addresses,
-read from the stripped binary's unwind tables, and the names come afterwards from an unstripped binary with the same
-build id (a dev build's `target/release`, gpui-dev's builder, or `--binary`).
+read from the stripped binary's unwind tables, and the names come afterwards from a file with the same build id: the
+release's debug file (`nexus-desktop-gpui.debug`, from the release's `.debug.tar.xz`) beside the binary or given with
+`--binary`, or an unstripped binary (a dev build's `target/release`, gpui-dev's builder, or `--binary`).
 
     ui_stacks.py launch             wait for the next app start and sample its first seconds (default 15)
     ui_stacks.py attach [--pid N]   sample the running app now, while it freezes
@@ -259,11 +260,13 @@ def sample(pid: int, seconds: float, interval: float, started: float) -> Run:
 # --- Symbols -------------------------------------------------------------------------------------------------------
 
 
-def symbol_candidates(binary: str | None) -> list[Path]:
-    """Unstripped app binaries that may share the sampled one's build id."""
+def symbol_candidates(binary: str | None, module: str) -> list[Path]:
+    """Debug files and unstripped app binaries that may share the sampled one's build id."""
     found: list[Path] = []
     if binary:
         found.append(Path(binary))
+    # A release's debug file, unpacked beside the binary it was split from (gdb's `.gnu_debuglink` lookup).
+    found.append(Path(f"{module}.debug"))
     roots = [REPO / "target", Path.home() / ".local/state/gpui-dev/checkout/target"]
     if target := os.environ.get("CARGO_TARGET_DIR"):
         roots.append(Path(target))
@@ -283,7 +286,7 @@ def symbols_for(module: str, build_id: str | None, binary: str | None, cache: di
         chosen = module
     elif build_id:
         if os.path.basename(module).startswith("nexus-desktop"):
-            for candidate in symbol_candidates(binary):
+            for candidate in symbol_candidates(binary, module):
                 other = read_elf(str(candidate))
                 if other and other.build_id == build_id and other.has_symbols:
                     chosen = str(candidate)
@@ -507,14 +510,14 @@ def main() -> None:
         command.add_argument("--seconds", type=float, default=15.0 if name == "launch" else 10.0)
         command.add_argument("--interval", type=float, default=0.1)
         command.add_argument("--out", help="where to save the samples (JSON)")
-        command.add_argument("--binary", help="an unstripped build of the sampled binary, for names")
+        command.add_argument("--binary", help="the release's debug file, or an unstripped build, for names")
         if name == "attach":
             command.add_argument("--pid", type=int)
         else:
             command.add_argument("--wait", type=float, default=600.0, help="how long to wait for the app to start")
     again = commands.add_parser("report")
     again.add_argument("file")
-    again.add_argument("--binary")
+    again.add_argument("--binary", help="the release's debug file, or an unstripped build, for names")
     args = parser.parse_args()
     if sys.platform != "linux":
         sys.exit("ui_stacks: Linux only (eu-stack)")

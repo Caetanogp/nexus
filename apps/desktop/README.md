@@ -336,8 +336,11 @@ GNOME marks it "Not Responding" as soon as a move or a resize asks it for an ans
 
   It prints a timeline (which code ran, and whether the thread was running, asleep or waiting on the disk) and the
   app's functions found most often on the stack. A shipped build is stripped, so the samples hold addresses only. The
-  names come from an unstripped binary with the same build id: a local `target/{release,fast,dist,debug}` build,
-  gpui-dev's builder (`~/.local/state/gpui-dev/checkout/target/release`), or `--binary <path>`.
+  names come from a file with the same build id. For a release, that is its debug file: download
+  `nexus-desktop-<version>-linux-x86_64.debug.tar.xz` from the release, and unpack it beside the binary or pass
+  `--binary <path>/nexus-desktop-gpui.debug`. For a local build, it is an unstripped binary: a
+  `target/{release,fast,dist,debug}` build, gpui-dev's builder (`~/.local/state/gpui-dev/checkout/target/release`),
+  or `--binary <path>`. `eu-addr2line -e nexus-desktop-gpui.debug <address>` names one address the same way.
   Each run saves its samples, so `report` can name them again later with another binary.
 
 ## Package it
