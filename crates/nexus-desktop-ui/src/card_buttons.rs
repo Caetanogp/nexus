@@ -10,6 +10,16 @@ use nexus_workbench::event::PermissionMode;
 
 use crate::palette::Palette;
 
+/// A control that takes the keyboard: a button for screen readers, a stop on Tab, and a `ring` border while focused
+/// from the keyboard. The connection cards and the model panel's segments use it.
+pub fn focusable_control(control: Stateful<Div>, ring: Hsla) -> Stateful<Div> {
+    control
+        .role(Role::Button)
+        .tab_index(0)
+        .border_1()
+        .focus_visible(move |style| style.border_color(ring))
+}
+
 /// The optional text sent with Deny or No, keep planning (`.wb-reason`).
 pub fn reason_field(state: &Entity<InputState>, palette: Palette) -> impl IntoElement {
     div()

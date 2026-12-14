@@ -376,13 +376,7 @@ fn connection_row(
     )
 }
 
-pub(super) fn focusable_connection_control(control: Stateful<Div>, ring: Hsla) -> Stateful<Div> {
-    control
-        .role(Role::Button)
-        .tab_index(0)
-        .border_1()
-        .focus_visible(move |style| style.border_color(ring))
-}
+pub(super) use crate::ui::card_buttons::focusable_control as focusable_connection_control;
 
 #[cfg(test)]
 #[path = "first_connection_tests.rs"]

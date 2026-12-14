@@ -12,6 +12,7 @@ use crate::form::{CodeForm, LaunchRow};
 use crate::machine_menu::MachinePick;
 use crate::menu_side::MenuSide;
 use crate::menus::LaunchMenu;
+use crate::model_detail::DetailPick;
 use crate::workspace_menu::WorkspacePick;
 
 /// The window that shows New session.
@@ -56,4 +57,6 @@ pub trait NewSessionHost: Sized + 'static {
     fn browse_all_models(&mut self, cx: &mut Context<Self>);
     /// Pick the model panel's model `row`.
     fn pick_panel_model(&mut self, row: LaunchRow, window: &mut Window, cx: &mut Context<Self>);
+    /// A control in the model panel's detail pane picked `pick` for `row`.
+    fn pick_detail(&mut self, row: LaunchRow, pick: DetailPick, cx: &mut Context<Self>);
 }

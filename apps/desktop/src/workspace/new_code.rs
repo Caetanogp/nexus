@@ -36,7 +36,6 @@ use crate::code_run::{AgentAccess, NewSession, Payer};
 use crate::i18n::tr;
 use crate::motion::{self, TweenExt as _};
 use crate::palette::Palette;
-pub(super) use crate::ui::card_buttons::mode_icon;
 pub(super) use nexus_desktop_new_session::chips::{cloud_closed, toolbar_chip, usage_donut};
 use nexus_desktop_new_session::chips::{context_chip, effort_name, home_note, where_chip};
 use nexus_desktop_new_session::effort_menu::render_effort_menu;
@@ -48,6 +47,7 @@ use nexus_desktop_new_session::host::NewSessionHost;
 use nexus_desktop_new_session::machine_menu::{MachineMenu, MachinePick, ServerRow, render_machine_menu};
 pub(super) use nexus_desktop_new_session::menus::{DROP, LaunchMenu, menu_by_chip, menu_under_box, model_panel_width};
 use nexus_desktop_new_session::menus::{drop_for, menu_beside};
+use nexus_desktop_new_session::model_detail::{DetailLook, DetailPick, ModeLook, ProviderLook, render_model_detail};
 use nexus_desktop_new_session::model_panel::{
     PanelParts, enter_hint, panel_keys, render_model_panel, render_model_status,
 };
@@ -2501,290 +2501,166 @@ impl Workspace {
         }
     }
 
-    /// The model panel's right pane for the highlighted row. A control on a row that is not picked picks it first,
-    /// and the panel stays open.
+    /// The model panel's right pane for the highlighted row (`model_detail.rs` draws it).
     fn render_model_detail(&self, row: LaunchRow, in_session: bool, palette: Palette, cx: &mut Context<Self>) -> Div {
+        let look = self.detail_look(&row, in_session, palette, cx);
+        render_model_detail(row, look, palette, cx)
+    }
+
+    /// What the model panel's right pane shows for `row`.
+    fn detail_look(&self, row: &LaunchRow, in_session: bool, palette: Palette, cx: &mut Context<Self>) -> DetailLook {
         let form = &self.code_form;
-        let picked = self.launch_row_picked(&row, self.session_pick().as_ref());
+        let picked = self.launch_row_picked(row, self.session_pick().as_ref());
         let session = self.code_session().filter(|_| in_session);
         let values = session.map(|session| session.picker_values());
-        let section = |name: &'static str| div().text_size(px(11.5)).text_color(palette.faint).child(name);
-        let segment = |id: SharedString, content: AnyElement, on: bool, enabled: bool| {
-            h_flex()
-                .id(id)
-                .flex_1()
-                .min_w(px(0.))
-                .h(px(26.))
-                .px(px(8.))
-                .justify_center()
-                .rounded(px(6.))
-                .text_size(px(12.5))
-                .when(on, |button| button.bg(palette.selected).text_color(palette.foreground))
-                .when(!on, |button| button.text_color(palette.muted))
-                .map(|button| {
-                    if enabled {
-                        button
-                            .cursor_pointer()
-                            .when(!on, |button| button.hover(|style| menu_item_hover(style, palette)))
-                    } else {
-                        button.opacity(0.45)
+        let new_local = !in_session && self.is_local();
+
+        let providers = if new_local {
+            form.providers
+                .iter()
+                .filter(|provider| provider.agents.contains(&row.agent))
+                .map(|choice| {
+                    let on = form.provider.as_ref() == Some(&choice.id);
+                    let server_models = match (&choice.server_models, on) {
+                        (Some(models), true) => models
+                            .iter()
+                            .map(|model| (model.clone(), form.selected_server_model() == Some(model.as_str())))
+                            .collect(),
+                        _ => Vec::new(),
+                    };
+                    ProviderLook {
+                        id: choice.id.clone(),
+                        name: choice.name.clone(),
+                        on,
+                        server_models,
                     }
                 })
-                .child(content)
+                .collect()
+        } else {
+            Vec::new()
         };
-        let track = || h_flex().p(px(2.)).gap(px(2.)).rounded(px(8.)).bg(palette.hover);
-
-        // The head shows the agent's mark, the model's name and its pin.
-        let head = h_flex()
-            .gap(px(10.))
-            .child(
-                div()
-                    .flex_none()
-                    .size(px(30.))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .rounded(px(8.))
-                    .bg(palette.raised)
-                    .child(maker_mark(harness_mark(row.agent), 16., palette)),
+        let plan = (new_local && local_plan_agent(row.agent)).then(|| {
+            (
+                plan_payer_label(row.agent),
+                form.agent == row.agent && form.provider.is_none(),
             )
-            .child({
-                let name = SharedString::from(self.row_name(&row));
-                let tip = name.clone();
-                div()
-                    .id("launch-detail-name")
-                    .flex_1()
-                    .min_w(px(0.))
-                    .truncate()
-                    .text_size(px(14.))
-                    .font_weight(FontWeight::MEDIUM)
-                    .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
-                    .child(name)
-            })
-            .when(!in_session, |head| {
-                head.child(self.pin_button(row.clone(), palette, cx))
-            });
-        let mut pane = v_flex().p(px(14.)).gap(px(12.)).child(head);
-        if row.model.is_none() {
-            pane = pane.child(
-                div()
-                    .text_size(px(12.))
-                    .text_color(palette.muted)
-                    .child(format!("Uses {}'s configured model.", label(row.agent))),
-            );
-        }
+        });
+        let who_pays =
+            (!in_session && !self.is_local()).then(|| self.render_who_pays(row, palette, cx).into_any_element());
 
-        if !in_session && self.is_local() {
-            let choices = form
-                .providers
-                .iter()
-                .filter(|provider| provider.agents.contains(&row.agent));
-            if choices.clone().next().is_some() {
-                let mut providers = v_flex().gap(px(6.)).child(section("Local provider"));
-                for choice in choices {
-                    let id = choice.id.clone();
-                    let row = row.clone();
-                    providers = providers.child(
-                        segment(
-                            SharedString::from(id.as_str().to_string()).into(),
-                            choice.name.clone().into_any_element(),
-                            form.provider.as_ref() == Some(&id),
-                            true,
-                        )
-                        .map(|control| super::first_connection::focusable_connection_control(control, palette.strong))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            if (this.code_form.provider.as_ref() != Some(&id) || this.failed_provider_draft().is_some())
-                                && this.select_launch_row(row.clone())
-                            {
-                                this.clear_failed_provider_draft();
-                                this.code_form.pick_local_provider(id.clone());
-                            }
-                            cx.notify();
-                        })),
-                    );
-                    if form.provider.as_ref() == Some(&choice.id)
-                        && let Some(models) = &choice.server_models
-                    {
-                        for model in models {
-                            let model = model.clone();
-                            providers = providers.child(
-                                segment(
-                                    SharedString::from(format!("server-model-{model}")).into(),
-                                    model.clone().into_any_element(),
-                                    form.selected_server_model() == Some(model.as_str()),
-                                    true,
-                                )
-                                .map(|control| {
-                                    super::first_connection::focusable_connection_control(control, palette.strong)
-                                })
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    let catalog = this.agent_catalog(this.code_form.agent);
-                                    this.code_form.pick_server_model(&model, &catalog);
-                                    cx.notify();
-                                })),
-                            );
-                        }
-                    }
-                }
-                pane = pane.child(providers);
-            }
-        }
-
-        if !in_session && self.is_local() && local_plan_agent(row.agent) {
-            let row = row.clone();
-            pane = pane.child(
-                v_flex().gap(px(6.)).child(section("CLI subscription")).child(
-                    segment(
-                        "launch-local-plan".into(),
-                        plan_payer_label(row.agent).into_any_element(),
-                        form.agent == row.agent && form.provider.is_none(),
-                        true,
-                    )
-                    .map(|control| super::first_connection::focusable_connection_control(control, palette.strong))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        if this.select_launch_row(row.clone()) {
-                            this.clear_failed_provider_draft();
-                            this.code_form.pick_plan(row.agent);
-                        }
-                        cx.notify();
-                    })),
-                ),
-            );
-        } else if !in_session && !self.is_local() {
-            pane = pane.child(self.render_who_pays(&row, palette, cx));
-        }
-
-        // Reasoning: Default and the model's own levels.
         let efforts = self.row_efforts(row.agent, row.model.as_deref());
-        if !efforts.is_empty() {
-            let current = match (&values, picked) {
-                (Some(values), true) => values.effort,
-                (Some(values), false) => self.panel_session_effort(&row, values.effort),
-                (None, _) => self.launch_row_effort(&row),
-            };
-            let buttons = std::iter::once((None, "Default"))
-                .chain(efforts.iter().map(|&(effort, name)| (Some(effort), name)))
-                .map(|(effort, name)| {
-                    let row = row.clone();
-                    segment(
-                        SharedString::from(format!("launch-effort-{}", effort.map_or("default", Effort::as_str))),
-                        name.into_any_element(),
-                        current == effort,
-                        true,
-                    )
-                    // Each level keeps its word whole: on a narrow pane the track wraps.
-                    .flex_none()
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        if in_session && this.session_pick().is_some_and(|(agent, _)| agent != row.agent) {
-                            this.request_agent_switch(row.clone(), effort, cx);
-                        } else if in_session {
-                            let (model, effort, mode) = this.panel_session_update(&row, PanelPick::Effort(effort));
-                            this.update_session_from_panel(model, effort, mode, cx);
-                        } else {
-                            this.select_launch_options_row(row.clone());
-                            this.code_form.effort = effort;
-                            if this.code_form.server_models().is_none() {
-                                this.code_form.remember_model();
-                            }
-                            cx.notify();
-                        }
-                    }))
-                });
-            pane = pane.child(
-                v_flex()
-                    .gap(px(6.))
-                    .child(section("Reasoning"))
-                    .child(track().flex_wrap().children(buttons)),
-            );
-        }
+        let effort = match (&values, picked) {
+            (Some(values), true) => values.effort,
+            (Some(values), false) => self.panel_session_effort(row, values.effort),
+            (None, _) => self.launch_row_effort(row),
+        };
 
-        // Speed: an open session's fast mode, on a model that has one (`effort::has_fast`).
-        if let Some(session) = self
+        let speed = self
             .code_session()
             .filter(|session| in_session && session.agent == row.agent)
-            && super::code_dock::effort::has_fast(
-                row.agent,
-                session.via,
-                &self.agent_catalog(row.agent),
-                row.model.as_deref(),
-            )
-        {
-            let fast = session.fast_shown();
-            let off = session
-                .connection
-                .as_ref()
-                .and_then(|connection| connection.fast_off.as_deref());
-            let hint = super::code_dock::fast_hint(row.agent, fast.then_some(off).flatten());
-            let buttons = [(false, "Standard"), (true, "Fast")].map(|(on, name)| {
-                let row = row.clone();
-                segment(
-                    SharedString::from(if on {
-                        "launch-speed-fast"
-                    } else {
-                        "launch-speed-standard"
-                    }),
-                    h_flex()
-                        .gap(px(4.))
-                        .when(on, |content| content.child(Icon::new(Lucide::Zap).size(px(14.))))
-                        .child(name)
-                        .into_any_element(),
-                    fast == on,
-                    true,
+            .filter(|session| {
+                super::code_dock::effort::has_fast(
+                    row.agent,
+                    session.via,
+                    &self.agent_catalog(row.agent),
+                    row.model.as_deref(),
                 )
-                .on_click(cx.listener(move |this, _, _, cx| this.pick_panel_fast(&row, on, cx)))
+            })
+            .map(|session| {
+                let fast = session.fast_shown();
+                let off = session
+                    .connection
+                    .as_ref()
+                    .and_then(|connection| connection.fast_off.as_deref());
+                (
+                    fast,
+                    super::code_dock::fast_hint(row.agent, fast.then_some(off).flatten()),
+                )
             });
-            pane = pane.child(
-                v_flex()
-                    .gap(px(6.))
-                    .child(section("Speed"))
-                    .child(track().children(buttons))
-                    .child(div().text_size(px(12.)).text_color(palette.faint).child(hint)),
-            );
-        }
 
-        // Permissions: one icon per mode, and the picked one's name and meaning under them.
         let mode_agent = session.map_or(row.agent, |session| session.agent);
         let started = session.and_then(|session| session.started_mode);
         let behavior = nexus_workbench::harness::harness(mode_agent);
         let mode = values.as_ref().map_or(form.mode, |values| values.mode);
         let mode = mode_for_agent(mode_agent, Some(mode));
-        let buttons = MODES
+        let modes = MODES
             .iter()
             .filter(|(each, ..)| behavior.offered_modes().contains(each))
             .map(|&(each, ..)| {
                 let (name, _) = crate::agents::modes::mode_words(mode_agent, each);
                 let hint = super::code_dock::mode_restart_hint(mode_agent, started, each)
                     .map_or_else(|| SharedString::from(name), SharedString::from);
-                let on = mode == each;
-                segment(
-                    SharedString::from(format!("launch-mode-{}", each.as_str())),
-                    Icon::new(mode_icon(each))
-                        .size(px(15.))
-                        .text_color(if on { palette.foreground } else { palette.muted })
-                        .into_any_element(),
-                    on,
-                    true,
-                )
-                .tooltip(move |window, cx| Tooltip::new(hint.clone()).build(window, cx))
-                .on_click({
-                    let row = row.clone();
-                    cx.listener(move |this, _, _, cx| this.pick_panel_mode(row.clone(), each, cx))
-                })
-            });
-        let (mode_name, mode_hint) = crate::agents::modes::mode_words(mode_agent, mode);
-        pane.child(
-            v_flex()
-                .gap(px(6.))
-                .child(section("Permissions"))
-                .child(track().children(buttons))
-                .child(
-                    h_flex()
-                        .gap(px(6.))
-                        .text_size(px(12.))
-                        .child(div().flex_none().child(mode_name))
-                        .child(div().min_w(px(0.)).text_color(palette.faint).child(mode_hint)),
-                ),
-        )
+                ModeLook {
+                    mode: each,
+                    hint,
+                    on: mode == each,
+                }
+            })
+            .collect();
+
+        DetailLook {
+            mark: maker_mark(harness_mark(row.agent), 16., palette),
+            name: self.row_name(row),
+            pin: (!in_session).then(|| self.pin_button(row.clone(), palette, cx).into_any_element()),
+            configured: row
+                .model
+                .is_none()
+                .then(|| format!("Uses {}'s configured model.", label(row.agent))),
+            providers,
+            plan,
+            who_pays,
+            efforts,
+            effort,
+            speed,
+            modes,
+            mode_words: crate::agents::modes::mode_words(mode_agent, mode),
+            in_session,
+        }
+    }
+
+    /// A control in the model panel's right pane. One on a row that is not picked picks it first, and the panel stays
+    /// open.
+    fn pick_detail_control(&mut self, row: LaunchRow, pick: DetailPick, cx: &mut Context<Self>) {
+        match pick {
+            DetailPick::Provider(id) => {
+                if (self.code_form.provider.as_ref() != Some(&id) || self.failed_provider_draft().is_some())
+                    && self.select_launch_row(row)
+                {
+                    self.clear_failed_provider_draft();
+                    self.code_form.pick_local_provider(id);
+                }
+                cx.notify();
+            }
+            DetailPick::ServerModel(model) => {
+                let catalog = self.agent_catalog(self.code_form.agent);
+                self.code_form.pick_server_model(&model, &catalog);
+                cx.notify();
+            }
+            DetailPick::Plan => {
+                if self.select_launch_row(row.clone()) {
+                    self.clear_failed_provider_draft();
+                    self.code_form.pick_plan(row.agent);
+                }
+                cx.notify();
+            }
+            DetailPick::Effort { effort, in_session } => {
+                if in_session && self.session_pick().is_some_and(|(agent, _)| agent != row.agent) {
+                    self.request_agent_switch(row, effort, cx);
+                } else if in_session {
+                    let (model, effort, mode) = self.panel_session_update(&row, PanelPick::Effort(effort));
+                    self.update_session_from_panel(model, effort, mode, cx);
+                } else {
+                    self.select_launch_options_row(row);
+                    self.code_form.effort = effort;
+                    if self.code_form.server_models().is_none() {
+                        self.code_form.remember_model();
+                    }
+                    cx.notify();
+                }
+            }
+            DetailPick::Fast(on) => self.pick_panel_fast(&row, on, cx),
+            DetailPick::Mode(mode) => self.pick_panel_mode(row, mode, cx),
+        }
     }
 
     /// A Permissions pick in the model panel. For a new session it picks the highlighted row first, as Who pays and
@@ -3199,6 +3075,10 @@ impl NewSessionHost for Workspace {
 
     fn pick_panel_model(&mut self, row: LaunchRow, window: &mut Window, cx: &mut Context<Self>) {
         self.pick_model_row(row, window, cx);
+    }
+
+    fn pick_detail(&mut self, row: LaunchRow, pick: DetailPick, cx: &mut Context<Self>) {
+        self.pick_detail_control(row, pick, cx);
     }
 
     fn new_section(&mut self, window: &mut Window, cx: &mut Context<Self>) {
