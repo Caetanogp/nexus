@@ -29,6 +29,7 @@ pub mod logo;
 pub mod machine_view;
 pub mod menu;
 pub mod message_text;
+pub mod minimap;
 pub mod motion;
 pub mod note_link;
 pub mod os_motion;
