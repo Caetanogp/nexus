@@ -7,7 +7,7 @@ description: The dev build of the Nexus GPUI desktop app (Linux and macOS). One 
 
 The person's everyday app is the **dev build**: `origin/main` plus an **include list**. The `gpui-dev` script owns
 the list, a queued builder and the install. Run it as `gpui-dev` once installed, else as
-`.claude/skills/gpui-dev/scripts/gpui-dev`.
+`.agent/skills/gpui-dev/scripts/gpui-dev`.
 
 ## Install once
 

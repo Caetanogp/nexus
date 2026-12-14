@@ -175,7 +175,7 @@ By contributing, you agree that your contribution is licensed under the [MIT lic
   request. Mentioning or emailing maintainers does not move it up the queue.
 - A maintainer may decline a change that does not fit the project, even a good one. We say why.
 
-`.greptile/`, `.review-bot/`, `AGENTS.md` and `CLAUDE.md` are entry points for review bots and coding agents.
+`.greptile/`, `.review-bot/`, `AGENTS.md`, `AGENT.md`, `CLAUDE.md` and `.agent/` are entry points for review bots and coding agents.
 They point to the same docs people read, such as [docs/engineering/rules.md](docs/engineering/rules.md).
 
 ## Help

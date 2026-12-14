@@ -1,4 +1,4 @@
-"""Unit tests for gpui-dev's pure parts. Run: python3 -I -m unittest discover -s .claude/skills/gpui-dev/scripts"""
+"""Unit tests for gpui-dev's pure parts. Run: python3 -I -m unittest discover -s .agent/skills/gpui-dev/scripts"""
 import os
 import sys
 import tempfile

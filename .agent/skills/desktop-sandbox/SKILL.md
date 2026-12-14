@@ -9,7 +9,7 @@ Use a sandbox to check a desktop change in the real app. Never quit, restart or 
 A sandbox is a second app with its own XDG folders, on a screen of its own. The person's app and desktop stay as they
 are.
 
-Run the script as `.claude/skills/desktop-sandbox/scripts/nexus-sandbox` from a checkout of this repository. The
+Run the script as `.agent/skills/desktop-sandbox/scripts/nexus-sandbox` from a checkout of this repository. The
 examples below call it `nexus-sandbox`.
 
 ## Start one

@@ -9,7 +9,7 @@ It needs `git`, `gh` (signed in), Python 3.11 or later, Rust 1.97 and the tools 
 ## Set it up
 
 ```bash
-.claude/skills/gpui-dev/scripts/gpui-dev install
+.agent/skills/gpui-dev/scripts/gpui-dev install
 gpui-dev include "search:author:@me"   # your open PRs, for example
 ```
 
@@ -29,7 +29,8 @@ Quit the installed Nexus before you open Nexus (dev). Both have the same bundle 
 forward.
 On macOS's own `/usr/bin/python3` (3.9), install Homebrew's `python3` first.
 
-Claude Code loads the skill from `.claude/skills/` in this repository. No link is needed.
+Agents load the skill from this repository: Claude Code through `.claude/skills/` and Codex through `.agents/skills/`.
+Both are links to `.agent/skills/`. No other link is needed.
 
 ## Use it
 
@@ -48,4 +49,4 @@ Claude Code loads the skill from `.claude/skills/` in this repository. No link i
 - `~/.local/share/nexus-desktop-gpui-dev/`: the builds (`builds/<n>/`, each with `DEV-BUILD.json`, and on macOS
   `Nexus.app`) and `current`.
 - `scripts/`: the command (`gpui-dev`) and its modules. Test them with
-  `python3 -I -m unittest discover -s .claude/skills/gpui-dev/scripts`.
+  `python3 -I -m unittest discover -s .agent/skills/gpui-dev/scripts`.

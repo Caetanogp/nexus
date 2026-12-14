@@ -128,7 +128,7 @@ def _quote(text):
 
 
 def write_includes(items):
-    lines = ["# The dev build's include list (.claude/skills/gpui-dev). Edit it with `gpui-dev include` and `exclude`.", ""]
+    lines = ["# The dev build's include list (.agent/skills/gpui-dev). Edit it with `gpui-dev include` and `exclude`.", ""]
     for item in items:
         lines.append("[[include]]")
         for key in ("ref", "by", "added"):

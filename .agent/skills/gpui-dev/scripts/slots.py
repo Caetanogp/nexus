@@ -132,7 +132,7 @@ def launcher_entry():
         "[Desktop Entry]",
         "Type=Application",
         "Name=Nexus (dev)",
-        "Comment=Nexus built from main and your includes (.claude/skills/gpui-dev)",
+        "Comment=Nexus built from main and your includes (.agent/skills/gpui-dev)",
         f"Exec=env NEXUS_DESKTOP_APP_ID={APP_ID} \"{exe}\" %u",
         f"Icon={os.path.join(CURRENT, BINARY + '.png')}",
         "Terminal=false",
@@ -147,7 +147,7 @@ def mac_launcher_script():
     `open` brings the app forward instead when Nexus already runs."""
     return "\n".join([
         "#!/bin/sh",
-        "# Nexus (dev): opens the dev build that `current` points to (.claude/skills/gpui-dev).",
+        "# Nexus (dev): opens the dev build that `current` points to (.agent/skills/gpui-dev).",
         f"build=\"$(cd {shlex.quote(CURRENT)} && pwd -P)\" || exit 1",
         f"exec /usr/bin/open \"$build/{BUNDLE}\"",
         "",

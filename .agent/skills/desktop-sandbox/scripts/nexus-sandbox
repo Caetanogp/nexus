@@ -1,6 +1,6 @@
 #!/usr/bin/env -S python3 -I
 """nexus-sandbox: run a Nexus desktop build in a sandbox of its own, signed in as the person, and drive it without
-the person's mouse, keyboard or app. See .claude/skills/desktop-sandbox/SKILL.md."""
+the person's mouse, keyboard or app. See .agent/skills/desktop-sandbox/SKILL.md."""
 
 import argparse
 import fcntl

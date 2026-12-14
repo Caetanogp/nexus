@@ -20,6 +20,6 @@ Set `CARGO_PROFILE_DEV_DEBUG=0` to keep debug info off. It fills disks fast.
 Write a test that fails before a bug fix.
 GPUI tests take a `TestAppContext` and run without a display.
 Look at a UI change in the running app before you open the PR.
-On Linux, run your build in a sandbox: [desktop-sandbox](../../../.claude/skills/desktop-sandbox/SKILL.md).
+On Linux, run your build in a sandbox: [desktop-sandbox](../../../.agent/skills/desktop-sandbox/SKILL.md).
 It never touches the person's app, mouse or keyboard, and it takes screenshots.
 If you could not, say so in the PR body.
