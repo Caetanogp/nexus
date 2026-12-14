@@ -2505,6 +2505,11 @@ impl Workbench {
             if let Err(error) = workbench.remember_pushed(&thread_id, &found.pushed) {
                 eprintln!("nexus-workbench: saving the pushed branches: {error}");
             }
+            for pull in found.worked {
+                if let Err(error) = workbench.link_worked_pull_request(&thread_id, &pull) {
+                    eprintln!("nexus-workbench: saving a pull request the agent worked on: {error}");
+                }
+            }
         };
         match tokio::runtime::Handle::try_current() {
             Ok(runtime) => {
@@ -2718,6 +2723,37 @@ impl Workbench {
             }
         })?;
         Ok(linked.then_some(summary))
+    }
+
+    /// Saves a pull request the session's agent merged, checked out, readied or reviewed (created_pulls_worked.rs),
+    /// as [`Workbench::link_created_pull_request`] does. A bare number is resolved with `gh pr view` in the folder the
+    /// command ran in, under a deadline. None when nothing changed.
+    pub fn link_worked_pull_request(
+        &self,
+        thread_id: &str,
+        pull: &created_pulls::WorkedPull,
+    ) -> Result<Option<ThreadSummary>> {
+        let url = match pull {
+            created_pulls::WorkedPull::Url(url) => url.clone(),
+            created_pulls::WorkedPull::Number { number, dir } => {
+                let folder = self.folder(thread_id)?;
+                let dir = dir.as_ref().map_or(folder.clone(), |dir| folder.join(dir));
+                let mut command = process::command("gh");
+                command
+                    .args(["pr", "view", &number.to_string(), "--json", "url", "--jq", ".url"])
+                    .current_dir(&dir)
+                    .env("PATH", self.inner.host.tool_path())
+                    .env("GH_PROMPT_DISABLED", "1");
+                let ran = git::output_within(command, Duration::from_secs(7)).map_err(|error| error.to_string())?;
+                match ran {
+                    Some(ran) if ran.complete && ran.success && created_pulls::is_github_pull(ran.stdout.trim()) => {
+                        ran.stdout.trim().to_string()
+                    }
+                    _ => return Ok(None),
+                }
+            }
+        };
+        self.link_created_pull_request(thread_id, &url)
     }
 
     /// Saves the branches the session's agent pushed (pushed_branches.rs): the pull request watch looks up the pull

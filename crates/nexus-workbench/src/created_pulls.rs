@@ -26,7 +26,8 @@
 //! that started it.
 //!
 //! The same results show the branches a `git push` pushed (pushed_branches.rs): the session saves them, so the pull
-//! request watch can find a pull request whose URL the session never saw.
+//! request watch can find a pull request whose URL the session never saw. They also show the pull requests the agent
+//! merged, checked out, readied or reviewed (created_pulls_worked.rs), which the session links too.
 
 use std::collections::{HashMap, HashSet};
 
@@ -34,6 +35,10 @@ use serde_json::Value;
 
 use crate::event::WbEvent;
 use crate::pushed_branches::PushedBranch;
+
+#[path = "created_pulls_worked.rs"]
+mod worked;
+pub use worked::WorkedPull;
 
 /// The tool every agent's shell command is named by (Claude Code's name; codex.rs and acp.rs use it too).
 const SHELL_TOOL: &str = "Bash";
@@ -94,21 +99,23 @@ pub(crate) struct Commands {
     reads: HashMap<String, String>,
 }
 
-/// What a command's output showed: the requests it created, and the branches it pushed (pushed_branches.rs).
+/// What a command's output showed: the requests it created, the branches it pushed (pushed_branches.rs), and the
+/// requests it worked on (created_pulls_worked.rs).
 #[derive(Debug, Default, PartialEq)]
 pub(crate) struct Found {
     pub created: Vec<String>,
     pub pushed: Vec<PushedBranch>,
+    pub worked: Vec<WorkedPull>,
 }
 
 impl Found {
     pub fn is_empty(&self) -> bool {
-        self.created.is_empty() && self.pushed.is_empty()
+        self.created.is_empty() && self.pushed.is_empty() && self.worked.is_empty()
     }
 }
 
-/// What `command` created and pushed, from its `output`.
-fn found(command: &str, output: &str) -> Found {
+/// What `command` created, pushed and worked on, from its `output`; `succeeded`: it exited 0.
+fn found(command: &str, output: &str, succeeded: bool) -> Found {
     Found {
         created: created_by(command, output),
         pushed: if runs_push(command) {
@@ -116,7 +123,20 @@ fn found(command: &str, output: &str) -> Found {
         } else {
             Vec::new()
         },
+        worked: worked::worked_by(command, output, succeeded),
     }
+}
+
+/// Whether the command may work on a pull request (`gh pr merge`).
+fn mentions_work(command: &str) -> bool {
+    command.contains("gh") && command.contains("pr")
+}
+
+/// The exit code Claude Code's `TaskOutput` (`BashOutput`) shows: `<exit_code>0</exit_code>`.
+fn task_exit_code(output: &str) -> Option<i64> {
+    let (_, rest) = output.split_once("<exit_code>")?;
+    let (code, _) = rest.split_once("</exit_code>")?;
+    code.trim().parse().ok()
 }
 
 impl Commands {
@@ -130,7 +150,7 @@ impl Commands {
                 if let Some(started) = self.reading_file(command) {
                     // `cat`/`tail` on a background command's output file.
                     self.reads.insert(id.clone(), started);
-                } else if mentions_create(command) || mentions_push(command) {
+                } else if mentions_create(command) || mentions_push(command) || mentions_work(command) {
                     self.shell.insert(id.clone(), command.to_string());
                 }
                 Found::default()
@@ -159,19 +179,24 @@ impl Commands {
                 }
                 Found::default()
             }
-            WbEvent::ToolResult { id, output, .. } => {
+            WbEvent::ToolResult {
+                id, output, is_error, ..
+            } => {
+                let is_error = *is_error;
                 if self.terminal.remove(id) {
                     return terminal_created(output);
                 }
                 if let Some(command) = self.reads.remove(id) {
-                    return found(&command, &without_line_numbers(&without_escapes(output)));
+                    // Only `TaskOutput` shows the exit code; a file read shows none.
+                    let succeeded = !is_error && task_exit_code(output) == Some(0);
+                    return found(&command, &without_line_numbers(&without_escapes(output)), succeeded);
                 }
                 let Some(command) = self.shell.remove(id) else {
                     return Found::default();
                 };
                 let started = backgrounded(output);
                 if started.is_empty() {
-                    return found(&command, output);
+                    return found(&command, output, !is_error);
                 }
                 for key in started {
                     self.background.insert(key, command.clone());
@@ -255,7 +280,8 @@ fn terminal_created(result: &str) -> Found {
     if value.get("outputKind").and_then(Value::as_str) == Some("reviewed_summary") {
         return Found::default();
     }
-    found(command, &without_escapes(output))
+    let succeeded = terminal.get("exitCode").and_then(Value::as_i64) == Some(0);
+    found(command, &without_escapes(output), succeeded)
 }
 
 /// Terminal output without its escape sequences (colors, cursor moves, `ESC ] … BEL` titles): a URL a PTY painted is
@@ -705,6 +731,11 @@ fn code(segment: &str) -> String {
         word_start = out.ends_with(|c: char| c.is_whitespace() || "();&|".contains(c));
     }
     out
+}
+
+/// Whether `url` is a GitHub pull request's URL, and nothing more.
+pub(crate) fn is_github_pull(url: &str) -> bool {
+    request_url(url).is_some_and(|(host, _)| CREATES[host].program == "gh")
 }
 
 /// A request URL alone on its line: which host's, and its number.

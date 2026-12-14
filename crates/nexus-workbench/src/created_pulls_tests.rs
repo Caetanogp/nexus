@@ -540,7 +540,7 @@ fn a_push_names_the_branches_it_pushed() {
         "/bin/zsh -lc 'git push origin feat && gh pr create --fill'",
         "for b in a b; do git push origin \"$b\"; done",
     ] {
-        assert_eq!(found(command, PUSHED).pushed, [feat()], "{command}");
+        assert_eq!(found(command, PUSHED, true).pushed, [feat()], "{command}");
     }
     for command in [
         "echo 'git push origin feat'",
@@ -548,7 +548,7 @@ fn a_push_names_the_branches_it_pushed() {
         "cat push.log",
         "git pushx",
     ] {
-        assert!(found(command, PUSHED).pushed.is_empty(), "{command}");
+        assert!(found(command, PUSHED, true).pushed.is_empty(), "{command}");
     }
 }
 
