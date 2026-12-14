@@ -236,6 +236,21 @@ impl Shell for GpuiShell {
         }
     }
 
+    /// This computer's sessions only: a server's store stays on the server.
+    fn pushed_branches(&self, thread_id: &str) -> Vec<(nexus_workbench::pushed_branches::PushedBranch, i64)> {
+        if server_of(thread_id).is_some() {
+            return Vec::new();
+        }
+        let read = match service() {
+            Some(service) => service.pushed_branches(thread_id),
+            None => self
+                .workbench()
+                .ok_or_else(|| "The workbench is not open.".to_string())
+                .and_then(|workbench| workbench.pushed_branches(thread_id)),
+        };
+        read.unwrap_or_default()
+    }
+
     fn agent_path(&self) -> String {
         crate::code_run::agent_env().remove("PATH").unwrap_or_default()
     }

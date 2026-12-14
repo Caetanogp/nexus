@@ -24,12 +24,16 @@
 //! with its id and output file at once. The agent reads the output later with `TaskOutput` (`BashOutput` before), with
 //! `Read` on the file, or with `cat`/`tail` on it. Each of those results is read by the same rules, for the command
 //! that started it.
+//!
+//! The same results show the branches a `git push` pushed (pushed_branches.rs): the session saves them, so the pull
+//! request watch can find a pull request whose URL the session never saw.
 
 use std::collections::{HashMap, HashSet};
 
 use serde_json::Value;
 
 use crate::event::WbEvent;
+use crate::pushed_branches::PushedBranch;
 
 /// The tool every agent's shell command is named by (Claude Code's name; codex.rs and acp.rs use it too).
 const SHELL_TOOL: &str = "Bash";
@@ -90,25 +94,50 @@ pub(crate) struct Commands {
     reads: HashMap<String, String>,
 }
 
+/// What a command's output showed: the requests it created, and the branches it pushed (pushed_branches.rs).
+#[derive(Debug, Default, PartialEq)]
+pub(crate) struct Found {
+    pub created: Vec<String>,
+    pub pushed: Vec<PushedBranch>,
+}
+
+impl Found {
+    pub fn is_empty(&self) -> bool {
+        self.created.is_empty() && self.pushed.is_empty()
+    }
+}
+
+/// What `command` created and pushed, from its `output`.
+fn found(command: &str, output: &str) -> Found {
+    Found {
+        created: created_by(command, output),
+        pushed: if runs_push(command) {
+            crate::pushed_branches::pushed_in(output)
+        } else {
+            Vec::new()
+        },
+    }
+}
+
 impl Commands {
-    /// Takes in one of the session's events. When a create command's output comes, returns the URLs it created.
-    pub(crate) fn event(&mut self, event: &WbEvent) -> Vec<String> {
+    /// Takes in one of the session's events. When a command's output comes, returns what it created and pushed.
+    pub(crate) fn event(&mut self, event: &WbEvent) -> Found {
         match event {
             WbEvent::Tool { id, name, input, .. } if name == SHELL_TOOL => {
                 let Some(command) = input.get("command").and_then(Value::as_str) else {
-                    return Vec::new();
+                    return Found::default();
                 };
                 if let Some(started) = self.reading_file(command) {
                     // `cat`/`tail` on a background command's output file.
                     self.reads.insert(id.clone(), started);
-                } else if mentions_create(command) {
+                } else if mentions_create(command) || mentions_push(command) {
                     self.shell.insert(id.clone(), command.to_string());
                 }
-                Vec::new()
+                Found::default()
             }
             WbEvent::Tool { id, name, .. } if is_terminal_tool(name) => {
                 self.terminal.insert(id.clone());
-                Vec::new()
+                Found::default()
             }
             WbEvent::Tool { id, name, input, .. } if OUTPUT_TOOLS.contains(&name.as_str()) => {
                 let started = OUTPUT_IDS
@@ -118,7 +147,7 @@ impl Commands {
                 if let Some(started) = started {
                     self.reads.insert(id.clone(), started.clone());
                 }
-                Vec::new()
+                Found::default()
             }
             WbEvent::Tool { id, name, input, .. } if name == READ_TOOL => {
                 let started = input
@@ -128,28 +157,28 @@ impl Commands {
                 if let Some(started) = started {
                     self.reads.insert(id.clone(), started.clone());
                 }
-                Vec::new()
+                Found::default()
             }
             WbEvent::ToolResult { id, output, .. } => {
                 if self.terminal.remove(id) {
                     return terminal_created(output);
                 }
                 if let Some(command) = self.reads.remove(id) {
-                    return created_by(&command, &without_line_numbers(&without_escapes(output)));
+                    return found(&command, &without_line_numbers(&without_escapes(output)));
                 }
                 let Some(command) = self.shell.remove(id) else {
-                    return Vec::new();
+                    return Found::default();
                 };
                 let started = backgrounded(output);
                 if started.is_empty() {
-                    return created_by(&command, output);
+                    return found(&command, output);
                 }
                 for key in started {
                     self.background.insert(key, command.clone());
                 }
-                Vec::new()
+                Found::default()
             }
-            _ => Vec::new(),
+            _ => Found::default(),
         }
     }
 
@@ -209,9 +238,9 @@ fn is_terminal_tool(name: &str) -> bool {
 /// The URLs a shared-terminal result shows its command created: `terminal_read`'s `{"terminal": {"command"}, "output"}`,
 /// or `terminal_run`'s command record, which has no output yet. A summary of the output (`reviewed_summary`) is not
 /// the command's own words, and counts for nothing.
-fn terminal_created(result: &str) -> Vec<String> {
+fn terminal_created(result: &str) -> Found {
     let Ok(value) = serde_json::from_str::<Value>(result.trim()) else {
-        return Vec::new();
+        return Found::default();
     };
     let terminal = value
         .get("terminal")
@@ -221,12 +250,12 @@ fn terminal_created(result: &str) -> Vec<String> {
         terminal.get("command").and_then(Value::as_str),
         value.get("output").and_then(Value::as_str),
     ) else {
-        return Vec::new();
+        return Found::default();
     };
     if value.get("outputKind").and_then(Value::as_str) == Some("reviewed_summary") {
-        return Vec::new();
+        return Found::default();
     }
-    created_by(command, &without_escapes(output))
+    found(command, &without_escapes(output))
 }
 
 /// Terminal output without its escape sequences (colors, cursor moves, `ESC ] … BEL` titles): a URL a PTY painted is
@@ -269,6 +298,42 @@ fn without_escapes(text: &str) -> String {
 /// A cheap first look: whether the command may run a create command (or a `gh api` one) at all.
 fn mentions_create(command: &str) -> bool {
     (command.contains("create") || command.contains("api")) && (command.contains("gh") || command.contains("glab"))
+}
+
+/// A cheap first look: whether the command may run `git push`.
+fn mentions_push(command: &str) -> bool {
+    command.contains("git") && command.contains("push")
+}
+
+/// Whether `command` runs `git push` (past `-C <dir>`, `-c <key=value>` and other options), not as text.
+fn runs_push(command: &str) -> bool {
+    if !mentions_push(command) {
+        return false;
+    }
+    let script = strip_heredocs(&unwrap_shell(command));
+    segments(&script).into_iter().any(|segment| {
+        code(segment).split(['(', ')', '`', '{', '}']).any(|part| {
+            let words: Vec<&str> = part.split_whitespace().collect();
+            let words = command_words(&words);
+            let Some((first, rest)) = words.split_first() else {
+                return false;
+            };
+            if program(first) != "git" {
+                return false;
+            }
+            let mut rest = rest.iter();
+            while let Some(word) = rest.next() {
+                match *word {
+                    "-C" | "-c" => {
+                        rest.next();
+                    }
+                    _ if word.starts_with('-') => {}
+                    word => return word == "push",
+                }
+            }
+            false
+        })
+    })
 }
 
 /// The URLs of the requests that `command` created, from its `output`. Empty when it is not sure.

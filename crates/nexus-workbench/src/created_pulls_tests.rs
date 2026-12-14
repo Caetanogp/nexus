@@ -2,6 +2,13 @@ use serde_json::json;
 
 use super::*;
 
+impl Commands {
+    /// The URLs an event's command created.
+    fn urls(&mut self, event: &WbEvent) -> Vec<String> {
+        self.event(event).created
+    }
+}
+
 const PR: &str = "https://github.com/o/r/pull/12";
 const MR: &str = "https://gitlab.com/g/p/-/merge_requests/7";
 
@@ -127,14 +134,14 @@ fn a_running_session_links_when_the_create_command_s_result_comes() {
         truncated: false,
         parent: None,
     };
-    assert!(commands.event(&tool("t1", "Bash", "gh pr create --fill")).is_empty());
-    assert!(commands.event(&tool("t2", "Bash", "ls")).is_empty());
+    assert!(commands.urls(&tool("t1", "Bash", "gh pr create --fill")).is_empty());
+    assert!(commands.urls(&tool("t2", "Bash", "ls")).is_empty());
     assert_eq!(commands.shell.len(), 1, "only a command that may create one is kept");
-    assert!(commands.event(&result("t2", PR)).is_empty(), "ls created nothing");
-    assert_eq!(commands.event(&result("t1", &created(PR))), [PR]);
+    assert!(commands.urls(&result("t2", PR)).is_empty(), "ls created nothing");
+    assert_eq!(commands.urls(&result("t1", &created(PR))), [PR]);
     assert!(commands.shell.is_empty(), "a result ends its command");
-    assert!(commands.event(&result("t1", &created(PR))).is_empty(), "told once");
-    assert!(commands.event(&tool("t3", "Read", "gh pr create")).is_empty());
+    assert!(commands.urls(&result("t1", &created(PR))).is_empty(), "told once");
+    assert!(commands.urls(&tool("t3", "Read", "gh pr create")).is_empty());
     assert!(commands.shell.is_empty(), "only the shell runs commands");
 }
 
@@ -178,16 +185,16 @@ fn a_shared_terminal_command_links_the_url_a_later_read_shows() {
         "mcp__nexus_app__terminal_run",
         json!({"command": command, "request_id": "r1"}),
     );
-    assert!(commands.event(&run).is_empty());
+    assert!(commands.urls(&run).is_empty());
     // `terminal_run` answers with the command's record before it printed anything.
     let started = json!({"id": "cmd-1", "command": command, "status": "running", "exitCode": null}).to_string();
-    assert!(commands.event(&tool_result("t1", &started)).is_empty());
+    assert!(commands.urls(&tool_result("t1", &started)).is_empty());
     // The output comes in a read of its own, painted by the PTY, with `\r\n` line ends.
     let read = tool_call("t2", "mcp__nexus_app__terminal_read", json!({"id": "cmd-1"}));
-    assert!(commands.event(&read).is_empty());
+    assert!(commands.urls(&read).is_empty());
     let printed = format!("\u{1b}]11;?\u{1b}\\\u{1b}[6n\r\nCreating pull request\r\n\u{1b}[0m{PR}\u{1b}[m\r\n");
     assert_eq!(
-        commands.event(&tool_result("t2", &terminal_read(command, &printed, "process_output"))),
+        commands.urls(&tool_result("t2", &terminal_read(command, &printed, "process_output"))),
         [PR]
     );
     assert!(commands.terminal.is_empty(), "a result ends its call");
@@ -200,13 +207,13 @@ fn a_shared_terminal_links_a_url_after_the_cli_spinner_redraws() {
         "Creating draft pull request\r\n\r\n\u{1b}[?25l\r\u{1b}[K\r\u{1b}[36m⣾\u{1b}[0m\r\u{1b}[K\r\u{1b}[36m⣽\u{1b}[0m\u{1b}[?25h\r\u{1b}[K{PR}\r\n"
     );
     let mut commands = Commands::default();
-    commands.event(&tool_call(
+    commands.urls(&tool_call(
         "read",
         "mcp__nexus_app__terminal_read",
         json!({"id": "cmd-1"}),
     ));
     assert_eq!(
-        commands.event(&tool_result(
+        commands.urls(&tool_result(
             "read",
             &terminal_read(command, &printed, "process_output")
         )),
@@ -222,8 +229,8 @@ fn a_shared_terminal_links_a_url_after_the_cli_spinner_redraws() {
 fn a_shared_terminal_result_counts_only_for_a_create_command_s_own_output() {
     let mut commands = Commands::default();
     let read = |commands: &mut Commands, id: &str, result: String| {
-        commands.event(&tool_call(id, "nexus_app.terminal_read", json!({"id": "cmd-1"})));
-        commands.event(&tool_result(id, &result))
+        commands.urls(&tool_call(id, "nexus_app.terminal_read", json!({"id": "cmd-1"})));
+        commands.urls(&tool_result(id, &result))
     };
     assert!(
         read(
@@ -252,7 +259,7 @@ fn a_shared_terminal_result_counts_only_for_a_create_command_s_own_output() {
         ),
         [PR]
     );
-    commands.event(&tool_call(
+    commands.urls(&tool_call(
         "t5",
         "mcp__nexus_app__terminal_input",
         json!({"id": "cmd-1"}),
@@ -431,7 +438,7 @@ fn started_in_background(id: &str) -> String {
 fn a_background_command_links_when_its_output_is_read() {
     let mut commands = Commands::default();
     let command = "for b in a b; do gh pr create --head \"$b\" --fill; done";
-    commands.event(&tool_call(
+    commands.urls(&tool_call(
         "t1",
         "Bash",
         json!({"command": command, "run_in_background": true}),
@@ -441,35 +448,35 @@ fn a_background_command_links_when_its_output_is_read() {
             .event(&tool_result("t1", &started_in_background("b1")))
             .is_empty()
     );
-    commands.event(&tool_call("t2", "TaskOutput", json!({"task_id": "b1", "block": true})));
+    commands.urls(&tool_call("t2", "TaskOutput", json!({"task_id": "b1", "block": true})));
     let output = format!(
         "<retrieval_status>success</retrieval_status>\n\n<task_id>b1</task_id>\n\n<status>completed</status>\n\n\
          <exit_code>0</exit_code>\n\n<output>\n{}</output>",
         printed(&[PR, PR13])
     );
-    assert_eq!(commands.event(&tool_result("t2", &output)), [PR, PR13]);
+    assert_eq!(commands.urls(&tool_result("t2", &output)), [PR, PR13]);
 
-    commands.event(&tool_call("t3", "BashOutput", json!({"bash_id": "b1"})));
+    commands.urls(&tool_call("t3", "BashOutput", json!({"bash_id": "b1"})));
     assert_eq!(
-        commands.event(&tool_result("t3", &format!("<stdout>\n{PR14}\n</stdout>"))),
+        commands.urls(&tool_result("t3", &format!("<stdout>\n{PR14}\n</stdout>"))),
         [PR14],
         "BashOutput, Claude Code's older reader"
     );
 
     let file = "/tmp/claude-0/x/tasks/b1.output";
-    commands.event(&tool_call("t4", "Read", json!({"file_path": file})));
+    commands.urls(&tool_call("t4", "Read", json!({"file_path": file})));
     assert_eq!(
-        commands.event(&tool_result("t4", &format!("     1\tCreating\n     2→{PR}\n"))),
+        commands.urls(&tool_result("t4", &format!("     1\tCreating\n     2→{PR}\n"))),
         [PR],
         "Read on its output file"
     );
-    commands.event(&tool_call(
+    commands.urls(&tool_call(
         "t5",
         "Bash",
         json!({"command": format!("tail -n 20 {file}")}),
     ));
     assert_eq!(
-        commands.event(&tool_result("t5", &created(PR13))),
+        commands.urls(&tool_result("t5", &created(PR13))),
         [PR13],
         "tail on its output file"
     );
@@ -478,38 +485,106 @@ fn a_background_command_links_when_its_output_is_read() {
 #[test]
 fn a_background_read_counts_only_for_a_create_command() {
     let mut commands = Commands::default();
-    commands.event(&tool_call("t1", "Bash", json!({"command": "gh pr list"})));
+    commands.urls(&tool_call("t1", "Bash", json!({"command": "gh pr list"})));
     assert!(
         commands
             .event(&tool_result("t1", &started_in_background("b1")))
             .is_empty()
     );
-    commands.event(&tool_call("t2", "TaskOutput", json!({"task_id": "b1"})));
+    commands.urls(&tool_call("t2", "TaskOutput", json!({"task_id": "b1"})));
     assert!(
-        commands.event(&tool_result("t2", &created(PR))).is_empty(),
+        commands.urls(&tool_result("t2", &created(PR))).is_empty(),
         "a list is never kept"
     );
-    commands.event(&tool_call(
+    commands.urls(&tool_call(
         "t3",
         "Bash",
         json!({"command": "gh pr create --fill; gh pr list"}),
     ));
-    commands.event(&tool_result("t3", &started_in_background("b2")));
-    commands.event(&tool_call("t4", "TaskOutput", json!({"task_id": "b2"})));
+    commands.urls(&tool_result("t3", &started_in_background("b2")));
+    commands.urls(&tool_call("t4", "TaskOutput", json!({"task_id": "b2"})));
     assert!(
-        commands.event(&tool_result("t4", &created(PR))).is_empty(),
+        commands.urls(&tool_result("t4", &created(PR))).is_empty(),
         "its own rules still hold"
     );
-    commands.event(&tool_call("t5", "TaskOutput", json!({"task_id": "unknown"})));
-    assert!(commands.event(&tool_result("t5", &created(PR))).is_empty());
+    commands.urls(&tool_call("t5", "TaskOutput", json!({"task_id": "unknown"})));
+    assert!(commands.urls(&tool_result("t5", &created(PR))).is_empty());
     let moved = "Command was manually backgrounded by user with ID: b3. Output is being written to: /tmp/b3.output.";
-    commands.event(&tool_call("t6", "Bash", json!({"command": "gh pr create --fill"})));
-    assert!(commands.event(&tool_result("t6", moved)).is_empty());
-    commands.event(&tool_call("t7", "Read", json!({"file_path": "/tmp/b3.output"})));
+    commands.urls(&tool_call("t6", "Bash", json!({"command": "gh pr create --fill"})));
+    assert!(commands.urls(&tool_result("t6", moved)).is_empty());
+    commands.urls(&tool_call("t7", "Read", json!({"file_path": "/tmp/b3.output"})));
     assert_eq!(
-        commands.event(&tool_result("t7", &created(PR))),
+        commands.urls(&tool_result("t7", &created(PR))),
         [PR],
         "a command the person moved to the background"
+    );
+}
+
+const PUSHED: &str =
+    "remote:      https://github.com/o/r/pull/new/feat\nTo github.com:o/r.git\n * [new branch]      feat -> feat\n";
+
+fn feat() -> PushedBranch {
+    PushedBranch {
+        host: "github.com".into(),
+        repository: "o/r".into(),
+        branch: "feat".into(),
+    }
+}
+
+#[test]
+fn a_push_names_the_branches_it_pushed() {
+    for command in [
+        "git push -u origin HEAD",
+        "git -C ../repo push origin feat",
+        "cd x && git -c core.sshCommand=ssh push --force-with-lease",
+        "/bin/zsh -lc 'git push origin feat && gh pr create --fill'",
+        "for b in a b; do git push origin \"$b\"; done",
+    ] {
+        assert_eq!(found(command, PUSHED).pushed, [feat()], "{command}");
+    }
+    for command in [
+        "echo 'git push origin feat'",
+        "git log --grep push",
+        "cat push.log",
+        "git pushx",
+    ] {
+        assert!(found(command, PUSHED).pushed.is_empty(), "{command}");
+    }
+}
+
+#[test]
+fn a_running_session_finds_pushes_in_every_kind_of_result() {
+    let mut commands = Commands::default();
+    commands.event(&tool_call("t1", "Bash", json!({"command": "git push -u origin feat"})));
+    assert_eq!(commands.event(&tool_result("t1", PUSHED)).pushed, [feat()]);
+
+    commands.event(&tool_call(
+        "t2",
+        "mcp__nexus_app__terminal_read",
+        json!({"id": "cmd-1"}),
+    ));
+    let read = terminal_read(
+        "git push -u origin feat",
+        &PUSHED.replace('\n', "\r\n"),
+        "process_output",
+    );
+    assert_eq!(
+        commands.event(&tool_result("t2", &read)).pushed,
+        [feat()],
+        "the shared terminal"
+    );
+
+    commands.event(&tool_call(
+        "t3",
+        "Bash",
+        json!({"command": "./push-all.sh && git push origin feat", "run_in_background": true}),
+    ));
+    commands.event(&tool_result("t3", &started_in_background("b9")));
+    commands.event(&tool_call("t4", "TaskOutput", json!({"task_id": "b9"})));
+    assert_eq!(
+        commands.event(&tool_result("t4", PUSHED)).pushed,
+        [feat()],
+        "a background push"
     );
 }
 

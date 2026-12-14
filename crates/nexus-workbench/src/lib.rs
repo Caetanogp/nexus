@@ -126,6 +126,7 @@ pub mod provider;
 pub mod provision;
 pub mod pty;
 pub mod pull_link;
+pub mod pushed_branches;
 mod queue_hold;
 pub mod queued_delivery;
 pub mod reader;
@@ -2438,7 +2439,7 @@ impl Workbench {
             return Err("The session's original process has retired.".into());
         }
         let stored = store.append(thread_id, now_ms(), &event)?;
-        let mut created = Vec::new();
+        let mut created = created_pulls::Found::default();
         if let Some(live) = live {
             live.partial.lock().unwrap_or_else(|p| p.into_inner()).event(&event);
             created = live.created.lock().unwrap_or_else(|p| p.into_inner()).event(&event);
@@ -2488,15 +2489,19 @@ impl Workbench {
         Ok(out)
     }
 
-    /// Saves the pull requests a finished shell command opened (created_pulls.rs), on another thread: an event may be
-    /// stored while its caller holds the session's state, which saving the link reads.
-    fn link_created(&self, thread_id: &str, urls: Vec<String>) {
+    /// Saves the pull requests a finished shell command opened (created_pulls.rs), and the branches it pushed
+    /// (pushed_branches.rs), on another thread: an event may be stored while its caller holds the session's state,
+    /// which saving the link reads.
+    fn link_created(&self, thread_id: &str, found: created_pulls::Found) {
         let (workbench, thread_id) = (self.clone(), thread_id.to_string());
         let link = move || {
-            for url in urls {
+            for url in found.created {
                 if let Err(error) = workbench.link_created_pull_request(&thread_id, &url) {
                     eprintln!("nexus-workbench: saving the pull request {url}: {error}");
                 }
+            }
+            if let Err(error) = workbench.remember_pushed(&thread_id, &found.pushed) {
+                eprintln!("nexus-workbench: saving the pushed branches: {error}");
             }
         };
         match tokio::runtime::Handle::try_current() {
@@ -2711,6 +2716,24 @@ impl Workbench {
             }
         })?;
         Ok(linked.then_some(summary))
+    }
+
+    /// Saves the branches the session's agent pushed (pushed_branches.rs): the pull request watch looks up the pull
+    /// request of each later ([`Workbench::pushed_branches`]).
+    pub fn remember_pushed(&self, thread_id: &str, branches: &[pushed_branches::PushedBranch]) -> Result<()> {
+        if branches.is_empty() {
+            return Ok(());
+        }
+        let store = self.store();
+        let at = now_ms();
+        branches
+            .iter()
+            .try_for_each(|branch| store.add_pushed_branch(thread_id, branch, at))
+    }
+
+    /// The branches the session's agent pushed, with when each was first pushed, oldest first.
+    pub fn pushed_branches(&self, thread_id: &str) -> Result<Vec<(pushed_branches::PushedBranch, i64)>> {
+        self.store().pushed_branches(thread_id)
     }
 
     fn set_status(&self, thread_id: &str, status: ThreadStatus) -> Result<ThreadSummary> {

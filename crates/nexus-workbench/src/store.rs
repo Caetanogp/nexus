@@ -57,6 +57,9 @@ mod linked_reports;
 pub(crate) use identity::ChildIdentity;
 pub use identity::UnknownThread;
 
+#[path = "store/pushed_branches.rs"]
+mod pushed_branches;
+
 #[path = "store/inbox.rs"]
 mod inbox;
 mod inbox_notes;
@@ -230,6 +233,14 @@ create table if not exists linked_reports (
   text text not null
 );
 create index if not exists linked_reports_thread on linked_reports (thread_id, id);
+create table if not exists pushed_branches (
+  thread_id text not null,
+  host text not null,
+  repository text not null,
+  branch text not null,
+  at integer not null,
+  primary key (thread_id, host, repository, branch)
+);
 create table if not exists events (
   thread_id text not null,
   seq integer not null,
@@ -1642,6 +1653,8 @@ impl Store {
         tx.execute("delete from linked_subscriptions where thread_id = ?1", [id])
             .map_err(sql)?;
         tx.execute("delete from linked_reports where thread_id = ?1", [id])
+            .map_err(sql)?;
+        tx.execute("delete from pushed_branches where thread_id = ?1", [id])
             .map_err(sql)?;
         tx.execute("delete from cloud_children where parent_thread_id = ?1", [id])
             .map_err(sql)?;
