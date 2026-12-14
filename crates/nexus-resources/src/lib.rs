@@ -10,6 +10,7 @@
 //! `nexus-desktop-gpui resources --log` reads that log back and shows which role grew and which resource ran out.
 //! Only Linux has a process table to read today; elsewhere [`Sampler::sample`] returns an error.
 
+pub mod breakdown;
 mod classify;
 pub mod cli;
 mod model;
@@ -19,5 +20,5 @@ pub mod report;
 mod sampler;
 
 pub use classify::{Facts, classify, find_app};
-pub use model::{Category, GroupUsage, ProcUsage, Role, SessionInfo, Snapshot, SystemUsage};
+pub use model::{Category, GroupUsage, ProcSample, ProcUsage, Role, SessionInfo, Snapshot, SystemUsage};
 pub use sampler::Sampler;

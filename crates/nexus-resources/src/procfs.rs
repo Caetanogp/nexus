@@ -110,6 +110,13 @@ pub fn identity(_pid: u32) -> Identity {
     Identity::default()
 }
 
+/// Seconds since boot (`/proc/uptime`), against which a process's start tick gives its age.
+pub fn uptime() -> Option<f64> {
+    std::fs::read_to_string("/proc/uptime")
+        .ok()
+        .and_then(|text| text.split_whitespace().next().and_then(|first| first.parse().ok()))
+}
+
 pub fn cwd(pid: u32) -> Option<String> {
     std::fs::read_link(format!("/proc/{pid}/cwd"))
         .ok()

@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use crate::classify::{Facts, classify, find_app};
-use crate::model::{GroupUsage, ProcUsage, Role, SessionInfo, Snapshot, SystemUsage};
+use crate::model::{GroupUsage, ProcSample, ProcUsage, Role, SessionInfo, Snapshot, SystemUsage};
 use crate::procfs::{self, Identity, PAGE_BYTES, RawProc, RawSystem, TICKS_PER_SECOND};
 
 /// A pid and its start time: one process, even after the pid is reused.
@@ -48,7 +48,14 @@ impl Sampler {
     }
 
     pub fn sample(&mut self) -> std::io::Result<Snapshot> {
+        self.sample_procs().map(|(snapshot, _)| snapshot)
+    }
+
+    /// [`Sampler::sample`], with every process in full beside the snapshot: what the Resources page splits a
+    /// session by ([`crate::breakdown`]).
+    pub fn sample_procs(&mut self) -> std::io::Result<(Snapshot, Vec<ProcSample>)> {
         let raw = procfs::processes(|_| true)?;
+        let uptime = procfs::uptime();
         let system = procfs::system()?;
         let now = Instant::now();
         let seconds = self
@@ -84,6 +91,7 @@ impl Sampler {
 
         let mut groups: BTreeMap<(Role, Option<String>), GroupUsage> = BTreeMap::new();
         let mut procs = Vec::with_capacity(raw.len());
+        let mut full = Vec::with_capacity(raw.len());
         let mut sessions: BTreeMap<String, SessionInfo> = BTreeMap::new();
         for (process, facts) in raw.iter().zip(&facts) {
             let key = (process.pid, process.start);
@@ -114,6 +122,21 @@ impl Sampler {
                     },
                 );
             }
+            full.push(ProcSample {
+                pid: process.pid,
+                ppid: process.ppid,
+                role,
+                session: session.clone(),
+                name: name(facts, role),
+                args: facts.args.clone(),
+                cpu: round1(rates.cpu),
+                rss_mb: rss_mb.round() as u32,
+                read_mb_s: round1(rates.read_mb_s),
+                write_mb_s: round1(rates.write_mb_s),
+                age_s: uptime
+                    .map(|up| (up - process.start as f64 / TICKS_PER_SECOND).max(0.0) as u64)
+                    .unwrap_or(0),
+            });
             procs.push(ProcUsage {
                 pid: process.pid,
                 role,
@@ -164,7 +187,7 @@ impl Sampler {
             .collect();
         self.system_before = Some(system);
         self.at_before = Some(now);
-        Ok(snapshot)
+        Ok((snapshot, full))
     }
 }
 
