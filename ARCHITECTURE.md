@@ -59,7 +59,7 @@ flowchart LR
 
 | Folder | What it holds |
 | --- | --- |
-| `apps/desktop` | The desktop app, drawn with GPUI. Read its [README](apps/desktop/README.md), [AGENTS.md](apps/desktop/AGENTS.md) and [ARCHITECTURE.md](apps/desktop/ARCHITECTURE.md). |
+| `apps/desktop` | The desktop app, drawn with GPUI. Read its [README](apps/desktop/README.md), [code guide](apps/desktop/docs/code-guide.md) and [ARCHITECTURE.md](apps/desktop/ARCHITECTURE.md). |
 | `apps/cli` | The `nexus` command line, one Rust binary. |
 | `apps/mobile` | The phone app (Expo, React Native). Its [README](apps/mobile/README.md) describes it. |
 | `crates` | The shared Rust crates. The next section lists them. |

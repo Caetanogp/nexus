@@ -1,7 +1,7 @@
 //! The mark is the voice: the app mark in one ink, its light carrying the state, and a quiet ring of 64 level ticks
 //! while Nexus speaks (its voice's real loudness) and while it hears you; while it thinks, the ring breathes. `motion.rs` holds the maths, as Nexus UI's `voice-mark.tsx` draws it.
 //!
-//! A view of its own, so its frames redraw only the mark (AGENTS.md, render rules 4 to 6). It moves at most 30 times a
+//! A view of its own, so its frames redraw only the mark (code guide, render rules 4 to 6). It moves at most 30 times a
 //! second, and only while it has a reason to: a still state (needs you, muted, can't hear you, a poor connection, ended)
 //! stops once its 240 ms cross-fade and the turn's ease to rest are done. Under Reduce motion the geometry is still and
 //! only the light follows the voice, smoothed over 1 s; Ready and Thinking stand still.

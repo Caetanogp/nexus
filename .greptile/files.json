@@ -2,7 +2,15 @@
   "files": [
     {
       "path": "AGENTS.md",
-      "description": "The shared engineering rules (generated block) and this repository's own rules."
+      "description": "The shared engineering rules (generated block) and the pointers to this repository's own rules."
+    },
+    {
+      "path": "docs/engineering/rules.md",
+      "description": "This repository's own rules: where new code goes, designs, agent tools, agent ids."
+    },
+    {
+      "path": "apps/desktop/docs/code-guide.md",
+      "description": "The desktop app's rules: where code goes, state and data flow, render rules, GPUI traps."
     }
   ]
 }

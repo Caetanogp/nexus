@@ -2,7 +2,7 @@
 
 This file describes how the desktop app is built today and where it must go.
 People and agents who change `apps/desktop` read it before they add a feature or move code.
-[AGENTS.md](AGENTS.md) holds the day-to-day rules. [README.md](README.md) covers install, run and package.
+[docs/code-guide.md](docs/code-guide.md) holds the day-to-day rules. [README.md](README.md) covers install, run and package.
 
 ## Today
 
@@ -87,7 +87,7 @@ src/
 
 Each step ships on its own. The app builds and passes tests after every step.
 
-1. **Docs and guardrails.** Write this file and AGENTS.md. Add the check that stops the counts from growing.
+1. **Docs and guardrails.** Write this file and the code guide. Add the check that stops the counts from growing.
 2. **Moves that keep old paths.** A moved module stays reachable at its old path.
    A `pub(crate) use` re-export at the crate root does this, so open branches keep compiling.
 3. **One extraction at a time from `Workspace`.** Order:

@@ -1,5 +1,5 @@
 //! The Changes tab's diff as a view of its own, drawn from GPUI's view cache while nothing in it changed. A key typed
-//! in the commit message then redraws the message box, not the diff (AGENTS.md, "Notify the smallest view"). On a
+//! in the commit message then redraws the message box, not the diff (code guide, "Notify the smallest view"). On a
 //! slow frame (a debug build, software rendering) the diff doubled what each key cost, and a burst of keys showed
 //! seconds late.
 

@@ -1,6 +1,6 @@
 //! The typing bubble's three dots, as brand v5 draws them: three 6 px dots, 4 px apart, each on the board's
 //! `nx-pulse` (2.4 s, ease-in-out, down to 45% and 80% size at the middle and back), 0.2 s after the one before. It is
-//! its own small view, so its frames redraw only the dots and not the thread around them (AGENTS.md render rule 5),
+//! its own small view, so its frames redraw only the dots and not the thread around them (code guide, render rule 5),
 //! at 30 frames a second. Under less motion the dots stand still and full, as the board's reduced motion leaves them.
 
 use std::time::Duration;

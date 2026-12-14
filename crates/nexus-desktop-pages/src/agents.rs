@@ -1053,7 +1053,7 @@ impl AgentsPage {
         } else {
             icon.with_animation(
                 SharedString::from(format!("{id}-spin")),
-                // A loop asks for frames at the display's rate unless capped (AGENTS.md, render rule 4).
+                // A loop asks for frames at the display's rate unless capped (code guide, render rule 4).
                 Animation::new(std::time::Duration::from_millis(1000))
                     .repeat()
                     .with_max_fps(30.),

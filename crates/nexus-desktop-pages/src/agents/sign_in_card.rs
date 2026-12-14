@@ -129,7 +129,7 @@ fn mark(mark: Mark, id: SharedString, reduce_motion: bool, palette: Palette) -> 
                     .size(px(14.))
                     .with_animation(
                         id,
-                        // As the removal's loader: a loop is capped (AGENTS.md, render rule 4).
+                        // As the removal's loader: a loop is capped (code guide, render rule 4).
                         Animation::new(std::time::Duration::from_millis(1000))
                             .repeat()
                             .with_max_fps(30.),
