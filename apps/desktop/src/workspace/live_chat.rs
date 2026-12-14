@@ -754,6 +754,10 @@ impl Workspace {
             return;
         }
         if matches!(self.view, View::Chat) && self.open_chat.head(cx).is(&session.id) {
+            // Already open, perhaps under a project page: the page gives way (`uncover_main_area`).
+            if self.uncover_main_area() {
+                cx.notify();
+            }
             return;
         }
         self.visit(Place::Chat(Some(session.clone())), cx);

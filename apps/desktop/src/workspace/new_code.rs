@@ -171,6 +171,9 @@ impl Workspace {
     }
 
     pub(super) fn open_new_code(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // A project's "+", the New session row, Ctrl+N: a project page over New session gives way, though the view
+        // under it stays the same (`uncover_main_area`). The form redraws below.
+        self.uncover_main_area();
         if !self.connection_save_pending(cx) {
             self.local_mode.connection = None;
         }

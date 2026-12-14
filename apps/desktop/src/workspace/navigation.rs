@@ -453,6 +453,8 @@ impl Workspace {
         if self.journal.restoring || !self.navigation_allowed() {
             return;
         }
+        // A page over the main area gives way to the place asked for (`uncover_main_area`).
+        self.uncover_main_area();
         self.returns.clear();
         self.journal.explicit = true;
         self.cancel_navigation_restore();

@@ -2325,6 +2325,10 @@ impl Workspace {
         }
         let _span = crate::watchdog::span("Workspace::open_code");
         if matches!(&self.view, View::Code(open) if open.id == id) {
+            // Already open, perhaps under a project page: the page gives way (`uncover_main_area`).
+            if self.uncover_main_area() {
+                cx.notify();
+            }
             return;
         }
         self.visit(Place::Code(id.to_string()), cx);

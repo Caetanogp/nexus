@@ -891,3 +891,67 @@ fn local_mode_shows_the_page_with_no_project_call_and_no_write(cx: &mut TestAppC
         assert_eq!(*verb, Verb::Get, "the page sent a write: {verb:?} {path}");
     }
 }
+
+fn page_open(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> bool {
+    workspace.read_with(cx, |workspace, _| workspace.org_scope.project_ui.page().is_some())
+}
+
+/// A page opened over New session closes when the person asks for New session again: a project's "+", the New session
+/// row. The view under the page does not change then, so before, the page stayed and the "+" seemed to do nothing.
+#[gpui_kit::test]
+fn a_new_session_closes_the_page_opened_over_new_session(cx: &mut TestAppContext) {
+    // New session reads the agents: from the fixture, not on the code runtime's threads.
+    let _agents = crate::code_run::fixture_agents(Vec::new());
+    let (workspace, backend, cx) = fixture(cx);
+    gateway(&workspace, &backend, "acme", cx);
+    workspace.update_in(cx, |workspace, window, cx| workspace.start_new_session(window, cx));
+    cx.run_until_parked();
+    open(&workspace, "gw:web", Tab::Setup, cx);
+    assert!(drawn(cx, "project-page"));
+    // A project's "+" (`open_new_code_in`, also the end of a Gateway project's "+").
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.open_new_code_in("web".into(), window, cx)
+    });
+    cx.run_until_parked();
+    assert!(!page_open(&workspace, cx), "the project's \"+\" shows New session");
+    assert!(!drawn(cx, "project-page"));
+    // The New session row.
+    open(&workspace, "gw:web", Tab::Members, cx);
+    workspace.update_in(cx, |workspace, window, cx| workspace.start_new_session(window, cx));
+    cx.run_until_parked();
+    assert!(!page_open(&workspace, cx), "the New session row shows New session");
+}
+
+/// A page opened over a session closes when that same session's row is clicked.
+#[gpui_kit::test]
+fn opening_the_session_under_the_page_closes_the_page(cx: &mut TestAppContext) {
+    let _agents = crate::code_run::fixture_agents(Vec::new());
+    let (workspace, backend, cx) = fixture(cx);
+    gateway(&workspace, &backend, "acme", cx);
+    workspace.update_in(cx, |workspace, window, cx| {
+        let view = super::code_view::CodeView::new("s1".into(), window, cx);
+        workspace.set_view(super::View::Code(view), cx);
+    });
+    open(&workspace, "gw:web", Tab::Setup, cx);
+    workspace.update_in(cx, |workspace, window, cx| workspace.open_code("s1", window, cx));
+    cx.run_until_parked();
+    assert!(!page_open(&workspace, cx));
+}
+
+/// Back and forward restore the place they land on, as it was: they do not close a page on their own.
+#[gpui_kit::test]
+fn a_restoring_open_keeps_the_page(cx: &mut TestAppContext) {
+    let _agents = crate::code_run::fixture_agents(Vec::new());
+    let (workspace, backend, cx) = fixture(cx);
+    gateway(&workspace, &backend, "acme", cx);
+    workspace.update_in(cx, |workspace, window, cx| workspace.start_new_session(window, cx));
+    cx.run_until_parked();
+    open(&workspace, "gw:web", Tab::Setup, cx);
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.journal.restoring = true;
+        workspace.open_new_code(window, cx);
+        workspace.journal.restoring = false;
+    });
+    cx.run_until_parked();
+    assert!(page_open(&workspace, cx));
+}

@@ -594,6 +594,16 @@ impl Workspace {
         }
     }
 
+    /// The person asked for a place (a session, New session, a chat, a page): what covers the main area gives way, so
+    /// the place shows. That holds even for the place already under the cover, where the view does not change and
+    /// `ProjectUi::shown` would keep the page up: a "+" or a row clicked there would seem to do nothing. Every explicit
+    /// navigation reaches here, through `visit` or an opener's early return for the place already open. Back and
+    /// forward (`journal.restoring`) keep it: they put back what was there. True when something closed; the caller
+    /// redraws.
+    pub(super) fn uncover_main_area(&mut self) -> bool {
+        !self.journal.restoring && self.org_scope.project_ui.close()
+    }
+
     /// The open project page as the main area, unless it went stale (`ProjectUi::shown`).
     pub(super) fn render_project_page(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let (under, cloud) = (self.view_key(cx), self.project_cloud(cx));
