@@ -285,6 +285,7 @@ mod read_only;
 use nexus_desktop_sessions::repo_groups;
 mod review_pick;
 use crate::ui::row_exit;
+mod pull_rollup;
 mod row_pull_fit;
 mod runs;
 mod search;

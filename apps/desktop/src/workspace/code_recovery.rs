@@ -94,6 +94,7 @@ impl Workspace {
         let mut projects = std::mem::take(&mut self.projects);
         self.code_state.gateway_tree.nest(&mut projects);
         self.projects = projects;
+        self.roll_up_pulls();
         self.probe_controlled_from(cx);
         cx.notify();
     }
@@ -199,6 +200,8 @@ impl Workspace {
                 let mut projects = projects;
                 this.code_state.gateway_tree.nest(&mut projects);
                 this.projects = projects;
+                // A subsession that came or went changes its parent's pull requests (`pull_rollup.rs`).
+                this.roll_up_pulls();
                 // A session started from a section's "+" shows there from its first listing (`sidebar_sections.rs`).
                 this.claim_section_starts();
                 // A folder added or a remote changed: its link to a Gateway project follows (`org_scope.rs`), and

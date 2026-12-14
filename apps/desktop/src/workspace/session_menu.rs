@@ -357,8 +357,14 @@ impl Workspace {
         };
         let agent_name = crate::paths::agent_logos();
         let local = gateway_here == Some(true);
-        let pulls = crate::pr_watch::aggregate(&session.id);
-        let ended = pulls.as_ref().is_some_and(|pulls| pulls.ended());
+        // A parent counts its subsessions' pull requests with its own (`pull_rollup.rs`).
+        let rollup = self.pull_card.rollups.get(&session.id);
+        let own = rollup
+            .is_none()
+            .then(|| crate::pr_watch::aggregate(&session.id))
+            .flatten();
+        let pulls = rollup.as_ref().map(|rollup| &rollup.aggregate).or(own.as_deref());
+        let ended = pulls.is_some_and(|pulls| pulls.ended());
         // A narrow sidebar sheds the count before the title shrinks (`row_pull_fit.rs`); the mark stays.
         let tail = super::row_pull_fit::Tail {
             agent: agent_name,
@@ -369,7 +375,7 @@ impl Workspace {
         };
         let pull = pulls.map(|pulls| {
             let room = |count: &str| super::row_pull_fit::count_fits(self.sidebar_width(), indent, tail, count);
-            pull_marks(&session.id, &pulls, room, palette)
+            pull_marks(&session.id, pulls, room, palette)
         });
         // A parent's caret, after its title (canon `session_row` "parent-chevron": "⌄ after a parent's title"), then how
         // many subsessions sit under it, as a project's head counts its sessions. The caret folds them under the row.

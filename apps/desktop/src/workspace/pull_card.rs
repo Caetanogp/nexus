@@ -46,18 +46,25 @@ pub(super) struct PullCard {
     busy: bool,
     /// Why the last action failed, and for which session.
     problem: Option<(String, String)>,
+    /// Each parent session's pull requests with its subsessions' (`pull_rollup.rs`), for its row and its card.
+    pub(super) rollups: super::pull_rollup::PullRollups,
     _changes: Option<Task<()>>,
 }
 
 impl PullCard {
-    /// Draws the window again each time a session's watch changes: the section and the sidebar's dot read it.
+    /// Draws the window again each time a session's watch changes: the section and the sidebar's dot read it, and the
+    /// parents' roll-ups are worked out again.
     pub(super) fn new(cx: &mut Context<Workspace>) -> PullCard {
         let mut changes = crate::pr_watch::subscribe();
         let task = cx.spawn(async move |this, cx| {
             while changes.next().await.is_some() {
                 // A burst of changes draws once.
                 while changes.try_recv().is_ok() {}
-                if this.update(cx, |_, cx| cx.notify()).is_err() {
+                let drawn = this.update(cx, |this, cx| {
+                    this.roll_up_pulls();
+                    cx.notify();
+                });
+                if drawn.is_err() {
                     break;
                 }
             }
@@ -103,6 +110,22 @@ fn starts_open(fix: bool, kept: Option<(bool, bool)>) -> bool {
 }
 
 impl Workspace {
+    /// Works out each parent's roll-up again, from the listed sessions and the watch's last reads: after a watch
+    /// changed and after the session list landed. Whether any changed.
+    pub(super) fn roll_up_pulls(&mut self) -> bool {
+        let members = self
+            .projects
+            .iter()
+            .flat_map(|project| &project.sessions)
+            .filter(|session| !session.archived)
+            .map(|session| super::pull_rollup::Member {
+                id: &session.id,
+                parent: session.parent.as_deref(),
+                title: &session.title,
+            });
+        self.pull_card.rollups.rebuild(members)
+    }
+
     /// The session shown, on this computer or on an SSH server, whose pull request the section reads.
     fn pull_session(&self) -> Option<String> {
         let View::Code(view) = &self.view else {

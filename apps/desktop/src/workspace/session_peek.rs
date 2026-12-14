@@ -257,8 +257,36 @@ impl Workspace {
         let line = |icon: Lucide, text: String| row(glyph(icon, palette.faint).size(px(14.)).into_any_element(), text);
         // The harness's own logo, as the new-session form and the session view draw it.
         let harness = super::model_menu::maker_mark(super::new_code::agent_maker(session.agent), 14., palette);
-        let pull = crate::pr_watch::summary(&session.id)
+        let own_pull = crate::pr_watch::summary(&session.id)
             .and_then(|(watch, summary)| super::session_peek_pull::body(&watch, &summary, palette));
+        // A parent's subsessions' pull requests, each under its title (`pull_rollup.rs`).
+        let children = self
+            .pull_card
+            .rollups
+            .get(&session.id)
+            .map(|rollup| super::session_peek_pull::children(&rollup.children, palette));
+        let pull = match (own_pull, children) {
+            (None, None) => None,
+            (own, children) => {
+                // Under the parent's own pull request, a rule parts the subsessions' from it.
+                let ruled = own.is_some();
+                Some(
+                    v_flex()
+                        .w_full()
+                        .min_w(px(0.))
+                        .gap(px(10.))
+                        .children(own)
+                        .children(children.map(|children| {
+                            div()
+                                .when(ruled, |section| {
+                                    section.pt(px(8.)).border_t_1().border_color(palette.border)
+                                })
+                                .child(children)
+                        }))
+                        .into_any_element(),
+                )
+            }
+        };
         let has_pull = pull.is_some();
         let parent = self.cross_project_line(session);
         let content = v_flex()
