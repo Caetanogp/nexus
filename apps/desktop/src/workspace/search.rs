@@ -22,19 +22,16 @@ use gpui_kit::component::h_flex;
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
-use super::chat_menu::ChatMenu;
-use super::org_menu::Org;
+pub(super) use super::dispatch::{SessionAction, Target};
 use super::palette_view::{PaletteEvent, PaletteSource, SearchPalette};
-use super::session_menu::{MenuPage, SessionMenu};
 use super::side_pane::Command;
 use super::slash;
-use super::{SettingsSection, View, Workspace};
+use super::{View, Workspace};
 use crate::code;
 use crate::gateway::SearchHit;
 use crate::pages::PageId;
 use crate::palette::Palette;
-use nexus_workbench::api::UpdateArgs;
-use nexus_workbench::scripts::{self, ProjectScript};
+use nexus_workbench::{app_actions, scripts};
 
 /// Gateway is asked once typing pauses this long (`DEBOUNCE_MS`).
 pub(super) const DEBOUNCE: Duration = Duration::from_millis(120);
@@ -83,6 +80,8 @@ pub(super) enum Go {
     Shortcuts,
     /// The organizations (the `@` scope).
     Orgs,
+    /// An action of the catalog (`nexus_workbench::app_actions`), by its id, as an agent runs it.
+    App(&'static str),
 }
 
 const PAGES: &[Entry] = &[
@@ -232,15 +231,9 @@ pub(super) const ACTIONS: &[Entry] = &[
     ),
 ];
 
-/// The Workbench's commands, as Cursor's panel commands.
-pub(super) const WORKBENCH: &[Entry] = &[
-    entry(
-        "Toggle workbench",
-        None,
-        "workbench side pane panel show hide",
-        Lucide::PanelRight,
-        Go::Workbench(Command::Toggle),
-    ),
+/// The Workbench's commands, as Cursor's panel commands. Toggle workbench is the catalog's (`side_pane.toggle`):
+/// [`entries`] puts it first.
+const WORKBENCH: &[Entry] = &[
     entry(
         "New terminal",
         None,
@@ -276,7 +269,76 @@ pub(super) const WORKBENCH: &[Entry] = &[
         Lucide::Maximize2,
         Go::Workbench(Command::Maximize),
     ),
+    entry(
+        "Reset layout",
+        None,
+        "reset layout terminal bottom panel default view",
+        Lucide::RotateCcw,
+        Go::Workbench(Command::ResetLayout),
+    ),
 ];
+
+/// The palette groups the catalog's rows may join, with the rows only the palette has.
+pub(super) const GROUPS: [(&str, &[Entry]); 2] = [("Actions", ACTIONS), ("Workbench", WORKBENCH)];
+
+/// Group `group`'s rows: the catalog's actions that run as they are first (`app_actions::bare`), then the palette's
+/// own. A new catalog action with a palette title shows here with no other change.
+pub(super) fn entries(group: &str) -> Vec<Entry> {
+    let own = match group {
+        // Without the bottom panel, Workbench has no Reset layout ([`workbench`]).
+        "Workbench" => workbench(),
+        _ => GROUPS
+            .iter()
+            .find(|(name, _)| *name == group)
+            .map_or(&[][..], |(_, own)| *own),
+    };
+    app_actions::bare()
+        .filter(|(_, ui)| ui.group == group)
+        .map(|(action, ui)| entry(ui.title, None, ui.keywords, app_icon(action.id), Go::App(action.id)))
+        .chain(own.iter().copied())
+        .collect()
+}
+
+/// A catalog action's icon in the palette.
+fn app_icon(id: &str) -> Lucide {
+    match id {
+        "side_pane.toggle" => Lucide::PanelRight,
+        "session.archive" => Lucide::Archive,
+        "session.restore" => Lucide::ArchiveRestore,
+        "session.pin" | "project.pin" => Lucide::Pin,
+        "session.rename" => Lucide::Pencil,
+        "session.snooze" => Lucide::AlarmClock,
+        "session.delete" => Lucide::Trash,
+        _ => Lucide::SquareTerminal,
+    }
+}
+
+/// A catalog action's palette title, else its id.
+pub(super) fn app_title(id: &'static str) -> &'static str {
+    app_actions::action(id)
+        .and_then(|action| action.ui)
+        .map_or(id, |ui| ui.title)
+}
+
+/// The keys of the shortcut that runs catalog action `id`, as the person has them; None when it has none.
+pub(super) fn app_keys(id: &str) -> Option<String> {
+    let shortcut = app_actions::action(id)?.ui?.shortcut?;
+    crate::key_bindings::keystroke(shortcut).map(|keys| crate::shortcut_label::keys(&keys).join(" "))
+}
+
+/// [`WORKBENCH`] as this launch has it: Reset layout, the last entry, is the bottom panel's, so it goes when that panel
+/// is off.
+fn workbench() -> &'static [Entry] {
+    match WORKBENCH.split_last() {
+        Some((last, rest))
+            if !crate::services::config::bottom_panel_enabled()
+                && matches!(last.go, Go::Workbench(Command::ResetLayout)) =>
+        {
+            rest
+        }
+        _ => WORKBENCH,
+    }
+}
 
 const fn entry(title: &'static str, sub: Option<&'static str>, keywords: &'static str, icon: Lucide, go: Go) -> Entry {
     Entry {
@@ -286,75 +348,6 @@ const fn entry(title: &'static str, sub: Option<&'static str>, keywords: &'stati
         icon,
         go,
     }
-}
-
-/// What a row opens.
-#[derive(Debug, Clone, PartialEq)]
-pub(super) enum Target {
-    Entry(Entry),
-    /// A Gateway chat, by its id.
-    Chat(String),
-    /// A Code session of this computer, by its id.
-    Code(String),
-    /// A Gateway result.
-    Hit(Box<SearchHit>),
-    /// An action on the open session, as its menu has it.
-    Session(SessionAction),
-    /// Another organization.
-    Org(Org),
-    /// A Settings page, from a settings search hit.
-    Setting(SettingsSection),
-    SettingField(SettingsSection, &'static str),
-    /// A setting this build does not draw: its Nexus UI page and control, in the browser.
-    SettingOnWeb(String),
-    /// Hand the typed text off to the Assistant, which sends it to Nexus.
-    HandOff(String),
-    /// Start an errand with the typed text: Errands opens with its New errand box (A23·e).
-    NewErrand(String),
-    /// One of the Assistant's own views, from an "Nexus › …" settings row (A24·e).
-    AssistantView(crate::pages::PageId),
-    /// A row that only informs (the shortcuts sheet).
-    Info,
-    /// A new Code session in a project, by its id.
-    NewIn(String),
-    /// Add a folder as a project.
-    AddProject,
-    /// The New project dialog (`new_project.rs`).
-    NewProject,
-    /// Pin (true) or unpin a project, by its id.
-    PinProject(String, bool),
-    /// A Nexus slash command's control (`slash.rs`).
-    Slash(slash::Action),
-    /// Run a project command in a new terminal of a session's folder, by the session's id.
-    RunCommand(String, ProjectScript),
-    /// Settings › Worktrees, where the project's commands are edited.
-    EditCommands,
-    CopyPromptLink,
-}
-
-/// What the open session's menu offers (`session_menu.rs`, `chat_menu.rs`); each runs the menu's own function.
-#[derive(Debug, Clone, PartialEq)]
-pub(super) enum SessionAction {
-    /// The chat's Share sheet (`chat_share.rs`).
-    Share,
-    Rename,
-    Pin(bool),
-    Archive(bool),
-    Unsnooze,
-    CopyBranch(String),
-    CopyMarkdown,
-    Download,
-    Delete,
-    /// Find in the open Code session (`code_find.rs`).
-    Find,
-    OpenFile,
-    SearchFiles,
-    /// Stop the agent's turn.
-    Stop,
-    /// Snooze the session until this time (ms).
-    Snooze(i64),
-    /// Back from Settled into the list; a merge won't settle it again.
-    KeepInList,
 }
 
 /// A row: its group, look and target.
@@ -431,7 +424,7 @@ impl Workspace {
         let now = code::now_ms();
         // The sessions, chats and Code together, newest first.
         let mut sessions: Vec<(i64, Row)> = Vec::new();
-        for chat in self.chat_sessions.list() {
+        for chat in self.chat_sessions.state(cx).list() {
             let at = chat.at_ms.unwrap_or(0);
             sessions.push((
                 at,
@@ -463,7 +456,7 @@ impl Workspace {
         sessions.sort_by_key(|row| std::cmp::Reverse(row.0));
         PaletteSource {
             sessions,
-            session_rows: self.session_action_rows(),
+            session_rows: self.session_action_rows(cx),
             code_rows: self.code_action_rows(cx),
             new_project_rows: self.new_project_rows(cx),
             command_rows: self.project_command_rows(cx),
@@ -536,7 +529,7 @@ impl Workspace {
     fn palette_open_row(&mut self, target: Target, window: &mut Window, cx: &mut Context<Self>) {
         self.close_palette(window, cx);
         let before = window.focused(cx);
-        self.go_to_target(target, window, cx);
+        self.dispatch(target, window, cx);
         // The page opened above is the one that takes the keys, not whatever was showing when the palette closed.
         // A target that focused a field of its own (Rename, a terminal) keeps it.
         if window.focused(cx) == before {
@@ -563,7 +556,7 @@ impl Workspace {
         self.overlay.palette()?.entity.read(cx).hand_off_text()
     }
     /// The open session's menu actions (`session_menu.rs` for a Code session, `chat_menu.rs` for a chat).
-    fn session_action_rows(&self) -> Vec<Row> {
+    fn session_action_rows(&self, cx: &App) -> Vec<Row> {
         let row = |icon: Lucide, title: &str, action: SessionAction| Row {
             group: "This session".into(),
             icon,
@@ -571,6 +564,12 @@ impl Workspace {
             sub: None,
             keys: None,
             target: Target::Session(action),
+        };
+        // A row the catalog has: its title, and the keys of the shortcut that runs it. The window's own flow runs it
+        // (a cloud session ends with its machine; a delete asks in the menu), so the target stays the menu's.
+        let app_row = |icon: Lucide, id: &'static str, action: SessionAction| Row {
+            keys: app_keys(id).map(Into::into),
+            ..row(icon, app_title(id), action)
         };
         match &self.view {
             View::Code(open) => {
@@ -583,7 +582,7 @@ impl Workspace {
                         keys: Some(if cfg!(target_os = "macos") { "⌘ F" } else { "Ctrl F" }.into()),
                         ..row(Lucide::Search, "Find in the session", SessionAction::Find)
                     },
-                    row(Lucide::Pencil, "Rename session", SessionAction::Rename),
+                    app_row(Lucide::Pencil, "session.rename", SessionAction::Rename),
                 ];
                 if super::project_files::offered(session.machine.as_deref()) {
                     for (title, key, action) in [
@@ -613,17 +612,13 @@ impl Workspace {
                     rows.push(if session.pinned {
                         row(Lucide::PinOff, "Unpin session", SessionAction::Pin(false))
                     } else {
-                        row(Lucide::Pin, "Pin session to the top", SessionAction::Pin(true))
+                        app_row(Lucide::Pin, "session.pin", SessionAction::Pin(true))
                     });
                 }
                 rows.push(if session.archived {
-                    row(
-                        Lucide::ArchiveRestore,
-                        "Restore session from the archive",
-                        SessionAction::Archive(false),
-                    )
+                    app_row(Lucide::ArchiveRestore, "session.restore", SessionAction::Archive(false))
                 } else {
-                    row(Lucide::Archive, "Archive session", SessionAction::Archive(true))
+                    app_row(Lucide::Archive, "session.archive", SessionAction::Archive(true))
                 });
                 if session.snoozed_until.is_some_and(|until| until > now) {
                     rows.push(row(Lucide::AlarmClockOff, "Unsnooze session", SessionAction::Unsnooze));
@@ -650,18 +645,18 @@ impl Workspace {
                         SessionAction::CopyBranch(branch),
                     ));
                 }
-                rows.push(row(Lucide::Trash, "Delete session…", SessionAction::Delete));
+                rows.push(app_row(Lucide::Trash, "session.delete", SessionAction::Delete));
                 rows
             }
             // "This chat": Share, Find and Copy first, the three the default list shows.
-            View::Chat if self.open_chat.id().is_some() => {
+            View::Chat if self.open_chat.head(cx).id().is_some() => {
                 let chat_row = |icon: Lucide, title: &str, action: SessionAction, keys: Option<String>| Row {
                     group: "This chat".into(),
                     keys: keys.map(|keys| crate::shortcut_label::keys(&keys).join(" ").into()),
                     ..row(icon, title, action)
                 };
                 let mut rows = Vec::new();
-                if !self.open_chat.entries().is_empty() {
+                if !self.open_chat.entries(cx).is_empty() {
                     if self.chat_turns.asking.is_none() {
                         rows.push(chat_row(
                             Lucide::Share,
@@ -691,7 +686,7 @@ impl Workspace {
                 }
                 let row = |icon: Lucide, title: &str, action: SessionAction| chat_row(icon, title, action, None);
                 rows.push(row(Lucide::Pencil, "Rename chat", SessionAction::Rename));
-                rows.push(if self.open_chat.archived() {
+                rows.push(if self.open_chat.head(cx).archived() {
                     row(
                         Lucide::ArchiveRestore,
                         "Restore chat from the archive",
@@ -764,7 +759,7 @@ impl Workspace {
             let (icon, title) = if project.pinned {
                 (Lucide::PinOff, "Unpin project")
             } else {
-                (Lucide::Pin, "Pin project")
+                (Lucide::Pin, app_title("project.pin"))
             };
             rows.push(row(
                 icon,
@@ -850,96 +845,6 @@ impl Workspace {
             .collect()
     }
 
-    /// Run one of the open session's actions: the same functions its menu calls.
-    fn run_session_action(&mut self, action: SessionAction, window: &mut Window, cx: &mut Context<Self>) {
-        match (&self.view, action) {
-            (View::Code(open), action) => {
-                let id = open.id.clone();
-                let args = |args: UpdateArgs| UpdateArgs {
-                    thread_id: id.clone(),
-                    ..args
-                };
-                match action {
-                    SessionAction::Rename => self.start_rename(&id, true, window, cx),
-                    SessionAction::Find => self.open_code_find(window, cx),
-                    SessionAction::OpenFile => self.open_file_picker(super::file_picker::Mode::Files, window, cx),
-                    SessionAction::SearchFiles => self.open_file_picker(super::file_picker::Mode::Search, window, cx),
-                    SessionAction::Pin(pinned) => self.change_session(
-                        args(UpdateArgs {
-                            pinned: Some(pinned),
-                            ..UpdateArgs::default()
-                        }),
-                        cx,
-                    ),
-                    SessionAction::Archive(archived) => self.change_session(
-                        args(UpdateArgs {
-                            archived: Some(archived),
-                            ..UpdateArgs::default()
-                        }),
-                        cx,
-                    ),
-                    SessionAction::Unsnooze => self.change_session(
-                        args(UpdateArgs {
-                            snoozed_until: Some(0),
-                            ..UpdateArgs::default()
-                        }),
-                        cx,
-                    ),
-                    SessionAction::CopyBranch(branch) => cx.write_to_clipboard(ClipboardItem::new_string(branch)),
-                    SessionAction::Stop => self.stop(window, cx),
-                    SessionAction::Snooze(at) => self.change_session(
-                        args(UpdateArgs {
-                            snoozed_until: Some(at),
-                            ..UpdateArgs::default()
-                        }),
-                        cx,
-                    ),
-                    SessionAction::KeepInList => self.change_session(
-                        args(UpdateArgs {
-                            keep_listed: Some(true),
-                            ..UpdateArgs::default()
-                        }),
-                        cx,
-                    ),
-                    // Deleting asks first, in the top bar's menu, as everywhere else.
-                    SessionAction::Delete => {
-                        self.remember_session_anchor(&id, true, cx);
-                        self.open_overlay(Overlay::SessionMenu(SessionMenu {
-                            id,
-                            page: MenuPage::Delete,
-                            in_title: true,
-                        }));
-                    }
-                    SessionAction::CopyMarkdown | SessionAction::Download | SessionAction::Share => {}
-                }
-            }
-            (View::Chat, action) => {
-                let Some(id) = self.open_chat.id().map(String::from) else {
-                    return;
-                };
-                match action {
-                    SessionAction::Rename => self.start_chat_rename(window, cx),
-                    SessionAction::Archive(archived) => self.set_chat_archived(id, archived, cx),
-                    SessionAction::CopyMarkdown => self.export_chat(false, cx),
-                    SessionAction::Download => self.export_chat(true, cx),
-                    SessionAction::Delete => self.open_overlay(Overlay::ChatMenu(ChatMenu::Delete)),
-                    SessionAction::Share => self.open_chat_share(window, cx),
-                    SessionAction::Find => self.open_find(window, cx),
-                    SessionAction::Pin(_)
-                    | SessionAction::Unsnooze
-                    | SessionAction::CopyBranch(_)
-                    | SessionAction::OpenFile
-                    | SessionAction::SearchFiles
-                    | SessionAction::Stop
-                    | SessionAction::Snooze(_)
-                    | SessionAction::KeepInList => {}
-                }
-            }
-            _ => {}
-        }
-        cx.notify();
-    }
-
     /// Hand the keyboard to the page now showing. The palette's own field is gone with it, and a page without
     /// a field (Usage, Inbox, Settings) would leave focus on nothing, so Ctrl+K would stay dead until a click.
     pub(super) fn focus_page(&self, window: &mut Window, cx: &mut Context<Self>) {
@@ -947,128 +852,10 @@ impl Workspace {
             PageFocus::Composer => self.focus_composer(window, cx),
             PageFocus::Workspace => window.focus(&self.focus, cx),
             PageFocus::Own => match self.view {
-                View::Library => self.library_search.update(cx, |state, cx| state.focus(window, cx)),
+                View::Library => self.library.search.update(cx, |state, cx| state.focus(window, cx)),
                 View::Models => self.models_page.search.update(cx, |state, cx| state.focus(window, cx)),
                 _ => {}
             },
-        }
-    }
-
-    fn copy_prompt_link(&mut self, cx: &mut Context<Self>) {
-        if !matches!(self.view, View::NewCode) {
-            return;
-        }
-        let text = self.composer.text.read(cx).value();
-        if text.trim().is_empty() {
-            self.composer.edit(cx, |composer, _| {
-                composer.note = Some("Write the prompt first: the link carries it.".into())
-            });
-            cx.notify();
-            return;
-        }
-        let remotes = self
-            .code_form
-            .project
-            .as_ref()
-            .and_then(|id| self.projects.iter().find(|project| &project.id == id))
-            .map(|project| project.remotes.as_slice())
-            .unwrap_or_default();
-        let written = crate::links::write(
-            &text,
-            remotes.iter().map(String::as_str),
-            self.code_form.agent,
-            self.code_form.model.as_deref(),
-        );
-        cx.write_to_clipboard(ClipboardItem::new_string(written.link));
-        self.composer.set_note(
-            Some(if written.cut {
-                format!(
-                    "Prompt link copied. It keeps the prompt's first {} characters.",
-                    crate::links::MAX_PROMPT
-                )
-                .into()
-            } else {
-                "Prompt link copied".into()
-            }),
-            cx,
-        );
-        cx.notify();
-    }
-
-    fn go_to_target(&mut self, target: Target, window: &mut Window, cx: &mut Context<Self>) {
-        match target {
-            Target::Info => {}
-            Target::Session(action) => self.run_session_action(action, window, cx),
-            Target::NewIn(project) => self.open_new_code_in(project, window, cx),
-            Target::AddProject => self.open_project_dialog(None, window, cx),
-            Target::NewProject => self.open_new_project(window, cx),
-            Target::PinProject(project, pinned) => self.update_project(project, Some(pinned), None, cx),
-            Target::Slash(action) => self.run_slash_action(action, window, cx),
-            Target::RunCommand(id, script) => self.run_project_command(&id, &script, window, cx),
-            Target::EditCommands => self.edit_project_commands(window, cx),
-            Target::CopyPromptLink => self.copy_prompt_link(cx),
-            Target::Org(org) => self.switch_org(&org, window, cx),
-            Target::Setting(section) => self.open_settings(section, window, cx),
-            Target::SettingField(section, anchor) => self.open_settings_field(section, anchor, window, cx),
-            Target::SettingOnWeb(path) => self.open_in_browser(&path, cx),
-            Target::HandOff(text) => self.hand_off(text, window, cx),
-            Target::NewErrand(text) => self.new_errand(text, window, cx),
-            Target::AssistantView(id) => self.open_assistant(id, None, window, cx),
-            Target::Entry(entry) => match entry.go {
-                Go::NewChat => self.start_new_session(window, cx),
-                Go::ToggleSidebar => self.toggle_sidebar(cx),
-                Go::Workbench(command) => self.run_workbench(command, window, cx),
-                Go::Shortcuts | Go::Orgs => {}
-                Go::Page("models") => self.open_models(window, cx),
-                Go::Page("settings/preferences") => self.open_settings(SettingsSection::Appearance, window, cx),
-                Go::Page("settings/api-keys") => self.open_settings(SettingsSection::ApiKeys, window, cx),
-                Go::Page("library") => self.open_library(window, cx),
-                Go::Page("notifications") => self.open_inbox(window, cx),
-                Go::Page("docs") => self.open_docs(String::new(), cx),
-                Go::Page("issues") => self.open_issues(cx),
-                Go::Page(path) => {
-                    // A page drawn here opens here: Usage's tabs open Usage.
-                    let page = path.split('/').next().filter(|first| *first == "usage").unwrap_or(path);
-                    match crate::pages::PageId::from_web_path(page) {
-                        Some(id) => self.open_native(id, window, cx),
-                        None => self.open_in_browser(path, cx),
-                    }
-                }
-            },
-            Target::Chat(id) => {
-                if let Some(chat) = self.chat_sessions.find(&id).cloned() {
-                    self.open(&chat, window, cx);
-                }
-            }
-            Target::Code(id) => self.open_code(&id, window, cx),
-            Target::Hit(hit) => {
-                let hit = *hit;
-                if hit.entity == "session"
-                    && let Some(chat) = self.chat_sessions.find(&hit.id).cloned()
-                {
-                    self.open(&chat, window, cx);
-                } else if hit.entity == "session" {
-                    let chat = crate::model::SessionSummary {
-                        id: hit.id.clone(),
-                        title: hit.title.clone(),
-                        day: None,
-                        at_ms: None,
-                    };
-                    self.open(&chat, window, cx);
-                } else if hit.entity == "artifact" {
-                    let Some(account) = self.account_gateway() else { return };
-                    // In the Workbench's Artifacts tab, as a Code session opens it.
-                    self.page_opening_auto = false;
-                    // The engine starts while Gateway answers with the page's address.
-                    crate::web::warm();
-                    account.frame_artifact(hit.id.clone(), hit.url.clone());
-                } else if hit.entity == "model" {
-                    self.open_models(window, cx);
-                } else {
-                    // People and teams: their pages are org admin, still in the browser.
-                    crate::external_link::open(&format!("{}{}", self.gateway.site_url(), hit.url), cx);
-                }
-            }
         }
     }
 }
@@ -1083,13 +870,15 @@ pub(super) fn shortcut_rows() -> Vec<Row> {
         "ToggleSidebar" => Some("Toggle sidebar"),
         "OpenAssistant" => Some("Open Nexus"),
         "AskAboutNexus" => Some("Ask about Nexus"),
-        "NewErrand" => Some("New errand"),
+        "NewConversation" => Some("New conversation with Nexus"),
         "FindChat" => Some("Search"),
         "FindInChat" => Some("Find in the session"),
         "StashPrompt" => Some("Stash the draft (empty message box: bring a stashed one back)"),
         "ToggleSidePane" => Some("Toggle workbench"),
         "ToggleTerminal" => Some("Toggle terminal"),
         "NewTerminal" => Some("New terminal"),
+        "MaximizeTerminal" => Some("Maximize terminal"),
+        "ResetLayout" => Some("Reset layout"),
         "ToggleMaximizeWorkbench" => Some("Expand workbench"),
         "SideTool1" => Some("Workbench: Changes"),
         "SideTool2" => Some("Workbench: Files"),
@@ -1112,6 +901,8 @@ pub(super) fn shortcut_rows() -> Vec<Row> {
         "CycleModel" => Some("Next model"),
         "CycleEffort" => Some("Next effort level"),
         "CycleMode" => Some("Next permission mode (Full access only from its menu)"),
+        "AccountMenu" => Some("Pick the plan account new sessions start on"),
+        "NextAccount" => Some("Next plan account"),
         "ArchiveSession" => Some("Archive or restore the session"),
         "SnoozeSession" => Some("Snooze the session (a snoozed one wakes)"),
         "CopyBranch" => Some("Copy the branch name"),
@@ -1229,7 +1020,6 @@ pub(super) fn shortcut_rows() -> Vec<Row> {
 }
 
 /// The Assistant's own settings, each a native view (A24·e: ⌘K matches settings too, "Nexus › Approvals").
-/// Projects are the Errands view's, so they open that view.
 const ASSISTANT_SETTINGS: &[(&str, &str, PageId)] = &[
     (
         "Approvals",
@@ -1255,16 +1045,6 @@ const ASSISTANT_SETTINGS: &[(&str, &str, PageId)] = &[
         "Discover",
         "assistant nexus suggestions ideas things to try skills",
         PageId::AgentDiscover,
-    ),
-    (
-        "Errands",
-        "assistant nexus errands tasks needs you running done",
-        PageId::AgentErrands,
-    ),
-    (
-        "Projects",
-        "assistant nexus projects errands filed group",
-        PageId::AgentErrands,
     ),
 ];
 

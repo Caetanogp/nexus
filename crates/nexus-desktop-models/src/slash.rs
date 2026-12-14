@@ -1,0 +1,303 @@
+//! The "/" commands' rules (`slashCommands`, `commandSubmission`): Nexus's own commands and the agent's reported ones,
+//! the "/" word being typed, what a sent "/" message does, and the commands queued behind a running turn. The menu
+//! that lists them and the commands' effects are the app's (`workspace/slash.rs`).
+
+use nexus_workbench::event::SessionAgent;
+
+use crate::mention_text::MentionQuery;
+
+/// What a Nexus command opens.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Action {
+    Browser,
+    Terminal,
+    Status,
+    Model,
+    Effort,
+    Permissions,
+    Mcp,
+    Help,
+    SideChat,
+    Compact,
+    /// How full the session's context is, as a note under the composer.
+    Context,
+    /// A fresh conversation: the new session form, on the open session's project, agent and model.
+    Clear,
+    Restart,
+    /// The session's unique name: shown alone, set or cleared with an argument (`Submission::Name`).
+    Name,
+}
+
+impl Action {
+    /// Typed while a turn runs, it waits in the queue (`QueuedCommand`) and runs when the turn ends. Every other
+    /// command runs at once: a model or effort picked during a turn applies from the next one.
+    pub fn waits_for_turn(self) -> bool {
+        match self {
+            Action::Compact | Action::Context | Action::Clear => true,
+            Action::Browser
+            | Action::Terminal
+            | Action::Status
+            | Action::Model
+            | Action::Effort
+            | Action::Permissions
+            | Action::Mcp
+            | Action::Help
+            | Action::SideChat
+            | Action::Restart
+            | Action::Name => false,
+        }
+    }
+}
+
+/// A Nexus command typed during a turn: a row in the composer's "On queue" list until the turn ends, when it runs,
+/// or until its X takes it back. It lives with the open session's view, in memory: closing the view or the app
+/// drops it, and nothing about it is saved.
+#[derive(Clone, Debug, PartialEq)]
+pub struct QueuedCommand {
+    pub id: u64,
+    pub action: Action,
+    /// `/compact`'s instructions.
+    pub instructions: Option<String>,
+}
+
+impl QueuedCommand {
+    /// What its queue row reads: the command as typed.
+    pub fn line(&self) -> String {
+        let name = UI_COMMANDS
+            .iter()
+            .find(|(action, ..)| *action == self.action)
+            .map_or("", |(_, name, _)| name);
+        match &self.instructions {
+            Some(instructions) => format!("/{name} {instructions}"),
+            None => format!("/{name}"),
+        }
+    }
+}
+
+/// The queue's commands with `command` added last, its id one past the largest.
+pub fn enqueue(queue: &mut Vec<QueuedCommand>, action: Action, instructions: Option<String>) {
+    let id = queue.iter().map(|command| command.id + 1).max().unwrap_or(0);
+    queue.push(QueuedCommand {
+        id,
+        action,
+        instructions,
+    });
+}
+
+/// An open session's rules over its commands: `/compact` runs only where the agent reported compaction. A turn that
+/// runs refuses none of `Action::waits_for_turn`'s commands: they queue.
+pub fn session_rules(commands: &mut [SlashCommand], compact: bool) {
+    for command in commands {
+        if command.action == Some(Action::Compact) && !compact {
+            command.reason = Some("This process or host has not reported compaction support. Resume the agent first.");
+        }
+    }
+}
+
+/// Nexus's own commands (`UI_COMMANDS`), in the Nexus app's order, with its hints.
+pub const UI_COMMANDS: [(Action, &str, &str); 16] = [
+    (Action::Browser, "browser", "Open this session’s browser"),
+    (Action::Terminal, "terminal", "Open a terminal in this session’s folder"),
+    (Action::Status, "status", "Show this session’s connection details"),
+    (Action::Model, "model", "Open the Nexus model picker"),
+    (Action::Effort, "effort", "Open reasoning effort and permissions"),
+    (Action::Permissions, "permissions", "Open the Nexus permission mode"),
+    (Action::Compact, "compact", "Compact this conversation"),
+    (Action::Context, "context", "Show how full this session’s context is"),
+    (Action::Clear, "clear", "Start a fresh conversation in a new session"),
+    (Action::Restart, "restart", "End the agent; the next message resumes it"),
+    (
+        Action::Name,
+        "name",
+        "Name this session so other sessions and the CLI can reach it",
+    ),
+    (
+        Action::Name,
+        "rename",
+        "Same as /name: name this session so other sessions and the CLI can reach it",
+    ),
+    (Action::Mcp, "mcp", "Open this computer's MCP settings"),
+    (Action::Help, "help", "Show Nexus keyboard shortcuts"),
+    (Action::SideChat, "btw", "Ask about this session in a side chat"),
+    (Action::SideChat, "side", "Open a side chat"),
+];
+
+/// Nexus's commands as the search palette lists them (the Nexus app's palette runs `slashCommands`' controls too).
+pub fn palette_commands() -> [(Action, &'static str, &'static str); 16] {
+    UI_COMMANDS
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct SlashCommand {
+    pub name: String,
+    pub hint: String,
+    /// A Nexus command's control; None for the agent's.
+    pub action: Option<Action>,
+    /// Why it can't run now: the row is dimmed, and picking it says this.
+    pub reason: Option<&'static str>,
+}
+
+/// The rows for the "/" word `slash` out of `commands`. Inside a message the rows are the agent's commands only, and
+/// none is refused: the word goes to the agent as text, not as a command.
+pub fn rows_for(slash: &SlashAt, mut commands: Vec<SlashCommand>) -> Vec<SlashCommand> {
+    if slash.inline {
+        commands.retain(|command| command.action.is_none());
+        for command in &mut commands {
+            command.reason = None;
+        }
+    }
+    match_commands(commands, &slash.at.query)
+}
+
+/// The agent's commands that a Nexus command of the same name replaces: the menu lists only Nexus's, with no
+/// `agent:` alias. Any other clash keeps the agent's command as `agent:<name>`.
+pub const REPLACED: [&str; 1] = ["rename"];
+
+/// The word typed after a leading "/" (`slashQuery`), lowercase, or None when the text is not a bare slash command in
+/// progress: a space, a second line or any other character closes the menu.
+pub fn slash_query(text: &str) -> Option<String> {
+    let rest = text.strip_prefix('/')?;
+    rest.chars().all(command_char).then(|| rest.to_lowercase())
+}
+
+pub fn command_char(c: char) -> bool {
+    c.is_alphanumeric() || c == '_' || c == ':' || c == '-'
+}
+
+/// The "/" command being typed at `caret`, in bytes of the composer's text.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SlashAt {
+    /// The word, from the "/" to the caret; `query` is what follows the "/", lowercase.
+    pub at: MentionQuery,
+    /// The word is not at the message's start: it goes to the agent as text, so only the agent's commands fit.
+    pub inline: bool,
+}
+
+/// The "/" command at `caret`, or None. A message that is only "/word" is one wherever the caret is. Elsewhere the
+/// word must start the text or follow a space or a line break (so "src/main" opens nothing), and the caret must end it.
+pub fn slash_at(text: &str, caret: usize) -> Option<SlashAt> {
+    if let Some(query) = slash_query(text) {
+        let at = MentionQuery {
+            query,
+            start: 0,
+            end: text.len(),
+        };
+        return Some(SlashAt { at, inline: false });
+    }
+    let end = crate::mention_text::clamp(text, caret);
+    if text[end..].chars().next().is_some_and(|c| !c.is_whitespace()) {
+        return None;
+    }
+    let start = crate::mention_text::word_start(text, end);
+    let rest = text[start..end].strip_prefix('/')?;
+    rest.chars().all(command_char).then(|| SlashAt {
+        at: MentionQuery {
+            query: rest.to_lowercase(),
+            start,
+            end,
+        },
+        inline: start > 0,
+    })
+}
+
+/// The commands for `agent` (`slashCommands`): Nexus's, then the agent's reported ones (only an agent whose harness
+/// reads its native commands), each once, renamed `agent:<name>` where it would shadow one of Nexus's.
+pub fn slash_commands(agent: SessionAgent, reported: Option<&[String]>, busy: bool) -> Vec<SlashCommand> {
+    let harness = nexus_workbench::harness::harness(agent);
+    let mut commands: Vec<SlashCommand> = UI_COMMANDS
+        .iter()
+        .map(|&(action, name, hint)| SlashCommand {
+            name: name.into(),
+            hint: hint.into(),
+            action: Some(action),
+            reason: None,
+        })
+        .collect();
+    if harness.session_features().native_commands.is_none() {
+        return commands;
+    }
+    let mut used: Vec<String> = commands.iter().map(|command| command.name.to_lowercase()).collect();
+    let reserved = used.clone();
+    let mut seen: Vec<&String> = Vec::new();
+    for name in reported.unwrap_or_default() {
+        let valid = !name.is_empty()
+            && !name.starts_with("__")
+            && name
+                .chars()
+                .all(|c| c.is_alphanumeric() || c == '_' || c == ':' || c == '-');
+        if !valid || seen.contains(&name) || REPLACED.contains(&name.to_lowercase().as_str()) {
+            continue;
+        }
+        seen.push(name);
+        let mut alias = name.clone();
+        if reserved.contains(&name.to_lowercase()) {
+            alias = format!("agent:{name}");
+            while used.contains(&alias.to_lowercase()) {
+                alias = format!("agent:{alias}");
+            }
+        }
+        used.push(alias.to_lowercase());
+        commands.push(SlashCommand {
+            name: alias,
+            hint: format!("{} command: /{name}", harness.label()),
+            action: None,
+            reason: busy.then_some("Wait for the current turn before running a Claude Code command."),
+        });
+    }
+    commands
+}
+
+/// The commands with no session yet: /status says to start one, as the Nexus app's `slashCommands`.
+pub fn no_session(mut commands: Vec<SlashCommand>) -> Vec<SlashCommand> {
+    for command in &mut commands {
+        if command.action == Some(Action::Status) {
+            command.reason = Some("Start a session first.");
+        }
+    }
+    commands
+}
+
+/// The commands whose names hold `query` (`matchCommands`): those that start with it first, then the rest.
+pub fn match_commands(commands: Vec<SlashCommand>, query: &str) -> Vec<SlashCommand> {
+    let (starts, rest): (Vec<_>, Vec<_>) = commands
+        .into_iter()
+        .filter(|command| command.name.to_lowercase().contains(query))
+        .partition(|command| command.name.to_lowercase().starts_with(query));
+    starts.into_iter().chain(rest).collect()
+}
+
+/// What a message sent from the composer does (`commandSubmission`), for a Nexus command or a disabled one. Anything
+/// else (text, or an agent's command) goes to the agent as typed.
+#[derive(Debug, PartialEq)]
+pub enum Submission {
+    Action(Action),
+    Refused(String),
+    Compact(String),
+    /// `/name <name>`: the session's new name; empty for `/name --clear`.
+    Name(String),
+    Text,
+}
+
+pub fn submission(text: &str, commands: &[SlashCommand]) -> Submission {
+    let Some(rest) = text.trim().strip_prefix('/') else {
+        return Submission::Text;
+    };
+    let (name, args) = rest.split_once(char::is_whitespace).unwrap_or((rest, ""));
+    let Some(command) = commands.iter().find(|command| command.name.eq_ignore_ascii_case(name)) else {
+        return Submission::Text;
+    };
+    if let Some(reason) = command.reason {
+        return Submission::Refused(reason.into());
+    }
+    match command.action {
+        Some(Action::Compact) if !args.trim().is_empty() => Submission::Compact(args.trim().into()),
+        Some(Action::Name) if args.trim() == "--clear" => Submission::Name(String::new()),
+        Some(Action::Name) if !args.trim().is_empty() => Submission::Name(args.trim().into()),
+        Some(_) if !args.trim().is_empty() => Submission::Refused(format!(
+            "/{} opens a Nexus control and accepts no arguments.",
+            command.name
+        )),
+        Some(action) => Submission::Action(action),
+        None => Submission::Text,
+    }
+}

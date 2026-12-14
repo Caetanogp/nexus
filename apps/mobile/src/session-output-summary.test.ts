@@ -2,10 +2,11 @@
 import { act, createElement, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { CoreError } from "@nexus/kit";
+import { CoreError, type CloudMachine } from "@nexus/kit";
+import { CloudDesktopRow } from "./cloud-desktop-row";
 import { ASK_FOR_PULL, ASK_TO_FIX, type SessionOutput } from "./session-output";
 import { SessionOutputSummary } from "./session-output-summary";
-import { PreviewProblem } from "./session-preview";
+import { CloudLinkProblem } from "./session-preview";
 
 // The Summary on a finished session's screen: what it shows, and what each control opens.
 
@@ -32,6 +33,11 @@ vi.mock("@/images", () => ({
 }));
 vi.mock("@/icon", () => ({ Icon: () => null }));
 vi.mock("@/haptics", () => ({ haptic: vi.fn() }));
+vi.mock("@/list", () => ({
+  Busy: () => null,
+  Row: ({ label, onPress, disabled }: { label: string; onPress: () => void; disabled: boolean }) =>
+    createElement("button", { onClick: onPress, disabled }, label),
+}));
 vi.mock("@/press", () => ({ ripple: () => undefined, pressedFill: () => null }));
 vi.mock("@/theme", () => ({ font: {}, mono: "mono", text: {}, useTheme: () => ({}) }));
 
@@ -75,6 +81,21 @@ describe("the Summary", () => {
     return found!;
   };
   const press = (label: string) => act(async () => button(label).click());
+  const desktop = (state: CloudMachine["state"], url: string) => {
+    const machine: CloudMachine = {
+      id: "cm_1", sessionId: "t_1", title: null, name: "Cloud", provider: "boat", size: "default", state, error: null,
+      createdAt: "2026-11-30T00:00:00Z", sleepingSince: null, stopReason: null, queuedUntil: null, hostOnline: state === "ready",
+    };
+    return createElement(CloudDesktopRow, {
+      machine,
+      core: {
+        cloudMachine: async () => machine,
+        wakeCloudMachine: vi.fn(),
+        cloudMachineLink: async () => ({ url, expiresAt: null }),
+      },
+      onWatch: vi.fn(),
+    });
+  };
 
   it("shows what changed, the preview, the screenshots and the pull request, in that order, and no diff", async () => {
     await render({});
@@ -99,6 +120,11 @@ describe("the Summary", () => {
     expect(host.textContent).toBe("");
   });
 
+  it("shows files when they are the only Summary output", async () => {
+    await render({ output: EMPTY, files: createElement("div", null, "Files: report.pdf") });
+    expect(host.textContent).toBe("Files: report.pdf");
+  });
+
   it("opens a screenshot full screen, with the others to swipe to", async () => {
     await render({});
     await press("Open screenshot: Settings before");
@@ -111,6 +137,28 @@ describe("the Summary", () => {
     await press("Open preview");
     expect(openPreview).toHaveBeenCalledWith(FULL.preview);
     expect(fixture.browse).toHaveBeenCalledWith("https://p-5173.cm1.nexus.run/settings");
+  });
+
+  it("opens the signed desktop link in the in-app browser while the agent works", async () => {
+    const url = "https://stream.nexus.inc/desktop?token=x%2Fy#view";
+    await render({ atRest: false, desktop: desktop("ready", url) });
+    expect(host.textContent).not.toContain("Open preview");
+    await press("Watch desktop");
+    expect(fixture.browse).toHaveBeenCalledWith(url);
+    expect(fixture.openURL).not.toHaveBeenCalled();
+  });
+
+  it("shows Wake and watch desktop when a sleeping machine has no preview", async () => {
+    await render({ output: EMPTY, desktop: desktop("sleeping", "") });
+    button("Wake and watch desktop");
+  });
+
+  it("keeps purchase pages out of the desktop browser", async () => {
+    await render({ output: EMPTY, desktop: desktop("ready", "https://nexus.inc/pricing") });
+    await press("Watch desktop");
+    expect(fixture.browse).not.toHaveBeenCalled();
+    expect(fixture.openURL).not.toHaveBeenCalled();
+    expect(host.textContent).toContain("The desktop didn't open.");
   });
 
   it("never opens a preview link to a page that buys something (App Review 5.6)", async () => {
@@ -126,7 +174,7 @@ describe("the Summary", () => {
     await press("Open preview");
     expect(fixture.browse).not.toHaveBeenCalled();
     expect(host.textContent).toContain("The cloud trial can't open previews.");
-    await render({ openPreview: async () => Promise.reject(new PreviewProblem("This session's machine is gone.")) });
+    await render({ openPreview: async () => Promise.reject(new CloudLinkProblem("This session's machine is gone.")) });
     await press("Open preview");
     expect(host.textContent).toContain("This session's machine is gone.");
   });
@@ -152,6 +200,14 @@ describe("the Summary", () => {
     expect(host.textContent).toContain("4 files changed · no pull request yet");
     await press("Ask for a pull request");
     expect(onAsk).toHaveBeenCalledWith(ASK_FOR_PULL);
+  });
+
+  it("opens Changes from the file count when a pull request already exists", async () => {
+    const onChanges = vi.fn();
+    await render({ onChanges });
+    await press("3 files changed");
+    expect(onChanges).toHaveBeenCalledTimes(1);
+    expect(host.textContent).toContain("Add a dark mode switch");
   });
 
   it("says in one line what was too large to show, under See it when screenshots were", async () => {

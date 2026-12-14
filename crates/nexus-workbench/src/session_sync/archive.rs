@@ -35,6 +35,7 @@ pub(crate) struct Row {
     pub sync_id: String,
     pub here: bool,
     pub agreed: Option<bool>,
+    pub side_chat: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -88,6 +89,7 @@ impl Workbench {
         let Ok(rows) = self.store().sync_archives(backend.identity()) else {
             return 0;
         };
+        self.keep_side_chats_private(backend.as_ref(), &rows, &there).await;
         let mut changed = 0;
         let mut unlisted = Vec::new();
         for row in rows {
@@ -121,6 +123,30 @@ impl Workbench {
             changed += usize::from(done);
         }
         changed + self.pull_deletions(backend.as_ref(), unlisted).await
+    }
+
+    /// Makes private, once per process, each side chat Gateway lists: one uploaded before side chats turned private
+    /// first may still be team-visible. A failure is tried again at the next comparison.
+    async fn keep_side_chats_private(
+        &self,
+        backend: &dyn super::Backend,
+        rows: &[Row],
+        there: &std::collections::HashMap<String, bool>,
+    ) {
+        let pending: Vec<&str> = {
+            let coordinator = self.inner.session_sync.lock().await;
+            rows.iter()
+                .filter(|row| row.side_chat && there.contains_key(&row.sync_id))
+                .filter(|row| !coordinator.made_private.contains(&row.sync_id))
+                .map(|row| row.sync_id.as_str())
+                .collect()
+        };
+        for sync_id in pending {
+            if backend.set_private(sync_id).await.is_ok() {
+                let mut coordinator = self.inner.session_sync.lock().await;
+                coordinator.made_private.insert(sync_id.to_string());
+            }
+        }
     }
 
     /// Deletes here the unlisted sessions that Gateway says the person deleted elsewhere. A running session waits until

@@ -629,7 +629,8 @@ impl Said {
 /// `allow_local_cache` is false, so the engine makes no call and binds no new thread. `B` is a stand-in only in tests.
 struct Guarded<B = GatewayBackend> {
     inner: B,
-    client: Client,
+    /// The sign-in its trust checks use. A wake writes a fresh token, so each refresh installs the host's current one.
+    client: RwLock<Client>,
     me: Public,
     stopped: AtomicBool,
     said: Arc<Said>,
@@ -651,7 +652,12 @@ impl<B: Backend> Guarded<B> {
         if self.stopped() {
             return Err(STOPPED.into());
         }
-        match standing(&self.client, &self.me).await {
+        let client = self
+            .client
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone();
+        match standing(&client, &self.me).await {
             Ok(Standing::Trusted { .. }) => Ok(()),
             Ok(_) => {
                 self.stop(REVOKED);
@@ -775,6 +781,8 @@ impl HostSync {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .clone();
         if let Some(live) = live {
+            // A wake writes a fresh token: the live backend checks trust with the sign-in the host holds now.
+            *live.client.write().unwrap_or_else(|poisoned| poisoned.into_inner()) = client.clone();
             let checked = live.check().await;
             if checked.is_ok() {
                 if let Ok(keys) = KeyStore::open(&paths.session_sync_keys()) {
@@ -813,7 +821,7 @@ impl HostSync {
             Ok(backend) => {
                 self.set(Some(Arc::new(Guarded {
                     inner: backend,
-                    client: client.clone(),
+                    client: RwLock::new(client.clone()),
                     me,
                     stopped: AtomicBool::new(false),
                     said: self.said.clone(),
@@ -832,13 +840,35 @@ impl HostSync {
         }
     }
 
-    /// [`HostSync::refresh`] now and every [`WATCH`], until `stop`.
-    pub async fn watch(self: Arc<Self>, client: Client, paths: Paths, scope: String, mut stop: watch::Receiver<bool>) {
+    /// [`HostSync::refresh`] now and every [`WATCH`], until `stop`. The sign-in is read again on each pass: a cloud
+    /// wake writes a fresh token to the credentials file, and a sync pass must carry it.
+    pub async fn watch(
+        self: Arc<Self>,
+        client: impl Fn() -> Option<Client> + Send + Sync,
+        paths: Paths,
+        scope: String,
+        stop: watch::Receiver<bool>,
+    ) {
+        self.watch_every(WATCH, client, paths, scope, stop).await;
+    }
+
+    /// [`HostSync::watch`] with its own period (the tests').
+    async fn watch_every(
+        self: Arc<Self>,
+        every: Duration,
+        client: impl Fn() -> Option<Client> + Send + Sync,
+        paths: Paths,
+        scope: String,
+        mut stop: watch::Receiver<bool>,
+    ) {
         loop {
-            self.refresh(&client, &paths, &scope).await;
+            match client() {
+                Some(client) => self.refresh(&client, &paths, &scope).await,
+                None => self.said.say(NOT_SIGNED_IN),
+            }
             tokio::select! {
                 _ = stop.wait_for(|stopped| *stopped) => return,
-                _ = tokio::time::sleep(WATCH) => {}
+                _ = tokio::time::sleep(every) => {}
             }
         }
     }
@@ -1394,6 +1424,38 @@ mod tests {
         assert_eq!(device_name(&"x".repeat(100)).chars().count(), 64);
     }
 
+    /// A cloud wake writes a fresh token while the host runs: each sync pass takes the host's sign-in again, so it
+    /// carries that token, not the one the host started with.
+    #[tokio::test]
+    async fn each_sync_pass_takes_the_sign_in_again() {
+        use std::sync::atomic::AtomicUsize;
+
+        let paths = folder("watch");
+        let sync = Arc::new(HostSync::new(Arc::new(|_: &str| {})));
+        let calls = Arc::new(AtomicUsize::new(0));
+        let seen = calls.clone();
+        let sign_in = move || {
+            seen.fetch_add(1, Ordering::SeqCst);
+            Some(Client::new(nexus_client::ClientOptions::new("http://127.0.0.1:9")))
+        };
+        let (stop, stopped) = watch::channel(false);
+        let task = tokio::spawn(sync.watch_every(
+            Duration::from_millis(5),
+            sign_in,
+            paths.clone(),
+            "gw|org".into(),
+            stopped,
+        ));
+        tokio::time::sleep(Duration::from_millis(40)).await;
+        let _ = stop.send(true);
+        let _ = task.await;
+        assert!(
+            calls.load(Ordering::SeqCst) >= 2,
+            "each pass reads the host's sign-in again"
+        );
+        let _ = std::fs::remove_dir_all(&paths.dir);
+    }
+
     #[test]
     fn the_logs_carry_no_content_and_repeat_nothing() {
         let lines: Arc<Mutex<Vec<String>>> = Arc::default();
@@ -1449,7 +1511,7 @@ mod tests {
                     },
                     trust,
                 },
-                client: Client::new(nexus_client::ClientOptions::new("http://127.0.0.1:9")),
+                client: RwLock::new(Client::new(nexus_client::ClientOptions::new("http://127.0.0.1:9"))),
                 me: Public::of(&DeviceKey::generate()),
                 stopped: AtomicBool::new(false),
                 said: Arc::new(Said {

@@ -27,7 +27,7 @@ use sha2::{Digest as _, Sha256};
 
 use crate::args::Args;
 use crate::catalog::UPDATE_COMMANDS;
-use crate::client::{CLI_VERSION_HEADER, http_client};
+use crate::client::{CLI_VERSION_HEADER, USER_AGENT};
 use crate::config::write_private;
 use crate::error::{CliError, Result};
 use crate::json::{pretty, s};
@@ -58,6 +58,20 @@ pub fn target() -> String {
 }
 
 pub use nexus_client::base::version::binary_version;
+
+/// The user agent of the update check and the download: `nexus-cli/<version> (<os>-<arch>)`, such as
+/// `nexus-cli/0.45.1 (darwin-arm64)`. The platform is [`target`]'s, as the installer and Gateway name it, so the logs
+/// of the Gateway and of the release feeds show how many CLIs check for an update and which versions they run.
+/// Nothing else goes in it: no account, device or path.
+pub fn user_agent() -> String {
+    format!("{USER_AGENT} ({})", target())
+}
+
+/// A blocking client for the update check and the download. The CLI's other clients keep `USER_AGENT` alone: they
+/// also reach servers that are not Nexus's, which are not told the platform.
+fn http_client() -> reqwest::blocking::Client {
+    nexus_client::blocking::http_client(Some(&user_agent()))
+}
 
 /// The line that installs the CLI from this Gateway on this platform.
 pub fn installer_line(base: &str) -> String {
@@ -660,6 +674,58 @@ fn refresh_cache(path: &Path, core_url: &str, latest: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::{BufRead as _, BufReader, Write as _};
+
+    /// A server on a local port that answers one request with `status` and `body`. Joins to the request's
+    /// `User-Agent`, or `None` when it sent none.
+    fn answer_once(status: u16, body: &'static str) -> (String, std::thread::JoinHandle<Option<String>>) {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("listener");
+        let base = format!("http://{}", listener.local_addr().expect("address"));
+        let served = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().ok()?;
+            let mut reader = BufReader::new(stream.try_clone().ok()?);
+            let mut agent = None;
+            loop {
+                let mut line = String::new();
+                if reader.read_line(&mut line).ok()? == 0 || line == "\r\n" {
+                    break;
+                }
+                if let Some((name, value)) = line.split_once(':')
+                    && name.eq_ignore_ascii_case("user-agent")
+                {
+                    agent = Some(value.trim().to_string());
+                }
+            }
+            write!(
+                stream,
+                "HTTP/1.1 {status} Test\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            )
+            .ok()?;
+            agent
+        });
+        (base, served)
+    }
+
+    #[test]
+    fn the_update_check_and_the_download_send_the_version_and_the_platform() {
+        let expected = format!("nexus-cli/{} ({})", env!("NEXUS_CLI_VERSION"), target());
+        assert_eq!(user_agent(), expected);
+        let (base, served) = answer_once(404, "{}");
+        let _ = fetch_published(&base, Duration::from_secs(5));
+        assert_eq!(served.join().expect("the server"), Some(expected.clone()));
+        let (base, served) = answer_once(200, "binary");
+        assert_eq!(download(&format!("{base}/nexus")).expect("the download"), b"binary");
+        assert_eq!(served.join().expect("the server"), Some(expected));
+    }
+
+    #[test]
+    fn the_other_clients_keep_the_plain_user_agent() {
+        // The MCP client of the terminal UI reaches servers the user names: it is not told the platform.
+        let (base, served) = answer_once(200, "");
+        let _ = crate::client::http_client().get(&base).send();
+        assert_eq!(served.join().expect("the server"), Some(USER_AGENT.to_string()));
+    }
 
     #[test]
     fn reads_the_version_a_binary_declares() {

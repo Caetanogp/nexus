@@ -145,6 +145,7 @@ impl Workbench {
             pull_request: None,
             pull_requests: Vec::new(),
             review: None,
+            changes: None,
         };
         let summary = self.change(thread_id, |record| {
             // The pull requests its agent opened in the folder are still the session's.
@@ -264,6 +265,7 @@ mod tests {
             pull_request: None,
             pull_requests: Vec::new(),
             review: None,
+            changes: None,
         };
         let text = note("/src/app", &worktree);
         assert!(

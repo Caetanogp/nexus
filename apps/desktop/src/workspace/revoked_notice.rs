@@ -1,8 +1,8 @@
 //! The notice for a withdrawn build (`services/revoked.rs`), as the Nexus app's `desktop/src/revoked-notice.tsx`: one card at
 //! the bottom center of each app window, over every page, until the app restarts. It has no Close: the build stays
 //! withdrawn. It says Gateway's words, follows the update check that the refusal started, and offers the way out:
-//! Restart to update when a verified update is ready, else the download page (`nexus_desktop_updates::DOWNLOAD_PAGE`,
-//! or the internal channel's install command). Sign out stays on it, since the account page cannot load. The update
+//! Restart to update when a verified update is ready, else the download page (`nexus_desktop_updates::DOWNLOAD_PAGE`).
+//! Sign out stays on it, since the account page cannot load. The update
 //! toast (`update_toast.rs`) gives way to it, so a restart is offered in one place.
 //!
 //! It locks nothing, as the Nexus app's did not: what needs no Gateway keeps working under it.
@@ -29,8 +29,6 @@ pub struct RevokedNotice {
     revoked: Option<Revoked>,
     /// Why Restart to update did not start.
     problem: Option<SharedString>,
-    /// The install command was copied.
-    copied: bool,
     _watch: Option<Task<()>>,
 }
 
@@ -45,8 +43,6 @@ enum Offer {
     Waiting,
     /// Open this address in the browser: the release itself, or the download page.
     Download(String),
-    /// Copy the internal channel's install command.
-    Command(String),
 }
 
 /// What the notice says and offers.
@@ -75,15 +71,12 @@ fn content(
     let title = revoked.message.clone();
     let manual = |snapshot: Option<&Snapshot>| {
         let manual = snapshot.and_then(|snapshot| snapshot.manual.as_ref());
-        match manual.and_then(|manual| manual.install_command) {
-            Some(command) => Offer::Command(command.to_string()),
-            None => Offer::Download(
-                manual
-                    .and_then(|manual| manual.download_url)
-                    .unwrap_or(DOWNLOAD_PAGE)
-                    .to_string(),
-            ),
-        }
+        Offer::Download(
+            manual
+                .and_then(|manual| manual.download_url)
+                .unwrap_or(DOWNLOAD_PAGE)
+                .to_string(),
+        )
     };
     let Some(snapshot) = snapshot else {
         return Content {
@@ -191,19 +184,6 @@ impl Workspace {
                 ui::primary_button("revoked-download", "Download", palette)
                     .on_click(move |_, _, cx| crate::external_link::open(&url, cx))
             }
-            Offer::Command(command) => {
-                let command = command.clone();
-                let label = if self.prompts.revoked_notice.copied {
-                    "Copied"
-                } else {
-                    "Copy install command"
-                };
-                ui::primary_button("revoked-command", label, palette).on_click(cx.listener(move |this, _, _, cx| {
-                    cx.write_to_clipboard(ClipboardItem::new_string(command.clone()));
-                    this.prompts.revoked_notice.copied = true;
-                    cx.notify();
-                }))
-            }
         };
         let check = content
             .check_again
@@ -214,14 +194,6 @@ impl Workspace {
                 cx.notify();
             }))
         });
-        let command = match &content.offer {
-            Offer::Command(command) => Some(
-                ui::selectable_note("revoked-command-text", command.clone(), palette)
-                    .font_family("monospace")
-                    .text_size(px(11.)),
-            ),
-            _ => None,
-        };
         let card = v_flex()
             .id("revoked-notice")
             .debug_selector(|| "revoked-notice".into())
@@ -265,8 +237,7 @@ impl Workspace {
                                         palette.muted
                                     })
                                     .child(content.note.clone()),
-                            )
-                            .children(command),
+                            ),
                     ),
             )
             .child(

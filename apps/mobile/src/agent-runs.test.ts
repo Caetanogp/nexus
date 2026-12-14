@@ -15,7 +15,7 @@ const run = (id: string, status: AgentSessionSummary["status"], startedAt: strin
 
 describe("the Agents screen's sessions", () => {
   it("lists every agent's launcher from kit's catalog", () => {
-    expect(launcherList()).toBe("nexus claude, nexus codex, nexus agy, nexus cursor-agent or nexus grok");
+    expect(launcherList()).toBe("nexus claude, nexus codex, nexus agy or nexus grok");
     expect(launcherList(["nexus claude"])).toBe("nexus claude");
     expect(launcherList([])).toBe("");
   });

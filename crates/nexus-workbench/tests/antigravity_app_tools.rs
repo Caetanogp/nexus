@@ -60,6 +60,13 @@ fn set_env(s: &Setup, name: &str, value: &str) {
         .insert(name.into(), value.into());
 }
 
+fn assert_no_terminal_tools(listed: &Value) {
+    for tool in listed["tools"].as_array().expect("authenticated tool list") {
+        let name = tool["name"].as_str().expect("tool name");
+        assert!(!name.starts_with("terminal_"), "unexpected tool: {name}");
+    }
+}
+
 fn has_tool(listed: &Value, name: &str) -> bool {
     listed["tools"]
         .as_array()
@@ -70,7 +77,7 @@ fn has_tool(listed: &Value, name: &str) -> bool {
 
 #[tokio::test]
 async fn antigravity_lists_its_toolsets_and_keeps_its_native_shell() {
-    for (name, mode, switch, terminal) in [
+    for (name, mode, switch, crew) in [
         ("agy-app-open", PermissionMode::Default, false, true),
         ("agy-app-sandbox", PermissionMode::Default, true, false),
         ("agy-app-auto-first", PermissionMode::Auto, false, false),
@@ -83,18 +90,11 @@ async fn antigravity_lists_its_toolsets_and_keeps_its_native_shell() {
             .approve(&id, &ask, Decision::Allow, None, None, None)
             .expect("person approves the native command");
         let events = wait_for(&s.workbench, &id, |events| turn_ends(events).len() == 1).await;
-        if terminal {
+        if crew {
             assert_eq!(recorded(&s, "mcp_servers"), json!([{"name":"nexus_app","type":"http"}]));
             let listed = recorded(&s, "app-tools");
-            for name in [
-                "start_session",
-                "message_session",
-                "wait_sessions",
-                "subscribe_session",
-                "terminal_run",
-                "terminal_read",
-                "terminal_input",
-            ] {
+            assert_no_terminal_tools(&listed);
+            for name in ["start_session", "message_session", "wait_sessions", "subscribe_session"] {
                 assert!(has_tool(&listed, name), "{name}");
             }
         } else {
@@ -106,14 +106,11 @@ async fn antigravity_lists_its_toolsets_and_keeps_its_native_shell() {
             .as_str()
             .expect("Antigravity guidance");
         assert!(guidance.contains("viewer link"));
-        assert_eq!(guidance.contains("Call list_projects"), terminal);
-        assert_eq!(
-            guidance.contains("It cannot start or manage subsessions or use the shared Terminal."),
-            !terminal
-        );
-        assert_eq!(guidance.contains("Use start_session for coordinated work"), terminal);
-        assert_eq!(guidance.contains("Prefer terminal_run"), terminal);
-        assert!(!guidance.contains("nexus_app__terminal_run"));
+        assert_eq!(guidance.contains("Call list_projects"), crew);
+        assert_eq!(guidance.contains("It cannot start or manage subsessions."), !crew);
+        assert_eq!(guidance.contains("Use start_session for coordinated work"), crew);
+        assert!(guidance.contains("run_command"));
+        assert!(!guidance.contains("terminal_"));
 
         let history = s
             .workbench
@@ -124,11 +121,7 @@ async fn antigravity_lists_its_toolsets_and_keeps_its_native_shell() {
         assert_eq!(history[0]["bypassCode"], "agent_own_shell");
         assert_eq!(
             history[0]["bypassReason"],
-            if terminal {
-                "Antigravity ran this command in its own shell."
-            } else {
-                "Antigravity launched with its sandbox. Nexus withholds Terminal tools."
-            }
+            "Antigravity ran this command in its own shell."
         );
         assert!(
             !events
@@ -145,7 +138,7 @@ async fn antigravity_lists_its_toolsets_and_keeps_its_native_shell() {
 #[tokio::test]
 async fn antigravity_notices_distinguish_an_old_build_from_a_missing_connection() {
     for (version, expected, servers) in [
-        ("1.5.23", "Update Antigravity to use them.", json!([])),
+        ("1.5.23", "subsession tools. Update Antigravity to use them.", json!([])),
         (
             "1.5.24",
             "has not connected to Nexus's app tools. Antigravity can still run commands in its own shell.",
@@ -173,8 +166,8 @@ async fn antigravity_notices_distinguish_an_old_build_from_a_missing_connection(
 
 #[tokio::test]
 async fn antigravity_passes_its_app_tool_approval_to_the_person() {
-    let s = setup_agy("agy-app-approval", "1.5.24", true);
-    let id = start_agy(&s, PermissionMode::Default, "list terminal").await;
+    let s = setup_agy("agy-app-approval", "1.5.29", true);
+    let id = start_agy(&s, PermissionMode::Default, "list projects").await;
     let ask = approval(&s.workbench, &id).await;
     assert!(!s.host.memory.join("app-call").exists());
 
@@ -183,13 +176,17 @@ async fn antigravity_passes_its_app_tool_approval_to_the_person() {
         .expect("person approves the MCP call");
     let events = wait_for(&s.workbench, &id, |events| turn_ends(events).len() == 1).await;
     assert_eq!(turn_ends(&events), [nexus_workbench::event::TurnStatus::Completed]);
+    assert!(events.iter().any(|event| matches!(
+        &event.event,
+        WbEvent::Approval { tool, input, .. } if tool == "mcp__nexus_app__list_projects" && input == &json!({})
+    )));
     assert_eq!(recorded(&s, "app-call")["isError"], false);
     s.workbench.shutdown().await;
     let _ = std::fs::remove_dir_all(s.root);
 }
 
 #[tokio::test]
-async fn antigravity_arm_uses_the_launch_mode_sandbox_switch_and_auto_evidence() {
+async fn antigravity_launches_offer_subsessions_without_terminal_tools() {
     use futures::stream::{self, StreamExt};
 
     let cases: Vec<_> = [
@@ -238,13 +235,13 @@ async fn antigravity_arm_uses_the_launch_mode_sandbox_switch_and_auto_evidence()
                 .expect("start Antigravity subsession");
             wait_for(&s.workbench, &subsession.id, |events| turn_ends(events).len() == 1).await;
             let listed = recorded(&s, "app-tools");
+            assert_no_terminal_tools(&listed);
             let sandboxed = switch || (mode == PermissionMode::Auto && auto != Some(true));
             assert!(has_tool(&listed, "report_to_parent"), "{mode:?} {switch} {auto:?}");
             if sandboxed {
                 assert_eq!(listed["tools"].as_array().expect("tool list").len(), 1);
             }
             for tool in [
-                "terminal_run",
                 "start_session",
                 "message_session",
                 "schedule_session",
@@ -260,37 +257,23 @@ async fn antigravity_arm_uses_the_launch_mode_sandbox_switch_and_auto_evidence()
         .await;
 }
 
-async fn assert_terminal_needs_restart(s: &Setup, id: &str, permission: Value) {
+fn assert_crew_needs_restart(s: &Setup, id: &str, permission: Value) {
     let summary = thread(&s.workbench, id);
     let running = s.workbench.runs_as(&summary);
     assert_eq!(running["toolPermission"], permission);
     assert!(running.get("--sandbox").is_none(), "{running}");
-    assert_eq!(running["Terminal tools"], "unavailable until Antigravity restarts");
+    assert_eq!(running["Terminal tools"], "unavailable");
     assert_eq!(running["Subsession tools"], "unavailable until Antigravity restarts");
-
-    let error = s
-        .workbench
-        .terminal(
-            id,
-            "run",
-            json!({
-                "command":"printf never-run", "request_id":"stale-run",
-            }),
-            false,
-        )
-        .await
-        .expect_err("the agent's Terminal command is refused");
-    assert!(error.starts_with("terminal_restart_required:"), "{error}");
 }
 
 #[tokio::test]
-async fn live_auto_switch_refuses_terminal_and_crew_until_the_corrected_launch() {
-    let s = setup_agy("agy-switch-with-terminal", "1.5.24", true);
+async fn live_auto_switch_refuses_crew_until_the_corrected_launch() {
+    let s = setup_agy("agy-switch-with-crew", "1.5.24", true);
     set_env(&s, "FAKE_AGY_NO_AUTO", "1");
-    set_env(&s, "FAKE_AGY_TRY_TERMINAL", "1");
+    set_env(&s, "FAKE_AGY_TRY_CREW", "1");
     let id = start_agy(&s, PermissionMode::Default, "run ls").await;
     let ask = approval(&s.workbench, &id).await;
-    assert!(has_tool(&recorded(&s, "app-tools"), "terminal_run"));
+    assert!(has_tool(&recorded(&s, "app-tools"), "start_session"));
     s.workbench
         .update(&id, mode(PermissionMode::Auto))
         .expect("request Auto");
@@ -298,17 +281,14 @@ async fn live_auto_switch_refuses_terminal_and_crew_until_the_corrected_launch()
         thread(&s.workbench, &id).permission_mode == PermissionMode::Auto
     })
     .await;
-    assert_terminal_needs_restart(&s, &id, json!("request-review")).await;
+    assert_crew_needs_restart(&s, &id, json!("request-review"));
     s.workbench
         .approve(&id, &ask, Decision::Allow, None, None, None)
         .expect("approve native command");
     wait_for(&s.workbench, &id, |events| turn_ends(events).len() == 1).await;
-    let attempted = recorded(&s, "terminal-attempt");
-    assert_eq!(attempted["isError"], true);
-    assert!(
-        attempted.to_string().contains("terminal_restart_required"),
-        "{attempted}"
-    );
+    let terminal = recorded(&s, "terminal-attempt");
+    assert_eq!(terminal["error"]["code"], -32602, "{terminal}");
+    assert_eq!(terminal["error"]["message"], "Unknown tool: terminal_run");
     let crew = recorded(&s, "crew-attempt");
     assert_eq!(crew["isError"], true);
     assert!(crew.to_string().contains("restart_required"), "{crew}");
@@ -328,7 +308,7 @@ async fn live_auto_switch_refuses_terminal_and_crew_until_the_corrected_launch()
 }
 
 #[tokio::test]
-async fn stale_auto_support_revokes_terminal_before_the_first_prompt() {
+async fn stale_auto_support_revokes_crew_before_the_first_prompt() {
     for (name, switch) in [
         ("agy-stale-auto-omitted", "FAKE_AGY_NO_AUTO"),
         ("agy-stale-auto-refused", "FAKE_AGY_REFUSE_AUTO"),
@@ -340,10 +320,10 @@ async fn stale_auto_support_revokes_terminal_before_the_first_prompt() {
         set_env(&s, "FAKE_AGY_LIST_ON_PROMPT", "1");
         let id = start_agy(&s, PermissionMode::Auto, "run ls").await;
         let ask = approval(&s.workbench, &id).await;
-        assert!(has_tool(&recorded(&s, "app-tools"), "terminal_run"));
-        assert!(!has_tool(&recorded(&s, "prompt-tools"), "terminal_run"));
+        assert!(has_tool(&recorded(&s, "app-tools"), "start_session"));
+        assert_no_terminal_tools(&recorded(&s, "prompt-tools"));
         assert!(!has_tool(&recorded(&s, "prompt-tools"), "start_session"));
-        assert_terminal_needs_restart(&s, &id, Value::Null).await;
+        assert_crew_needs_restart(&s, &id, Value::Null);
 
         s.workbench
             .approve(&id, &ask, Decision::Allow, None, None, None)
@@ -370,7 +350,7 @@ async fn missing_live_version_drops_the_app_grant() {
     assert_eq!(recorded(&s, "mcp_servers"), json!([]));
     let settings = s.workbench.runs_as(&thread(&s.workbench, &id));
     assert!(settings.get("nexus_app tools").is_none(), "{settings}");
-    assert!(settings.get("Terminal tools").is_none(), "{settings}");
+    assert_eq!(settings["Terminal tools"], "unavailable");
     assert!(
         events
             .iter()

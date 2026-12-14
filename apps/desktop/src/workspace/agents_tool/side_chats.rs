@@ -27,15 +27,13 @@ impl Workspace {
             _ => None,
         };
         let now = code::now_ms();
-        let mut list = v_flex()
-            .id("side-chats")
-            .w_full()
-            .child(self.side_chats_head(sides.len(), can_open, p, cx));
+        let mut list = v_flex().id("side-chats").w_full();
         if sides.is_empty() {
             list = list.child(
                 div()
-                    .px(px(8.))
-                    .py(px(6.))
+                    .pl(px(super::fact_parts::DETAILS_INSET))
+                    .pr(px(8.))
+                    .py(px(4.))
                     .text_size(px(12.))
                     .text_color(p.faint)
                     .child("Ask about this session without adding to it."),
@@ -70,46 +68,48 @@ impl Workspace {
                     })),
             );
         }
-        list.into_any_element()
+        use super::sections::{self, Section};
+        let holds = sections::Holds {
+            count: sides.len(),
+            notable: false,
+        };
+        let folded = state.sections.get(&Section::SideChats).copied();
+        let summary = (!sides.is_empty()).then(|| div().child(sides.len().to_string()).into_any_element());
+        sections::section(
+            Section::SideChats,
+            sides.len(),
+            sections::is_open(Section::SideChats, holds, folded),
+            summary,
+            Some(self.new_side_chat_button(can_open, p, cx)),
+            list.into_any_element(),
+            p,
+            cx,
+        )
     }
 
-    /// "Side chats", its count, and a 22px "+" that opens a new one. While one opens, or while the session is read-only,
-    /// the "+" dims and takes no click.
-    fn side_chats_head(&self, count: usize, can_open: bool, p: Palette, cx: &mut Context<Self>) -> impl IntoElement {
+    /// The Side chats head's 22 px "+", which opens a new one. While one opens, or while the session is read-only, it
+    /// dims and takes no click, and a click on it never folds the section.
+    fn new_side_chat_button(&self, can_open: bool, p: Palette, cx: &mut Context<Self>) -> AnyElement {
         let tip = if self.side.side_chat_busy {
             "Opening side chat…"
         } else {
             "New side chat: ask about this session without adding to it"
         };
-        let add = small_button("new-side-chat", Lucide::Plus, p)
+        small_button("new-side-chat", Lucide::Plus, p)
             .tooltip(move |window, cx| Tooltip::new(tip).build(window, cx))
-            .when(!can_open, |button| button.opacity(0.4).cursor_default())
+            .when(!can_open, |button| {
+                button
+                    .opacity(0.4)
+                    .cursor_default()
+                    .on_click(|_, _, cx| cx.stop_propagation())
+            })
             .when(can_open, |button| {
                 button.on_click(cx.listener(|this, _, window, cx| {
                     cx.stop_propagation();
                     this.create_side_chat(None, window, cx);
                 }))
-            });
-        h_flex()
-            .h(px(28.))
-            .mt_2()
-            .pl(px(8.))
-            .pr(px(4.))
-            .gap(px(8.))
-            .text_size(px(12.))
-            .font_weight(FontWeight::MEDIUM)
-            .text_color(p.faint)
-            .child("Side chats")
-            .when(count > 0, |head| {
-                head.child(
-                    div()
-                        .font_family("monospace")
-                        .text_size(px(11.))
-                        .child(count.to_string()),
-                )
             })
-            .child(div().flex_1())
-            .child(add)
+            .into_any_element()
     }
 
     /// One side chat: its state mark, its title, and its age, or what it is doing while it works or waits on the person.

@@ -215,7 +215,7 @@ where
     })
 }
 
-/// The file "Open in app" opens: a document or image format only ([`can_open`]), never an executable.
+/// The file "Open in default app" opens: a document or image format only ([`can_open`]), never an executable.
 pub fn openable(root: &Path, path: &str) -> Result<PathBuf, String> {
     let file = resolve(root, path)?;
     if !can_open(&file) {

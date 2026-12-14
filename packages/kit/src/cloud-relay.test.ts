@@ -1,5 +1,10 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { openCloudRelay, relayApprove, relaySend, relayStop, RelayError, type RelaySocket } from "./cloud-relay";
+import {
+  cloudFileProblem, openCloudRelay, relayApprove, relayChangedTurns, relayChanges, relayCloseSideChat, relayCommit,
+  relayDiff, relayDiffTargets, RelayError, relayGitState, relayPullRequest, relayRename, relaySend, relaySendFiles,
+  relaySideChats, relayStartSideChat, relayStop, relayTaskOutput, relayTaskStop, relayThreadEvents, type CloudRelay,
+  type RelaySocket,
+} from "./cloud-relay";
 import { createCoreClient } from "./core-client";
 
 /** A socket the test drives: what the client sent, and the host's side as calls. */
@@ -50,6 +55,14 @@ describe("a cloud machine's stream", () => {
     await expect(sending).resolves.toEqual({ seq: 10 });
   });
 
+  it("renames a session with the title alone, as the desktop does", async () => {
+    const { relay, socket } = await greeted();
+    const renaming = relayRename(relay, "t_1", "Fix the login page");
+    expect(socket.sent[1]).toEqual({ id: 1, call: "wb_thread_update", args: { threadId: "t_1", title: "Fix the login page" } });
+    socket.receive({ id: 1, ok: { id: "t_1" } });
+    await expect(renaming).resolves.toEqual({ id: "t_1" });
+  });
+
   it("passes the host's refusal of the hello on, and closes", async () => {
     const socket = new FakeSocket();
     const opening = openCloudRelay(socket);
@@ -57,6 +70,68 @@ describe("a cloud machine's stream", () => {
     socket.receive({ error: "This Nexus host speaks protocol 2, not 1: update it." });
     await expect(opening).rejects.toMatchObject({ kind: "host", message: "This Nexus host speaks protocol 2, not 1: update it." });
     expect(socket.closed).toBe(true);
+  });
+
+  it("reads incremental thread events, reads task output and stops one task", async () => {
+    const { relay, socket } = await greeted();
+    const task = { threadId: "t_1", taskId: "b1" };
+    const events = relayThreadEvents(relay, { threadId: "t_1", afterSeq: 4 });
+    const output = relayTaskOutput(relay, task);
+    const stop = relayTaskStop(relay, task);
+    expect(socket.sent.slice(1)).toEqual([
+      { id: 1, call: "wb_thread_events", args: { threadId: "t_1", afterSeq: 4 } },
+      { id: 2, call: "wb_task_output", args: task },
+      { id: 3, call: "wb_task_stop", args: task },
+    ]);
+    const log = [{ threadId: "t_1", seq: 5, at: 1200, event: { kind: "backgroundTasks", tasks: [] } }];
+    socket.receive({ id: 1, ok: log });
+    socket.receive({ id: 2, ok: { output: "ready\n", totalBytes: 8700, truncated: true } });
+    socket.receive({ id: 3, ok: null });
+    await expect(events).resolves.toEqual(log);
+    await expect(output).resolves.toEqual({ output: "ready\n", totalBytes: 8700, truncated: true });
+    await expect(stop).resolves.toBeNull();
+  });
+
+  it("rejects missing output fields and passes on a task stop refusal", async () => {
+    const { relay, socket } = await greeted();
+    const task = { threadId: "t_1", taskId: "b1" };
+    const output = relayTaskOutput(relay, task);
+    const stop = relayTaskStop(relay, task);
+    socket.receive({ id: 1, ok: { output: "ready" } });
+    socket.receive({ id: 2, error: "That task is not running." });
+    await expect(output).rejects.toThrow("The host sent invalid task output.");
+    await expect(stop).rejects.toThrow("That task is not running.");
+  });
+
+  it("lists, opens, reads and closes side chats using the host's protocol", async () => {
+    const { relay, socket } = await greeted();
+    const side = { id: "t_side", title: "Side chat", sideChat: true, sourceThreadId: "t_main", status: "idle", createdAt: 100 };
+    const event = { threadId: side.id, seq: 5, at: 110, event: { kind: "text", text: "**Read-only answer**" } };
+    const listing = relaySideChats(relay);
+    const opening = relayStartSideChat(relay, "t_main");
+    const reading = relayThreadEvents(relay, { threadId: side.id, afterSeq: 4 });
+    const closing = relayCloseSideChat(relay, side.id);
+    expect(socket.sent.slice(1)).toEqual([
+      { id: 1, call: "wb_threads", args: {} },
+      { id: 2, call: "wb_side_chat", args: { threadId: "t_main" } },
+      { id: 3, call: "wb_thread_events", args: { threadId: "t_side", afterSeq: 4 } },
+      { id: 4, call: "wb_side_chat_close", args: { threadId: "t_side" } },
+    ]);
+    socket.receive({ id: 1, ok: [{ id: "t_main" }, side] });
+    socket.receive({ id: 2, ok: side });
+    socket.receive({ id: 3, ok: [event] });
+    socket.receive({ id: 4, ok: false });
+    await expect(listing).resolves.toEqual([side]);
+    await expect(opening).resolves.toEqual(side);
+    await expect(reading).resolves.toEqual([event]);
+    await expect(closing).resolves.toBe(false);
+  });
+
+  it("rejects transcript rows that belong to another thread", async () => {
+    const { relay, socket } = await greeted();
+    const reading = relayThreadEvents(relay, { threadId: "t_side", afterSeq: 0 });
+    socket.receive({ id: 1, ok: [{ threadId: "t_main", seq: 1, at: 1, event: { kind: "user", text: "Main session" } }] });
+    await expect(reading).rejects.toThrow("The host sent invalid thread events.");
   });
 
   it("refuses when the stream closes before the hello: an asleep machine's host is not there", async () => {
@@ -98,6 +173,151 @@ describe("a cloud machine's stream", () => {
     // A late close from the socket is not heard twice.
     socket.drop();
     expect(onClose).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("sending files on a cloud machine's stream", () => {
+  it.each(["bytes", "base64"])("uploads %s in order, within a relay frame, then sends the upload references", async (encoding) => {
+    const { relay, socket } = await greeted();
+    const mib = 1024 * 1024;
+    const raw = Buffer.alloc(4 * mib + 7, 251);
+    raw[4 * mib - 1] = 42;
+    const bytes = encoding === "bytes" ? raw : raw.toString("base64");
+    const sending = relaySendFiles(relay, "t_1", "Use the file", [{ name: "report.pdf", mimeType: "application/pdf", bytes }], true);
+    const first = socket.sent[1] as { args: { uploadId: string; data: string } };
+    const firstBytes = Buffer.from(first.args.data, "base64");
+    expect(firstBytes.length).toBeLessThanOrEqual(4 * mib);
+    expect(Buffer.byteLength(JSON.stringify(first))).toBeLessThan(16 * mib);
+    expect(first).toMatchObject({ id: 1, call: "wb_attachment_chunk", args: { uploadId: expect.any(String), threadId: "t_1", size: raw.length, offset: 0 } });
+    expect(socket.sent).toHaveLength(2);
+    socket.receive({ id: 1, ok: { received: firstBytes.length, done: false } });
+    await Promise.resolve();
+    const last = socket.sent[2] as { args: { data: string } };
+    expect(last).toMatchObject({ id: 2, call: "wb_attachment_chunk", args: { uploadId: first.args.uploadId, threadId: "t_1", size: raw.length, offset: firstBytes.length } });
+    expect(Buffer.concat([firstBytes, Buffer.from(last.args.data, "base64")]).equals(raw)).toBe(true);
+    expect(socket.sent).toHaveLength(3);
+    socket.receive({ id: 2, ok: { received: raw.length, done: true } });
+    await Promise.resolve();
+    expect(socket.sent[3]).toEqual({ id: 3, call: "wb_send_files", args: {
+      threadId: "t_1", text: "Use the file", images: [], files: [{ name: "report.pdf", upload: first.args.uploadId }], queued: true,
+    } });
+    socket.receive({ id: 3, ok: null });
+    await expect(sending).resolves.toBeUndefined();
+  });
+
+  it.each(["upload", "send"])("cancels each started file when the host refuses the %s", async (failure) => {
+    const { relay, socket } = await greeted();
+    const files = ["first.txt", "second.txt", "third.txt"].slice(0, failure === "upload" ? 3 : 2)
+      .map((name) => ({ name, mimeType: "text/plain", bytes: new Uint8Array([1]) }));
+    const refused = expect(relaySendFiles(relay, "t_1", "Read these", files)).rejects.toThrow("The host refused the file.");
+    const first = socket.sent[1] as { args: { uploadId: string } };
+    socket.receive({ id: 1, ok: { received: 1, done: true } });
+    await Promise.resolve();
+    const second = socket.sent[2] as { args: { uploadId: string } };
+    expect(second.args.uploadId).not.toBe(first.args.uploadId);
+    let failed = 2;
+    if (failure === "send") {
+      socket.receive({ id: 2, ok: { received: 1, done: true } });
+      await Promise.resolve();
+      expect(socket.sent[3]).toMatchObject({ id: 3, call: "wb_send_files" });
+      failed = 3;
+    }
+    socket.receive({ id: failed, error: "The host refused the file." });
+    await Promise.resolve();
+    expect(socket.sent.slice(failed + 1)).toEqual([
+      { id: failed + 1, call: "wb_attachment_cancel", args: { threadId: "t_1", uploadId: first.args.uploadId } },
+      { id: failed + 2, call: "wb_attachment_cancel", args: { threadId: "t_1", uploadId: second.args.uploadId } },
+    ]);
+    socket.receive({ id: failed + 1, error: "Could not cancel." });
+    socket.receive({ id: failed + 2, ok: null });
+    await refused;
+  });
+
+  it("reports the host's per-file and batch limits", () => {
+    const max = 100 * 1024 * 1024;
+    const full = { name: "report.pdf", bytes: max };
+    expect(cloudFileProblem([full, full])).toBeUndefined();
+    expect(cloudFileProblem([{ ...full, bytes: max + 1 }])).toContain("100 MB");
+    expect(cloudFileProblem([full, full, { name: "note.txt", bytes: 1 }])).toContain("200 MB");
+    expect(cloudFileProblem(Array.from({ length: 11 }, () => ({ name: "note.txt", bytes: 1 })))).toContain("10 files");
+  });
+
+  it("reports a dropped connection after the send as unconfirmed", async () => {
+    const { relay, socket } = await greeted();
+    const files = [{ name: "empty.txt", mimeType: "text/plain", bytes: new Uint8Array() }];
+    const unconfirmed = expect(relaySendFiles(relay, "t_1", "", files)).rejects.toMatchObject({
+      kind: "unconfirmed", message: "The files may have been sent. Check the transcript before retrying.",
+    });
+    expect(socket.sent[1]).toMatchObject({ call: "wb_attachment_chunk", args: { size: 0, offset: 0, data: "" } });
+    socket.receive({ id: 1, ok: { received: 0, done: true } });
+    await Promise.resolve();
+    expect(socket.sent[2]).toMatchObject({ call: "wb_send_files" });
+    socket.drop();
+    await unconfirmed;
+  });
+});
+
+describe("changes on a cloud machine", () => {
+  const threadId = "t_1";
+  const git = {
+    branch: "feature", repos: null, base: { name: "origin/main" },
+    upstream: { ahead: 1, behind: 2 },
+    uncommitted: { files: 1 },
+  } satisfies Awaited<ReturnType<typeof relayGitState>>;
+
+  it.each([
+    {
+      call: "wb_git_state", run: (relay: CloudRelay) => relayGitState(relay, { threadId }),
+      args: { threadId }, ok: git,
+    },
+    {
+      call: "wb_changed_turns", run: (relay: CloudRelay) => relayChangedTurns(relay, { threadId }),
+      args: { threadId }, ok: [6, 15] satisfies Awaited<ReturnType<typeof relayChangedTurns>>,
+    },
+    {
+      call: "wb_changes", run: (relay: CloudRelay) => relayChanges(relay, { threadId, turn: null }),
+      args: { threadId, turn: null },
+      ok: { diff: "diff --git a/file b/file", truncated: true } satisfies Awaited<ReturnType<typeof relayChanges>>,
+    },
+    {
+      call: "wb_changes", run: (relay: CloudRelay) => relayChanges(relay, { threadId, turn: 15 }),
+      args: { threadId, turn: 15 }, ok: { diff: "", truncated: false } satisfies Awaited<ReturnType<typeof relayChanges>>,
+    },
+    {
+      call: "wb_diff", run: (relay: CloudRelay) => relayDiff(relay, { threadId, source: { kind: "commit", id: "facecafe" } }),
+      args: { threadId, source: { kind: "commit", id: "facecafe" } },
+      ok: { diff: "diff --git a/file b/file", truncated: false } satisfies Awaited<ReturnType<typeof relayDiff>>,
+    },
+    {
+      call: "wb_diff_targets", run: (relay: CloudRelay) => relayDiffTargets(relay, { threadId }),
+      args: { threadId },
+      ok: { base: "origin/main", commits: [{ short: "facecaf" }] } satisfies Awaited<ReturnType<typeof relayDiffTargets>>,
+    },
+    {
+      call: "wb_commit", run: (relay: CloudRelay) => relayCommit(relay, { threadId, repo: "child", message: "Add file", push: false }),
+      args: { threadId, repo: "child", message: "Add file", push: false },
+      ok: { ...git, uncommitted: { files: 0 } } satisfies Awaited<ReturnType<typeof relayCommit>>,
+    },
+    {
+      call: "wb_pull_request", run: (relay: CloudRelay) => relayPullRequest(relay, { threadId, title: "Add file", body: "Describe the change." }),
+      args: { threadId, title: "Add file", body: "Describe the change." },
+      ok: { worktree: { pullRequest: "https://github.com/acme/repo/pull/12" } } satisfies Awaited<ReturnType<typeof relayPullRequest>>,
+    },
+  ])("sends $call with $args and returns the host answer", async ({ call, run, args, ok }) => {
+    const { relay, socket } = await greeted();
+    const result = run(relay);
+    expect(socket.sent[1]).toEqual({ id: 1, call, args });
+    socket.receive({ id: 1, ok });
+    await expect(result).resolves.toEqual(ok);
+  });
+
+  it("lets a commit with a push finish past the read deadline", async () => {
+    vi.useFakeTimers();
+    const { relay, socket } = await greeted();
+    const result = relayCommit(relay, { threadId, message: "Add file", push: true });
+    await vi.advanceTimersByTimeAsync(31_000);
+    socket.receive({ id: 1, ok: git });
+    await expect(result).resolves.toEqual(git);
   });
 });
 

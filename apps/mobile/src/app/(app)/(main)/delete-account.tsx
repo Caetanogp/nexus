@@ -1,7 +1,9 @@
 import { CoreError, type OrgSummary } from "@nexus/kit";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { accountDeletionFailure, deleteConfirmedAccount, deletionMoney, ownershipTransferUrl, previewAccountDeletion, type DeletionPreview } from "@/account-deletion";
+import { Linking } from "react-native";
+import { accountDeletionFailure, deleteConfirmedAccount, deletionMoney, ownershipTransferUrl, previewAccountDeletion, requestOrgClosure, type DeletionPreview } from "@/account-deletion";
 import { useAuth, useCore } from "@/auth";
+import { SUPPORT_EMAIL } from "@/links";
 import { Busy, Field, Footnote, Loading, Page, Row, Section } from "@/list";
 import { openWeb } from "@/web-links";
 
@@ -38,6 +40,16 @@ export default function DeleteAccount() {
     if (!(await openWeb(url))) setProblem("The Members page could not be opened. Try again.");
   };
 
+  const askToClose = async (org: OrgSummary) => {
+    setProblem(undefined);
+    const result = await requestOrgClosure({
+      org,
+      openMail: (url) => Linking.openURL(url).then(() => true, () => false),
+      openPage: (url) => openWeb(url),
+    });
+    if (result === "failed") setProblem(`Email ${SUPPORT_EMAIL} and ask it to close ${org.name}.`);
+  };
+
   const remove = async () => {
     if (deleting.current || confirmation !== "DELETE" || preview.kind !== "ready" || preview.plan.signInNeeded) return;
     deleting.current = true;
@@ -67,12 +79,14 @@ export default function DeleteAccount() {
         </Section>
       ) : preview.kind === "ownership" ? (
         <>
-          <Section title="Transfer ownership first" footer="Choose another member as owner on each organization's Members page. Invite someone first if you are its only member.">
-            {preview.organizations.map((org) => (
-              <Row key={org.id} label={org.name} detail="Transfer ownership on the web" chevron onPress={() => void transfer(org)} accessibilityRole="link" accessibilityHint="Opens the organization's Members page in Safari to choose a new owner" />
-            ))}
-          </Section>
-          <Section footer="Return here after transferring every organization. We check ownership again before you can delete your account.">
+          <Footnote>You own these company organizations. Hand each one to another member, or ask Nexus support to close it if you are its only member. Then you can delete your account.</Footnote>
+          {preview.organizations.map((org) => (
+            <Section key={org.id} title={org.name}>
+              <Row label="Transfer ownership on the web" chevron onPress={() => void transfer(org)} accessibilityRole="link" accessibilityHint="Opens the organization's Members page in Safari to choose a new owner" />
+              <Row label="Ask support to close it" detail="If you are its only member" chevron onPress={() => void askToClose(org)} accessibilityRole="link" accessibilityHint="Opens a prefilled email to Nexus support asking it to close this organization" />
+            </Section>
+          ))}
+          <Section footer="Return here after each organization is transferred or closed. We check ownership again before you can delete your account.">
             <Row label="Check ownership and continue" center onPress={() => void check()} />
           </Section>
         </>

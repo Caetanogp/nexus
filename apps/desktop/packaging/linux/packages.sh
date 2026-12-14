@@ -9,8 +9,9 @@
 #   nexus-desktop-<ver>-linux-x86_64.AppImage     any x86_64 distribution with FUSE
 #
 # The .deb and .rpm install the app in /opt/nexus-desktop, with /usr/bin/nexus-desktop-gpui, a menu entry and the
-# nexus:// handler. They leave out install.sh, so the app's own updater stays off (src/services/updates/install.rs: `packaged`
-# needs install.sh beside the binary). Install updates manually until a package repository exists.
+# nexus:// handler. They leave out install.sh, so the app's own updater stays off
+# (crates/nexus-desktop-services/src/updates/install.rs: `packaged` needs install.sh beside the binary). Install updates
+# manually until a package repository exists.
 # The AppImage also leaves out install.sh because its files are read-only.
 #
 # Needs nfpm and appimagetool on PATH. A release build installs both at pinned versions.
@@ -24,8 +25,8 @@ bin=nexus-desktop-gpui
 name="$(basename "$tarball" .tar.xz)"
 [[ "$name" =~ ^nexus-desktop-(.+)-linux-x86_64$ ]] || { echo "not a Linux release tarball: $tarball" >&2; exit 1; }
 full="${BASH_REMATCH[1]}"
-# An internal build is <ver>-internal.<run>. Packages sort a "~" pre-release before the release, so it becomes
-# 0.11.2~internal.123, and the next stable 0.11.2 upgrades it.
+# A beta is <ver>-beta.<N>. Packages sort a "~" pre-release before the release, so it becomes 0.11.2~beta.3, and the
+# next stable 0.11.2 upgrades it.
 version="${full%%-*}"
 prerelease=""
 [[ "$full" == *-* ]] && prerelease="${full#*-}"

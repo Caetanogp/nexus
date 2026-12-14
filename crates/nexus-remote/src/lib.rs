@@ -33,6 +33,7 @@ pub mod login;
 pub mod machine;
 pub mod probe;
 pub mod relay;
+pub mod retry;
 pub mod ssh;
 pub mod ssh_config;
 

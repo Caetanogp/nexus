@@ -1,8 +1,8 @@
 //! Which device controls the open session: "Controlled from iPhone · 2 min ago" beside its title, while this computer
 //! ran a command from another of the person's devices there in the last ten minutes (`Workbench::controlled_from`).
 //! The workbench records each verified sender; this asks it when the session changes, and again while the line shows,
-//! so its time moves and it goes once it is old. The top bar asks and draws it (`code_title.rs`); the window keeps it
-//! with its other Code session state (`code_session.rs`).
+//! so its time moves and it goes once it is old. The top bar draws it and `probe_controlled_from` (`code_title.rs`) asks;
+//! the window keeps it with its other Code session state (`code_session.rs`).
 
 use std::time::{Duration, Instant};
 
@@ -42,6 +42,12 @@ impl ControlledFromState {
         self.answer.as_ref()?.line(now)
     }
 
+    /// The session last asked about and its `updated_at` then.
+    #[cfg(test)]
+    pub(super) fn asked_about(&self) -> Option<(&str, i64)> {
+        self.asked.as_ref().map(|(id, at, _)| (id.as_str(), *at))
+    }
+
     /// How long until `id` at `updated` is asked about again: zero for now, None while the last answer stands.
     fn wait(&self, id: &str, updated: i64) -> Option<Duration> {
         let Some((asked, at, when)) = &self.asked else {
@@ -58,7 +64,7 @@ impl ControlledFromState {
     }
 
     /// Whether session `id` at `updated` is asked about now: when it changed or the last answer is old. A change a
-    /// moment after the last ask draws again once the gap passed, so that change is asked about too.
+    /// moment after the last ask probes again once the gap passed, so that change is asked about too.
     pub(super) fn due(&mut self, id: &str, updated: i64, cx: &mut Context<Workspace>) -> bool {
         match self.wait(id, updated) {
             None => false,
@@ -68,7 +74,7 @@ impl ControlledFromState {
                         cx.background_executor().timer(wait).await;
                         let _ = this.update(cx, |this, cx| {
                             state(this).later = None;
-                            cx.notify();
+                            this.probe_controlled_from(cx);
                         });
                     }));
                 }
@@ -100,10 +106,13 @@ impl ControlledFromState {
                     cx.notify();
                 }
             });
-            // While it shows, draw again once the answer is old: that asks again, and the time moves.
+            // While it shows, ask again once the answer is old, and draw so the time moves.
             if shown {
                 cx.background_executor().timer(ASK_EVERY).await;
-                let _ = this.update(cx, |_, cx| cx.notify());
+                let _ = this.update(cx, |this, cx| {
+                    this.probe_controlled_from(cx);
+                    cx.notify();
+                });
             }
         }));
     }
@@ -126,6 +135,10 @@ pub(super) fn controlled_from_tag(line: String, palette: Palette) -> Div {
         .child(glyph(Lucide::Smartphone, palette.faint).size(px(12.)))
         .child(div().max_w(px(260.)).truncate().child(line))
 }
+
+#[cfg(test)]
+#[path = "controlled_from_probe_tests.rs"]
+mod probe_tests;
 
 #[cfg(test)]
 mod tests {

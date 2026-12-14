@@ -225,7 +225,7 @@ pub struct WriteAsk {
     /// The person's own words, and when they said them (ISO 8601).
     pub why_said: Option<String>,
     pub why_at: Option<String>,
-    /// The entries of `to` its errand has not written to yet: the To line says "new to this errand".
+    /// The entries of `to` Nexus has not written to yet: the To line says "new recipient".
     pub new_to: Vec<String>,
 }
 
@@ -525,8 +525,8 @@ pub const WRITE_ALWAYS_NOTE: &str = "I won’t ask for this kind again. Change i
 
 /// What an edited card says (the kit's `WRITE_EDITED_LABEL`).
 pub const WRITE_EDITED_LABEL: &str = "Edited by you";
-/// What the To line says after a recipient its errand has not written to yet (the kit's `WRITE_NEW_TO_LABEL`).
-pub const WRITE_NEW_TO_LABEL: &str = "new to this errand";
+/// What the To line says after a recipient Nexus has not written to yet (the kit's `WRITE_NEW_TO_LABEL`).
+pub const WRITE_NEW_TO_LABEL: &str = "new recipient";
 
 /// How a field is edited: one line, several lines, a list of addresses, or a time.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -715,7 +715,7 @@ pub fn write_edited(message: &Message) -> bool {
     matches!(message, Message::PendingAction { edited: true, .. })
 }
 
-/// The To line's entries, each with whether its errand has not written to it yet (the kit's `writeToEntries`).
+/// The To line's entries, each with whether Nexus has not written to it yet (the kit's `writeToEntries`).
 pub fn write_to_entries(ask: &WriteAsk) -> Vec<(String, bool)> {
     ask.to
         .iter()
@@ -723,8 +723,8 @@ pub fn write_to_entries(ask: &WriteAsk) -> Vec<(String, bool)> {
         .collect()
 }
 
-/// The To line as text (the kit's `writeToText`): "legal@example.com · new to this errand" for one new recipient. With
-/// several, each new one reads "(new to this errand)" after it. Empty without a recipient.
+/// The To line as text (the kit's `writeToText`): "legal@example.com · new recipient" for one new recipient. With
+/// several, each new one reads "(new recipient)" after it. Empty without a recipient.
 pub fn write_to_text(ask: &WriteAsk) -> String {
     let entries = write_to_entries(ask);
     match entries.as_slice() {
@@ -1170,7 +1170,7 @@ mod tests {
     #[test]
     fn the_first_open_reads_strictly_and_shows_only_with_a_starter() {
         let body = json!({
-            "firstOpen": true, "line": "Hand me anything: errands, reminders, research.",
+            "firstOpen": true, "line": "Hand me anything: reminders, research.",
             "starters": ["Remind me tomorrow at 9", "Remind me tomorrow at 9", "Find a dinner spot", "Summarise my inbox",
                          "Track my packages", "One more"],
             "reads": ["Gmail", "GitHub", "Linear"], "accounts": true, "discover": true
@@ -1184,15 +1184,15 @@ mod tests {
         assert!(intro.accounts && intro.discover);
         assert_eq!(
             intro_headline(&intro, first_name_of("Maya Chen").as_deref(), "Nexus"),
-            "Hi Maya. Hand me anything: errands, reminders, research."
+            "Hi Maya. Hand me anything: reminders, research."
         );
         assert_eq!(
             intro_headline(&intro, None, "Nexus"),
-            "Hi, I'm Nexus. Hand me anything: errands, reminders, research."
+            "Hi, I'm Nexus. Hand me anything: reminders, research."
         );
         assert_eq!(
             intro_headline(&intro, None, "Ada"),
-            "Hi, I'm Ada. Hand me anything: errands, reminders, research."
+            "Hi, I'm Ada. Hand me anything: reminders, research."
         );
         assert_eq!(
             intro_reads(&intro, Some("Acme"), false, "Nexus").as_deref(),
@@ -1367,7 +1367,7 @@ mod tests {
     }
 
     #[test]
-    fn the_to_line_says_which_recipient_is_new_to_the_errand() {
+    fn the_to_line_says_which_recipient_is_new() {
         let ask = |to: &[&str], new: &[&str]| WriteAsk {
             always_asks: false,
             to: to.iter().map(|s| s.to_string()).collect(),
@@ -1381,12 +1381,12 @@ mod tests {
         assert_eq!(write_ask(&message).expect("an ask").new_to, ["legal@example.com"]);
         assert_eq!(
             write_to_text(&ask(&["legal@example.com"], &["legal@example.com"])),
-            "legal@example.com · new to this errand"
+            "legal@example.com · new recipient"
         );
         assert_eq!(write_to_text(&ask(&["a@x.io"], &[])), "a@x.io");
         assert_eq!(
             write_to_text(&ask(&["p@acme.com", "legal@example.com"], &["legal@example.com"])),
-            "p@acme.com · legal@example.com (new to this errand)"
+            "p@acme.com · legal@example.com (new recipient)"
         );
         assert_eq!(write_to_text(&ask(&[], &[])), "");
     }

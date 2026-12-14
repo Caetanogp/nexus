@@ -10,8 +10,11 @@ mod test_backend;
 use gpui_kit::{Entity, TestAppContext, VisualTestContext};
 use serde_json::json;
 
-use super::Workspace;
 use super::cloud_default::{InProject, RunDefault, Why};
+use super::new_code::LaunchMenu;
+use super::overlay::{Overlay, OverlaySlot as _};
+use super::project_page::Tab;
+use super::{View, Workspace};
 use crate::cloud::CloudRepo;
 use crate::code::CodeProject;
 use crate::projects_mode::Mode;
@@ -41,7 +44,8 @@ fn status(value: &str) -> serde_json::Value {
     json!({"status": value, "currentVersion": 4, "verifiedVersion": 4})
 }
 
-/// Gateway mode with the seeded list (`web`, `pay`), each project's status as given, and this computer's folders.
+/// Gateway mode with the seeded list (`web`, `pay`), each project's status as given, and this computer's folders: each
+/// project's own folder is linked to it.
 fn gateway_ready(
     workspace: &Entity<Workspace>,
     backend: &BackendFixture,
@@ -49,7 +53,11 @@ fn gateway_ready(
     pay: &str,
     cx: &mut VisualTestContext,
 ) {
-    workspace.update(cx, |workspace, _| workspace.projects = folders());
+    workspace.update(cx, |workspace, _| {
+        workspace.projects = folders();
+        workspace.groups.groups.set_gateway_link("f-web", "web");
+        workspace.groups.groups.set_gateway_link("f-pay", "pay");
+    });
     gateway(workspace, backend, "acme", cx);
     answer(backend, &setup("web"), Ok(status(web)), cx);
     answer(backend, &setup("pay"), Ok(status(pay)), cx);
@@ -98,6 +106,54 @@ fn chip(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> Option<Str
     workspace.read_with(cx, |workspace, cx| {
         workspace.default_chip(cx).map(|chip| chip.to_string())
     })
+}
+
+/// A project whose setup is not checked: Runs on says where its new sessions run until it is, and offers the button
+/// to its setup page. The button's click is the row's own action, invoked here as the click would
+/// (`project_page_tests.rs`): a test frame gives the menu's anchored layer no place a synthetic click finds.
+#[gpui_kit::test]
+fn a_setup_not_checked_says_where_new_sessions_run_and_offers_its_setup(cx: &mut TestAppContext) {
+    // A fixed agent catalog: New session reads none from the code thread.
+    let _agents = crate::code_run::fixture_agents(Vec::new());
+    let (workspace, backend, cx) = window(cx);
+    gateway_ready(&workspace, &backend, "ok", "unknown", cx);
+    open_in(&workspace, "f-pay", cx);
+    reread(&backend, "pay", "unknown", cx);
+    // The runs-on chip's menu, drawn settled: a test frame has no animation to run.
+    workspace.update_in(cx, |workspace, _, cx| {
+        cx.set_reduce_motion(true);
+        workspace.open_overlay(Overlay::LaunchMenu(LaunchMenu::Machine));
+        cx.notify();
+    });
+    cx.run_until_parked();
+    // A menu opens below its chip on its first frame and takes its measured side after (`menu_side.rs`).
+    for _ in 0..3 {
+        draw(cx);
+        cx.run_until_parked();
+    }
+    assert!(
+        cx.debug_bounds("launch-cloud-default-blocked").is_some(),
+        "the line says new sessions run on this computer until the setup is checked"
+    );
+    assert!(
+        cx.debug_bounds("launch-cloud-default-setup").is_some(),
+        "the button to the project's setup"
+    );
+    let open = workspace
+        .update(cx, |workspace, cx| {
+            workspace.default_row(cx).and_then(|row| row.open_setup)
+        })
+        .expect("the line's button");
+    cx.update(|window, cx| open(window, cx));
+    cx.run_until_parked();
+    workspace.read_with(cx, |workspace, cx| {
+        assert!(
+            workspace.overlay.launch_menu().is_none(),
+            "the page takes the main area, so Runs on closes"
+        );
+        let page = workspace.org_scope.project_ui.page().expect("the project's page");
+        assert_eq!(page.read(cx).tab, Tab::Setup, "the button opens Setup");
+    });
 }
 
 #[gpui_kit::test]
@@ -153,6 +209,7 @@ fn each_status_but_ready_runs_here(cx: &mut TestAppContext) {
                 .default_row(mode, &workspace.groups.groups)
                 .expect("the project's row");
             assert!(row.1.is_some(), "{state}: the row is greyed with why");
+            assert_eq!(row.1, Some(why), "{state}: why it runs here");
         });
     }
 }
@@ -188,6 +245,40 @@ fn the_default_flips_when_the_setup_is_checked(cx: &mut TestAppContext) {
         );
     });
     assert_eq!(chip(&workspace, cx).as_deref(), Some("Web App's default"));
+}
+
+/// The draft follows the view when the Workspace changes, with no frame and no call to `sync_draft`: a session
+/// opened from New session shows its own (empty) draft, and New session's comes back with it.
+#[gpui_kit::test]
+fn the_draft_follows_the_view_without_a_frame(cx: &mut TestAppContext) {
+    // A fixed agent catalog: New session reads none from the code thread.
+    let _agents = crate::code_run::fixture_agents(Vec::new());
+    let (workspace, backend, cx) = window(cx);
+    gateway_ready(&workspace, &backend, "ok", "unknown", cx);
+    open_in(&workspace, "f-web", cx);
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace
+            .composer
+            .text
+            .update(cx, |state, cx| state.set_value("Fix the login".to_string(), window, cx));
+        cx.notify();
+    });
+    cx.run_until_parked();
+    let text = |workspace: &Entity<Workspace>, cx: &mut VisualTestContext| {
+        workspace.read_with(cx, |workspace, cx| workspace.composer.text.read(cx).value().to_string())
+    };
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.view = View::Code(crate::workspace::code_view::CodeView::new("s-draft".into(), window, cx));
+        cx.notify();
+    });
+    cx.run_until_parked();
+    assert_eq!(text(&workspace, cx), "", "the session shows its own draft");
+    workspace.update_in(cx, |workspace, _, cx| {
+        workspace.view = View::NewCode;
+        cx.notify();
+    });
+    cx.run_until_parked();
+    assert_eq!(text(&workspace, cx), "Fix the login", "New session's draft comes back");
 }
 
 #[gpui_kit::test]
@@ -241,7 +332,7 @@ fn a_repository_start_stays_as_it_was_with_projects_on(cx: &mut TestAppContext) 
     let _agents = crate::code_run::fixture_agents(Vec::new());
     let (workspace, backend, cx) = window(cx);
     gateway_ready(&workspace, &backend, "ok", "ok", cx);
-    // acme/notes is in no project: Cloud runs the repository alone, on /v1/cloud/machines.
+    // acme/notes is in no project: Cloud runs the repository alone, through Gateway's sessions.
     open_in(&workspace, "f-notes", cx);
     assert!(!on_cloud(&workspace, cx), "no project: this computer, as before");
     workspace.update_in(cx, |workspace, window, cx| {

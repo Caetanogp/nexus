@@ -3,6 +3,7 @@
 use serde_json::{Value, json};
 
 use super::OrchError;
+use super::caller_trust::{CallerTrust, REVIEW_PROJECT};
 use super::cross_project::{OFF, project_verdict};
 use crate::Workbench;
 use crate::event::Project;
@@ -21,24 +22,29 @@ impl Workbench {
             let own = caller.summary.project_id.as_str();
             let root = ancestors.last().map_or(own, |root| root.summary.project_id.as_str());
             let cross_project = workbench.config().cross_project_on;
-            // A caller's trust refusal applies to every destination.
-            let caller_refusal = workbench.caller_trusted(&caller).err();
+            let trust = workbench.caller_trusted(&caller);
+            let review = matches!(trust, Ok(CallerTrust::ReviewContained { .. }));
             let all = workbench.store().projects()?;
-            let mut matches = matching_projects(&all, own, cross_project, query.as_deref());
+            // A review session sees only its own project, whatever the cross-project setting.
+            let visible = cross_project && !review;
+            let mut matches = matching_projects(&all, own, visible, query.as_deref());
             let total = matches.len();
             matches.truncate(limit);
             let mut projects = Vec::with_capacity(matches.len());
             for project in matches {
                 let trusted = match workbench.store().claude_trust(&project.id) {
                     // Preserve the caller's refusal when its own trust answer could not be read.
-                    Err(_) if project.id == own && caller_refusal.is_some() => false,
+                    Err(_) if project.id == own && trust.is_err() => false,
                     answer => answer? == Some(true),
                 };
-                let refusal = caller_refusal
-                    .clone()
-                    .or_else(|| project_verdict(own, project, root, cross_project, trusted).err());
+                let refusal = trust
+                    .as_ref()
+                    .map_err(Clone::clone)
+                    .and_then(|trust| trust.check_project(&project.id))
+                    .and_then(|()| project_verdict(own, project, root, cross_project, trusted))
+                    .err();
                 let github = project.remotes.iter().find_map(|remote| github_repo(remote));
-                projects.push(json!({
+                let mut listed = json!({
                     "id": project.id,
                     "name": project.name,
                     "folder": project.path,
@@ -48,11 +54,17 @@ impl Workbench {
                     "start_with": start_with(&all, project, github.as_deref()),
                     "can_start": refusal.is_none(),
                     "refusal": refusal,
-                }));
+                });
+                // A folder of repositories: start_session's `repo` names one of them.
+                let folder = std::path::Path::new(&project.path);
+                if !crate::git::in_repo(folder) {
+                    listed["repos"] = json!(crate::repo_names(folder));
+                }
+                projects.push(listed);
             }
             Ok(json!({
-                "cross_project": cross_project,
-                "message": (!cross_project).then_some(OFF),
+                "cross_project": visible,
+                "message": if review { Some(REVIEW_PROJECT) } else { (!cross_project).then_some(OFF) },
                 "projects": projects,
                 "total": total,
                 "truncated": total > limit,

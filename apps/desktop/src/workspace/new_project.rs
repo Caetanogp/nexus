@@ -220,7 +220,7 @@ impl NewProjectDialog {
             chosen_folder: None,
             folder_error: None,
             clones: None,
-            cloner: git_cloner(),
+            cloner: git_cloner(|| crate::code_run::agent_env().remove("PATH").unwrap_or_default()),
             clone_seen: Arc::default(),
             clone_task: None,
             seen,

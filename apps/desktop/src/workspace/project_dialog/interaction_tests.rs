@@ -208,7 +208,7 @@ fn signed_out_project_add_lists_folders_from_the_picker_and_dialog(cx: &mut Test
         // Model the first scope open when the background service hasn't created its database yet.
         workspace.code = crate::code::CodeStore::open_in(&data, LOCAL_SCOPE).unwrap();
         assert!(workspace.code.is_none());
-        workspace.code_refresh = None;
+        workspace.code_list.cancel();
         workspace.refresh_code(cx);
     });
     cx.run_until_parked();

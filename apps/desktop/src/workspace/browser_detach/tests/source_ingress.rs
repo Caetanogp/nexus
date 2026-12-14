@@ -76,7 +76,7 @@ fn source_return_browser_click_transfers_the_live_detached_pages_once(cx: &mut T
         cx.run_until_parked();
     }
     let restored = workspace.read_with(cx, |workspace, _| {
-        assert!(workspace.browser_return.is_none());
+        assert!(workspace.returns.browser.is_none());
         assert!(matches!(&workspace.view, crate::workspace::View::Code(view) if view.id == THREAD));
         workspace
             .fixture_session_browser(THREAD)

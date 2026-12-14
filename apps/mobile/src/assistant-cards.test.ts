@@ -1,6 +1,6 @@
 import type { AgentMessage } from "@nexus/kit";
 import { describe, expect, it } from "vitest";
-import { afterEdit, approvalCard, connectCards, EDIT_UNSENT, editChanges, editStart, endedView, errandCard, lastSuggestions, ON_DESKTOP, OPENED_ERRAND, phaseAfter, sessionCards, UNSENT, type PendingMessage } from "./assistant-cards";
+import { afterEdit, approvalCard, connectCards, EDIT_UNSENT, editChanges, editStart, endedView, lastSuggestions, ON_DESKTOP, phaseAfter, sessionCards, UNSENT, type PendingMessage } from "./assistant-cards";
 
 // The cards under Nexus's bubble on the phone: Connect (A6·e) and the approval card (A9).
 
@@ -172,25 +172,6 @@ describe("quick replies (A1·D)", () => {
     expect(lastSuggestions([asks])).toEqual(["Book it", "Other times", "Not now"]);
     expect(lastSuggestions([asks, pending()])).toEqual([]);
     expect(lastSuggestions([])).toEqual([]);
-  });
-});
-
-describe("the errand link card (A1·5)", () => {
-  const errand = { id: "i4", goal: "Dinner Friday", status: "running", steps: 2, at: "2026-11-18T08:02:00.000Z" };
-  const opened = { kind: "notice", topic: "errands", state: "opened", text: OPENED_ERRAND, errand } as unknown as AgentMessage;
-
-  it("shows the errand the notice opened, with its line and spoken label", () => {
-    expect(errandCard(opened)).toEqual({ id: "i4", status: "running", name: "Dinner Friday", line: "2 steps so far", label: "Open the errand Dinner Friday, Running, 2 steps so far" });
-  });
-
-  it("shows the errand as the list has it now, and why a failed one stopped", () => {
-    const now = { ...errand, status: "failed" as const, detail: "Nopa is full", title: "Dinner" };
-    expect(errandCard(opened, () => now)).toMatchObject({ status: "failed", name: "Dinner", line: "Nopa is full" });
-  });
-
-  it("is no card for any other message", () => {
-    expect(errandCard({ kind: "notice", text: "Hello" } as AgentMessage)).toBeUndefined();
-    expect(errandCard(pending())).toBeUndefined();
   });
 });
 

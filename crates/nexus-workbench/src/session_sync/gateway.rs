@@ -29,6 +29,8 @@ mod holder_notice_tests;
 #[cfg(test)]
 mod inbox_tests;
 mod link;
+#[cfg(test)]
+mod load_tests;
 mod org;
 mod team;
 mod team_policy;
@@ -58,6 +60,9 @@ pub struct GatewayBackend {
     owner: String,
     /// One key preparation at a time, so two threads never race the directory's memory.
     preparing: tokio::sync::Mutex<()>,
+    /// One read of the directory from Gateway at a time: callers that ask while it is out take its answer
+    /// ([`GatewayBackend::directory`]).
+    reading_directory: tokio::sync::Mutex<()>,
     /// The administrator file is local; team operations read it again so an opt-out takes effect.
     team_policy_path: std::path::PathBuf,
     members: team::Members,
@@ -96,6 +101,11 @@ struct Holders {
 
 /// How long a verified directory names this device for a call that names only this device.
 const ME_FRESH: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// How long one read of the directory from Gateway serves every check that verifies it: each read of the mailbox, each
+/// key preparation, each presence. Each check still verifies it. A revocation made on another device takes effect
+/// within it. Without it, every upload batch and every command pass read the whole device list again.
+pub(crate) const DIRECTORY_FRESH: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// A content key from the crypto core. Its seal count starts at zero each time it is opened (`e2e::ContentKey`).
 struct SealingKey(e2e::ContentKey);
@@ -352,6 +362,7 @@ impl GatewayBackend {
             keys,
             owner,
             preparing: tokio::sync::Mutex::new(()),
+            reading_directory: tokio::sync::Mutex::new(()),
             team_policy_path: nexus_client::config::managed_config_path(&|name| std::env::var(name).ok()),
             members: tokio::sync::Mutex::new(None),
             handed_over: tokio::sync::Mutex::new(None),
@@ -381,7 +392,7 @@ impl GatewayBackend {
     }
 
     /// `GET /v1/devices`, from the cache while it stands ([`cache::MAX_AGE`]). Only the device link and its host's
-    /// bookkeeping read it: the mailbox, key preparation and presence read the directory now.
+    /// bookkeeping read it: the mailbox, key preparation and presence read the directory within [`DIRECTORY_FRESH`].
     ///
     /// While Gateway cannot be reached, the last answer read stands up to [`cache::STALE_MAX`]: the direct path keeps
     /// working through a short outage, and then fails closed (LINK.md, section 3).
@@ -415,11 +426,12 @@ impl GatewayBackend {
         if !self.cache.may_refresh(source) {
             return None;
         }
-        Some(self.directory().await)
+        Some(self.directory_now().await)
     }
 
     /// The directory from the cache while it stands: the device link and its host's bookkeeping only. Every mailbox
-    /// read, key preparation and presence verifies a directory read now ([`GatewayBackend::directory`]).
+    /// read, key preparation and presence verifies a directory read within [`DIRECTORY_FRESH`]
+    /// ([`GatewayBackend::directory`]).
     pub(super) async fn directory_cached(&self) -> std::result::Result<Trusted, String> {
         let answer = self.devices_cached().await?;
         Ok(self.verify_directory(&answer)?.0)
@@ -438,9 +450,33 @@ impl GatewayBackend {
         trust
     }
 
-    /// The directory, read from Gateway now and verified: each read of the mailbox, each key preparation and each
-    /// presence. A revocation made on another device takes effect at the next one.
+    /// The directory, read from Gateway within [`DIRECTORY_FRESH`] and verified: each read of the mailbox, each key
+    /// preparation and each presence. Callers that ask at once share one read. A revocation made on another device
+    /// takes effect within [`DIRECTORY_FRESH`].
     async fn directory(&self) -> std::result::Result<Trusted, String> {
+        let answer = match self.cache.devices_within(DIRECTORY_FRESH) {
+            Some(answer) => answer,
+            None => {
+                let _one = self.reading_directory.lock().await;
+                match self.cache.devices_within(DIRECTORY_FRESH) {
+                    Some(answer) => answer,
+                    None => self.devices_now().await?,
+                }
+            }
+        };
+        Ok(self.verify_directory(&answer)?.0)
+    }
+
+    /// Lets the shared read of the directory go stale after a change made from here (a registration or an approval), so
+    /// the next check reads it again. Tests call it for a change made through another connection, as
+    /// [`DIRECTORY_FRESH`] passing does.
+    pub(crate) fn directory_changed(&self) {
+        self.cache.age_devices(DIRECTORY_FRESH);
+    }
+
+    /// The verified directory, read from Gateway now, for pairing, where a device approved a moment ago must show, and
+    /// for a device the link does not know.
+    async fn directory_now(&self) -> std::result::Result<Trusted, String> {
         Ok(self.directory_admitted().await?.0)
     }
 
@@ -1016,6 +1052,17 @@ impl Backend for GatewayBackend {
         Box::pin(async move {
             self.client
                 .put(&path?, json!({ "archived": archived }))
+                .await
+                .map_err(|error| refusal(&error))?;
+            Ok(())
+        })
+    }
+
+    fn set_private(&self, thread: &str) -> BoxFuture<'_, Result<()>> {
+        let path = thread_path(thread).map(|thread| format!("/v1/threads/{thread}/private"));
+        Box::pin(async move {
+            self.client
+                .put(&path?, json!({ "private": true }))
                 .await
                 .map_err(|error| refusal(&error))?;
             Ok(())

@@ -133,25 +133,33 @@ fn terminal_session_id_replaces_the_apps_value_after_filtering() {
     let filtered = process::environment(app(), false, false);
     assert!(!filtered.contains_key("NEXUS_SESSION_ID"));
 
-    let env = process::session_environment(app(), false, false, "t_current");
+    let env = process::session_environment(app(), false, false, "t_current", None);
     assert_eq!(env["NEXUS_SESSION_ID"], "t_current");
     assert!(!env.contains_key("NEXUS_API_KEY"));
 }
 
+/// Only a command the agent wrote gets the run's send token. The person's own command, and the app's full grant
+/// token, never do.
 #[test]
-fn a_kept_commit_mark_belongs_to_one_sign_in() {
-    let terminals = Terminals::default();
-    terminals.context("org", Some("person-a".into()));
-    assert!(!terminals.marks_commits());
-    // An answer for a sign-in that was replaced while it was asked is not kept.
-    terminals.keep_marks_commits("org", &Some("person-b".into()));
-    assert!(!terminals.marks_commits());
-    terminals.keep_marks_commits("org", &Some("person-a".into()));
-    assert!(terminals.marks_commits());
-    terminals.context("org", Some("person-a".into()));
-    assert!(terminals.marks_commits());
-    terminals.context("other-org", Some("person-a".into()));
-    assert!(!terminals.marks_commits());
+fn only_an_agents_command_gets_the_send_token() {
+    use crate::orchestra::{SEND_TOKEN_VAR, TOKEN_VAR};
+    let app = || [(TOKEN_VAR, "full-grant"), (SEND_TOKEN_VAR, "outer")].map(|(key, value)| (key.into(), value.into()));
+    let agent = process::session_environment(app(), false, true, "t_current", Some("send"));
+    assert_eq!(agent[SEND_TOKEN_VAR], "send");
+    assert!(!agent.contains_key(TOKEN_VAR));
+    let person = process::session_environment(app(), false, false, "t_current", Some("send"));
+    assert!(!person.contains_key(SEND_TOKEN_VAR) && !person.contains_key(TOKEN_VAR));
+    let no_run = process::session_environment(app(), false, true, "t_current", None);
+    assert!(!no_run.contains_key(SEND_TOKEN_VAR));
+}
+
+/// A terminal command (`keep_running` included) never carries a run's mark, even when the app itself was started
+/// inside an agent run: no harness's stop or sweep reaches it (`run_mark`).
+#[test]
+fn a_terminal_command_never_carries_a_runs_mark() {
+    let app = [(crate::run_mark::RUN_VAR.to_string(), "outer.run".to_string())];
+    let env = process::session_environment(app, true, true, "t_current", None);
+    assert!(!env.contains_key(crate::run_mark::RUN_VAR), "{env:?}");
 }
 
 #[test]

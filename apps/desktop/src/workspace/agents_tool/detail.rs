@@ -26,27 +26,64 @@ impl Workspace {
                     this.back_to_agents(window, cx);
                     cx.stop_propagation();
                 }
-            }))
-            .child(
-                h_flex().h(px(48.)).flex_none().px_3().child(
-                    Button::new("agent-panel-back")
-                        .ghost()
-                        .icon(Lucide::ArrowLeft)
-                        .label("Overview")
-                        .tooltip("Back to Overview (Esc)")
-                        .h(px(32.))
-                        .on_click(cx.listener(|this, _, window, cx| this.back_to_agents(window, cx))),
-                ),
-            );
+            }));
+        let back = Button::new("agent-panel-back")
+            .ghost()
+            .icon(Lucide::ArrowLeft)
+            .label("Overview")
+            .tooltip("Back to Overview (Esc)")
+            .h(px(32.))
+            .on_click(cx.listener(|this, _, window, cx| this.back_to_agents(window, cx)));
+        let bar = h_flex().h(px(48.)).flex_none().px_3().child(back);
         let Some(node) = node else {
+            // A subsession opened beside its parent waits for the parent's first crew read.
+            let note = if state.crew.is_none() {
+                "Reading the agent…"
+            } else {
+                "Agent is no longer available."
+            };
             return page
-                .child(div().p_4().text_color(p.muted).child("Agent is no longer available."))
+                .child(bar)
+                .child(div().p_4().text_color(p.muted).child(note))
                 .into_any_element();
         };
         let crew = state.crew.as_ref().unwrap();
         let caps = state.summary.as_ref().and_then(|s| s.capabilities.as_deref());
         let controls = crew_fold::controls_of(node, caps);
         let controllable = self.runs(&state.id).is_some();
+        // A subsession's head: Stop and ↗ (`subsession_view.rs`).
+        let child = super::super::subsession_view::session_of(&node.id).map(str::to_string);
+        let reach = child.as_deref().is_some_and(|child| self.runs(child).is_some());
+        let actions = super::super::subsession_view::header_actions(node.kind, node.status.is_live(), reach);
+        let head_actions = child.map(|child| {
+            let stop_child = child.clone();
+            h_flex()
+                .flex_none()
+                .gap_1()
+                .when(actions.stop, |bar| {
+                    bar.child(
+                        agent_view::head_action("subsession-stop", "Stop", p)
+                            .text_color(p.destructive)
+                            .tooltip(|window, cx| {
+                                gpui_kit::component::tooltip::Tooltip::new(super::super::subsession_view::STOP_TIP)
+                                    .build(window, cx)
+                            })
+                            .on_click(cx.listener(move |this, _, _, cx| this.stop_subsession(&stop_child, cx))),
+                    )
+                })
+                .when(actions.full_size, |bar| {
+                    bar.child(
+                        super::super::code_block::icon_button(
+                            "subsession-open-full",
+                            Lucide::ArrowUpRight,
+                            super::super::subsession_view::OPEN_FULL,
+                            p,
+                        )
+                        .on_click(cx.listener(move |this, _, window, cx| this.open_code(&child, window, cx))),
+                    )
+                })
+        });
+        page = page.child(bar.child(div().flex_1()).children(head_actions));
         // The lead's detail belongs to the conversation already open: nothing to open.
         let open_label = match node.kind {
             AgentKind::Lead => None,

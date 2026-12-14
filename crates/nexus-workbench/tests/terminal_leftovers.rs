@@ -31,7 +31,7 @@ async fn run(s: &Setup, thread: &str, request_id: &str, args: serde_json::Value)
 }
 
 /// A turn that ends with an agent's command running names it once. A watched command, one marked `keep_running`,
-/// and one that ended are never named. `terminal_stop` ends the named one and its background children.
+/// one that ended, and one with a running sub-agent are skipped. `terminal_stop` ends the named command group.
 #[tokio::test]
 async fn a_turn_end_names_each_command_left_running_once_and_terminal_stop_ends_it() {
     let s = setup_terminal("leftovers");
@@ -63,7 +63,9 @@ async fn a_turn_end_names_each_command_left_running_once_and_terminal_stop_ends_
     let ended = run(&s, &thread.id, "ended", json!({"command": "true"})).await;
     wait_command_ended(wb, &thread.id, &ended).await;
 
-    wb.send(&thread.id, "next").await.expect("a turn that ends");
+    wb.send(&thread.id, "review in background")
+        .await
+        .expect("a turn that ends");
     let events = wait_for(wb, &thread.id, |events| !reminders(events).is_empty()).await;
     let named = reminders(&events);
     assert_eq!(named.len(), 1, "{named:?}");
@@ -72,9 +74,27 @@ async fn a_turn_end_names_each_command_left_running_once_and_terminal_stop_ends_
         "{}",
         named[0]
     );
+    let list = wb
+        .terminal(&thread.id, "list", json!({}), true)
+        .await
+        .expect("list terminals");
+    let review = list
+        .as_array()
+        .expect("command list")
+        .iter()
+        .find(|entry| entry["command"] == "sleep 603")
+        .expect("the sub-agent started a shared terminal");
+    assert_eq!(review["status"], "running", "{review}");
+    assert!(
+        review["parentAgentId"]
+            .as_str()
+            .is_some_and(|id| id.starts_with("toolu_review_")),
+        "{review}"
+    );
+    let subagent = review["id"].as_str().expect("sub-agent command id");
     assert!(named[0].contains(&format!("({left})")), "{}", named[0]);
-    for quiet in [&kept, &watched, &ended] {
-        assert!(!named[0].contains(quiet.as_str()), "{}", named[0]);
+    for quiet in [kept.as_str(), watched.as_str(), ended.as_str(), subagent] {
+        assert!(!named[0].contains(quiet), "{}", named[0]);
     }
     assert!(named[0].contains("terminal_stop"), "{}", named[0]);
 
@@ -111,7 +131,7 @@ async fn a_turn_end_names_each_command_left_running_once_and_terminal_stop_ends_
         .expect("a second stop returns the ended command");
     assert_eq!(again["status"], "interrupted", "{again}");
 
-    for id in [&kept, &watched] {
+    for id in [kept.as_str(), watched.as_str(), subagent] {
         wb.terminal(&thread.id, "stop", json!({"id": id}), false)
             .await
             .expect("agent terminal_stop");

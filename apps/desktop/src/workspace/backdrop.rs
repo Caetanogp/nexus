@@ -37,6 +37,7 @@ use super::new_code::LaunchMenu;
 use super::{View, Workspace};
 use crate::pages::ui;
 use crate::palette::Palette;
+use crate::ui::art_glass::{self, Drawn};
 
 /// One of the arts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -446,19 +447,6 @@ impl Motion {
     }
 }
 
-/// What the art drew in this paint, for the frosted panels after it: where the whole art sits, its blurred copy, the
-/// veil and the vignette. None while there is no art, or it is not built yet.
-struct Drawn {
-    cover: Bounds<Pixels>,
-    frost: Arc<RenderImage>,
-    veil: Hsla,
-    vignette: (Bounds<Pixels>, Arc<RenderImage>),
-}
-
-thread_local! {
-    static DRAWN: RefCell<Option<Drawn>> = const { RefCell::new(None) };
-}
-
 /// The art's rectangle: the image scaled to cover `bounds`, centered.
 fn cover(bounds: Bounds<Pixels>, image: &RenderImage) -> Bounds<Pixels> {
     let pixels = image.size(0);
@@ -586,7 +574,7 @@ fn art_layer(
                 (screen(id), take(&CARD))
             };
             let Some(pane) = pane.filter(|_| full.is_some() || live.is_some()) else {
-                DRAWN.with(|drawn| drawn.borrow_mut().take());
+                art_glass::clear();
                 return;
             };
             let room = if local { bounds } else { room_of(bounds, pane) };
@@ -599,7 +587,7 @@ fn art_layer(
                 (Some(frame), _, _) => (frame.frost_bounds, frame.frost.clone(), None),
                 (None, Some(full), Some(frost)) => (cover(room, &full), frost, Some(full)),
                 _ => {
-                    DRAWN.with(|drawn| drawn.borrow_mut().take());
+                    art_glass::clear();
                     return;
                 }
             };
@@ -617,13 +605,11 @@ fn art_layer(
                     let _ = window.paint_image(strip, shade.0, Corners::default(), shade.1.clone(), 0, false);
                 });
             }
-            DRAWN.with(|drawn| {
-                *drawn.borrow_mut() = Some(Drawn {
-                    cover: art,
-                    frost,
-                    veil,
-                    vignette: shade,
-                });
+            art_glass::set(Drawn {
+                cover: art,
+                frost,
+                veil,
+                vignette: shade,
             });
         },
     )
@@ -641,25 +627,6 @@ fn shown(palette: Palette, strength: Strength) -> Option<(Arc<RenderImage>, Arc<
         .and_then(|(key, full)| Some((full.clone(), all.get(&(key.0, Kind::Frost, back, ink))?.clone())))
 }
 
-/// The blurred art under `bounds`, with the veil and the vignette as the window has them. False with no art drawn.
-fn paint_glass(bounds: Bounds<Pixels>, corners: Corners<Pixels>, window: &mut Window) -> bool {
-    let drawn = DRAWN.with(|drawn| {
-        drawn
-            .borrow()
-            .as_ref()
-            .map(|drawn| (drawn.cover, drawn.frost.clone(), drawn.veil, drawn.vignette.clone()))
-    });
-    let Some((art, image, veil, (shade, oval))) = drawn else {
-        return false;
-    };
-    let _ = window.paint_image(bounds, art, corners, image, 0, false);
-    if veil.a > 0. {
-        window.paint_quad(fill(bounds, veil).corner_radii(corners));
-    }
-    let _ = window.paint_image(bounds, shade, corners, oval, 0, false);
-    true
-}
-
 /// The sidebar card's glass on the art: the blurred art under the card, nothing with no art. The card's own fill
 /// (`frost::panel`) draws over it, as it does over the blurred desktop.
 pub(super) fn card_glass() -> impl IntoElement {
@@ -669,73 +636,41 @@ pub(super) fn card_glass() -> impl IntoElement {
             CARD.with(|card| card.set(Some((id, bounds))));
         },
         |bounds, _, window, _| {
-            paint_glass(bounds, Corners::all(px(crate::frost::PANEL_RADIUS)), window);
+            art_glass::paint(bounds, Corners::all(px(crate::frost::PANEL_RADIUS)), window);
         },
     )
     .absolute()
     .inset_0()
 }
 
-/// Frosted glass under a panel on the art: the blurred art under it, the veil and the vignette as the screen has them,
-/// then `tint`. With no art drawn, only `tint`, opaque. The glass covers the panel's own border, so it draws `ring` as
-/// the 1px border over its edge: a glass inset by the border would leave a dark seam between the two, where its
-/// softened edge shows the art through.
-pub(super) fn frost(radius: f32, tint: Hsla, ring: Option<Hsla>) -> impl IntoElement {
-    frost_or(radius, tint, ring, None)
-}
-
-/// [`frost`], with `plain` as the fill where no art is drawn instead of the tint made opaque: a see-through window's
-/// tier (`frost::Tiers`), so the control follows the Transparency setting off the art too.
-pub(super) fn frost_or(radius: f32, tint: Hsla, ring: Option<Hsla>, plain: Option<Hsla>) -> impl IntoElement {
-    canvas(
-        |_, _, _| {},
-        move |bounds, _, window, _| {
-            let corners = Corners::all(px(radius));
-            if paint_glass(bounds, corners, window) {
-                window.paint_quad(fill(bounds, tint).corner_radii(corners));
-            } else {
-                window.paint_quad(fill(bounds, plain.unwrap_or(Hsla { a: 1., ..tint })).corner_radii(corners));
-            }
-            if let Some(ring) = ring {
-                window.paint_quad(quad(
-                    bounds,
-                    corners,
-                    transparent_black(),
-                    px(1.),
-                    ring,
-                    BorderStyle::Solid,
-                ));
-            }
-        },
-    )
-    .absolute()
-    .inset_0()
-}
+pub(super) use crate::ui::art_glass::{frost, frost_or};
 
 impl Workspace {
-    /// The art drawn on the screen now, if any: only a new session's screen and a new chat's have one.
-    pub(super) fn backdrop_art(&self) -> Option<Art> {
+    /// The art drawn on the screen now, if any: only a new session's screen and a new chat's have one. The panel draws
+    /// no art, so its menus are never frosted glass over nothing.
+    pub(super) fn backdrop_art(&self, cx: &App) -> Option<Art> {
         let screen = match self.view {
+            _ if self.panel => false,
             View::NewCode => true,
-            View::Chat => self.open_chat.entries().is_empty() && !self.chat_open.loading,
+            View::Chat => self.open_chat.entries(cx).is_empty() && !self.chat_open.loading,
             _ => false,
         };
         screen.then(|| self.backdrop.art(today())).flatten()
     }
 
     /// Whether panels on this screen draw as frosted glass (also the home's, while they leave: `launch_motion.rs`).
-    pub(super) fn frosted(&self) -> bool {
-        self.backdrop_art().is_some() || self.launch_ghost()
+    pub(super) fn frosted(&self, cx: &App) -> bool {
+        self.backdrop_art(cx).is_some() || self.launch_ghost()
     }
 
     /// The art drawn now: the screen's, or the home's while it dissolves under a session just started.
-    fn drawn_art(&self) -> Option<Art> {
-        self.backdrop_art().or_else(|| self.launch_art())
+    fn drawn_art(&self, cx: &App) -> Option<Art> {
+        self.backdrop_art(cx).or_else(|| self.launch_art())
     }
 
     /// Whether the screen's art moves: Motion is on and the person did not ask for less motion.
     fn backdrop_moves(&self, cx: &App) -> bool {
-        self.drawn_art().is_some() && self.backdrop.motion && !cx.reduce_motion()
+        self.drawn_art(cx).is_some() && self.backdrop.motion && !cx.reduce_motion()
     }
 
     /// Run the art's clock while it moves on a window that is on screen and has the focus, and ask for its next frame,
@@ -757,8 +692,8 @@ impl Workspace {
                 .timer(Duration::from_secs_f32(1. / live::FPS))
                 .await;
             let job = this
-                .update(cx, |this, _| {
-                    let art = this.drawn_art()?;
+                .update(cx, |this, cx| {
+                    let art = this.drawn_art(cx)?;
                     let layout = this.backdrop_motion.layout.get()?;
                     Some((art, layout, this.backdrop_motion.seconds(Instant::now())))
                 })
@@ -833,7 +768,7 @@ impl Workspace {
     /// The art behind the window (`art_layer`): put it right after the window's ground, under the head and the sidebar
     /// card. It draws only while a screen with an art marks itself (`render_backdrop`).
     pub(super) fn render_backdrop_layer(&self, palette: Palette, cx: &mut Context<Self>) -> AnyElement {
-        self.backdrop_layer(self.backdrop_art(), false, palette, cx)
+        self.backdrop_layer(self.backdrop_art(cx), false, palette, cx)
     }
 
     /// `art` filling its `relative` parent, on its own: the leaving home's in `launch_motion.rs`, which fades it out

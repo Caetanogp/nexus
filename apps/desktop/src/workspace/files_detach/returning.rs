@@ -39,8 +39,8 @@ fn queue(owner: u64, window: AnyWindowHandle, workspace: Entity<Workspace>, cx: 
                 return;
             }
             // Keep an independent Browser ticket: a fresh source may be waiting for both tools.
-            workspace.navigation_explicit = true;
-            workspace.files_return = Some(Ticket { owner, key });
+            workspace.journal.explicit = true;
+            workspace.returns.files = Some(Ticket { owner, key });
             window.activate_window();
             cx.notify();
         })
@@ -175,20 +175,20 @@ pub(in crate::workspace) fn request(key: &Key, cx: &mut App) {
 }
 impl Workspace {
     pub(in crate::workspace) fn sync_files_return(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(ticket) = self.files_return.clone() else {
+        let Some(ticket) = self.returns.files.clone() else {
             return;
         };
         if !current(ticket.owner, cx) {
-            self.files_return = None;
+            self.returns.files = None;
             return;
         }
         if self.files_key(&ticket.key.session, cx).as_ref() != Some(&ticket.key) {
             return;
         }
-        self.files_return = None;
-        self.navigation_restoring = true;
+        self.returns.files = None;
+        self.journal.restoring = true;
         self.open_code(&ticket.key.session, window, cx);
-        self.navigation_restoring = false;
+        self.journal.restoring = false;
         if !matches!(&self.view, super::super::View::Code(view) if view.id == ticket.key.session) {
             return;
         }

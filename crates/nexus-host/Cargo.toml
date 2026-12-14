@@ -6,7 +6,7 @@ name = "nexus-host"
 description = "Nexus for desktop's headless host: runs Code sessions on a server and serves them to the desktop app over a private WebSocket."
 version = "0.1.0"
 edition = "2024"
-rust-version = "1.94"
+rust-version.workspace = true
 publish = false
 license = "MIT"
 build = "build.rs"
@@ -27,17 +27,20 @@ nexus-credentials.workspace = true
 # `mcp`: the built-in `nexus` server a server's agents get (`src/mcp.rs`).
 nexus-client = { path = "../nexus-client", features = ["mcp"] }
 nexus-agent-memory = { path = "../nexus-agent-memory" }
-nexus-workbench = { path = "../nexus-workbench", features = ["opencode"] }
+nexus-workbench = { path = "../nexus-workbench", features = ["opencode", "memory-mcp"] }
 nexus-desktop-core = { path = "../nexus-desktop-core" }
 # Which calls are the person using the machine (`activity::background`), shared with the desktop app's cloud machines.
 nexus-remote = { path = "../nexus-remote" }
 # A cloud machine's heartbeat sends its times as RFC 3339. The workbench's own version.
 chrono = { version = "=0.4.45", default-features = false, features = ["clock", "std"] }
 # Pinned to the desktop app's versions.
-serde = { version = "=1.0.229", features = ["derive"] }
+serde = { version = "=1.0.230", features = ["derive"] }
 serde_json = { version = "=1.0.157", features = ["preserve_order"] }
-tokio = { version = "=1.53.3", features = ["io-std", "io-util", "macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
+tokio = { version = "=1.53.3", features = ["io-std", "io-util", "macros", "net", "process", "rt-multi-thread", "signal", "sync", "time"] }
 futures = "=0.3.34"
+aho-corasick = "=1.1.5"
+url.workspace = true
+percent-encoding = "=2.3.2"
 # A cloud machine's outputs (src/outputs.rs): each file streams to its signed storage link. nexus-client's TLS.
 reqwest = { workspace = true, features = ["rustls-no-provider"] }
 # The WebSocket, over the Unix socket (or the loopback port), and a cloud machine's line out to Gateway (its TLS is
@@ -53,9 +56,9 @@ zeroize = "=1.9.1"
 image = { version = "=0.25.10", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
 # Codex's own config.toml, read to hand a native session's fence to the person's MCP servers (src/agent_files.rs).
 toml = { version = "=1.1.8", default-features = false, features = ["std", "parse", "serde"] }
+tempfile = "=3.27.0"
 
 [dev-dependencies]
-tempfile = "=3.27.0"
 # tests/remote.rs: a file attached in pieces is checked by its SHA-256.
 sha2 = "=0.11.1"
 # Paused time: src/server.rs's write stall tests run their 30 seconds at once.

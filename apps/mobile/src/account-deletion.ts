@@ -1,6 +1,6 @@
 import { CoreError, type AccountDeleted, type createCoreClient, type OrgSummary } from "@nexus/kit";
 import { usd } from "./billing";
-import { uiPage } from "./links";
+import { SITE_PAGES, SUPPORT_EMAIL, uiPage } from "./links";
 
 type Core = ReturnType<typeof createCoreClient>;
 
@@ -11,7 +11,7 @@ export type DeletionPreview =
 
 export function accountDeletionFailure(error: unknown): string {
   if (error instanceof CoreError && error.code === "owns_organization")
-    return "Transfer ownership of your company organizations before deleting your account.";
+    return "Transfer ownership of your company organizations, or ask support to close them, before deleting your account.";
   if (error instanceof CoreError && error.code === "recent_sign_in_required")
     return "Sign out and sign in again, then return here within ten minutes.";
   if (error instanceof CoreError && error.code === "usage_settling")
@@ -51,6 +51,37 @@ export function ownershipTransferUrl({ ui, gateway, org }: {
 }): string | undefined {
   const origin = ui ?? gateway;
   return origin ? uiPage(origin, org.slug || org.clerkOrgId || org.id, "/settings/members") : undefined;
+}
+
+/**
+ * A mail to Nexus support asking it to close an organization the person owns. Gateway refuses to delete the account
+ * of an owner (409 `owns_organization`: "transfer ownership in Nexus UI (Members) or ask support to close it"), and it
+ * has no endpoint that closes an organization yet. A sole member has nobody to transfer to, so support is the way out.
+ */
+export function orgClosureRequestUrl(org: Pick<OrgSummary, "id" | "name" | "slug">): string {
+  const subject = `Close my organization ${org.name}`;
+  const body = [
+    `Please close my Nexus organization ${org.name} (id ${org.id}${org.slug ? `, slug ${org.slug}` : ""}).`,
+    "I am its owner. I want to delete my Nexus account.",
+  ].join("\n\n");
+  return `mailto:${SUPPORT_EMAIL}?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(body)}`;
+}
+
+/** Where a closure request went: the mail app, the support page in Safari, or nowhere. */
+export type ClosureRequest = "mail" | "support_page" | "failed";
+
+/**
+ * Asks support to close an organization: a prefilled mail first, else the site's support page. `openMail` and
+ * `openPage` resolve `false` when they opened nothing.
+ */
+export async function requestOrgClosure({ org, openMail, openPage }: {
+  org: Pick<OrgSummary, "id" | "name" | "slug">;
+  openMail: (url: string) => Promise<boolean>;
+  openPage: (url: string) => Promise<boolean>;
+}): Promise<ClosureRequest> {
+  if (await openMail(orgClosureRequestUrl(org))) return "mail";
+  if (await openPage(SITE_PAGES.support)) return "support_page";
+  return "failed";
 }
 
 export async function deleteConfirmedAccount({ core, confirmation, signOut }: {

@@ -56,7 +56,7 @@ impl Workspace {
             self.set_view(View::Docs, cx);
         }
         self.overlay.close_person_menu();
-        self.open_chat.set_title("Docs".into());
+        self.open_chat.edit_head(cx, |head| head.set_title("Docs".into()));
         if !matches!(self.docs.sections, Some(Ok(_))) {
             account_gateway.docs_index();
         }

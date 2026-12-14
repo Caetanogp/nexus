@@ -96,7 +96,8 @@ pub fn change(verb: &str, provider: &str, key: Option<&str>, cmd: &Cmd) -> Resul
         Some(key) => json!({ "key": key, "dryRun": dry_run }),
         None => json!({ "dryRun": dry_run }),
     };
-    let answer = cmd.core.post(
+    // The key is the point of the call: the host's redaction ([`crate::host_redaction`]) does not apply to it.
+    let answer = cmd.core.clone().with_host_redaction(None).post(
         &format!("/v1/keys/providers/{}/{verb}", enc(provider)),
         with_holder(body, &holder),
     )?;

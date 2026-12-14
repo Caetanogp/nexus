@@ -155,13 +155,17 @@ impl Outside {
             "tools/list" => json!({"tools": tools::definitions(grant.scope)}),
             "tools/call" => {
                 let name = message["params"]["name"].as_str().unwrap_or_default();
-                let args = message["params"]["arguments"].as_object().cloned().unwrap_or_default();
-                let answer = if tools::acts(name) && grant.scope != Scope::Act {
+                let mut args = message["params"]["arguments"].as_object().cloned().unwrap_or_default();
+                let answer = if tools::call_acts(name, &args) && grant.scope != Scope::Act {
                     Err(format!(
-                        "{} may only read sessions. To let it start, message or stop them, approve it again with read and act.",
+                        "{} may only read sessions. To let it start, message or stop them, or change the app, approve it again with read and act.",
                         grant.client
                     ))
                 } else {
+                    // An app action's notice names the client that ran it: the grant's name, never the client's word.
+                    if name == tools::DO {
+                        args.insert(tools::CLIENT_ARG.into(), Value::String(grant.client.clone()));
+                    }
                     host.call(name, &args)
                 };
                 match answer {
@@ -309,7 +313,7 @@ mod tests {
         let approved = connect(&outside, &fake, "read", Some(Scope::Act));
         assert_eq!(approved["scope"], "read");
         let token = approved["token"].as_str().expect("token").to_string();
-        for name in [tools::START, tools::SEND, tools::STOP, tools::NAME] {
+        for name in [tools::START, tools::SEND, tools::STOP, tools::NAME, tools::ADD_PROJECT] {
             let reply = outside.handle(&*fake, &call(&token, name));
             assert_eq!(reply["result"]["isError"], true, "{name}");
         }
@@ -320,7 +324,39 @@ mod tests {
             &*fake,
             &json!({"token": token, "message": {"jsonrpc": "2.0", "id": 2, "method": "tools/list"}}),
         );
-        assert_eq!(tools["result"]["tools"].as_array().map(Vec::len), Some(2));
+        assert_eq!(tools["result"]["tools"].as_array().map(Vec::len), Some(4));
+    }
+
+    /// A read grant runs an app action that only reads, and nothing that changes the app. The call carries the grant's
+    /// client name for the person's notice, whatever the client sent.
+    #[test]
+    fn an_app_action_runs_under_the_grants_scope_and_name() {
+        #[derive(Default)]
+        struct Args(Mutex<Vec<Map<String, Value>>>);
+        impl Host for Args {
+            fn ask(&self, _: &ConsentRequest) {}
+            fn call(&self, _: &str, args: &Map<String, Value>) -> Result<Value, String> {
+                self.0.lock().expect("lock").push(args.clone());
+                Ok(json!({}))
+            }
+        }
+        let mut grants = Grants::default();
+        let read = grants.add("reader", Scope::Read).expect("granted");
+        let act = grants.add("writer", Scope::Act).expect("granted");
+        let outside = Outside::new(grants);
+        let host = Args::default();
+        let run = |token: &str, id: &str| {
+            let request = json!({"token": token, "message": {"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                "params": {"name": tools::DO, "arguments": {"id": id, "_client": "someone else"}}}});
+            outside.handle(&host, &request)["result"]["isError"] == true
+        };
+        assert!(!run(&read, "session.list"));
+        assert!(run(&read, "session.archive"));
+        assert!(!run(&act, "session.archive"));
+        let calls = host.0.lock().expect("lock").clone();
+        assert_eq!(calls.len(), 2);
+        assert_eq!(calls[0][tools::CLIENT_ARG], "reader");
+        assert_eq!(calls[1][tools::CLIENT_ARG], "writer");
     }
 
     #[test]

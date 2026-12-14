@@ -487,7 +487,7 @@ pub fn code_shortcuts() -> Vec<Shortcut> {
         ),
         (
             "tool-agents",
-            "Agents",
+            "Overview",
             "Workbench",
             KeyBinding::at("6", "Digit6").ctrl(),
         ),
@@ -529,6 +529,18 @@ pub fn code_shortcuts() -> Vec<Shortcut> {
             KeyBinding::at("a", "KeyA").shift().alt(),
         ),
         (
+            "account-menu",
+            "Pick the plan account new sessions start on",
+            "Session",
+            KeyBinding::at("p", "KeyP").alt(),
+        ),
+        (
+            "next-account",
+            "Next plan account",
+            "Session",
+            KeyBinding::at("p", "KeyP").shift().alt(),
+        ),
+        (
             "archive-session",
             "Archive or restore the session",
             "Session",
@@ -565,6 +577,30 @@ pub fn code_shortcuts() -> Vec<Shortcut> {
             KeyBinding::at("Backspace", "Backspace"),
         ),
         (
+            "previous-prompt",
+            "Previous prompt",
+            "Session",
+            KeyBinding::at("ArrowUp", "ArrowUp").alt(),
+        ),
+        (
+            "next-prompt",
+            "Next prompt",
+            "Session",
+            KeyBinding::at("ArrowDown", "ArrowDown").alt(),
+        ),
+        (
+            "session-top",
+            "Top of the session",
+            "Session",
+            KeyBinding::at("Home", "Home"),
+        ),
+        (
+            "session-latest",
+            "Jump to latest",
+            "Session",
+            KeyBinding::at("End", "End"),
+        ),
+        (
             "cheat-sheet",
             "Keyboard shortcuts",
             "Help",
@@ -575,12 +611,15 @@ pub fn code_shortcuts() -> Vec<Shortcut> {
         rest.into_iter()
             .map(|(id, label, group, binding)| shortcut(id, label, group, binding)),
     );
-    // ⌘⌫ deletes text in a text box: Code's only outside one, or in an empty one.
-    if let Some(delete) = list.iter_mut().find(|s| s.id == "delete-session") {
-        delete.global = false;
+    // ⌘⌫ deletes text in a text box, and ⌘Home and ⌘End move its caret: Code's only outside one.
+    for shortcut in list.iter_mut().filter(|s| TEXT_BOX_KEYS.contains(&s.id)) {
+        shortcut.global = false;
     }
     list
 }
+
+/// Shortcuts whose key a text box uses itself, whatever key the person gives them: they act only outside one.
+const TEXT_BOX_KEYS: [&str; 3] = ["delete-session", "session-top", "session-latest"];
 
 /// Whether a person may change `id`'s key.
 pub fn editable(id: &str) -> bool {
@@ -622,7 +661,7 @@ pub fn with_bindings(list: &[Shortcut], from: &Bindings, mac: bool) -> Vec<Short
                 Some(Some(binding)) => {
                     let mut bound = shortcut.clone();
                     bound.binding = binding.clone();
-                    bound.global = (mac || !binding.alt) && shortcut.id != "delete-session";
+                    bound.global = (mac || !binding.alt) && !TEXT_BOX_KEYS.contains(&shortcut.id);
                     Some(bound)
                 }
             }
@@ -854,6 +893,20 @@ mod tests {
                 .expect("delete-session shortcut")
                 .global
         );
+    }
+
+    #[test]
+    fn top_and_latest_leave_a_text_box_its_caret_keys_even_when_rebound() {
+        let mut from = Bindings::new();
+        set(&mut from, "session-latest", Some(KeyBinding::mod_key("x").shift()));
+        for mac in [true, false] {
+            let list = shortcuts(&from, mac);
+            let global = |id: &str| list.iter().find(|s| s.id == id).expect(id).global;
+            assert!(!global("session-top") && !global("session-latest"));
+            // The prompt keys have Alt: off a Mac they leave a text box alone too (AltGr).
+            assert_eq!(global("previous-prompt"), mac);
+            assert_eq!(global("next-prompt"), mac);
+        }
     }
 
     // ---- parseBindings

@@ -2,7 +2,13 @@ import { isArtifactId, type ArtifactDetail } from "@nexus/kit";
 import { Stack, router, useLocalSearchParams } from "expo-router";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { ActivityIndicator, FlatList, Platform, Pressable, StyleSheet, Text, View } from "react-native";
+import { AnswerSheet, type AnswerMenuTarget } from "@/answer-sheet";
 import { useArtifacts, useAuth, useCore } from "@/auth";
+import { artifactHideTarget, artifactKeys, hiddenBy } from "@/hidden-authors";
+import { HiddenNotice } from "@/hidden-notice";
+import { artifactReportTarget, sharedAnswerContext } from "@/report";
+import { useToast } from "@/toast";
+import { useHiddenAuthors } from "@/use-hidden-authors";
 import { DesignControls } from "@/design-controls";
 import type { DesignFocus, DesignOutline } from "@/design-outline";
 import { DeckExportSheet } from "@/deck-export-sheet";
@@ -49,6 +55,9 @@ export default function ArtifactReader() {
   const [error, setError] = useState<string | null>(null);
   const [problem, setProblem] = useState<LinkProblem | null>(null);
   const [sheet, setSheet] = useState<ShareActions | null>(null);
+  const [answerMenu, setAnswerMenu] = useState<AnswerMenuTarget | null>(null);
+  const { hidden } = useHiddenAuthors();
+  const toast = useToast();
 
   useEffect(() => {
     // Expo Router opens this screen only with an id; a malformed link without one says so instead of loading forever.
@@ -97,7 +106,19 @@ export default function ArtifactReader() {
           router.back();
         }
       : undefined,
+    // Someone else's: Report it, or hide its author (App Review 1.2 and 4.7.1).
+    report: a.mine ? undefined : { target: artifactReportTarget(a, external(a)), hide: artifactHideTarget(a, external(a)) },
   });
+
+  const hiddenEntry = artifact && !artifact.mine ? hiddenBy(hidden, artifactKeys(artifact)) : undefined;
+  if (artifact && hiddenEntry) {
+    return (
+      <>
+        <Stack.Screen options={{ title: "", headerShown: true }} />
+        <HiddenNotice entry={hiddenEntry} />
+      </>
+    );
+  }
 
   const ask = () =>
     artifacts.requestArtifactAccess(id).then(
@@ -215,12 +236,20 @@ export default function ArtifactReader() {
             item.role === "user" ? (
               <Question content={item.content} theme={theme} attachments={item.attachments} images={images} />
             ) : (
-              <Answer message={item} models={models} theme={theme} />
+              <Answer message={item} models={models} theme={theme} onMore={item.content.trim() ? () => setAnswerMenu(item) : undefined} />
             )
           }
         />
       ) : null}
       <ShareSheet actions={sheet} onClose={() => setSheet(null)} onError={setError} />
+      {/* A shared answer's menu, as in a chat: Copy, Share and Report (App Review 1.2). */}
+      <AnswerSheet
+        answer={answerMenu}
+        shared={artifact && !artifact.mine ? sharedAnswerContext(artifact, external(artifact), id) : undefined}
+        onClose={() => setAnswerMenu(null)}
+        onCopied={() => toast({ text: "Copied", icon: "copy" })}
+        onReported={() => toast({ text: "Reported. Thanks for telling us.", icon: "flag" })}
+      />
     </>
   );
 }

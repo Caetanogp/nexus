@@ -21,9 +21,9 @@ fn a_first_ask_observes_tokens_before_the_workspace_renders(cx: &mut TestAppCont
     let asked = probe.asks().last().expect("actual Gateway ask").clone();
     delta(&probe, &asked, "first token");
     cx.run_until_parked();
-    workspace.read_with(cx, |workspace, _| {
+    workspace.read_with(cx, |workspace, cx| {
         assert_eq!(
-            workspace.open_chat.entries().last().expect("answer").streamed,
+            workspace.open_chat.entries(cx).last().expect("answer").streamed,
             "first token"
         );
     });
@@ -46,17 +46,20 @@ fn queued_tokens_reach_the_existing_draw_before_the_async_owner_task_is_polled(c
     delta(&probe, &asked, "first ");
     delta(&probe, &asked, "second");
     native.simulate_frame_request(RequestFrameOptions::default());
-    workspace.read_with(cx, |workspace, _| {
-        assert_eq!(workspace.open_chat.entries().last().expect("answer").streamed, "first ");
+    workspace.read_with(cx, |workspace, cx| {
+        assert_eq!(
+            workspace.open_chat.entries(cx).last().expect("answer").streamed,
+            "first "
+        );
         assert!(
             !workspace.chat_run.first_token_armed,
             "the first text ends passive delivery"
         );
     });
     cx.run_until_parked();
-    workspace.read_with(cx, |workspace, _| {
+    workspace.read_with(cx, |workspace, cx| {
         assert_eq!(
-            workspace.open_chat.entries().last().expect("answer").streamed,
+            workspace.open_chat.entries(cx).last().expect("answer").streamed,
             "first second"
         );
     });
@@ -105,7 +108,7 @@ fn a_parked_owner_keeps_async_delivery_after_a_bounded_drain_and_rebinds_the_rea
         let selected = workspace.adopt_gateway_chat(Some(saved), window, cx);
         workspace.restore_gateway_selection(selected, window, cx);
         assert_eq!(
-            workspace.open_chat.entries().last().expect("fresh answer").streamed,
+            workspace.open_chat.entries(cx).last().expect("fresh answer").streamed,
             "first second"
         );
         assert!(!workspace.chat_run.first_token_armed);
@@ -167,7 +170,7 @@ fn first_token_hooks_stop_on_failure_and_refuse_revoked_authority(cx: &mut TestA
         },
     );
     native.simulate_frame_request(RequestFrameOptions::default());
-    workspace.read_with(cx, |workspace, _| {
+    workspace.read_with(cx, |workspace, cx| {
         assert!(workspace.chat_turns.asking.is_none());
         assert!(!workspace.chat_run.first_token_armed);
     });
@@ -175,13 +178,13 @@ fn first_token_hooks_stop_on_failure_and_refuse_revoked_authority(cx: &mut TestA
     probe.epoch.fetch_add(1, Ordering::SeqCst);
     delta(&probe, &asked, "revoked text");
     native.simulate_frame_request(RequestFrameOptions::default());
-    workspace.read_with(cx, |workspace, _| {
+    workspace.read_with(cx, |workspace, cx| {
         assert!(workspace.chat_turns.asking.is_none());
         assert!(!workspace.chat_run.first_token_armed);
         assert!(
             workspace
                 .open_chat
-                .entries()
+                .entries(cx)
                 .last()
                 .expect("answer")
                 .streamed

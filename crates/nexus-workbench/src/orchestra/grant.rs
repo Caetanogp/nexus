@@ -49,6 +49,10 @@ pub struct Toolsets {
     pub report: bool,
     pub browser: bool,
     pub terminal: bool,
+    /// The app actions (`find_app_action` and `do_app_action`, [`super::actions`]).
+    pub app: bool,
+    /// The bot tools ([`super::bots`]).
+    pub bots: bool,
 }
 
 /// One run's grant. Clones share its calls in flight and its open waits.
@@ -57,6 +61,9 @@ pub struct Grant {
     /// 32 random hex digits: the last part of the server's URL for this run.
     pub agent_id: String,
     pub token: String,
+    /// A second secret that allows one thing only: `nexus sessions send` as this run's session
+    /// ([`super::SEND_TOKEN_VAR`]). The full [`Grant::token`] never reaches a terminal command; this one does.
+    pub send_token: String,
     pub toolsets: Toolsets,
     /// Bind session choices to the sign-in that started this run. Never copied into agent arguments.
     pub(crate) choice_identity: Option<String>,
@@ -72,6 +79,7 @@ impl std::fmt::Debug for Grant {
         f.debug_struct("Grant")
             .field("agent_id", &self.agent_id)
             .field("token", &"<redacted>")
+            .field("send_token", &"<redacted>")
             .field("toolsets", &self.toolsets)
             .finish_non_exhaustive()
     }
@@ -99,6 +107,7 @@ impl Grant {
         Grant {
             agent_id: uuid::Uuid::new_v4().simple().to_string(),
             token: new_token(),
+            send_token: new_token(),
             toolsets: Toolsets::default(),
             choice_identity: None,
             tools_discovered: Arc::default(),
@@ -111,6 +120,12 @@ impl Grant {
     pub fn matches(&self, agent_id: &str, token: &str) -> bool {
         // Both are compared, so the time does not say which one differed.
         same_token(agent_id, &self.agent_id) & same_token(token, &self.token)
+    }
+
+    /// Whether `token` is this grant's send token, compared in constant time: a command its agent ran presents it
+    /// alone, as the session id names the run. The full [`Grant::token`] does not pass.
+    pub fn send_token_is(&self, token: &str) -> bool {
+        same_token(token, &self.send_token)
     }
 
     /// A call in flight from now until the guard drops.
@@ -218,6 +233,16 @@ mod tests {
     }
 
     #[test]
+    fn the_send_token_is_its_own_secret() {
+        let grant = Grant::new();
+        assert_eq!(grant.send_token.len(), 64);
+        assert_ne!(grant.send_token, grant.token);
+        assert!(grant.send_token_is(&grant.send_token));
+        assert!(!grant.send_token_is(&grant.token));
+        assert!(!grant.send_token_is(""));
+    }
+
+    #[test]
     fn calls_in_flight_count_until_they_drop() {
         let grant = Grant::new();
         let one = grant.flight();
@@ -271,6 +296,7 @@ mod tests {
         let grant = Grant::new();
         let shown = format!("{grant:?} {grant:#?}");
         assert!(!shown.contains(&grant.token), "{shown}");
+        assert!(!shown.contains(&grant.send_token), "{shown}");
         assert!(shown.contains(&grant.agent_id), "{shown}");
     }
 }

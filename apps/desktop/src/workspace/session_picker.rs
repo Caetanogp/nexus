@@ -5,15 +5,14 @@
 //!
 //! TODO: move the open Gateway chat's transcript into `code_view.rs`, then delete this file.
 
-use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::tooltip::Tooltip;
-use gpui_kit::component::{Icon, h_flex, v_flex};
+use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use nexus_workbench::event::SessionAgent;
 
 use super::code_picker::{Catalog, Model, Source};
-use super::model_menu::maker_mark;
+use super::model_menu::{maker_mark, provider_model_maker};
 use super::new_code::{LaunchMenu, LaunchRow};
 use super::overlay::OverlaySlot;
 use super::{View, Workspace};
@@ -62,7 +61,7 @@ impl Workspace {
             source: Source::Gateway,
             name: "Nexus".into(),
             installed: true,
-            default_name: "Auto".into(),
+            default_name: Some("Auto".into()),
             models: self
                 .gateway_models()
                 .into_iter()
@@ -90,22 +89,20 @@ impl Workspace {
         self.pick_model(model, window, cx);
     }
 
-    /// The open chat's model chip, as a session's (`code_dock::chip`): the maker's mark (a sparkle for Auto) and the
-    /// name. It opens the one model panel over the docked composer.
+    /// The open chat's model chip shows the model's maker and opens the model panel.
     pub(super) fn render_chat_model_chip(&self, palette: Palette, cx: &mut Context<Self>) -> AnyElement {
         let open = self.overlay.launch_menu() == Some(LaunchMenu::Model);
-        let (label, mark): (SharedString, AnyElement) = match self.model.as_ref() {
-            Some(choice) => (choice.name.clone().into(), maker_mark(&choice.maker, 14., palette)),
-            None => (
-                "Auto".into(),
-                Icon::new(Lucide::Sparkles)
-                    .size(px(14.))
-                    .text_color(palette.icon)
-                    .into_any_element(),
-            ),
-        };
+        let label: SharedString = self
+            .model
+            .as_ref()
+            .map_or_else(|| "Auto".into(), |choice| choice.name.clone().into());
         let tip: SharedString = format!("{label} · the Nexus agent on Gateway").into();
-        let chip = super::code_dock::chip_with_mark("chat-model-chip", mark, label, open, palette)
+        let choice = self.model.as_ref();
+        let maker = provider_model_maker(
+            choice.map(|choice| choice.id.as_str()),
+            choice.map(|choice| choice.maker.as_str()),
+        );
+        let chip = super::code_dock::chip("chat-model-chip", maker.as_deref(), label, open, palette)
             .min_w_0()
             .flex_shrink(1.)
             .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
@@ -129,7 +126,7 @@ impl Workspace {
             .model
             .as_deref()
             .and_then(|id| self.models.iter().find(|model| model.id == id));
-        let maker = choice.map_or("nexus", |choice| choice.maker.as_str()).to_string();
+        let maker = provider_model_maker(row.model.as_deref(), choice.map(|choice| choice.maker.as_str()));
         let name: SharedString = choice.map_or_else(|| "Auto".into(), |choice| choice.name.clone().into());
         let fact = |label: &'static str, value: String| {
             h_flex()
@@ -147,11 +144,10 @@ impl Workspace {
         let mut facts = v_flex().gap(px(6.));
         facts = facts.child(fact(
             "Maker",
-            if choice.is_some() {
-                maker_name(&maker)
-            } else {
-                "Nexus picks per message".into()
-            },
+            choice.map_or_else(
+                || "Nexus picks per message".into(),
+                |choice| maker_name(maker.as_deref().unwrap_or(&choice.maker)),
+            ),
         ));
         if let Some(price) = choice.and_then(|choice| choice.output_usd) {
             facts = facts.child(fact("Output", format!("${price:.2} per million tokens")));
@@ -173,17 +169,19 @@ impl Workspace {
             .child(
                 h_flex()
                     .gap(px(10.))
-                    .child(
-                        div()
-                            .flex_none()
-                            .size(px(30.))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .rounded(px(8.))
-                            .bg(palette.raised)
-                            .child(maker_mark(&maker, 16., palette)),
-                    )
+                    .when_some(maker, |head, maker| {
+                        head.child(
+                            div()
+                                .flex_none()
+                                .size(px(30.))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .rounded(px(8.))
+                                .bg(palette.raised)
+                                .child(maker_mark(&maker, 16., palette)),
+                        )
+                    })
                     .child(
                         div()
                             .flex_1()

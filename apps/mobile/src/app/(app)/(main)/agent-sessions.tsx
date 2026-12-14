@@ -2,12 +2,12 @@ import { agentLabel, type AgentSessionSummary } from "@nexus/kit";
 import { useFocusEffect } from "expo-router";
 import { useCallback, useRef, useState } from "react";
 import { StyleSheet, Text, View } from "react-native";
+import { agentMark } from "@/agent-logos";
 import { elapsed, launcherList, runLine, runsLine, splitRuns } from "@/agent-runs";
 import { useCore, useStored } from "@/auth";
 import { Empty, Footnote, LargeTitle, Page, Row, Section, Segmented } from "@/list";
 import { nameOf, useModels } from "@/models";
 import { ProviderMark } from "@/provider-mark";
-import { agentMaker } from "@/providers";
 import { StatusMark } from "@/status-mark";
 import { font, text, useTheme } from "@/theme";
 import { useNow } from "@/use-now";
@@ -97,13 +97,14 @@ export default function AgentSessions() {
           const model = nameOf(models, s.model);
           const detail = `Started by ${s.person} · ${runLine(s)}`;
           const duration = elapsed(s, now);
+          const mark = agentMark(s.agent);
           return (
             <Row
               key={s.id}
               leading={<StatusMark status={s.status} />}
               label={
                 <View style={styles.label}>
-                  <ProviderMark model={agentMaker(s.agent)} size={14} />
+                  {mark ? <ProviderMark model={mark} size={14} /> : null}
                   <Text style={[styles.name, { color: theme.foreground }]} numberOfLines={1}>
                     {agent}
                     <Text style={[styles.model, { color: theme.tertiary }]}> · {model}</Text>

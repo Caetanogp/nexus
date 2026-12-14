@@ -6,7 +6,7 @@ name = "nexus-pull-requests"
 description = "Nexus for desktop's pull requests: gh and glab reads, and the watch that tells the person and the agent what changed."
 version = "0.1.0"
 edition = "2024"
-rust-version = "1.94"
+rust-version.workspace = true
 publish = false
 license = "MIT"
 
@@ -17,7 +17,7 @@ nexus-desktop-core = { path = "../nexus-desktop-core" }
 nexus-workbench = { path = "../nexus-workbench" }
 # The background service's sessions: its connection (`machine::Remote`), for the watch's changes to them.
 nexus-remote = { path = "../nexus-remote" }
-serde = { version = "=1.0.229", features = ["derive"] }
+serde = { version = "=1.0.230", features = ["derive"] }
 serde_json = { version = "=1.0.157", features = ["preserve_order"] }
 tokio = { version = "=1.53.3", features = ["macros", "sync", "time"] }
 

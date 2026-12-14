@@ -35,7 +35,8 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use nexus_client::Client;
-use nexus_client::fence::{Fence, Runner, Stopped, conflict_token, valid_session};
+use nexus_client::fence::{Fence, Runner, Stopped, conflict_token};
+use nexus_client::sessions::valid_id;
 use serde_json::Value;
 
 /// The argument Gateway names a native session in, on `wb_thread_create_once` and `wb_send`.
@@ -91,6 +92,10 @@ impl SessionRunners {
         self
     }
 
+    pub(crate) fn is_cloud_machine(&self) -> bool {
+        self.machine.is_some()
+    }
+
     /// Keeps the threads Gateway named in `path`, and starts with those kept there before. An unreadable file is
     /// started over: Gateway names the session again on its next call.
     pub fn saved_in(mut self, path: PathBuf) -> SessionRunners {
@@ -98,7 +103,7 @@ impl SessionRunners {
             .ok()
             .and_then(|text| serde_json::from_str(&text).ok())
             .unwrap_or_default();
-        let kept = kept.into_iter().filter(|(_, session)| valid_session(session));
+        let kept = kept.into_iter().filter(|(_, session)| valid_id(session));
         self.threads
             .get_mut()
             .unwrap_or_else(PoisonError::into_inner)
@@ -127,7 +132,7 @@ impl SessionRunners {
         else {
             return;
         };
-        if !valid_session(&session) {
+        if !valid_id(&session) {
             return;
         }
         let thread = match call {
@@ -267,24 +272,28 @@ mod tests {
     use serde_json::json;
 
     const REQUEST: &str = "6f1c2a1e-5b0e-4c3a-9d8e-2f4b1a7c9e10";
+    const SESSION: &str = "cs_0123456789abcdef0123456789abcdef01234567";
+    const OTHER: &str = "cs_0123456789abcdef0123456789abcdef01234568";
+    const MACHINE_SESSION: &str = "cs_0123456789abcdef0123456789abcdef01234569";
+    const NATIVE: &str = "cs_0123456789abcdef0123456789abcdef0123456a";
 
     #[test]
     fn a_host_call_names_its_session_and_the_workbench_never_sees_it() {
         let runners = SessionRunners::new("nexus-host:cm_1".into());
-        let mut create = json!({ "requestId": REQUEST, "projectId": "p_1", CLOUD_SESSION_ARG: "cs_abc" });
+        let mut create = json!({ "requestId": REQUEST, "projectId": "p_1", CLOUD_SESSION_ARG: SESSION });
         runners.note("wb_thread_create_once", &mut create);
         assert_eq!(create.get(CLOUD_SESSION_ARG), None);
-        assert_eq!(runners.session_of(&format!("t_{REQUEST}")).as_deref(), Some("cs_abc"));
+        assert_eq!(runners.session_of(&format!("t_{REQUEST}")).as_deref(), Some(SESSION));
 
-        let mut send = json!({ "threadId": "t_other", "text": "hi", CLOUD_SESSION_ARG: "cs_def" });
+        let mut send = json!({ "threadId": "t_other", "text": "hi", CLOUD_SESSION_ARG: OTHER });
         runners.note("wb_send", &mut send);
         assert_eq!(send, json!({ "threadId": "t_other", "text": "hi" }));
-        assert_eq!(runners.session_of("t_other").as_deref(), Some("cs_def"));
+        assert_eq!(runners.session_of("t_other").as_deref(), Some(OTHER));
 
         // Not a session id, another call, or no session: nothing is noted.
         let mut forged = json!({ "threadId": "t_x", CLOUD_SESSION_ARG: "cs_a/../b" });
         runners.note("wb_send", &mut forged);
-        let mut other = json!({ "threadId": "t_y", CLOUD_SESSION_ARG: "cs_ghi" });
+        let mut other = json!({ "threadId": "t_y", CLOUD_SESSION_ARG: MACHINE_SESSION });
         runners.note("wb_stop", &mut other);
         let mut plain = json!({ "threadId": "t_z" });
         runners.note("wb_send", &mut plain);
@@ -302,19 +311,20 @@ mod tests {
         let path = dir.join(SAVED);
 
         let before = SessionRunners::new("nexus-host:cm_1".into()).saved_in(path.clone());
-        let mut send = json!({ "threadId": "t_lead", "text": "hi", CLOUD_SESSION_ARG: "cs_abc" });
+        let mut send = json!({ "threadId": "t_lead", "text": "hi", CLOUD_SESSION_ARG: SESSION });
         before.note("wb_send", &mut send);
         drop(before);
 
         // After the restart, an agent the workbench or the desktop app starts there still runs in the session.
         let after = SessionRunners::new("nexus-host:cm_1".into()).saved_in(path.clone());
-        assert_eq!(after.session_of("t_lead").as_deref(), Some("cs_abc"));
+        assert_eq!(after.session_of("t_lead").as_deref(), Some(SESSION));
         assert_eq!(after.session_of("t_other"), None);
 
         // A kept entry that is not a session id is dropped; an unreadable file starts over.
-        std::fs::write(&path, r#"{"t_lead":"cs_abc","t_bad":"cs_a/../b"}"#).expect("write");
+        let partial = json!({ "t_lead": SESSION, "t_bad": "cs_a/../b" }).to_string();
+        std::fs::write(&path, partial).expect("write");
         let read = SessionRunners::new("nexus-host:cm_1".into()).saved_in(path.clone());
-        assert_eq!(read.session_of("t_lead").as_deref(), Some("cs_abc"));
+        assert_eq!(read.session_of("t_lead").as_deref(), Some(SESSION));
         assert_eq!(read.session_of("t_bad"), None);
         std::fs::write(&path, "not json").expect("write");
         let unreadable = SessionRunners::new("nexus-host:cm_1".into()).saved_in(path.clone());
@@ -332,11 +342,11 @@ mod tests {
         ]);
         let parent: Parent = Arc::new(move |thread: &str| parents.get(thread).map(|p| p.to_string()));
         let runners = SessionRunners::new("nexus-host:cm_1".into()).with_lineage(parent);
-        let mut create = json!({ "threadId": "t_lead", CLOUD_SESSION_ARG: "cs_abc" });
+        let mut create = json!({ "threadId": "t_lead", CLOUD_SESSION_ARG: SESSION });
         runners.note("wb_send", &mut create);
 
-        assert_eq!(runners.session_of("t_member").as_deref(), Some("cs_abc"));
-        assert_eq!(runners.session_of("t_sub").as_deref(), Some("cs_abc"));
+        assert_eq!(runners.session_of("t_member").as_deref(), Some(SESSION));
+        assert_eq!(runners.session_of("t_sub").as_deref(), Some(SESSION));
         // Outside a native session, and a parent chain that loops, run in none.
         assert_eq!(runners.session_of("t_desktop"), None);
         assert_eq!(runners.session_of("t_a"), None);
@@ -390,7 +400,7 @@ mod tests {
         let (client, seen) = gateway(|line| {
             if line.starts_with("POST /v1/cloud/machines/cm_1/runner ") {
                 let body = json!({
-                    "sessionId": "cs_1",
+                    "sessionId": MACHINE_SESSION,
                     "runnerId": "nexus-host:cm_1",
                     "fencingToken": 1,
                     "leaseExpiresAt": "2026-12-04T00:01:00Z",
@@ -410,20 +420,20 @@ mod tests {
             .await
             .expect("started")
             .expect("the machine's fence");
-        assert_eq!((fence.session(), fence.token()), ("cs_1".to_string(), 1));
+        assert_eq!((fence.session(), fence.token()), (MACHINE_SESSION.to_string(), 1));
         // Every agent of the machine shares the one hold: no second take.
         let again = runners
             .fence_for(&client, "t_other")
             .await
             .expect("started")
             .expect("the machine's fence");
-        assert_eq!(again.session(), "cs_1");
+        assert_eq!(again.session(), MACHINE_SESSION);
         let takes = seen.lock().unwrap_or_else(PoisonError::into_inner).clone();
         assert_eq!(takes, ["POST /v1/cloud/machines/cm_1/runner HTTP/1.1"]);
         // A thread Gateway named keeps its native session.
-        let mut send = json!({ "threadId": "t_native", "text": "hi", CLOUD_SESSION_ARG: "cs_native" });
+        let mut send = json!({ "threadId": "t_native", "text": "hi", CLOUD_SESSION_ARG: NATIVE });
         runners.note("wb_send", &mut send);
-        assert_eq!(runners.session_of("t_native").as_deref(), Some("cs_native"));
+        assert_eq!(runners.session_of("t_native").as_deref(), Some(NATIVE));
     }
 
     #[tokio::test]

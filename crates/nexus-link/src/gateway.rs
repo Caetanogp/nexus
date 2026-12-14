@@ -8,8 +8,9 @@
 //! Every dial carries the person's token and the device's proof: `x-nexus-device-id`, `x-nexus-link-proof` (the
 //! device's Ed25519 signature over [`crate::auth::gateway_proof`]) and `x-nexus-link-issued-at`, by Gateway's clock.
 //! The connection pings every 20 s; 45 s without a frame from Gateway is a lost connection. A lost connection is dialled
-//! again after 1 s, doubled up to 30 s, plus up to a quarter more at random. A refusal (401, 403, 404, or a close with
-//! 1008) waits 5 minutes.
+//! again after 1 s, doubled up to 30 s, times a random factor in [0.5, 1.0]; a connection that stayed up 60 s starts
+//! over at 1 s. A 429 or 503 with `Retry-After` waits that long plus 0–5 s. A refusal (401, 403, 404, or a close with
+//! 1008) waits 5 minutes. Each change goes to the computer as a [`Relay`], for the link host's state.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -19,7 +20,6 @@ use futures::{SinkExt, StreamExt};
 use serde::Deserialize;
 use tokio::sync::watch;
 use tokio_tungstenite::tungstenite::Message as Frame;
-use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
 
 use crate::auth::{self, Leg};
 
@@ -50,10 +50,42 @@ pub trait Host: Send + Sync + 'static {
     fn now_ms(&self) -> i64;
     /// The device's Ed25519 signature over `message`.
     fn sign(&self, message: &str) -> [u8; 64];
-    /// The control connection opened (`true`) or ended (`false`).
-    fn connected(&self, up: bool);
+    /// Where the host connection stands now.
+    fn relay(&self, relay: Relay);
     /// A phone's stream, opened. The computer runs the link's handshake on it.
     fn stream(&self, socket: Socket, device: Option<String>);
+}
+
+/// Where the host connection stands (LINK.md, Reliability: the link host's state).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Relay {
+    /// Nothing to dial: signed out, or Remote control off.
+    Idle,
+    Connecting,
+    Up,
+    /// Down, with why: `signed_out`, `revoked`, `replaced`, `network`, `proxy` or `gateway_restart`.
+    Down(&'static str),
+}
+
+/// Why a refused dial failed, as the link host's state names it.
+pub fn dial_reason(error: &DialError) -> &'static str {
+    match error.status {
+        _ if error.proxy => "proxy",
+        Some(401) => "signed_out",
+        Some(403) => "revoked",
+        _ => "network",
+    }
+}
+
+/// Why Gateway closed the host connection, by its close code: 1000 `replaced` (another link host took over this
+/// computer), 1008 access ended, 1012 Gateway restarting, 1013 a host that did not open in time.
+pub fn close_reason(code: u16) -> &'static str {
+    match code {
+        1000 => "replaced",
+        1008 => "revoked",
+        1012 => "gateway_restart",
+        _ => "network",
+    }
 }
 
 /// The waits between dials.
@@ -119,12 +151,21 @@ pub fn headers(target: &Target, issued_at_ms: i64, sign: &dyn Fn(&str) -> [u8; 6
     ]
 }
 
+/// A random fraction in [0, 1).
+fn fraction() -> f64 {
+    let mut bytes = [0u8; 8];
+    let _ = getrandom::fill(&mut bytes);
+    (u64::from_le_bytes(bytes) >> 11) as f64 / (1u64 << 53) as f64
+}
+
+/// `wait` times a random factor in [0.5, 1.0], so hosts back from a Gateway restart do not dial at once.
 fn jitter(wait: Duration) -> Duration {
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|now| now.subsec_nanos())
-        .unwrap_or(0);
-    wait + wait.mul_f64(f64::from(nanos % 1000) / 4000.0)
+    wait.mul_f64(0.5 + fraction() / 2.0)
+}
+
+/// Gateway's `Retry-After`, plus 0–5 s of jitter.
+fn after(retry: Duration) -> Duration {
+    retry + Duration::from_secs(5).mul_f64(fraction())
 }
 
 /// Waits `wait`, or less when `stop` turns true. True when it stopped.
@@ -137,14 +178,15 @@ async fn rest(wait: Duration, stop: &mut watch::Receiver<bool>) -> bool {
 }
 
 async fn dial_as(host: &dyn Host, target: &Target, path: &str) -> Result<Socket, DialError> {
-    let url = dial::ws_url(&target.gateway, path).map_err(|message| DialError { status: None, message })?;
+    let url = dial::ws_url(&target.gateway, path).map_err(DialError::network)?;
     let headers = headers(target, host.now_ms(), &|message| host.sign(message));
     dial::dial(&url, &headers).await
 }
 
 #[derive(Debug, PartialEq)]
 enum Ended {
-    Lost,
+    /// Lost, with the reason the link host's state shows.
+    Lost(&'static str),
     /// Gateway closed with 1008: access ended (revoked, signed out, not this computer's device).
     Refused,
     Stopped,
@@ -162,18 +204,23 @@ pub async fn run(host: Arc<dyn Host>, mut stop: watch::Receiver<bool>, waits: Wa
         let Some(target) = host.target().filter(|target| {
             valid_segment(&target.computer_id) && !target.device_id.is_empty() && !target.token.is_empty()
         }) else {
+            host.relay(Relay::Idle);
             if rest(waits.idle, &mut stop).await {
                 return;
             }
             continue;
         };
         let base = format!("/v1/computers/{}/link/host", target.computer_id);
+        host.relay(Relay::Connecting);
         let wait = match dial_as(host.as_ref(), &target, &base).await {
             Ok(control) => {
                 let started = Instant::now();
-                host.connected(true);
+                host.relay(Relay::Up);
                 let ended = control_loop(control, host.clone(), &target, &base, &mut stop).await;
-                host.connected(false);
+                // A connection that stayed up 60 s starts the waits over.
+                if started.elapsed() >= waits.healthy {
+                    delay = waits.first;
+                }
                 match ended {
                     Ended::Stopped => return,
                     Ended::Changed => {
@@ -181,29 +228,34 @@ pub async fn run(host: Arc<dyn Host>, mut stop: watch::Receiver<bool>, waits: Wa
                         continue;
                     }
                     Ended::Refused => {
+                        host.relay(Relay::Down("revoked"));
                         eprintln!("nexus-link: Gateway ended the host connection's access; trying again later");
                         waits.refused
                     }
-                    Ended::Lost => {
-                        if started.elapsed() >= waits.healthy {
-                            delay = waits.first;
-                        }
+                    Ended::Lost(reason) => {
+                        host.relay(Relay::Down(reason));
                         jitter(delay)
                     }
                 }
             }
-            Err(error) if matches!(error.status, Some(401 | 403 | 404 | 426)) => {
-                eprintln!(
-                    "nexus-link: Gateway refused the host connection ({}); trying again in {} s",
-                    error.status.unwrap_or(0),
-                    waits.refused.as_secs()
-                );
-                delay = waits.first;
-                waits.refused
-            }
             Err(error) => {
-                eprintln!("nexus-link: host connection: {error}");
-                jitter(delay)
+                host.relay(Relay::Down(dial_reason(&error)));
+                match (error.status, error.retry_after) {
+                    (Some(429 | 503), Some(retry)) => after(retry),
+                    (Some(401 | 403 | 404 | 426), _) => {
+                        eprintln!(
+                            "nexus-link: Gateway refused the host connection ({}); trying again in {} s",
+                            error.status.unwrap_or(0),
+                            waits.refused.as_secs()
+                        );
+                        delay = waits.first;
+                        waits.refused
+                    }
+                    _ => {
+                        eprintln!("nexus-link: host connection: {error}");
+                        jitter(delay)
+                    }
+                }
             }
         };
         if rest(wait, &mut stop).await {
@@ -233,7 +285,7 @@ async fn control_loop(
             }
             _ = pings.tick() => {
                 if sink.send(Frame::Ping(Vec::new().into())).await.is_err() {
-                    return Ended::Lost;
+                    return Ended::Lost("network");
                 }
             }
             _ = check.tick() => {
@@ -244,7 +296,7 @@ async fn control_loop(
             }
             () = &mut quiet => {
                 eprintln!("nexus-link: Gateway went quiet; dialling again");
-                return Ended::Lost;
+                return Ended::Lost("network");
             }
             frame = source.next() => {
                 quiet.as_mut().reset(tokio::time::Instant::now() + QUIET);
@@ -265,12 +317,13 @@ async fn control_loop(
                         }
                     }
                     Some(Ok(Frame::Close(frame))) => {
-                        return match frame.map(|frame| frame.code) {
-                            Some(CloseCode::Policy) => Ended::Refused,
-                            _ => Ended::Lost,
+                        return match frame.map(|frame| u16::from(frame.code)) {
+                            Some(1008) => Ended::Refused,
+                            Some(code) => Ended::Lost(close_reason(code)),
+                            None => Ended::Lost("network"),
                         };
                     }
-                    Some(Err(_)) | None => return Ended::Lost,
+                    Some(Err(_)) | None => return Ended::Lost("network"),
                     Some(Ok(_)) => {}
                 }
             }
@@ -323,9 +376,36 @@ mod tests {
     }
 
     #[test]
-    fn jitter_adds_at_most_a_quarter() {
+    fn jitter_is_half_to_the_whole_wait_and_retry_after_adds_up_to_five_seconds() {
         let wait = Duration::from_secs(8);
-        let got = jitter(wait);
-        assert!(got >= wait && got <= wait + Duration::from_secs(2));
+        for _ in 0..100 {
+            let got = jitter(wait);
+            assert!(got >= wait / 2 && got <= wait, "{got:?}");
+            let later = after(Duration::from_secs(7));
+            assert!(
+                later >= Duration::from_secs(7) && later <= Duration::from_secs(12),
+                "{later:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn refusals_and_closes_name_the_link_hosts_reason() {
+        let refused = |status| DialError {
+            status: Some(status),
+            ..DialError::network("")
+        };
+        assert_eq!(dial_reason(&refused(401)), "signed_out");
+        assert_eq!(dial_reason(&refused(403)), "revoked");
+        assert_eq!(dial_reason(&refused(503)), "network");
+        let proxy = DialError {
+            proxy: true,
+            ..DialError::network("")
+        };
+        assert_eq!(dial_reason(&proxy), "proxy");
+        assert_eq!(close_reason(1000), "replaced");
+        assert_eq!(close_reason(1008), "revoked");
+        assert_eq!(close_reason(1012), "gateway_restart");
+        assert_eq!(close_reason(1013), "network");
     }
 }

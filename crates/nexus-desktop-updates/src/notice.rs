@@ -5,14 +5,15 @@
 //! and `packaging/notice.py` checks it first.
 //!
 //! ```json
-//! { "message": "…", "url": "https://nexus.inc/download", "min_version": "0.11.4", "channels": ["internal"] }
+//! { "message": "…", "url": "https://nexus.inc/download", "min_version": "0.11.4", "channels": ["beta"] }
 //! ```
 //!
 //! - `message`: one line, at most [`MAX_MESSAGE`] characters. Required.
 //! - `url`: where the Download button goes, on nexus.inc, a subdomain of it, or this repository's releases. Without
 //!   it, the channel's download page.
 //! - `min_version`: the notice is only for builds below it, and says that they must be updated.
-//! - `channels`: the channels it is for, of `stable`, `internal` and `beta`. Without it, every channel.
+//! - `channels`: the channels it is for, of `stable` and `beta`. Without it, every channel. The retired name `internal`
+//!   is skipped, so an older notice that lists it still reads. A notice that lists only `internal` still reads, and shows to no build.
 //!
 //! A missing file, or one that breaks any rule above, shows nothing. Other fields are ignored, so a later field does
 //! not hide the notice from older builds.
@@ -35,8 +36,10 @@ pub struct Notice {
     pub message: String,
     pub url: Option<String>,
     pub min_version: Option<Version>,
-    /// Empty for every channel.
+    /// Empty for every channel, unless [`Self::retired_only`].
     pub channels: Vec<Channel>,
+    /// The file lists only retired channel names: it is for no build.
+    pub retired_only: bool,
 }
 
 /// What a build shows: the text, where Download goes, and whether the build must be updated.
@@ -67,30 +70,45 @@ impl Notice {
             None | Some(Value::Null) => None,
             Some(version) => Some(Version::parse(version.as_str()?.trim_start_matches('v')).ok()?),
         };
+        let mut retired_only = false;
         let channels = match object.get("channels") {
             None | Some(Value::Null) => Vec::new(),
-            Some(channels) => channels
-                .as_array()?
-                .iter()
-                .map(|channel| match channel.as_str()? {
-                    "stable" => Some(Channel::Stable),
-                    "internal" => Some(Channel::Internal),
-                    "beta" => Some(Channel::Beta),
-                    _ => None,
-                })
-                .collect::<Option<Vec<_>>>()?,
+            Some(channels) => {
+                let channels = channels.as_array()?;
+                let known = channels
+                    .iter()
+                    .filter_map(|channel| match channel.as_str()? {
+                        "stable" => Some(Some(Channel::Stable)),
+                        "beta" => Some(Some(Channel::Beta)),
+                        // Retired: skipped, not an error.
+                        "internal" => Some(None),
+                        _ => None,
+                    })
+                    .collect::<Vec<_>>();
+                // Any other name breaks the rule: the notice shows nothing.
+                if known.len() != channels.len() {
+                    return None;
+                }
+                let known: Vec<Channel> = known.into_iter().flatten().collect();
+                // Only retired names: no build is in the audience, and an empty list would mean every build.
+                retired_only = known.is_empty() && !channels.is_empty();
+                known
+            }
         };
         Some(Self {
             message: message.to_string(),
             url,
             min_version,
             channels,
+            retired_only,
         })
     }
 
-    /// What a build of `installed` shows, on the channels it is on: the build's own and the one its updater reads
-    /// (a verified employee on a stable build reads internal). None when the notice is not for it.
+    /// What a build of `installed` shows, on the channels it is on: the build's own and the one its updater reads. None when the notice is not for it.
     pub fn shown(&self, installed: &str, on: &[Channel]) -> Option<Shown> {
+        if self.retired_only {
+            return None;
+        }
         if !self.channels.is_empty() && !on.iter().any(|channel| self.channels.contains(channel)) {
             return None;
         }
@@ -123,8 +141,8 @@ impl Notice {
 }
 
 /// Whether the Download button may open `url`: https, no user name or port, and a host of Nexus's, or this
-/// repository's pages on GitHub.
-fn allowed(url: &str) -> bool {
+/// repository's pages on GitHub. The Gateway's notices (`apps/desktop/src/services/client_notices.rs`) follow the same rule.
+pub fn allowed(url: &str) -> bool {
     let Some(rest) = url.strip_prefix("https://") else {
         return false;
     };

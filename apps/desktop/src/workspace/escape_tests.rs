@@ -89,6 +89,7 @@ fn every_overlay(window: &mut gpui_kit::Window, cx: &mut gpui_kit::Context<Works
         Overlay::PanelMenu,
         Overlay::ProjectMenu("project".into()),
         Overlay::SectionMenu("section".into()),
+        Overlay::SubsessionMenu("child".into()),
         Overlay::SessionMenu(SessionMenu {
             id: "session".into(),
             page: MenuPage::Main,
@@ -134,7 +135,7 @@ fn every_overlay(window: &mut gpui_kit::Window, cx: &mut gpui_kit::Context<Works
     every
 }
 
-const KINDS: usize = 25;
+const KINDS: usize = 26;
 
 fn kind(overlay: &Overlay) -> usize {
     match overlay {
@@ -163,6 +164,7 @@ fn kind(overlay: &Overlay) -> usize {
         Overlay::CardMenu(_) => 22,
         Overlay::LocalHeadMenu => 23,
         Overlay::SectionMenu(_) => 24,
+        Overlay::SubsessionMenu(_) => 25,
     }
 }
 
@@ -225,7 +227,7 @@ fn a_typed_pull_request_form_outlives_a_popup_opened_over_it(cx: &mut TestAppCon
     use crate::workspace::{code_title::TopPanel, link_menu::LinkPopup};
     let (workspace, cx) = fixture(cx);
     workspace.update_in(cx, |workspace, window, cx| {
-        workspace.archived_code = vec![crate::workspace::session_keys::tests::session("session")];
+        workspace.code_list.archived = vec![crate::workspace::session_keys::tests::session("session")];
         // The person opens the pull request form, types a description and sends the create.
         workspace.open_pr_form("session", window, cx);
         let form = workspace.pr_form.as_mut().expect("the form opens");

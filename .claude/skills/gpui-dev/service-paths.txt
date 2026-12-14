@@ -1,5 +1,5 @@
 # What the background service runs (`nexus-desktop-gpui service`, src/service.rs), and the agents' servers it starts
-# from its own binary (`--mcp`, src/services/mcp.rs; the browser server, nexus-desktop-mcp). gpui-dev hashes these files into
+# from its own binary (`--mcp`, crates/nexus-desktop-services/src/mcp.rs; the browser server, nexus-desktop-mcp). gpui-dev hashes these files into
 # the service's version: a change here makes the next window replace the service once it is idle. A change elsewhere
 # keeps the running service and its agents.
 #
@@ -15,12 +15,12 @@ crate:nexus-agent-memory
 
 src/service.rs
 src/pages/subscriptions.rs
-src/services/paths.rs
-src/services/desktop_settings.rs
-src/services/mcp.rs
-src/services/channel.rs
+../../crates/nexus-desktop-services/src/paths.rs
+../../crates/nexus-desktop-services/src/desktop_settings.rs
+../../crates/nexus-desktop-services/src/mcp.rs
+../../crates/nexus-desktop-services/src/channel.rs
 src/gateway.rs
-src/services/keychain.rs
+../../crates/nexus-desktop-services/src/keychain.rs
 ../../Cargo.lock
 ../../VERSION
 ../../build/version.rs

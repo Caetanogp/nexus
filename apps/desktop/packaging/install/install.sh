@@ -9,7 +9,7 @@
 # It reads https://downloads.nexus.inc/desktop/stable/latest.json, downloads the file for this machine, checks its
 # SHA-256 and installs it. Run it again to update. It needs no account, no gcloud, no jq and no python.
 #
-# macOS (Apple silicon): Nexus.app into /Applications, or ~/Applications when /Applications is not writable.
+# macOS (Apple silicon or Intel): Nexus.app into /Applications, or ~/Applications when /Applications is not writable.
 #   It installs only when Apple confirms a notarized Developer ID.
 # Linux (x86_64, glibc): the .tar.xz folder in ~/.local/share/nexus-desktop-gpui, a link at
 #   ~/.local/bin/nexus-desktop-gpui, and a menu entry from the package's own install.sh.
@@ -89,11 +89,16 @@ launchable() { [ "$NO_LAUNCH" != 1 ]; }
 is_nexus_install() { [ -f "$1/nexus-desktop-gpui" ] && [ -x "$1/nexus-desktop-gpui" ] && [ -f "$1/install.sh" ]; }
 
 install_macos() {
-  # Rosetta makes uname report x86_64 in a translated shell, so ask the CPU.
-  [ "$(sysctl -n hw.optional.arm64 2> /dev/null || echo 0)" = 1 ] \
-    || die "Nexus Desktop needs a Mac with Apple silicon. There is no Intel Mac build."
+  # Rosetta makes uname report x86_64 in a translated shell, so ask the CPU first: Apple silicon gets the arm64 build.
+  if [ "$(sysctl -n hw.optional.arm64 2> /dev/null || echo 0)" = 1 ]; then
+    kind=macos-arm64-dmg
+  elif [ "$(uname -m)" = x86_64 ]; then
+    kind=macos-x86_64-dmg
+  else
+    die "Nexus Desktop has no build for this Mac ($(uname -m))."
+  fi
   need hdiutil "It ships with macOS."
-  dmg="$(fetch macos-arm64-dmg)"
+  dmg="$(fetch "$kind")"
   dest="${NEXUS_APP_DIR:-/Applications}"
   mkdir -p "$dest" 2> /dev/null || true
   if [ ! -w "$dest" ]; then

@@ -22,8 +22,9 @@ const RENEW: Duration = Duration::from_secs(15);
 /// How long a content policy read is used again instead of read. Every run on this computer checks the policy each
 /// pass; they share one read per pass, and a changed policy still applies at the next pass.
 const POLICY_REUSE: Duration = super::CONTROL_INTERVAL;
-/// The longest wait before a failed lease is sent again. The wait doubles from [`super::CONTROL_INTERVAL`] with each
-/// failure in a row, so a refusal (a 429 included) is not answered with another request every pass.
+/// The longest wait before a failed lease, or a failed inbox read, is sent again. The wait doubles from
+/// [`super::CONTROL_INTERVAL`] with each failure in a row, so a refusal (a 429, a device Gateway does not trust) is not
+/// answered with another request every pass.
 const LEASE_RETRY_MAX: Duration = Duration::from_secs(32);
 /// At most one notice per thread in this long for commands whose sender did not verify: a hostile Gateway could
 /// otherwise fill a session with them.
@@ -373,14 +374,18 @@ impl Workbench {
         if !enabled || !self.sync_current(backend) {
             return;
         }
-        // A failed read is retried on the next pass, as a lease is.
+        // A failed read waits before the next, as a lease does: it reads the device directory too.
+        if self.control_read_waits() {
+            return;
+        }
         let read = match only {
             Some(thread) => backend.control_thread_inbox(thread),
             None => backend.control_inbox(),
         };
         let Ok(inbox) = remote(read).await else {
-            return;
+            return self.control_read_result(false);
         };
+        self.control_read_result(true);
         // Another runner reads this device's inbox too (a CLI's own runs): leave it the threads this store lacks, its
         // refused commands included.
         let own_only = only.is_none() && self.inner.host.shares_device_inbox();
@@ -413,6 +418,24 @@ impl Workbench {
             self.control_refused(backend, refused).await;
             self.control_results(backend, only).await;
         }
+    }
+
+    /// Whether the last inbox read failed too recently for another ([`lease_retry`]).
+    fn control_read_waits(&self) -> bool {
+        self.inner
+            .control_read_failed
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .is_some_and(|(at, failures)| at.elapsed() < lease_retry(failures))
+    }
+
+    /// Counts a failed inbox read, or clears the count after one that answered.
+    fn control_read_result(&self, answered: bool) {
+        let mut failed = self.inner.control_read_failed.lock().unwrap_or_else(|p| p.into_inner());
+        *failed = (!answered).then(|| {
+            let failures = failed.map_or(0, |(_, failures)| failures.saturating_add(1));
+            (Instant::now(), failures)
+        });
     }
 
     /// Rejects a command this computer refused before it opened, so the phone learns at once instead of waiting for

@@ -9,7 +9,12 @@ const SAMPLE: &str = include_str!(concat!(
 ));
 
 /// The package keys the release publishes: one per platform it builds.
-const PACKAGES: [&str; 3] = ["linux-x86_64-tarball", "darwin-aarch64-dmg", "windows-x86_64-exe"];
+const PACKAGES: [&str; 4] = [
+    "linux-x86_64-tarball",
+    "darwin-aarch64-dmg",
+    "darwin-x86_64-dmg",
+    "windows-x86_64-exe",
+];
 
 #[test]
 fn the_app_reads_the_manifest_the_release_writes() {

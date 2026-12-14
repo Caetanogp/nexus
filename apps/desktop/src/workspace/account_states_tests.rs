@@ -9,11 +9,6 @@ fn reply(status: u16, body: Value) -> Reply {
     }
 }
 
-fn errand(status: &str, archived: bool) -> Value {
-    json!({ "id": "i1", "goal": "Renew the lease", "status": status, "archived": archived, "pinned": false,
-        "at": "2026-11-17T09:00:00Z" })
-}
-
 #[test]
 fn an_age_reads_in_minutes_then_hours() {
     assert_eq!(age_text(0), "0 min ago");
@@ -22,45 +17,26 @@ fn an_age_reads_in_minutes_then_hours() {
 }
 
 #[test]
-fn an_errand_that_waits_on_the_person_says_needs_you() {
-    let waiting = reply(200, json!({ "errands": [errand("needs-you", false)] }));
-    let paused = reply(200, json!({ "paused": false }));
-    let peek = peek_of(Some(&waiting), Some(&paused), 2, 10).expect("a state");
+fn a_read_says_paused_and_keeps_needs_you_from_the_row() {
+    let paused = reply(200, json!({ "paused": true, "pausedAt": "2026-11-17T14:02:00Z" }));
     assert_eq!(
-        peek,
-        Peek {
+        peek_of(Some(&paused), true, 2, 10),
+        Some(Peek {
             needs_you: true,
             unread: 2,
-            paused: false,
-            off: false,
+            paused: true,
             at: 10
-        }
+        })
     );
-    // An archived one does not.
-    let archived = reply(200, json!({ "errands": [errand("needs-you", true)] }));
-    assert!(
-        !peek_of(Some(&archived), Some(&paused), 0, 10)
-            .expect("a state")
-            .needs_you
-    );
-}
-
-#[test]
-fn a_pause_and_a_missing_agent_api_read_as_paused_and_not_turned_on() {
-    let none = reply(200, json!({ "errands": [] }));
-    let paused = reply(200, json!({ "paused": true, "pausedAt": "2026-11-17T14:02:00Z" }));
-    assert!(peek_of(Some(&none), Some(&paused), 0, 1).expect("a state").paused);
+    // A missing pause reads as not paused.
     let off = reply(404, json!({ "error": "not_found" }));
-    let peek = peek_of(Some(&off), Some(&off), 0, 1).expect("a state");
-    assert!(peek.off && !peek.needs_you && !peek.paused);
+    let peek = peek_of(Some(&off), false, 0, 1).expect("a state");
+    assert!(!peek.needs_you && !peek.paused);
 }
 
 #[test]
 fn an_account_that_did_not_answer_keeps_its_last_state() {
-    assert_eq!(peek_of(None, None, 0, 1), None);
-    // One answer is enough: the other read failed.
-    let none = reply(200, json!({ "errands": [] }));
-    assert!(peek_of(Some(&none), None, 0, 1).is_some());
+    assert_eq!(peek_of(None, false, 0, 1), None);
 }
 
 #[test]
@@ -81,16 +57,6 @@ fn a_switcher_row_says_nothing_at_rest() {
         state_of(
             &Peek {
                 paused: true,
-                ..Peek::default()
-            },
-            palette
-        )
-        .is_some()
-    );
-    assert!(
-        state_of(
-            &Peek {
-                off: true,
                 ..Peek::default()
             },
             palette

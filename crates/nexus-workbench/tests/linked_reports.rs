@@ -1,6 +1,12 @@
 mod support;
 
-use nexus_workbench::event::{SessionAgent, WbEvent};
+#[path = "linked_reports/restart.rs"]
+mod restart;
+
+use std::sync::atomic::Ordering;
+use std::time::Duration;
+
+use nexus_workbench::event::{Sender, SessionAgent, TurnStatus, WbEvent};
 use nexus_workbench::linked::{Link, SPAWNED_BY_CREW, results::RESULTS_HEADER};
 use nexus_workbench::{Limits, NewThread, NewWorktree, OrchCode, Wait};
 use support::*;
@@ -16,6 +22,383 @@ fn batches(workbench: &nexus_workbench::Workbench, id: &str) -> Vec<String> {
 async fn no_pending(s: &Setup, parent: &str, child: &str) {
     until("parent read the result", || !has_result(&s.workbench, parent, child)).await;
     assert_eq!(thread(&s.workbench, parent).pending_results, 0);
+}
+
+fn reaper_setup(name: &str) -> Setup {
+    setup_with(name, bounded(), true, |mut config| {
+        config.idle_after = Duration::ZERO;
+        config
+    })
+}
+
+fn assert_resumed_with_result(s: &Setup, parent: &str, child: &str, text: &str) {
+    let events = s.workbench.events(parent, 0).expect("events");
+    assert_eq!(turn_ends(&events), vec![TurnStatus::Completed; 3]);
+    assert!(
+        events
+            .iter()
+            .any(|row| matches!(row.event, WbEvent::Session { resumed: true, .. }))
+    );
+    let messages = users(&events);
+    assert_eq!(messages.len(), 3);
+    let (batch, sender) = &messages[2];
+    assert!(batch.starts_with(RESULTS_HEADER));
+    assert!(batch.contains(text), "{batch}");
+    assert!(matches!(sender, Some(Sender::Session { thread_id, .. }) if thread_id == child));
+}
+
+#[tokio::test]
+async fn a_reaped_parent_resumes_for_a_report() {
+    let s = reaper_setup("reaped-parent-report");
+    let lead = root(&s, new_root(&s.project, "Coordinate")).await;
+    let c = finished_child(&s, &lead.id, child(SessionAgent::Claude, "Check the build")).await;
+    wait_for(&s.workbench, &lead.id, |e| turn_ends(e).len() == 2).await;
+    no_pending(&s, &lead.id, &c.id).await;
+
+    s.workbench.reap_idle();
+    until_stopped(&s.workbench, &lead.id).await;
+    s.workbench
+        .report_to_parent(&c.id, "The build is blocked")
+        .expect("report");
+
+    wait_for(&s.workbench, &lead.id, |e| turn_ends(e).len() == 3).await;
+    assert_resumed_with_result(&s, &lead.id, &c.id, "report=\"true\">The build is blocked");
+    no_pending(&s, &lead.id, &c.id).await;
+    cross::done(s).await;
+}
+
+#[tokio::test]
+async fn a_report_during_the_idle_shutdown_resumes_the_parent_without_a_sweep() {
+    let s = reaper_setup("report-during-idle-shutdown");
+    let lead = root(&s, new_root(&s.project, "Coordinate")).await;
+    let c = finished_child(&s, &lead.id, child(SessionAgent::Claude, "Check the build")).await;
+    wait_for(&s.workbench, &lead.id, |e| turn_ends(e).len() == 2).await;
+    no_pending(&s, &lead.id, &c.id).await;
+
+    s.workbench.reap_idle();
+    s.workbench.report_to_parent(&c.id, "Plan changed").expect("report");
+    wait_for(&s.workbench, &lead.id, |e| turn_ends(e).len() == 3).await;
+    assert_resumed_with_result(&s, &lead.id, &c.id, "Plan changed");
+    no_pending(&s, &lead.id, &c.id).await;
+    cross::done(s).await;
+}
+
+#[tokio::test]
+async fn an_unread_report_resumes_the_parent_after_reopen() {
+    let s = reaper_setup("unread-report-after-reopen");
+    let lead = root(&s, new_root(&s.project, "Coordinate")).await;
+    let c = finished_child(&s, &lead.id, child(SessionAgent::Claude, "Check the build")).await;
+    let before = wait_for(&s.workbench, &lead.id, |e| turn_ends(e).len() == 2).await;
+    let prior_seq = before.last().expect("prior events").seq;
+    no_pending(&s, &lead.id, &c.id).await;
+    s.workbench.reap_idle();
+    until_stopped(&s.workbench, &lead.id).await;
+
+    s.host
+        .extra
+        .lock()
+        .expect("fake environment")
+        .insert("FAKE_CLAUDE_INIT_ONLY".into(), "1".into());
+    s.workbench
+        .report_to_parent(&c.id, "The build is blocked")
+        .expect("report");
+    wait_for(&s.workbench, &lead.id, |events| {
+        events.iter().any(|row| {
+            row.seq > prior_seq
+                && matches!(&row.event, WbEvent::Connection { connection } if connection.native_id.is_some())
+        })
+    })
+    .await;
+    assert!(has_result(&s.workbench, &lead.id, &c.id));
+    s.workbench.shutdown().await;
+    s.host
+        .extra
+        .lock()
+        .expect("fake environment")
+        .remove("FAKE_CLAUDE_INIT_ONLY");
+
+    let reopened = reopen(&s, bounded());
+    assert!(has_result(&reopened, &lead.id, &c.id));
+    reopened.reap_idle();
+    let events = wait_for(&reopened, &lead.id, |e| turn_ends(e).len() == 4).await;
+    assert_eq!(
+        turn_ends(&events),
+        [
+            TurnStatus::Completed,
+            TurnStatus::Completed,
+            TurnStatus::Interrupted,
+            TurnStatus::Completed
+        ]
+    );
+    let messages = users(&events);
+    assert_eq!(messages.len(), 4);
+    assert!(messages[3].0.contains("The build is blocked"));
+    assert!(matches!(&messages[3].1, Some(Sender::Session { thread_id, .. }) if thread_id == &c.id));
+    until("reopened parent reads the report", || {
+        !has_result(&reopened, &lead.id, &c.id)
+    })
+    .await;
+    reopened.shutdown().await;
+    cross::done(s).await;
+}
+
+#[tokio::test]
+async fn a_reaped_parent_resumes_for_an_owed_turn() {
+    let s = reaper_setup("reaped-parent-turn");
+    let lead = root(&s, new_root(&s.project, "Coordinate")).await;
+    let c = finished_child(&s, &lead.id, child(SessionAgent::Claude, "Check the build")).await;
+    wait_for(&s.workbench, &lead.id, |e| turn_ends(e).len() == 2).await;
+    no_pending(&s, &lead.id, &c.id).await;
+    s.workbench
+        .message_session(&lead.id, &c.id, "relay Check again")
+        .await
+        .expect("parent asks");
+    wait_for(&s.workbench, &c.id, |e| {
+        e.iter()
+            .filter(|row| matches!(row.event, WbEvent::TurnStart { .. }))
+            .count()
+            == 2
+    })
+    .await;
+
+    s.workbench.reap_idle();
+    until_stopped(&s.workbench, &lead.id).await;
+    assert!(s.workbench.is_live(&c.id));
+    end_relay(&s, &c.id).await;
+    let child_events = s.workbench.events(&c.id, 0).expect("child events");
+    let owed = turn_end_seqs(&child_events)[1];
+
+    wait_for(&s.workbench, &lead.id, |e| turn_ends(e).len() == 3).await;
+    assert_resumed_with_result(&s, &lead.id, &c.id, &format!("seq=\"{owed}\""));
+    assert!(!batches(&s.workbench, &lead.id)[1].contains("report=\"true\""));
+    no_pending(&s, &lead.id, &c.id).await;
+    cross::done(s).await;
+}
+
+#[tokio::test]
+async fn a_stopped_parent_reads_its_report_on_the_next_person_message() {
+    let s = reaper_setup("stopped-parent-report");
+    let lead = root(&s, new_root(&s.project, "Coordinate")).await;
+    let c = finished_child(&s, &lead.id, child(SessionAgent::Claude, "Check the build")).await;
+    wait_for(&s.workbench, &lead.id, |e| turn_ends(e).len() == 2).await;
+    no_pending(&s, &lead.id, &c.id).await;
+
+    s.workbench.stop(&lead.id).expect("person stops parent");
+    until_stopped(&s.workbench, &lead.id).await;
+    s.workbench
+        .report_to_parent(&c.id, "The build is blocked")
+        .expect("report");
+    s.workbench.reap_idle();
+    assert!(!s.workbench.is_live(&lead.id));
+    assert!(has_result(&s.workbench, &lead.id, &c.id));
+    assert_eq!(batches(&s.workbench, &lead.id).len(), 1);
+
+    s.workbench
+        .send(&lead.id, "What happened?")
+        .await
+        .expect("person resumes");
+    let events = answered(&s.workbench, &lead.id, "What happened?").await;
+    assert_eq!(turn_ends(&events), vec![TurnStatus::Completed; 3]);
+    let messages = users(&events);
+    assert_eq!(messages.len(), 4);
+    assert!(messages[2].0.contains("report=\"true\">The build is blocked"));
+    assert!(matches!(&messages[2].1, Some(Sender::Session { thread_id, .. }) if thread_id == &c.id));
+    assert_eq!(messages[3], ("What happened?".into(), None));
+    no_pending(&s, &lead.id, &c.id).await;
+    cross::done(s).await;
+}
+
+#[tokio::test]
+async fn interrupting_a_reaped_parent_leaves_the_report_for_the_person() {
+    let s = reaper_setup("interrupted-reaped-parent");
+    let lead = root(&s, new_root(&s.project, "Coordinate")).await;
+    let c = finished_child(&s, &lead.id, child(SessionAgent::Claude, "Check the build")).await;
+    wait_for(&s.workbench, &lead.id, |e| turn_ends(e).len() == 2).await;
+    no_pending(&s, &lead.id, &c.id).await;
+    s.workbench.reap_idle();
+    until_stopped(&s.workbench, &lead.id).await;
+    s.workbench.interrupt(&lead.id).expect("interrupt parent");
+
+    s.workbench
+        .report_to_parent(&c.id, "The build is blocked")
+        .expect("report");
+    s.workbench.reap_idle();
+    assert!(has_result(&s.workbench, &lead.id, &c.id));
+    s.workbench
+        .send(&lead.id, "What happened?")
+        .await
+        .expect("person resumes");
+    let events = answered(&s.workbench, &lead.id, "What happened?").await;
+    assert_eq!(turn_ends(&events), [TurnStatus::Completed; 3]);
+    assert_eq!(users(&events).len(), 4);
+    no_pending(&s, &lead.id, &c.id).await;
+    cross::done(s).await;
+}
+
+#[tokio::test]
+async fn a_reaped_parent_in_a_paused_tree_waits_for_the_person() {
+    let limits = Limits {
+        max_auto_turns: Some(1),
+        ..bounded()
+    };
+    let s = setup_with("reaped-paused-parent", limits, true, |mut config| {
+        config.idle_after = Duration::ZERO;
+        config
+    });
+    let lead = root(&s, new_root(&s.project, "Coordinate")).await;
+    let c = finished_child(&s, &lead.id, child(SessionAgent::Claude, "Check the build")).await;
+    wait_for(&s.workbench, &lead.id, |e| turn_ends(e).len() == 2).await;
+    no_pending(&s, &lead.id, &c.id).await;
+    assert!(thread(&s.workbench, &lead.id).crew_paused);
+    s.workbench.reap_idle();
+    until_stopped(&s.workbench, &lead.id).await;
+
+    s.workbench
+        .report_to_parent(&c.id, "The build is blocked")
+        .expect("report");
+    s.workbench.reap_idle();
+    assert!(has_result(&s.workbench, &lead.id, &c.id));
+    s.workbench
+        .send(&lead.id, "What happened?")
+        .await
+        .expect("person resumes");
+    let events = answered(&s.workbench, &lead.id, "What happened?").await;
+    assert_eq!(turn_ends(&events), [TurnStatus::Completed; 3]);
+    assert_eq!(users(&events).len(), 4);
+    no_pending(&s, &lead.id, &c.id).await;
+    cross::done(s).await;
+}
+
+#[tokio::test]
+async fn a_failed_resume_leaves_the_report_for_the_person() {
+    let limits = Limits {
+        max_auto_turns: Some(2),
+        ..bounded()
+    };
+    let s = setup_with("reaped-parent-retry", limits, true, |mut config| {
+        config.idle_after = Duration::ZERO;
+        config
+    });
+    let lead = root(&s, new_root(&s.project, "Coordinate")).await;
+    let c = finished_child(&s, &lead.id, child(SessionAgent::Claude, "Check the build")).await;
+    wait_for(&s.workbench, &lead.id, |e| turn_ends(e).len() == 2).await;
+    no_pending(&s, &lead.id, &c.id).await;
+    s.workbench.reap_idle();
+    until_stopped(&s.workbench, &lead.id).await;
+
+    s.host.refuse_next_launch.store(true, Ordering::SeqCst);
+    s.workbench
+        .report_to_parent(&c.id, "The build is blocked")
+        .expect("report");
+    wait_for(&s.workbench, &lead.id, |e| {
+        e.iter().any(|row| matches!(row.event, WbEvent::QueueCancel { .. }))
+    })
+    .await;
+    assert!(!s.workbench.is_live(&lead.id));
+    assert!(has_result(&s.workbench, &lead.id, &c.id));
+    assert_eq!(
+        s.workbench.list_children(&lead.id).expect("list").limits.turns_left,
+        Some(1)
+    );
+
+    s.workbench.reap_idle();
+    s.workbench.reap_idle();
+    let retried = until("unexpected automatic retry", || {
+        s.host
+            .launches
+            .lock()
+            .expect("launches")
+            .iter()
+            .filter(|launch| launch.thread_id == lead.id)
+            .count()
+            > 2
+    });
+    assert!(tokio::time::timeout(Duration::from_millis(250), retried).await.is_err());
+    assert!(has_result(&s.workbench, &lead.id, &c.id));
+    s.workbench
+        .send(&lead.id, "What happened?")
+        .await
+        .expect("person resumes");
+    let events = answered(&s.workbench, &lead.id, "What happened?").await;
+    assert_eq!(
+        turn_ends(&events),
+        [
+            TurnStatus::Completed,
+            TurnStatus::Completed,
+            TurnStatus::Error,
+            TurnStatus::Completed
+        ]
+    );
+    let cancelled = events
+        .iter()
+        .find_map(|row| match row.event {
+            WbEvent::QueueCancel { seq } => Some(seq),
+            _ => None,
+        })
+        .expect("failed batch was cancelled");
+    assert!(
+        !events
+            .iter()
+            .any(|row| matches!(row.event, WbEvent::Read { seq } if seq == cancelled))
+    );
+    assert_eq!(users(&events).iter().filter(|(_, sender)| sender.is_none()).count(), 2);
+    assert_eq!(
+        s.host
+            .launches
+            .lock()
+            .expect("launches")
+            .iter()
+            .filter(|launch| launch.thread_id == lead.id)
+            .count(),
+        3
+    );
+    assert!(
+        batches(&s.workbench, &lead.id)
+            .last()
+            .expect("report batch")
+            .contains("The build is blocked")
+    );
+    no_pending(&s, &lead.id, &c.id).await;
+    cross::done(s).await;
+}
+
+#[tokio::test]
+async fn stop_session_revokes_a_reaped_parents_automatic_resume() {
+    let limits = Limits {
+        max_depth: Some(2),
+        ..bounded()
+    };
+    let s = setup_with("reaped-parent-stop-session", limits, true, |mut config| {
+        config.idle_after = Duration::ZERO;
+        config
+    });
+    let lead = root(&s, new_root(&s.project, "Coordinate")).await;
+    let parent = finished_child(&s, &lead.id, child(SessionAgent::Claude, "Check the build")).await;
+    let leaf = finished_child(&s, &parent.id, child(SessionAgent::Claude, "Check the tests")).await;
+    wait_for(&s.workbench, &parent.id, |e| turn_ends(e).len() == 2).await;
+    no_pending(&s, &parent.id, &leaf.id).await;
+    s.workbench.reap_idle();
+    until_stopped(&s.workbench, &parent.id).await;
+
+    assert!(!s.workbench.stop_child(&lead.id, &parent.id).expect("stop_session"));
+    assert_eq!(s.workbench.halt(&parent.id).expect("halt"), None);
+    s.workbench
+        .report_to_parent(&leaf.id, "The tests failed")
+        .expect("report");
+    s.workbench.reap_idle();
+    assert!(!s.workbench.is_live(&parent.id));
+    assert!(has_result(&s.workbench, &parent.id, &leaf.id));
+
+    s.workbench
+        .send(&parent.id, "What happened?")
+        .await
+        .expect("person resumes");
+    let events = answered(&s.workbench, &parent.id, "What happened?").await;
+    assert_eq!(turn_ends(&events), [TurnStatus::Completed; 3]);
+    assert_eq!(users(&events).len(), 4);
+    no_pending(&s, &parent.id, &leaf.id).await;
+    assert_eq!(batches(&s.workbench, &parent.id).len(), 2);
+    cross::done(s).await;
 }
 
 #[tokio::test]
@@ -140,6 +523,8 @@ async fn an_open_wait_carries_an_owed_turn_and_report_in_order() {
     })
     .await;
     s.workbench.report_to_parent(&c.id, "Plan <changed>").expect("report");
+    // Stopped once its agent runs: a stop while it is still starting races its start.
+    until("the second child runs", || s.workbench.is_live(&running.id)).await;
     s.workbench
         .stop_child(&lead.id, &running.id)
         .expect("stop second child");

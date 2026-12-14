@@ -78,33 +78,11 @@ Nexus maintainers approve every change before it merges.
 
 ## This repository
 
-The rules in `.review-bot/rules/` outside `shared/` belong to this repository.
+A bot keeps the block above in step with the other Nexus repositories. Do not edit inside it.
+This repository's own rules and guides are in its docs, for people and agents alike.
+Read these before you change code:
 
-### Where new code goes
-
-- Keep sorting, grouping, labels, defaults and parsing in plain functions with unit tests.
-  Call these functions from the view.
-- Put session logic shared by Desktop and the host or CLI in `nexus-workbench`.
-  See [`nexus_workbench::tool_rows`](crates/nexus-workbench/src/tool_rows.rs).
-- Give each Desktop feature a module or view that owns its state.
-  Keep feature fields off `Workspace`.
-- Split a file when it gains a separate responsibility.
-  Move large inline test modules to sibling `*_tests.rs` files.
-- Reuse [`motion`](apps/desktop/src/motion.rs) for animation.
-  Use [`MenuTrigger::menu_trigger`](apps/desktop/src/workspace/code_dock.rs) for menu triggers.
-  Use [`wakeups::pace`](apps/desktop/src/wakeups.rs) for polling.
-  Search for existing formatters before adding one.
-- Define each API path once and use typed request bodies where the client provides them.
-  Use the [account context](apps/desktop/src/workspace/gateway_access.rs) for signed-in Desktop operations.
-  Let that dependency determine which operations are available.
-  Do not add availability lists.
-
-### Ids and agents
-
-- Parse coding agent ids at request, response, storage and config boundaries with `Agent::parse`.
-  Use `SessionAgent::parse` when the id can also name the built-in session agent.
-- Use the parsed type for fields, arguments and map keys past the boundary.
-  Check for an existing type before adding a field.
-- Reject unknown agent ids in requests and config.
-  Keep stored ids as text and report unrecognized values as unknown.
-- Read the [agent guide](crates/nexus-agents/ADDING-AGENTS.md) and the [review rules](.review-bot/rules/) before adding an agent.
+1. [docs/engineering/rules.md](docs/engineering/rules.md): where new code goes, designs, agent tools, agent ids.
+2. [ARCHITECTURE.md](ARCHITECTURE.md), then the guide of the app or crate you change, such as
+   [apps/desktop/docs/code-guide.md](apps/desktop/docs/code-guide.md).
+3. [docs/README.md](docs/README.md): the index of every other doc.

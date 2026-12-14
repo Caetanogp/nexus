@@ -197,7 +197,7 @@ mod tests {
     }
 
     /// The values the issue names: Claude Code and Codex export over OpenTelemetry, agy's usage is read from its
-    /// conversation file. Antigravity and Cursor use only their plans.
+    /// conversation file. Antigravity uses only its plan.
     #[test]
     fn usage_sources_and_gateway_routes() {
         let of = |agent| {
@@ -207,13 +207,12 @@ mod tests {
         assert_eq!(of(Agent::Claude), (Some("anthropic"), Some(UsageSource::Otel)));
         assert_eq!(of(Agent::Codex), (Some("openai"), Some(UsageSource::Otel)));
         assert_eq!(of(Agent::Antigravity), (None, Some(UsageSource::ConversationDb)));
-        assert_eq!(of(Agent::Cursor), (None, None));
         assert_eq!(of(Agent::Grok), (None, None));
         assert_eq!(of(Agent::Opencode), (None, None));
     }
 
     /// Claude Code and Codex keep a session log: their transcripts have readers. Antigravity's conversations are
-    /// databases, and Cursor keeps no transcript.
+    /// databases.
     #[test]
     fn session_logs_follow_the_transcript_readers() {
         assert_eq!(agent_ids(|capabilities| capabilities.session_log, "|"), "claude|codex");

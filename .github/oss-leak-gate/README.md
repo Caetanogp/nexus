@@ -13,7 +13,15 @@ tracked file:
 
 It then runs `leak_gate.py commits <base> <head>`: gitleaks with `gitleaks.toml` and `blocklist.toml` on the lines each
 of the pull request's commits adds. A secret that one commit adds and a later one removes is still in the history, so
-it fails too.
+it fails too. The same two configs scan each commit's message, author, committer and trailers: a ticket id, a private
+link or a private path there fails.
+
+Last, `leak_gate.py text pr` scans the pull request's title and description the same way. The job runs again when
+either is edited.
+
+In commit metadata and in the title and description, the `staff-email` and `personal-email` rules only warn. A
+contributor's own address is theirs to publish. Use your GitHub noreply address if you want to keep it private (see
+CONTRIBUTING.md).
 
 The same job runs `cargo deny --locked check advisories` (`deny.toml`), which fails on a crate RustSec flags or
 a yanked crate. It also runs `npm audit --omit=dev` in `apps/mobile` and `.github/tools/eas-cli`, as a warning
@@ -29,6 +37,7 @@ Install the three tools, then:
 python3 .github/scripts/leak_gate.py tree                                       # the whole tree, as CI does
 python3 .github/scripts/leak_gate.py commits $(git rev-parse origin/main HEAD)  # your branch's commits, as CI does
 python3 .github/scripts/leak_gate.py staged                                     # only what you are about to commit
+gh pr view --json title,body -q '.title + "\n\n" + .body' | python3 .github/scripts/leak_gate.py text pr  # the PR text
 ```
 
 `pre-commit install` wires the staged scan into `git commit` (`.pre-commit-config.yaml`).

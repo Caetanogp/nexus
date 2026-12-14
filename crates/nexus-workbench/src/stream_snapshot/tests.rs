@@ -1,22 +1,16 @@
 //! Real in-memory store, registered producers, handle/append and coherent read; no agent process/toolchain fixtures.
 use super::Partial;
-use crate::agents::TaskBook;
 use crate::driver::{Out, Protocol, Say};
-use crate::event::{SessionAgent, ThreadSummary, TurnStatus, Usage, Via, WbEvent};
+use crate::event::{ThreadSummary, TurnStatus, Usage, WbEvent};
 use crate::store::{Store, ThreadRecord};
-use crate::{
-    Config, Emit, Host, Launch, LaunchRequest, Live, LiveState, ProcessEnd, Result, Workbench, event, orchestra,
-    short_id,
-};
+use crate::{Config, Emit, Host, Launch, LaunchRequest, Live, ProcessEnd, Result, Workbench};
 use futures::future::BoxFuture;
 use serde_json::json;
 use std::{
-    collections::{HashMap, HashSet, VecDeque},
     path::Path,
     sync::{Arc, Mutex},
     time::Instant,
 };
-use tokio::sync::{mpsc, watch};
 #[derive(Default)]
 struct Owner {
     identity: Mutex<String>,
@@ -51,90 +45,9 @@ impl Protocol for Silent {
     }
 }
 fn producer() -> Arc<Live> {
-    let (tx, _) = mpsc::unbounded_channel();
-    let (_, exited) = watch::channel(false);
-    let protocol: Box<dyn Protocol> = Box::new(Silent);
-    let agent = SessionAgent::Claude;
-    Arc::new(Live {
-        saved_provider: false,
-        started_mode: event::PermissionMode::Default,
-        partial: Mutex::default(),
-        created: Mutex::default(),
-        identity: Some("person-a".into()),
-        recovery_identity: String::new(),
-        agent,
-        antigravity_launch: None,
-        scope: "scope-a".into(),
-        protocol: Mutex::new(protocol),
-        status: Mutex::new(()),
-        tx,
-        exited,
-        state: Mutex::new(LiveState {
-            pid: None,
-            pending: HashMap::new(),
-            turns: VecDeque::new(),
-            background: HashSet::new(),
-            book: TaskBook::default(),
-            base_cost: 0.0,
-            confirmed: 0.0,
-            estimate: 0.0,
-            nexus_session: None,
-            local_run: None,
-            initialized: false,
-            opencode_mcp_reads: None,
-            agy_auto_offered: None,
-            name_due: false,
-            stop: None,
-            last_activity: Instant::now(),
-            last_delta: HashMap::new(),
-            unwritten: None,
-            usage_written: None,
-            streamed: HashMap::new(),
-            stderr: String::new(),
-            explained: false,
-            requests: 0,
-            cut_short: false,
-            reaped: false,
-            changes: HashMap::new(),
-            said: 0,
-            mode_said: 0,
-            spawned: false,
-            // The last run's last checkpoint, if still being written: this run's first turn waits for it too (R5).
-            checkpoint: None,
-            releasing: false,
-            release_queued: false,
-            interrupt_after_release: None,
-            spend_notice_pending: false,
-            unsent: VecDeque::new(),
-            unread: VecDeque::new(),
-            steering: HashSet::new(),
-            done: false,
-            cursor: None,
-            capabilities: None,
-            connection: event::SessionConnection {
-                generation: short_id(),
-                via: Some(Via::Nexus),
-                ..event::SessionConnection::default()
-            },
-            last_connection: None,
-            account_revision: 0,
-            mcp_revision: 0,
-            skills_revision: 0,
-            task_asks: HashMap::new(),
-            owed: 0,
-            owed_since: Instant::now(),
-            notice_due: None,
-            grant: Some(orchestra::Grant::new()),
-            refused: None,
-            account_dir: None,
-            browser: Default::default(),
-            resend: None,
-            transcript: None,
-            paused: false,
-            wake: None,
-        }),
-    })
+    crate::test_live::test_live(Silent).0
 }
+
 fn fixture() -> (Workbench, Arc<Owner>, Arc<Live>) {
     let store = Store::in_memory().expect("in-memory fixture store");
     let project = store

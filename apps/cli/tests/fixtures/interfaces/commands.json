@@ -1,6 +1,6 @@
 {
   "schema": "nexus-cli-commands/1",
-  "version": "0.45.1-beta.1",
+  "version": "0.45.1",
   "usage": "nexus <command> [options]",
   "globalFlags": [
     {
@@ -66,10 +66,6 @@
     {
       "name": "NEXUS_ANTIGRAVITY_AUTH",
       "description": "subscription, its only route: the route nexus agy takes in this shell (Antigravity runs on your Google AI plan)"
-    },
-    {
-      "name": "NEXUS_CURSOR_AUTH",
-      "description": "subscription: run nexus cursor-agent on your Cursor plan"
     },
     {
       "name": "NEXUS_GROK_AUTH",
@@ -2775,6 +2771,143 @@
       ]
     },
     {
+      "name": "notices",
+      "usage": "nexus notices [list|dismiss|send|history|withdraw|switch] [<id>]",
+      "description": "Notices from Nexus to people who use the CLI and the desktop app: an update to install, a service that is degraded, an action needed. They show once after a command. Read and dismiss them; Nexus staff send, withdraw and switch them",
+      "flags": [],
+      "examples": [
+        "nexus notices",
+        "nexus notices dismiss ntc_…",
+        "nexus notices send --title \"Update now\" --message \"This version fixes sign-in.\" --ends 7d --reason \"Fix for sign-in\" --dry-run",
+        "nexus notices switch off --reason \"Wrong notice live\""
+      ],
+      "subcommands": [
+        {
+          "name": "notices list",
+          "usage": "nexus notices list",
+          "description": "The notices that apply to you now (also plain nexus notices): id, severity, title, message, link, dismissed",
+          "flags": [],
+          "examples": []
+        },
+        {
+          "name": "notices dismiss",
+          "usage": "nexus notices dismiss <id>",
+          "description": "Stop showing a notice. Signed in, it is dismissed for you on every device; signed out, on this computer only",
+          "flags": [],
+          "examples": []
+        },
+        {
+          "name": "notices send",
+          "usage": "nexus notices send --title T --message M --ends 7d --reason R [--severity info|warning|critical] [--url U] [--surface cli,desktop] [--channel stable,beta,internal] [--from V] [--below V] [--orgs ID,…] [--block] [--starts ISO] [--dry-run]",
+          "description": "Nexus staff: send a notice to the CLI, the desktop app or both; --ends is a time such as 7d or 12h, or an ISO time; --dry-run checks it and sends nothing",
+          "flags": [
+            {
+              "name": "--title",
+              "value": "<T>",
+              "description": "The notice's first line, at most 80 characters"
+            },
+            {
+              "name": "--message",
+              "value": "<M>",
+              "description": "What to do or know, at most 280 characters"
+            },
+            {
+              "name": "--ends",
+              "value": "<7d>",
+              "description": "When the notice stops: a time from now such as 7d or 12h, or an ISO time"
+            },
+            {
+              "name": "--reason",
+              "value": "<R>",
+              "description": "Why: kept with the notice, the withdrawal or the switch, for staff to read later"
+            },
+            {
+              "name": "--severity",
+              "value": "<info|warning|critical>",
+              "description": "info, warning or critical (default: warning)"
+            },
+            {
+              "name": "--url",
+              "value": "<U>",
+              "description": "A link the notice opens: https, on nexus.inc or this project's GitHub repository"
+            },
+            {
+              "name": "--surface",
+              "value": "<cli,desktop>",
+              "description": "Who sees it: cli, desktop or both, comma-separated (default: cli)"
+            },
+            {
+              "name": "--channel",
+              "value": "<stable,beta,internal>",
+              "description": "Only these release channels, comma-separated (default: every channel)"
+            },
+            {
+              "name": "--from",
+              "value": "<V>",
+              "description": "Only from this version up"
+            },
+            {
+              "name": "--below",
+              "value": "<V>",
+              "description": "Only below this version; a block lets this version through"
+            },
+            {
+              "name": "--orgs",
+              "value": "<ID,…>",
+              "description": "Only these organizations, by id, comma-separated (default: everyone)"
+            },
+            {
+              "name": "--block",
+              "description": "Refuse the versions below --below until they update; critical and one surface only"
+            },
+            {
+              "name": "--starts",
+              "value": "<ISO>",
+              "description": "When the notice starts, as an ISO time (default: now)"
+            },
+            {
+              "name": "--dry-run",
+              "description": "Check the notice and show it, and send nothing"
+            }
+          ],
+          "examples": []
+        },
+        {
+          "name": "notices history",
+          "usage": "nexus notices history",
+          "description": "Nexus staff: the notices sent, newest first, who sent each, and whether notices are switched on",
+          "flags": [],
+          "examples": []
+        },
+        {
+          "name": "notices withdraw",
+          "usage": "nexus notices withdraw <id> --reason R",
+          "description": "Nexus staff: end a notice now; every client stops showing it at its next check",
+          "flags": [
+            {
+              "name": "--reason",
+              "value": "<R>",
+              "description": "Why: kept with the notice, the withdrawal or the switch, for staff to read later"
+            }
+          ],
+          "examples": []
+        },
+        {
+          "name": "notices switch",
+          "usage": "nexus notices switch [on|off --reason R]",
+          "description": "Nexus staff: show whether notices are on; switch every notice off or back on",
+          "flags": [
+            {
+              "name": "--reason",
+              "value": "<R>",
+              "description": "Why: kept with the notice, the withdrawal or the switch, for staff to read later"
+            }
+          ],
+          "examples": []
+        }
+      ]
+    },
+    {
       "name": "notifications",
       "usage": "nexus notifications [list|read|done|kinds] [<id>]",
       "description": "Your inbox in this organization, as Nexus UI's notifications page shows it: the items not yet done, newest first. Mark an item read, or done to clear it",
@@ -3002,6 +3135,69 @@
       ]
     },
     {
+      "name": "instructions",
+      "usage": "nexus instructions <command> [options]",
+      "description": "Instructions: yours, and a project's, that Nexus gives every cloud agent session it starts for you. Yours go into the agent's own instructions file; a project's into CLAUDE.md and AGENTS.md beside its repositories",
+      "flags": [],
+      "examples": [
+        "nexus instructions show",
+        "nexus instructions set --file ~/my-instructions.md",
+        "nexus instructions set --project prj_… --text 'Run the tests before you push.'",
+        "nexus instructions clear"
+      ],
+      "subcommands": [
+        {
+          "name": "instructions show",
+          "usage": "nexus instructions show [--project <id>]",
+          "description": "Your instructions, or a project's, as new agent sessions get them",
+          "flags": [
+            {
+              "name": "--project",
+              "value": "<id>",
+              "description": ""
+            }
+          ],
+          "examples": []
+        },
+        {
+          "name": "instructions set",
+          "usage": "nexus instructions set [--project <id>] (--file <path> | --text <text> | -)",
+          "description": "Save your instructions, or a project's (project admins); - reads standard input. At most 64 KiB",
+          "flags": [
+            {
+              "name": "--project",
+              "value": "<id>",
+              "description": ""
+            },
+            {
+              "name": "--file",
+              "value": "<path>",
+              "description": ""
+            },
+            {
+              "name": "--text",
+              "value": "<text>",
+              "description": ""
+            }
+          ],
+          "examples": []
+        },
+        {
+          "name": "instructions clear",
+          "usage": "nexus instructions clear [--project <id>]",
+          "description": "Remove your instructions, or a project's",
+          "flags": [
+            {
+              "name": "--project",
+              "value": "<id>",
+              "description": ""
+            }
+          ],
+          "examples": []
+        }
+      ]
+    },
+    {
       "name": "apps",
       "usage": "nexus apps <command> [options]",
       "description": "Deploy and manage Apps on Nexus. Hosting costs Vercel list price plus 8%. Each app starts with a $10 monthly cap.",
@@ -3217,46 +3413,6 @@
       ]
     },
     {
-      "name": "cursor-agent",
-      "usage": "nexus cursor-agent [--json] [--subscription] [--team <slug>] [--] [cursor-agent args…]",
-      "description": "Cursor on your own Cursor plan: its calls go straight to Cursor, and Nexus records the session",
-      "flags": [
-        {
-          "name": "--json",
-          "description": "A JSON summary on stdout when Cursor exits"
-        },
-        {
-          "name": "--subscription",
-          "description": "Run on your Cursor plan"
-        },
-        {
-          "name": "--team",
-          "value": "<slug>",
-          "description": "The team this session is attributed to (also NEXUS_TEAM)"
-        },
-        {
-          "name": "--model",
-          "value": "<id>",
-          "description": "Cursor's own model flag"
-        }
-      ],
-      "examples": [
-        "nexus cursor-agent -p \"hello\"",
-        "nexus cursor-agent --team web",
-        "nexus cursor-agent -- --resume <id>"
-      ],
-      "exitCodes": [
-        {
-          "code": 0,
-          "meaning": "The agent's own exit code is passed through"
-        },
-        {
-          "code": 2,
-          "meaning": "--api, --via gateway, --model auto or --recording: not available, and the agent does not start"
-        }
-      ]
-    },
-    {
       "name": "grok",
       "usage": "nexus grok [--json] [--subscription] [--team <slug>] [--] [grok args…]",
       "description": "Grok on your own Grok plan: its calls go straight to xAI, and Nexus records the session",
@@ -3332,7 +3488,7 @@
         {
           "name": "--agent",
           "value": "<A>",
-          "description": "With --csv or --jsonl: one agent's sessions (claude or codex or antigravity or cursor or opencode or grok)"
+          "description": "With --csv or --jsonl: one agent's sessions (claude or codex or antigravity or opencode or grok)"
         },
         {
           "name": "--via",
@@ -3374,7 +3530,7 @@
         },
         {
           "name": "agents use",
-          "usage": "nexus agents use <claude|codex|agy|cursor-agent|grok> <gateway|subscription|default>",
+          "usage": "nexus agents use <claude|codex|agy|grok> <gateway|subscription|default>",
           "description": "The route an agent takes when you name none, in every Nexus app you sign in to",
           "flags": [],
           "examples": []
@@ -3806,10 +3962,11 @@
     {
       "name": "sessions",
       "usage": "nexus sessions [list|show|wait|start|send|stop|name|connect|disconnect|mcp] [--json]",
-      "description": "List, start, read, name, message, wait for or stop local Code sessions from a script or another agent. Turn on Outside access in the app first. Each client asks once.",
+      "description": "List, start, read, name, message, wait for or stop local Code sessions from a script or another agent. Turn on Outside access in the app first. Each client asks once. start --cloud starts a headless cloud session through Gateway instead, signed in.",
       "examples": [
         "nexus sessions list",
         "nexus sessions start --project . \"Find why the tests are slow\"",
+        "nexus sessions start --cloud --repo acme/web --agent claude \"Find why the tests are slow\" --wait",
         "nexus sessions send <id> \"Now fix it\"",
         "nexus sessions show <id>",
         "nexus sessions wait <id>",
@@ -3885,7 +4042,7 @@
             {
               "name": "--agent",
               "value": "<A>",
-              "description": "claude or codex or nexus or antigravity or cursor or grok; default: the project's"
+              "description": "claude or codex or nexus or antigravity or grok; default: the project's"
             },
             {
               "name": "--model",
@@ -3913,9 +4070,43 @@
             {
               "name": "--json",
               "description": "Print only JSON on stdout"
+            },
+            {
+              "name": "--cloud",
+              "description": "Start a headless cloud session through Gateway, signed in, not in Nexus for desktop"
+            },
+            {
+              "name": "--repo",
+              "value": "<owner/name>",
+              "description": "With --cloud: the GitHub repository its machine clones, owner/name; default: none"
+            },
+            {
+              "name": "--title",
+              "value": "<T>",
+              "description": "With --cloud: the session's title"
+            },
+            {
+              "name": "--idempotency-key",
+              "value": "<K>",
+              "description": "With --cloud: names the session, so the same start again answers the same session; default: a new key"
+            },
+            {
+              "name": "--wait",
+              "description": "With --cloud: wait until the session runs, stops or fails (exit 1 when it fails)"
+            },
+            {
+              "name": "--timeout",
+              "value": "<S>",
+              "description": "Wait up to this many seconds (default 1800)"
             }
           ],
-          "examples": []
+          "examples": [],
+          "variants": [
+            {
+              "usage": "nexus sessions start \"<prompt>\" --cloud [--repo owner/name] [--agent A] [--model M] [--title T] [--idempotency-key K] [--wait] [--timeout S] [--json]",
+              "description": "Start a headless cloud session through Gateway, signed in, instead of in Nexus for desktop: its machine clones --repo and its agent (claude or codex; with no --agent, --model picks it) gets the prompt. Prints the session's id; --wait reads it until it runs, stops or fails"
+            }
+          ]
         },
         {
           "name": "sessions send",
@@ -3975,6 +4166,49 @@
               "name": "--name",
               "value": "<N>",
               "description": "The name the app shows for this client (default: nexus CLI)"
+            }
+          ],
+          "examples": []
+        }
+      ],
+      "flags": [
+        {
+          "name": "--json",
+          "description": "Print only JSON on stdout"
+        }
+      ]
+    },
+    {
+      "name": "app",
+      "usage": "nexus app [find|do] [--json]",
+      "description": "Find and run the Nexus app's actions from a script, as agents in Nexus do: archive, pin, rename or snooze sessions, pin or fold projects, open or change settings. Through Outside access, like nexus sessions: find needs read access, do needs act unless the action only reads. A change shows an Undo notice in the app that names the nexus CLI.",
+      "examples": [
+        "nexus app find archive",
+        "nexus app do session.archive '{\"session_ids\": [\"t_1\"]}'",
+        "nexus app do side_pane.toggle",
+        "nexus app do app.undo '{\"token\": \"u_…\"}'"
+      ],
+      "subcommands": [
+        {
+          "name": "app find",
+          "usage": "nexus app find [<query>] [--json]",
+          "description": "The app actions that match the query, all for none: id, tier (read, reversible or confirm) and what it does",
+          "flags": [
+            {
+              "name": "--json",
+              "description": "Print only JSON on stdout"
+            }
+          ],
+          "examples": []
+        },
+        {
+          "name": "app do",
+          "usage": "nexus app do <id> [<json-args>] [--json]",
+          "description": "Run an action with its arguments, a JSON object (- reads stdin). A change shows an Undo notice in Nexus and prints its undo token; an action of tier confirm asks the person first, so do it in Nexus",
+          "flags": [
+            {
+              "name": "--json",
+              "description": "Print only JSON on stdout"
             }
           ],
           "examples": []

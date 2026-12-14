@@ -141,6 +141,45 @@ impl Workspace {
         status_of(super::side_chat_status::roll_up(mark, sides))
     }
 
+    /// Tells the notifier what this window shows, and whether it has the focus (`notify.rs`). A server's session goes
+    /// by its machine too, as a server's notifications name it. The panel shows no session.
+    pub(super) fn tell_viewing(&self, window: &Window, cx: &App) {
+        if self.panel {
+            return;
+        }
+        let on_screen = match &self.view {
+            View::Code(view) => Some(view.id.as_str()),
+            View::Pull(page) => Some(page.read(cx).thread_id()),
+            _ => None,
+        };
+        let on_screen = on_screen.map(|id| {
+            let machine = self.session_by_id(id).and_then(|session| session.machine.as_deref());
+            crate::notify::screen_key(machine, id)
+        });
+        if let Some(thread_id) = crate::notify::viewing(
+            window.window_handle().window_id().as_u64(),
+            window.is_window_active(),
+            on_screen.as_deref(),
+        ) {
+            crate::pr_watch::seen(&thread_id);
+        }
+    }
+
+    /// What the window shows changed: the notifier hears it after this update. `set_view` and the Code list landing
+    /// call it; the window's activation tells it at once.
+    pub(super) fn viewing_changed(&self, cx: &mut Context<Self>) {
+        let this = cx.entity().downgrade();
+        let window = self.window_handle;
+        cx.defer(move |cx| {
+            let told = window.update(cx, |_, window, cx| {
+                this.update(cx, |this, cx| this.tell_viewing(window, cx))
+            });
+            if let Err(error) = told.and_then(|told| told) {
+                eprintln!("nexus-desktop-gpui: viewing: {error}");
+            }
+        });
+    }
+
     /// The sessions were read again: each one seen for the first time counts as seen, and the open one is seen now.
     /// Side chats count as sessions here, so a side chat the person has on screen is seen too.
     pub(super) fn note_seen(&self, cx: &mut App) {
@@ -156,7 +195,7 @@ impl Workspace {
             .projects
             .iter()
             .flat_map(|project| project.sessions.iter())
-            .chain(self.archived_code.iter())
+            .chain(self.code_list.archived.iter())
             .flat_map(|session| {
                 std::iter::once((session.id.as_str(), session.updated_at)).chain(
                     session
@@ -205,6 +244,10 @@ impl Workspace {
         Some((side.id.clone(), side.activity.updated_at))
     }
 }
+
+#[cfg(test)]
+#[path = "seen_viewing_tests.rs"]
+mod viewing_tests;
 
 #[cfg(test)]
 mod tests {

@@ -5,6 +5,9 @@ use super::*;
 
 pub const TOKEN_FILE: &str = "token";
 pub const TOKEN_PATH: &str = "~/.nexus/host/token";
+/// The host's call that redacts the known secret values in a write's JSON body, for a client in its folder: the
+/// built-in `nexus` server and, on a cloud machine, the agent's `nexus` CLI.
+pub const REDACT_CALL: &str = "host_redact_mcp_body";
 
 pub(super) struct HostSocket;
 

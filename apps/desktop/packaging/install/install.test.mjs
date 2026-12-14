@@ -107,11 +107,17 @@ function writeManifest(dir, downloads, { multiline = false } = {}) {
   writeFileSync(join(dir, "manifest.json"), `{\n  "version": "9.9.9",\n  "platforms": {"darwin-aarch64-dmg": {"url": "${BASE}/9.9.9/x.dmg", "signature": "abc"}},\n  "downloads": {\n${entries.join(",\n")}\n  }\n}\n`);
 }
 
-function macFixture(t, { sha256, url = `${BASE}/9.9.9/nexus-desktop-9.9.9-macos-arm64.dmg`, multiline = false } = {}) {
+// `arch` is the disk images the release holds: "arm64" (a release before the Intel build), "x86_64" or "both".
+function macFixture(t, { sha256, url, multiline = false, arch = "arm64" } = {}) {
   const dir = fixture(t);
   const dmg = "fake disk image";
-  writeFileSync(join(dir, "files", "nexus-desktop-9.9.9-macos-arm64.dmg"), dmg);
-  writeManifest(dir, { "macos-arm64-dmg": { url, sha256: sha256 ?? sha(dmg) } }, { multiline });
+  const downloads = {};
+  for (const a of arch === "both" ? ["arm64", "x86_64"] : [arch]) {
+    const file = `nexus-desktop-9.9.9-macos-${a}.dmg`;
+    writeFileSync(join(dir, "files", file), dmg);
+    downloads[`macos-${a}-dmg`] = { url: url ?? `${BASE}/9.9.9/${file}`, sha256: sha256 ?? sha(dmg) };
+  }
+  writeManifest(dir, downloads, { multiline });
   const apps = join(dir, "apps", "Applications");
   mkdirSync(join(apps, "Nexus.app"), { recursive: true });
   writeFileSync(join(apps, "Nexus.app", "marker"), "old app");
@@ -253,12 +259,31 @@ for (const signal of ["TERM", "INT"]) {
   });
 }
 
-test("macOS: an Intel Mac is refused before any download", (t) => {
-  const { dir } = macFixture(t);
-  const r = run(dir, { env: { FAKE_APPLE_SILICON: "0" } });
+test("macOS: an Intel Mac installs the x86_64 disk image", (t) => {
+  const { dir, apps } = macFixture(t, { arch: "x86_64" });
+  const r = run(dir, { env: { FAKE_APPLE_SILICON: "0", FAKE_ARCH: "x86_64" } });
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(marker(apps), "new app");
+  assert.match(r.calls, /^curl .*nexus-desktop-9\.9\.9-macos-x86_64\.dmg$/m);
+  assert.doesNotMatch(r.calls, /macos-arm64/);
+});
+
+test("macOS: Apple silicon takes the arm64 disk image, even from a shell under Rosetta", (t) => {
+  const { dir, apps } = macFixture(t, { arch: "both" });
+  const r = run(dir, { env: { FAKE_APPLE_SILICON: "1", FAKE_ARCH: "x86_64" } });
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(marker(apps), "new app");
+  assert.match(r.calls, /^curl .*nexus-desktop-9\.9\.9-macos-arm64\.dmg$/m);
+  assert.doesNotMatch(r.calls, /macos-x86_64/);
+});
+
+test("macOS: an Intel Mac and a release without its build fails before any download", (t) => {
+  const { dir, apps } = macFixture(t);
+  const r = run(dir, { env: { FAKE_APPLE_SILICON: "0", FAKE_ARCH: "x86_64" } });
   assert.equal(r.status, 1);
-  assert.match(r.stderr, /Apple silicon/);
-  assert.doesNotMatch(r.calls, /dmg/);
+  assert.match(r.stderr, /has no macos-x86_64-dmg download/);
+  assert.doesNotMatch(r.calls, /\.dmg/);
+  assert.equal(marker(apps), "old app");
 });
 
 test("a download address outside downloads.nexus.inc/desktop/stable is refused", (t) => {

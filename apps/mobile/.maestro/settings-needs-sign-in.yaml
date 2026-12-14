@@ -1,0 +1,16 @@
+# Settings is behind sign-in: a signed-out link to it lands on the sign-in screen.
+appId: ${APP_ID}
+---
+# action: app.launch-signed-out
+- launchApp:
+    clearState: true
+- extendedWaitUntil:
+    visible: "Sign in to Nexus"
+    timeout: 300000
+
+# action: nav.open-settings
+- openLink: nexus://settings
+- extendedWaitUntil:
+    visible: "Sign in to Nexus"
+    timeout: 30000
+- assertVisible: "Continue with Google"

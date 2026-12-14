@@ -57,9 +57,7 @@ impl ShareState {
 
     /// Why an audience is off: the organization's policy, or public page links turned off.
     pub(super) fn blocked(&self, kind: Audience) -> Option<&'static str> {
-        kind.blocked(&self.policy, &self.role).or((kind == Audience::Public
-            && self.policy["artifacts.pages.public"] == false)
-            .then_some("Your organization has turned off public links for pages."))
+        blocked(kind, &self.policy, &self.role)
     }
 
     fn typed(&self, cx: &App) -> Vec<String> {
@@ -304,12 +302,19 @@ impl LibraryDialog {
     }
 }
 
-fn shares_path(page: &str) -> String {
+pub(in crate::workspace) fn shares_path(page: &str) -> String {
     nexus_client::library::shares_of_session(page)
 }
 
+/// Why a page may not be shared with `kind`: the organization's policy for `role`, or public page links turned off.
+pub(in crate::workspace) fn blocked(kind: Audience, policy: &Value, role: &str) -> Option<&'static str> {
+    kind.blocked(policy, role)
+        .or((kind == Audience::Public && policy["artifacts.pages.public"] == false)
+            .then_some("Your organization has turned off public links for pages."))
+}
+
 /// The active shares in a list answer, newest first.
-fn active(answer: &Value) -> Vec<Value> {
+pub(in crate::workspace) fn active(answer: &Value) -> Vec<Value> {
     let mut shares: Vec<Value> = answer["artifacts"]
         .as_array()
         .into_iter()
@@ -322,7 +327,7 @@ fn active(answer: &Value) -> Vec<Value> {
 }
 
 /// A share's link to copy: the public link when there is one, made absolute on the site.
-pub(super) fn link(share: &Value, site: &str) -> Option<String> {
+pub(in crate::workspace) fn link(share: &Value, site: &str) -> Option<String> {
     ["publicUrl", "viewerUrl", "url"]
         .into_iter()
         .find_map(|key| share[key].as_str())
@@ -335,7 +340,7 @@ pub(super) fn editable(kind: Audience) -> bool {
 }
 
 /// The choices for a public link's expiry, within the organization's maximum, as Nexus UI's `expiryChoices`.
-pub(super) fn expiry_choices(policy: &Value) -> Vec<(String, String)> {
+pub(in crate::workspace) fn expiry_choices(policy: &Value) -> Vec<(String, String)> {
     let rule = &policy["artifacts.external.expiry"];
     let max = rule["maxDays"].as_u64();
     let mut choices: Vec<(String, String)> = [
@@ -409,11 +414,11 @@ fn share_body(
     Ok(body)
 }
 
-fn word<'a>(value: &'a Value, key: &str) -> &'a str {
+pub(in crate::workspace) fn word<'a>(value: &'a Value, key: &str) -> &'a str {
     value[key].as_str().unwrap_or_default()
 }
 
-fn strings(value: &Value) -> Vec<String> {
+pub(in crate::workspace) fn strings(value: &Value) -> Vec<String> {
     value
         .as_array()
         .into_iter()
@@ -436,7 +441,7 @@ fn split(text: &str) -> Vec<String> {
 }
 
 /// The teams or members to tick: an id the Gateway reads (a team's slug, a member's email) and a label.
-fn choices(answer: &Value, key: &str, id_key: &str) -> Vec<(String, String)> {
+pub(in crate::workspace) fn choices(answer: &Value, key: &str, id_key: &str) -> Vec<(String, String)> {
     answer[key]
         .as_array()
         .into_iter()

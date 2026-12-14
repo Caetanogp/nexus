@@ -42,7 +42,7 @@ pub(super) fn choice(id: &str) -> Option<SessionAwake> {
 /// The session menu's short word for the choice, beside "Keep awake".
 pub(super) fn choice_label(id: &str) -> &'static str {
     match choice(id) {
-        None => "Settings",
+        None => "Follow settings",
         Some(SessionAwake::Always) => "Always",
         Some(SessionAwake::Never) => "Never",
     }
@@ -164,6 +164,7 @@ mod tests {
             CHOICES.map(|(_, choice, ..)| choice),
             [None, Some(SessionAwake::Always), Some(SessionAwake::Never)]
         );
-        assert_eq!(choice_label("a session with no choice"), "Settings");
+        // The same words as the choice it names.
+        assert_eq!(choice_label("a session with no choice"), CHOICES[0].2);
     }
 }

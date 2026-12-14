@@ -1,0 +1,38 @@
+# The desktop app's setup lines: what blocks an action, its fix, and who can fix it
+# (`apps/desktop/ARCHITECTURE.md`, step 4). Uses the base crates and the agents crate. Every dependency at the app's
+# versions.
+[package]
+name = "nexus-desktop-setup"
+description = "Nexus Desktop's setup lines: a missing key, plans off, an agent not installed, a sign-in, a role."
+version = "0.1.0"
+edition = "2024"
+rust-version.workspace = true
+publish = false
+license = "MIT"
+
+[features]
+# Grok on the person's subscription. The app turns it on with its own `grok` feature.
+grok = ["nexus-desktop-agents/grok"]
+# `Fixer::inert`, for the app's page tests. `cfg(test)` is set only for this crate's own tests.
+test-support = []
+
+[dependencies]
+gpui-kit = { version = "=0.9.0", features = ["tree-sitter-languages"] }
+nexus-desktop-core = { path = "../nexus-desktop-core" }
+nexus-desktop-ui = { path = "../nexus-desktop-ui" }
+nexus-desktop-services = { path = "../nexus-desktop-services" }
+nexus-desktop-models = { path = "../nexus-desktop-models" }
+nexus-desktop-agents = { path = "../nexus-desktop-agents" }
+nexus-pull-requests = { path = "../nexus-pull-requests" }
+nexus-workbench = { path = "../nexus-workbench", features = ["opencode"] }
+nexus-client = { path = "../nexus-client", features = ["mcp"] }
+serde_json = { version = "=1.0.157", features = ["preserve_order"] }
+# Dates in the paying words (`pay_notice.rs`) and the limits' resets (`limit_stop.rs`).
+chrono = { version = "=0.4.45", default-features = false, features = ["clock", "std"] }
+log = { version = "=0.4.35", features = ["std"] }
+
+[dev-dependencies]
+# GPUI's test platform (`TestAppContext`) for the lines' tests.
+gpui-pre = { version = "=0.3.11", features = ["test-support"] }
+nexus-desktop-ui = { path = "../nexus-desktop-ui", features = ["test-support"] }
+nexus-desktop-agents = { path = "../nexus-desktop-agents", features = ["test-support"] }

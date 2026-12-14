@@ -19,8 +19,11 @@ import { font, mono, text, useTheme, type Theme } from "@/theme";
  * the right, each turn's line (the model and its cost, then how it ended), the agent's answer as Markdown, and a run
  * of work as one card of rows. A row with a body (a command's output, an edit's lines) opens in place.
  */
-export const TimelineItemView = memo(function TimelineItemView({ item, images, model, view = "normal", outputActions = false }: {
+type TaskOutputAction = (toolUseId: string) => (() => void) | undefined;
+
+export const TimelineItemView = memo(function TimelineItemView({ item, images, model, view = "normal", outputActions = false, taskOutput }: {
   item: TimelineItem; images: Map<string, InlineImage>; model: (id: string) => string; view?: TranscriptView; outputActions?: boolean;
+  taskOutput?: TaskOutputAction;
 }) {
   const theme = useTheme();
   switch (item.kind) {
@@ -81,8 +84,8 @@ export const TimelineItemView = memo(function TimelineItemView({ item, images, m
       return (
         <View style={[styles.card, { backgroundColor: theme.card }]}>
           {groupTranscriptSteps(item.steps, view).map((group) => group.kind === "routine" && group.steps.length > 1
-            ? <RoutineSteps key={`${group.key}:${view}`} steps={group.steps} view={view} />
-            : <StepRow key={`${group.key}:${view}`} step={group.kind === "step" ? group.step : group.steps[0]!} view={view} />)}
+            ? <RoutineSteps key={`${group.key}:${view}`} steps={group.steps} view={view} taskOutput={taskOutput} />
+            : <StepRow key={`${group.key}:${view}`} step={group.kind === "step" ? group.step : group.steps[0]!} view={view} taskOutput={taskOutput} />)}
         </View>
       );
     case "question":
@@ -158,7 +161,7 @@ function OutputAction({ label, onPress }: { label: string; onPress: () => void }
   </Pressable>;
 }
 
-function RoutineSteps({ steps, view }: { steps: Step[]; view: TranscriptView }) {
+function RoutineSteps({ steps, view, taskOutput }: { steps: Step[]; view: TranscriptView; taskOutput?: TaskOutputAction }) {
   const theme = useTheme();
   const [open, setOpen] = useState(false);
   return <>
@@ -171,14 +174,15 @@ function RoutineSteps({ steps, view }: { steps: Step[]; view: TranscriptView }) 
         <Icon name={open ? "chevron" : "forward"} size={11} color={theme.tertiary} />
       </View>
     </Pressable>
-    {open ? steps.map((step) => <StepRow key={step.key} step={step} view={view} />) : null}
+    {open ? steps.map((step) => <StepRow key={step.key} step={step} view={view} taskOutput={taskOutput} />) : null}
   </>;
 }
 
 /** One step: its mark, the verb and what it acts on, the short fact on the right; a tap opens its body. */
-function StepRow({ step, view }: { step: Step; view: TranscriptView }) {
+function StepRow({ step, view, taskOutput }: { step: Step; view: TranscriptView; taskOutput?: TaskOutputAction }) {
   const theme = useTheme();
   const [open, setOpen] = useState(view === "verbose" || (view === "thinking" && step.kind === "thinking"));
+  const showTaskOutput = open && step.body?.kind === "output" && step.body.truncated ? taskOutput?.(step.body.toolUseId) : undefined;
   const active = step.state === "running" || step.state === "asking";
   const color = active ? theme.foreground : theme.muted;
   const extra = step.state === "asking" ? "Needs you" : step.extra;
@@ -214,6 +218,7 @@ function StepRow({ step, view }: { step: Step; view: TranscriptView }) {
         {head}
       </Pressable>
       {open ? <StepBody body={step.body} theme={theme} preview={view === "verbose"} /> : null}
+      {showTaskOutput ? <OutputAction label="Show full output" onPress={showTaskOutput} /> : null}
     </View>
   );
 }

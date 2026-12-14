@@ -1,26 +1,37 @@
-//! A cloud session started from a Gateway project: `POST /v1/sessions` with `projectId`. Gateway gives the session a
-//! machine of its own with every repository of the project the person can read, runs the project's setup at boot, and
-//! starts the session there with the first message. The app then reaches that machine through the relay, as any of its
-//! cloud machines (`GET /v1/cloud/machines` lists it with `sessionId` `cs_…`).
-//!
-//! A start from a repository alone does not come here: it stays on `POST /v1/cloud/machines` ([`super::gateway`]).
+//! A cloud session Gateway starts: `POST /v1/sessions` with a Gateway project, with one repository, or with neither
+//! (an empty workspace). Gateway gives the session a machine of its own, sets the repository up at boot, and starts the
+//! session there with the first message. The app then reaches that machine through the relay, as any of its cloud
+//! machines (`GET /v1/cloud/machines` lists it with `sessionId` `cs_…`).
 
-use nexus_client::Method;
+use nexus_client::sessions;
 use nexus_credentials::person_github::TOKEN_HEADER as GITHUB_TOKEN_HEADER;
+use nexus_workbench::event::Effort;
 use serde_json::{Value, json};
 
-use super::gateway::{GatewayCloud, GatewayMachine, error, valid_id};
+use super::gateway::{GatewayCloud, GatewayMachine, error, start_error};
 use super::{CHANGED, Cloud, MachineView};
 use crate::{Error, Result};
 
-/// A start from a project: what `POST /v1/sessions` reads.
+/// What a start names at Gateway: a Gateway project, one repository, or neither.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ProjectStart {
-    /// The Gateway project, `prj_…`.
-    pub project: String,
+pub enum Target {
+    /// `prj_…`: every repository of the project the person can read, and the project's setup.
+    Project(String),
+    /// `owner/name`: that repository alone.
+    Repo(String),
+    /// Neither: an empty workspace, with no clone and no setup (`NEXUS_CLOUD_PLAIN_SESSIONS`).
+    Plain,
+}
+
+/// A start: what `POST /v1/sessions` reads.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SessionStart {
+    pub target: Target,
     /// The agent's id (`claude`, `codex`).
     pub agent: String,
     pub model: Option<String>,
+    pub permission_mode: String,
+    pub effort: Option<Effort>,
     /// The first message.
     pub prompt: String,
     pub title: String,
@@ -30,125 +41,80 @@ pub struct ProjectStart {
     pub payer: &'static str,
 }
 
-impl ProjectStart {
-    /// The body. It never names a repository: a start names a project or a repository, not both.
+impl SessionStart {
+    /// The body. It names a project or a repository, never both, and neither for an empty workspace.
     pub fn body(&self) -> Value {
         let title = self.title.trim();
-        json!({
-            "projectId": self.project,
+        let mut body = json!({
             "agent": self.agent,
             "model": self.model.as_deref().map(str::trim).filter(|model| !model.is_empty()),
+            "permissionMode": self.permission_mode,
+            "effort": self.effort,
             "prompt": self.prompt,
             "title": (!title.is_empty()).then_some(title),
             "idempotencyKey": self.key,
             "payer": self.payer,
-        })
+        });
+        match &self.target {
+            Target::Project(project) => body["projectId"] = json!(project),
+            Target::Repo(repo) => body["repo"] = json!(repo),
+            Target::Plain => {}
+        }
+        body
     }
 }
 
-/// Gateway's session (`{id, repo, state, threadId, error, machine}`).
-#[derive(Debug, Clone, PartialEq)]
-pub struct CloudSession {
-    /// `cs_…`.
-    pub id: String,
-    /// The project's first repository, `owner/name`.
-    pub repo: Option<String>,
-    /// `starting`, `running`, `failed` or `stopped`.
-    pub state: String,
-    /// The session on its machine, once the host started it.
-    pub thread_id: Option<String>,
-    pub error: Option<String>,
-    pub machine: Option<GatewayMachine>,
-}
-
-impl CloudSession {
-    pub fn from_json(value: &Value) -> Option<CloudSession> {
-        let text = |key: &str| {
-            value
-                .get(key)
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|text| !text.is_empty())
-                .map(str::to_string)
-        };
-        Some(CloudSession {
-            id: text("id").filter(|id| valid_id(id))?,
-            repo: text("repo"),
-            state: text("state").unwrap_or_else(|| "starting".into()),
-            thread_id: text("threadId"),
-            error: text("error"),
-            machine: value.get("machine").and_then(GatewayMachine::from_json),
-        })
-    }
-
-    /// Whether it ended before its host started it.
-    pub fn ended(&self) -> bool {
-        matches!(self.state.as_str(), "failed" | "stopped")
-    }
-}
+/// Gateway's session ([`nexus_client::sessions::Session`]) and its state.
+pub use nexus_client::sessions::{Session as CloudSession, State};
 
 impl GatewayCloud {
-    /// Starts a session from project `start.project`. `github` is the person's own GitHub token; without one, Gateway
-    /// uses the GitHub connection saved in Nexus, else refuses with 409 `github_connection_required`.
-    pub async fn start_project(&self, start: &ProjectStart, github: Option<&str>) -> Result<CloudSession> {
+    /// Starts `start`: a project's session, one repository's, or an empty workspace's. `github` is the person's own
+    /// GitHub token; without one, Gateway uses the GitHub connection saved in Nexus, else refuses with 409
+    /// `github_connection_required`.
+    pub async fn start_session(&self, start: &SessionStart, github: Option<&str>) -> Result<CloudSession> {
         let mut headers = Vec::new();
         if let Some(github) = github.map(str::trim).filter(|github| !github.is_empty()) {
             headers.push((GITHUB_TOKEN_HEADER.to_string(), github.to_string()));
         }
-        let answer = self
-            .client()
-            .call_with(Method::POST, "/v1/sessions", &headers, Some(start.body()))
+        sessions::start(self.client(), start.body(), &start.key, &headers)
             .await
-            .map_err(error)?;
-        CloudSession::from_json(&answer).ok_or_else(|| Error::Other("Nexus answered no session.".into()))
+            .map_err(start_error)
     }
 
     /// Session `id` as Gateway has it now.
     pub async fn session(&self, id: &str) -> Result<CloudSession> {
-        if !valid_id(id) {
-            return Err(Error::Other(format!("{id:?} is not a cloud session id.")));
-        }
-        let answer = self.client().get(&format!("/v1/sessions/{id}")).await.map_err(error)?;
-        CloudSession::from_json(&answer).ok_or_else(|| Error::Other("Nexus answered no session.".into()))
+        sessions::get(self.client(), id).await.map_err(error)
     }
 
     /// Stops session `id`: its agent stops, and its machine sleeps.
     pub async fn stop_session(&self, id: &str) -> Result<()> {
-        if !valid_id(id) {
-            return Err(Error::Other(format!("{id:?} is not a cloud session id.")));
-        }
-        match self
-            .client()
-            .post(&format!("/v1/sessions/{id}/stop"), json!({}))
-            .await
-            .map_err(error)
-        {
+        match sessions::stop(self.client(), id).await.map_err(error) {
             Ok(_) | Err(Error::NotFound) => Ok(()),
             Err(error) => Err(error),
         }
     }
 }
 
-/// What a project start answered: Gateway's session, and its machine as this app saved it (None until Gateway names
-/// one: the next list brings it).
+/// What a start answered: Gateway's session, and its machine as this app saved it (None until Gateway names one: the
+/// next list brings it).
 #[derive(Debug, Clone)]
-pub struct ProjectStarted {
+pub struct Started {
     pub session: CloudSession,
     pub machine: Option<MachineView>,
 }
 
 impl Cloud {
-    /// Starts a session from a Gateway project (`POST /v1/sessions`), saves its machine and brings it up, as
-    /// [`Cloud::create_for`] does for a repository. Asked again with the same key, Gateway answers the same session.
-    /// A refusal keeps Gateway's code, so the app can say why.
-    pub async fn start_project(&self, start: &ProjectStart) -> Result<ProjectStarted> {
+    /// Starts a session through Gateway (`POST /v1/sessions`), saves its machine and brings it up as any of the
+    /// person's machines. Asked again with the same key, Gateway answers the same session. A refusal keeps Gateway's
+    /// code, so the app can say why.
+    pub async fn start_session(&self, start: &SessionStart) -> Result<Started> {
         let inner = &self.inner;
         let owner = inner.owner().map_err(Error::Other)?;
         // A sync waits, so it never forgets the machine between Gateway's answer and the save.
         let _sync = inner.sync_lock.lock().await;
         let owned = inner.provider(owner).map_err(Error::Other)?;
         let github = inner.secrets(owner).ok().and_then(|secrets| secrets.github);
-        let session = match owned.gateway()?.start_project(start, github.as_deref()).await {
+        let session = match owned.gateway()?.start_session(start, github.as_deref()).await {
             Ok(session) => session,
             Err(error) => {
                 inner.refused(owner, &error);
@@ -156,7 +122,8 @@ impl Cloud {
             }
         };
         let repo = session.repo.as_deref().map(|repo| format!("https://github.com/{repo}"));
-        let machine = match &session.machine {
+        let made = session.machine.as_ref().and_then(GatewayMachine::from_json);
+        let machine = match &made {
             None => None,
             Some(made) => {
                 let saved = inner
@@ -175,18 +142,18 @@ impl Cloud {
                 Some(saved)
             }
         };
-        Ok(ProjectStarted { session, machine })
+        Ok(Started { session, machine })
     }
 
-    /// Project session `id` as Gateway has it now.
-    pub async fn project_session(&self, id: &str) -> Result<CloudSession> {
+    /// Gateway session `id` as it has it now.
+    pub async fn gateway_session(&self, id: &str) -> Result<CloudSession> {
         let owner = self.inner.owner().map_err(Error::Other)?;
         let owned = self.inner.provider(owner).map_err(Error::Other)?;
         owned.gateway()?.session(id).await
     }
 
-    /// Stops project session `id` at Gateway.
-    pub async fn stop_project_session(&self, id: &str) -> Result<()> {
+    /// Stops Gateway session `id`.
+    pub async fn stop_gateway_session(&self, id: &str) -> Result<()> {
         let owner = self.inner.owner().map_err(Error::Other)?;
         let owned = self.inner.provider(owner).map_err(Error::Other)?;
         owned.gateway()?.stop_session(id).await
@@ -197,11 +164,13 @@ impl Cloud {
 mod tests {
     use super::*;
 
-    fn start() -> ProjectStart {
-        ProjectStart {
-            project: "prj_abcdefabcdef".into(),
+    fn start() -> SessionStart {
+        SessionStart {
+            target: Target::Project("prj_abcdefabcdef".into()),
             agent: "claude".into(),
             model: Some(" ".into()),
+            permission_mode: "plan".into(),
+            effort: None,
             prompt: "Fix the login".into(),
             title: "Fix the login".into(),
             key: "req-1".into(),
@@ -216,24 +185,33 @@ mod tests {
         assert!(body.get("repo").is_none(), "a project or a repository, never both");
         assert_eq!(body["idempotencyKey"], "req-1");
         assert_eq!(body["payer"], "nexus");
+        assert_eq!(body["permissionMode"], "plan");
+        assert_eq!(body["effort"], Value::Null);
         assert_eq!(body["model"], Value::Null, "a blank model lets the agent pick");
     }
 
     #[test]
-    fn reads_a_session_with_its_machine() {
-        let session = CloudSession::from_json(&json!({
-            "id": "cs_1", "repo": "acme/api", "state": "starting", "threadId": null,
-            "machine": { "id": "cm_1", "sessionId": "cs_1", "state": "creating" },
-        }))
-        .unwrap_or_else(|| panic!("not read"));
-        assert_eq!(
-            session.machine.as_ref().map(|machine| machine.id.as_str()),
-            Some("cm_1")
-        );
-        assert_eq!(session.thread_id, None);
-        assert!(!session.ended());
-        assert_eq!(CloudSession::from_json(&json!({ "id": "../x" })), None);
-        let failed = CloudSession::from_json(&json!({ "id": "cs_2", "state": "failed", "error": "boom" }));
-        assert!(failed.is_some_and(|session| session.ended()));
+    fn a_repository_start_names_the_repository_and_never_a_project() {
+        let body = SessionStart {
+            target: Target::Repo("acme/api".into()),
+            ..start()
+        }
+        .body();
+        assert_eq!(body["repo"], "acme/api");
+        assert!(body.get("projectId").is_none(), "a project or a repository, never both");
+        assert_eq!(body["prompt"], "Fix the login");
+    }
+
+    #[test]
+    fn an_empty_workspace_start_names_neither_a_project_nor_a_repository() {
+        let body = SessionStart {
+            target: Target::Plain,
+            ..start()
+        }
+        .body();
+        assert!(body.get("repo").is_none(), "a plain session clones nothing");
+        assert!(body.get("projectId").is_none(), "a plain session has no project");
+        assert_eq!(body["agent"], "claude");
+        assert_eq!(body["prompt"], "Fix the login");
     }
 }

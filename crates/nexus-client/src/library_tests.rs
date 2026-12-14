@@ -15,6 +15,11 @@ fn paths_name_each_route_once_and_encode_ids() {
     assert_eq!(artifact_markdown("a b"), "/v1/artifacts/a%20b.md");
     assert_eq!(artifact_frame("a b"), "/v1/artifacts/a%20b/frame");
     assert_eq!(artifact_access_form("a b"), "/v1/artifacts/a+b/access");
+    assert_eq!(artifact_remix("a b"), "/v1/artifacts/a%20b/remix");
+    assert_eq!(
+        page_export("p 1", "html", 2),
+        "/v1/pages/p%201/export?format=html&version=2"
+    );
     assert_eq!(
         shares_of_session("s 1"),
         "/v1/artifacts?scope=shared_by_me&session=s%201&status=active&limit=50"

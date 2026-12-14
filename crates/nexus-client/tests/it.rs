@@ -7,9 +7,10 @@ mod base_copies;
 mod blocking;
 mod client;
 mod commit_trailer;
-mod contract_copies;
 mod fence;
 mod if_match;
+mod mcp_contract;
+mod rate_limit;
 #[cfg(all(feature = "runner", unix))]
 mod runner;
 mod subscriptions;

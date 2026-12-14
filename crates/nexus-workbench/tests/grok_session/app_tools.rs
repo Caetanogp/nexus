@@ -100,6 +100,9 @@ async fn grok_discovers_app_tools_in_each_mode_and_uses_native_approval() {
                 "terminal_list",
                 "terminal_interrupt",
                 "terminal_stop",
+                // The app actions: Grok's own mode decides whether it asks, as for the other app tools.
+                "find_app_action",
+                "do_app_action",
             ])
             .collect();
         assert_eq!(names, expected, "{mode:?}");

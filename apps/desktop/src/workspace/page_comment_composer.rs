@@ -2,8 +2,8 @@
 //! and at the foot of the comments list (the whole page). For the page's owner, a Send to Nexus check under the field
 //! stands for an `@Nexus` chip at its start: unchecking it takes the chip away, and typing `@Nexus` checks it again.
 //! The check is remembered for the next comment (`paths::send_comments_to_nexus`). A comment sent with it checked goes
-//! to Nexus after it is posted: the card or the list runs Ask Nexus on its thread. Others do not see the check (Gateway
-//! lets only the owner ask).
+//! to Nexus after it is posted: to its thread's side chat on this computer (`page_comments_nexus.rs`). Others do not see
+//! the check.
 //!
 //! Enter sends, Shift-Enter starts a line; the round arrow is faded until there is text.
 
@@ -139,20 +139,22 @@ impl Render for PageCommentComposer {
         let typed = !self.field.read(cx).value().trim().is_empty();
         let enabled = typed && !self.sending;
         let chip = self.asks().then(|| mention_chip(stem, palette));
+        // The text area keeps 10px across and 8px down of its own: the chip and the foot line up with its text.
         v_flex()
             .flex_none()
-            .px(px(12.))
-            .pt(px(10.))
+            .px(px(2.))
+            .pt(px(2.))
             .pb(px(8.))
-            .gap(px(6.))
             .rounded(px(crate::tokens::radius::CARD))
             .border_1()
             .border_color(palette.border)
             .child(
-                h_flex().items_start().gap(px(4.)).children(chip).child(
+                h_flex().items_start().children(chip).child(
                     div()
                         .flex_1()
                         .min_w(px(0.))
+                        .text_size(px(TEXT_SIZE))
+                        .line_height(px(LINE_HEIGHT))
                         .debug_selector(move || format!("{stem}-field"))
                         .child(Textarea::new(&self.field).appearance(false)),
                 ),
@@ -160,6 +162,9 @@ impl Render for PageCommentComposer {
             .child(
                 h_flex()
                     .h(px(28.))
+                    .pl(px(TEXT_INSET))
+                    .pr(px(6.))
+                    .items_center()
                     .gap(px(8.))
                     .when(self.owner, |foot| {
                         let ask = self.ask;
@@ -193,16 +198,34 @@ impl Render for PageCommentComposer {
     }
 }
 
-/// The `@Nexus` chip at the field's start, while Send to Nexus is checked.
+/// The field's text, and the line it sits on: the chip takes the same.
+const TEXT_SIZE: f32 = 13.;
+const LINE_HEIGHT: f32 = 20.;
+/// Where the text area starts its text: its own 10px inside the composer's 2px.
+const TEXT_INSET: f32 = 10.;
+/// The gap between the chip and the text after it.
+const CHIP_GAP: f32 = 4.;
+
+/// The `@Nexus` chip on the field's first line, while Send to Nexus is checked: as tall as the line, its text on the
+/// field's baseline.
 fn mention_chip(stem: &'static str, palette: Palette) -> Div {
     div()
         .debug_selector(move || format!("{stem}-chip"))
         .flex_none()
-        .mt(px(1.))
-        .px(px(4.))
+        .flex()
+        .items_center()
+        .h(px(LINE_HEIGHT))
+        // The text area's own 8px down and 10px across.
+        .mt(px(8.))
+        .ml(px(TEXT_INSET))
+        // It starts its text 10px in: pull it back to the gap.
+        .mr(px(CHIP_GAP - TEXT_INSET))
+        .px(px(6.))
         .rounded(px(crate::tokens::radius::INLINE))
         .bg(palette.status_info.opacity(0.14))
-        .text_size(px(13.))
+        .text_size(px(TEXT_SIZE))
+        .line_height(px(LINE_HEIGHT))
+        .font_weight(FontWeight::MEDIUM)
         .text_color(palette.status_info)
         .child(rules::MENTION)
 }

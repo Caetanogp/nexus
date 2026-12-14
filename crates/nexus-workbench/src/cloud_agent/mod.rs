@@ -16,7 +16,6 @@ use crate::harness::Nexus;
 mod antigravity;
 mod claude;
 mod codex;
-mod cursor;
 mod grok;
 mod nexus;
 mod opencode;
@@ -144,7 +143,6 @@ mod tests {
         let claude = coding_cloud_agent(Agent::Claude);
         let codex = coding_cloud_agent(Agent::Codex);
         let antigravity = coding_cloud_agent(Agent::Antigravity);
-        let cursor = coding_cloud_agent(Agent::Cursor);
         let opencode = coding_cloud_agent(Agent::Opencode);
         let nexus = cloud_agent(SessionAgent::Nexus);
 
@@ -152,15 +150,12 @@ mod tests {
         assert_eq!(nexus.checks(), &[Claude, Github]);
         assert_eq!(codex.checks(), &[Github]);
         assert_eq!(opencode.checks(), &[Github]);
-        for agent in [antigravity, cursor] {
-            assert!(agent.checks().is_empty());
-        }
+        assert!(antigravity.checks().is_empty());
 
         for via in [Via::Nexus, Via::Subscription] {
             assert_eq!(claude.refused(via), None);
             assert_eq!(nexus.refused(via), None);
             assert_eq!(antigravity.refused(via), Some(ANTIGRAVITY));
-            assert_eq!(cursor.refused(via), Some("Cursor runs on this computer only."));
         }
         assert_eq!(codex.refused(Via::Nexus), None);
         assert_eq!(codex.refused(Via::Subscription), Some(CODEX_ON_A_PLAN));
@@ -187,7 +182,7 @@ mod tests {
         assert_eq!(nexus.instructions(), None);
 
         assert_eq!(plan_sign_in_env(SessionAgent::Claude), Some("CLAUDE_CODE_OAUTH_TOKEN"));
-        for agent in [codex, antigravity, cursor, opencode, nexus] {
+        for agent in [codex, antigravity, opencode, nexus] {
             assert_eq!(agent.plan_sign_in(), None);
         }
         assert_eq!(token_vars(), vec!["CLAUDE_CODE_OAUTH_TOKEN"]);

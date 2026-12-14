@@ -37,9 +37,9 @@ fn real_secondary_close_revokes_execution_even_with_a_strong_old_workspace(cx: &
     assert_eq!(probe.stops(), vec![(b.side, b.turn)]);
     delta(&probe, &a, "primary still active");
     cx.run_until_parked();
-    primary.read_with(cx, |workspace, _| {
+    primary.read_with(cx, |workspace, cx| {
         assert_eq!(
-            workspace.open_chat.entries().last().expect("primary answer").streamed,
+            workspace.open_chat.entries(cx).last().expect("primary answer").streamed,
             "primary still active"
         )
     });
@@ -72,7 +72,7 @@ fn real_primary_park_retires_old_view_without_revoking_moved_execution(cx: &mut 
         assert!(workspace.apply_primary_retained(saved, window, cx));
         assert_eq!(workspace.chat_turns.asking, Some(a.turn));
         assert_eq!(
-            workspace.open_chat.entries().last().expect("fresh answer").streamed,
+            workspace.open_chat.entries(cx).last().expect("fresh answer").streamed,
             "while closed"
         );
         workspace.stop(window, cx);

@@ -1,8 +1,9 @@
-//! `nexus-host serve | login | pair | share | status | proxy | stop | service | version`. The desktop app starts `serve` over SSH and reads
-//! where it listens from its first line; a person runs `login` once (or the app runs it for them and shows the code).
-//! The app reaches a running host through `ssh <server> nexus-host proxy` (the socket's bytes on standard input and
-//! output), and `stop` is the first step of its "Update now". `local` is the desktop app's own service on this computer
-//! (src/local.rs).
+//! `nexus-host serve | login | pair | share | status | proxy | stop | service | git-credential | version`. The desktop app
+//! starts `serve` over SSH and reads where it listens from its first line; a person runs `login` once (or the app runs
+//! it for them and shows the code). The app reaches a running host through `ssh <server> nexus-host proxy` (the socket's
+//! bytes on standard input and output), and `stop` is the first step of its "Update now". `local` is the desktop app's
+//! own service on this computer (src/local.rs). `git-credential` is git's helper for a cloud session's push
+//! (src/git_push.rs).
 
 use std::path::PathBuf;
 
@@ -49,6 +50,9 @@ const USAGE: &str = "Usage: nexus-host <command>
                            an update does not rewrite it. install restarts a running host;
                            with --keep-running it leaves it, and the service runs the next.
   version                  The version.
+  git-credential <get|store|erase>
+                           Git's credential helper for a cloud session's push: Gateway's
+                           token for the repository git asks about, on standard output.
   local --data <dir> --socket <path> [--worktrees <dir>] [--reviews <dir>] [--idle-exit <secs>]
                            The desktop app's own background service on this computer, in
                            the app's data folder (the app starts it; not for servers).
@@ -89,6 +93,25 @@ fn main() {
         "proxy" => runtime.block_on(proxy()),
         "stop" => runtime.block_on(stop()),
         "service" => runtime.block_on(service(&args)),
+        "install-gh-wrapper" => {
+            let home = home();
+            let paths = Paths::from_env(&home);
+            nexus_host::git_push::install_gh(&paths, &home)
+        }
+        "gh-token" => {
+            let paths = Paths::from_env(&home());
+            runtime.block_on(async {
+                if let Some(token) = nexus_host::git_push::gh_token(&paths).await? {
+                    println!("{token}");
+                }
+                Ok(())
+            })
+        }
+        "git-credential" => {
+            let paths = Paths::from_env(&home());
+            let action = args.get(1).map(String::as_str).unwrap_or("");
+            runtime.block_on(nexus_host::git_push::credential(&paths, action))
+        }
         "version" | "--version" | "-V" => {
             println!("nexus-host {VERSION}");
             Ok(())

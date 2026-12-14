@@ -2,7 +2,8 @@
 //! pull request merged, when the session is archived, or after some days without activity. A worktree goes only when
 //! nothing would be lost ([`git::would_lose_work`]: uncommitted changes, unpushed commits) and its agent is not running,
 //! and never when it is its project's own folder. Its branch stays, as with the session's own "Remove worktree".
-//! A sweep says what it removed, and what a rule matched but it kept, and why.
+//! A sweep says what it removed, and what a rule matched but it kept, and why. Before the rules run, a subsession whose
+//! parent's branch holds its work archives itself (`linked/merged.rs`).
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -121,9 +122,12 @@ enum Decision {
 
 /// Asks GitHub when only the merged rule can match. The session's own branch must still be the head that merged: new
 /// commits since are work the pull request does not hold. A review's checkout is someone else's work, kept on GitHub.
+///
+/// A subsession archived because its parent's branch took in its work counts that head as pushed: its commits stay on
+/// the parent's branch.
 fn decide(local: Option<Rule>, merged: &MergedHead, thread: &ThreadSummary, dir: &Path) -> Decision {
     if let Some(rule) = local {
-        return Decision::Remove(rule, None);
+        return Decision::Remove(rule, thread.aside.merged_head.clone());
     }
     let Some(head) = merged(thread, dir) else {
         return Decision::Skip;
@@ -156,6 +160,9 @@ impl Workbench {
         if !rules.any() {
             return Ok(report);
         }
+        // A subsession whose parent's branch took in its work archives first (a merge made outside a turn), so the
+        // archived rule below already sees it.
+        self.archive_merged_subsessions().await;
         let mut lookups = 0;
         for thread in self.threads()? {
             let Some(worktree) = thread.worktree.clone().filter(|worktree| !worktree.removed) else {
@@ -198,6 +205,7 @@ impl Workbench {
                 }
                 continue;
             }
+            let repo = crate::worktree_repo(&repo, &dir);
             if local.is_none() {
                 lookups += 1;
             }

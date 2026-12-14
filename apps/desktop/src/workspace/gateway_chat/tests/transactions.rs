@@ -90,9 +90,13 @@ fn actual_submit_pinned_transport_refusal_finalizes_optimistic_answer_and_recove
     cx.run_until_parked();
     assert!(probe.asks().is_empty());
     assert_original(&workspace, cx, &receipt, "dispatch draft");
-    workspace.read_with(cx, |workspace, _| {
+    workspace.read_with(cx, |workspace, cx| {
         assert!(workspace.chat_turns.asking.is_none());
-        let answer = workspace.open_chat.entries().last().expect("optimistic refused answer");
+        let answer = workspace
+            .open_chat
+            .entries(cx)
+            .last()
+            .expect("optimistic refused answer");
         assert!(answer.stopped);
         assert!(!answer.streaming);
     });

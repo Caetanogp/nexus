@@ -57,6 +57,8 @@ export type SettingsPage = {
    * hides it (GPUI `settings_registry.rs` `Visibility`). Pages a member can read stay, with their changes locked.
    */
   needs?: string[];
+  /** Pages opened from inside this one (Privacy › Hidden people and content): not rows, but search finds them. */
+  inside?: SettingsPage[];
 };
 
 /** A row of Settings: a page, or several under one name (`hub`), which opens the list of them. */
@@ -93,7 +95,15 @@ export const SETTINGS: SettingsPart[] = [
         { label: "Computers", icon: "agents", href: "/computers", about: "Connect a computer to follow and control its coding sessions.", words: ["pair", "qr", "scan", "desktop", "devices", "phone control"] },
         { label: "Integrations", icon: "connector", href: "/integrations", about: "Your connected accounts, tools and MCP servers.", words: ["connectors", "mcp", "accounts"] },
       ]),
-      { label: "Privacy", icon: "shield", href: "/privacy", words: ["ai providers", "consent", "crash", "error reports"] },
+      {
+        label: "Privacy",
+        icon: "shield",
+        href: "/privacy",
+        words: ["ai providers", "consent", "crash", "error reports"],
+        inside: [
+          { label: "Hidden people and content", icon: "shield", href: "/hidden-content", words: ["hide", "hidden", "unhide", "block", "blocked", "authors", "report"] },
+        ],
+      },
       { label: "Referrals", icon: "gift", href: "/referrals", words: ["invite", "credit", "link"], needs: ["referrals.read"] },
     ],
   },
@@ -173,13 +183,15 @@ export function hubFor(key: string, parts: SettingsPart[]): SettingsRow | null {
 
 export type SettingsMatch = SettingsPage & { where: string };
 
+const insideOf = (page: SettingsPage, where: string): SettingsMatch[] => (page.inside ?? []).map((inner) => ({ ...inner, where }));
+
 /** The pages whose label or words have every word of `query`, labels first, each with where it lives. */
 export function findSettings(query: string, parts: SettingsPart[], account: string, personal = false): SettingsMatch[] {
   const entries = parts.flatMap((part) => {
     const where = partTitle(part.key, account, personal);
-    return part.rows.flatMap((row) => row.pages
-      ? row.pages.map((page) => ({ ...page, where: `${where} › ${row.label}` }))
-      : [{ ...row, where }]);
+    return part.rows.flatMap((row) => (row.pages
+      ? row.pages.flatMap((page) => [{ ...page, where: `${where} › ${row.label}` }, ...insideOf(page, `${where} › ${row.label} › ${page.label}`)])
+      : [{ ...row, where }, ...insideOf(row, `${where} › ${row.label}`)]));
   });
   return matchSettings(query, entries);
 }

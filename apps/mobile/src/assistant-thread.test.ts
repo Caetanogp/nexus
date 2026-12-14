@@ -67,7 +67,7 @@ describe("Search in the drawer", () => {
   it("finds sessions only: no Ask Nexus row, settings, artifacts or other places", () => {
     const panel = readFileSync(new URL("./search-panel.tsx", import.meta.url), "utf8");
     expect(panel).toContain('types: "chats"');
-    expect(panel).toContain("return [sessions, native].filter((s) => s.data.length > 0);");
+    expect(panel).toContain('result.entity === "session"');
     expect(panel).not.toMatch(/askNexus|findSettings|PLACES|"artifact"/);
   });
 });

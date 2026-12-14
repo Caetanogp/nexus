@@ -109,6 +109,9 @@ pub enum SvgSize {
     Size(Size<DevicePixels>),
     /// An exact width and height in device pixels.
     ExactSize(Size<DevicePixels>),
+    // Nexus: ParsedSvg keeps the artwork size private. Fit marks inside the renderer.
+    /// A device-pixel box that centers the SVG and preserves its aspect ratio.
+    Contain(Size<DevicePixels>),
     /// A logical scaling factor to apply to the size provided by the SVG.
     ScaleFactor(f32),
 }
@@ -197,9 +200,10 @@ impl SvgRenderer {
         svg: &ParsedSvg,
         size: impl Into<SvgSize>,
     ) -> Result<Arc<RenderImage>, usvg::Error> {
-        let (size, image_scale_factor) = match size.into() {
-            SvgSize::Size(size) => (SvgSize::Size(size), 1.0),
-            SvgSize::ExactSize(size) => (SvgSize::ExactSize(size), 1.0),
+        let size = size.into();
+        // Nexus: Contain already specifies device pixels. Use them directly for small marks.
+        let (size, image_scale_factor) = match size {
+            SvgSize::Size(_) | SvgSize::ExactSize(_) | SvgSize::Contain(_) => (size, 1.0),
             SvgSize::ScaleFactor(scale_factor) => (
                 SvgSize::ScaleFactor(scale_factor * SMOOTH_SVG_SCALE_FACTOR),
                 SMOOTH_SVG_SCALE_FACTOR,
@@ -273,12 +277,15 @@ fn rasterize_tree(tree: &usvg::Tree, size: SvgSize) -> Result<Pixmap, usvg::Erro
     const MAX_SIZE: f32 = 8192.0;
 
     let svg_size = tree.size();
+    // Nexus: Contain uses the requested canvas and centers the artwork with a uniform scale.
     let (mut width, mut height) = match size {
         SvgSize::Size(size) => {
             let scale = i32::from(size.width) as f32 / svg_size.width();
             (svg_size.width() * scale, svg_size.height() * scale)
         }
-        SvgSize::ExactSize(size) => (i32::from(size.width) as f32, i32::from(size.height) as f32),
+        SvgSize::ExactSize(size) | SvgSize::Contain(size) => {
+            (i32::from(size.width) as f32, i32::from(size.height) as f32)
+        }
         SvgSize::ScaleFactor(scale) => (svg_size.width() * scale, svg_size.height() * scale),
     };
 
@@ -296,10 +303,16 @@ fn rasterize_tree(tree: &usvg::Tree, size: SvgSize) -> Result<Pixmap, usvg::Erro
     let mut pixmap = resvg::tiny_skia::Pixmap::new(width as u32, height as u32)
         .ok_or(usvg::Error::InvalidSize)?;
 
-    let transform = resvg::tiny_skia::Transform::from_scale(
-        width / svg_size.width(),
-        height / svg_size.height(),
-    );
+    let scale_x = width / svg_size.width();
+    let scale_y = height / svg_size.height();
+    let transform = if matches!(size, SvgSize::Contain(_)) {
+        let scale = scale_x.min(scale_y);
+        let x = (width - svg_size.width() * scale) / 2.0;
+        let y = (height - svg_size.height() * scale) / 2.0;
+        resvg::tiny_skia::Transform::from_scale(scale, scale).post_translate(x, y)
+    } else {
+        resvg::tiny_skia::Transform::from_scale(scale_x, scale_y)
+    };
 
     resvg::render(tree, transform, &mut pixmap.as_mut());
 

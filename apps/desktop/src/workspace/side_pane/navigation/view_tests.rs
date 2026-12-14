@@ -332,6 +332,49 @@ fn primary_events_follow_changes_then_the_presented_file_in_an_open_pane(cx: &mu
     });
 }
 
+/// The transcript landing opens what the agent edited in the Workbench after the quiet interval, with no frame.
+#[gpui_kit::test]
+fn a_landed_edit_opens_in_the_workbench_without_a_frame(cx: &mut TestAppContext) {
+    let _agents = crate::code_run::fixture_agents(Vec::new());
+    let (workspace, cx) = fixture(cx, "navigation-landing");
+    let folder = tempfile::tempdir().expect("a session folder");
+    workspace.update_in(cx, |this, window, cx| {
+        this.toggle_side_pane(window, cx);
+        this.side.dir = folder.path().to_path_buf();
+        this.follow_workbench(cx);
+    });
+    cx.run_until_parked();
+    let call = serde_json::from_value(
+        serde_json::json!({"kind":"tool","id":"edit-landed","name":"Edit","input":{"file_path":"src/landed.rs"}}),
+    )
+    .unwrap();
+    let result = serde_json::from_value(serde_json::json!({"kind":"toolResult","id":"edit-landed","output":"Updated src/landed.rs","isError":false,"truncated":false})).unwrap();
+    let read = crate::code::Transcript::of(vec![(1, 0, call), (2, 0, result)]);
+    workspace.update(cx, |this, cx| {
+        this.land_code_transcript(Some(Ok((Some(read), None))), false, cx)
+    });
+    cx.run_until_parked();
+    workspace.update(cx, |this, _| {
+        assert_eq!(
+            this.navigation("navigation-landing").latest,
+            Some(Target::Changes("src/landed.rs".into())),
+            "the landing offered the edit"
+        );
+    });
+    // The offer waits its quiet interval (`Navigation::take`), then the wake timer opens it.
+    std::thread::sleep(Duration::from_millis(130));
+    cx.executor().advance_clock(Duration::from_millis(200));
+    cx.run_until_parked();
+    workspace.update(cx, |this, _| {
+        assert!(this.side.open);
+        assert_eq!(
+            this.side.tool,
+            Tool::Changes,
+            "the Workbench opened the edit without drawing"
+        );
+    });
+}
+
 fn switch_session(this: &mut Workspace, id: &str, window: &mut Window, cx: &mut Context<Workspace>) {
     let mut view = CodeView::new(id.into(), window, cx);
     view.loaded = true;

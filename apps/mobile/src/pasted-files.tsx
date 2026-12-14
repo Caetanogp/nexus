@@ -1,4 +1,5 @@
 import type { ChatAttachmentRef } from "@nexus/kit";
+import type { ReactNode } from "react";
 import { Pressable, StyleSheet, Text, View } from "react-native";
 import { sizeLabel } from "@/chat-images";
 import { Icon } from "@/icon";
@@ -14,10 +15,28 @@ export type Pasted = { id: string; text: string; start: number; name: string; da
  */
 export function PastedFiles({ pastes, offer, onAsText, onRemove }: { pastes: Pasted[]; offer: boolean; onAsText: () => void; onRemove: (id: string) => void }) {
   const theme = useTheme();
-  if (!pastes.length) return null;
+  return <FileChips files={pastes} onRemove={onRemove}>
+    {offer ? (
+      <Pressable onPress={onAsText} hitSlop={{ top: 10, bottom: 10 }} accessibilityRole="button">
+        <Text style={[styles.asText, { color: theme.muted }]} maxFontSizeMultiplier={CHROME_FONT_SCALE}>
+          Paste as text instead
+        </Text>
+      </Pressable>
+    ) : null}
+  </FileChips>;
+}
+
+export function FileChips({ files, onRemove, disabled, children }: {
+  files: readonly Pick<Pasted, "id" | "name" | "bytes">[];
+  onRemove: (id: string) => void;
+  disabled?: boolean;
+  children?: ReactNode;
+}) {
+  const theme = useTheme();
+  if (!files.length) return null;
   return (
     <View style={styles.row}>
-      {pastes.map((p) => (
+      {files.map((p) => (
         <View key={p.id} style={[styles.chip, { backgroundColor: theme.fill }]}>
           <Icon name="file" size={13} color={theme.muted} />
           <Text style={[styles.name, { color: theme.foreground }]} numberOfLines={1} maxFontSizeMultiplier={CHROME_FONT_SCALE}>
@@ -26,18 +45,12 @@ export function PastedFiles({ pastes, offer, onAsText, onRemove }: { pastes: Pas
           <Text style={[styles.size, { color: theme.muted }]} maxFontSizeMultiplier={CHROME_FONT_SCALE}>
             {sizeLabel(p.bytes)}
           </Text>
-          <Pressable onPress={() => onRemove(p.id)} style={styles.remove} accessibilityRole="button" accessibilityLabel={`Remove ${p.name}`}>
+          <Pressable disabled={disabled} onPress={() => onRemove(p.id)} style={styles.remove} accessibilityRole="button" accessibilityLabel={`Remove ${p.name}`}>
             <Icon name="close" size={12} color={theme.muted} />
           </Pressable>
         </View>
       ))}
-      {offer ? (
-        <Pressable onPress={onAsText} hitSlop={{ top: 10, bottom: 10 }} accessibilityRole="button">
-          <Text style={[styles.asText, { color: theme.muted }]} maxFontSizeMultiplier={CHROME_FONT_SCALE}>
-            Paste as text instead
-          </Text>
-        </Pressable>
-      ) : null}
+      {children}
     </View>
   );
 }

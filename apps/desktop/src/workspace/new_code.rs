@@ -8,6 +8,7 @@
 //! workspace: nothing is cloned. Each pick is remembered per organization, as the Nexus app's `session-defaults.ts`
 //! does, in this build's own settings file.
 
+use crate::agents::modes::{MODES, local_plan_agent, mode_for_agent};
 use crate::workspace::MenuTrigger;
 use crate::workspace::menu_item_hover;
 use crate::workspace::overlay::{Overlay, OverlaySlot};
@@ -19,821 +20,47 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 use nexus_workbench::driver::label;
 use nexus_workbench::event::{Effort, PermissionMode, SessionAgent, Via};
-use nexus_workbench::harness::EVERY_MODE;
 use nexus_workbench::project_defaults::{ProjectDefaults, Workspace as WorksIn};
 use serde_json::{Value, json};
-use std::collections::HashMap;
-use std::sync::atomic::{AtomicU64, Ordering};
 
-use super::code_dock::{EFFORTS, MODES, effort, menu_box, menu_label, menu_row, permission_copy};
+use super::code_dock::{effort, menu_box};
 use super::menu_side::Side;
-use super::model_menu::{bottom_fade, maker_mark};
+use super::model_menu::{harness_mark, maker_mark, provider_model_maker};
 use super::place_links::{LinkNote, MissingRepo};
 pub(super) use super::project_menu::ProjectPick;
 use super::project_menu::{Badge, pick_row};
 use super::usage_meter::{PlanRead, composer_plan_source, unreported_plan_note};
-use super::{Auth, Place, View, Workspace, glyph};
+use super::{Auth, Place, View, Workspace};
+pub(super) use crate::agents::agent_maker;
 use crate::code_run::{AgentAccess, NewSession, Payer};
 use crate::i18n::tr;
 use crate::motion::{self, TweenExt as _};
 use crate::palette::Palette;
+pub(super) use nexus_desktop_new_session::chips::{cloud_closed, toolbar_chip, usage_donut};
+use nexus_desktop_new_session::chips::{effort_name, home_note};
+use nexus_desktop_new_session::effort_menu::render_effort_menu;
+pub(super) use nexus_desktop_new_session::form::{
+    CodeForm, LaunchList, LaunchRow, LocalProviderChoice, PanelPick, PickerGroup, RowNames, RowPay, SessionPick,
+    SessionUpdate, default_name, listed_pick_in, plan_only, project_pick, source_at,
+};
+use nexus_desktop_new_session::host::NewSessionHost;
+use nexus_desktop_new_session::machine_menu::{MachineMenu, MachinePick, ServerRow, render_machine_menu};
+pub(super) use nexus_desktop_new_session::menus::{DROP, LaunchMenu, menu_by_chip, menu_under_box, model_panel_width};
+use nexus_desktop_new_session::model_detail::{DetailLook, DetailPick, ModeLook, ProviderLook, render_model_detail};
+use nexus_desktop_new_session::model_panel::{
+    PanelParts, enter_hint, panel_keys, render_model_panel, render_model_status,
+};
+use nexus_desktop_new_session::model_row::{ModelRowLook, render_model_row};
+use nexus_desktop_new_session::model_rows::{
+    render_auto_any_row, render_empty, render_gap, render_heading, render_more_models_row, render_pinned_note,
+};
+use nexus_desktop_new_session::where_line::{WhereLook, render_where_line};
+use nexus_desktop_new_session::workspace_menu::{WorkspacePick, render_workspace_menu};
 
 mod who_pays;
 
 /// How many of the project's sessions show under the composer.
 const RECENTS: usize = 3;
-
-/// How many models Pinned holds: one per digit, 1 to 9.
-pub(super) const PINNED_MAX: usize = 9;
-
-/// The model panel's size; its list scrolls inside it.
-const LAUNCH_BODY: f32 = 352.;
-const PANEL_WIDTH: f32 = 572.;
-
-/// How far a menu under its chip drops as it opens (`motion::Phase::menu`: negative is down, away from the chip).
-pub(super) const DROP: f32 = -4.;
-
-/// The new session's menus.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum LaunchMenu {
-    Project,
-    /// The section the session goes in, or none (`section_pick.rs`).
-    Section,
-    Workspace,
-    /// Where it runs: this computer, Cloud, or a server.
-    Machine,
-    /// The model panel: the agent and its model, who pays, the reasoning and the permissions.
-    Model,
-    /// Which of the agent's plan accounts new sessions start on (`account_chip.rs`).
-    Account,
-    /// The effort chip's levels.
-    Effort,
-    /// The permission mode chip's modes.
-    Mode,
-    /// The screen's background (`backdrop.rs`).
-    Background,
-}
-
-/// The model panel's rows use the same policy for clicks, keys and shortcuts.
-pub(super) type LaunchRow = super::code_picker::Row<SessionAgent>;
-
-/// The form's choices.
-pub(super) struct CodeForm {
-    /// The project's id; `None` picks the first one when the form opens.
-    pub project: Option<String>,
-    pub agent: SessionAgent,
-    /// `None` is the agent's default.
-    pub model: Option<String>,
-    /// `None` is the model's default.
-    pub effort: Option<Effort>,
-    pub mode: PermissionMode,
-    /// Who pays, as picked or remembered for this agent; `None` follows Gateway's route ([`AgentAccess::default_via`]).
-    pub via: Option<Via>,
-    pub local_subscription: bool,
-    /// The organization's API for the next session only, picked when Auto found no room on the plan. Never remembered.
-    pub api_once: bool,
-    /// Auto picks the agent too ("Auto · any agent"): the form's agent is the one Gateway named last, on Auto.
-    pub auto_any: bool,
-    pub(super) provider: Option<nexus_workbench::provider::InstanceId>,
-    providers: Vec<LocalProviderChoice>,
-    provider_load: Option<Task<()>>,
-    pub(super) provider_validation: Option<Task<()>>,
-    first_provider: Option<FirstProvider>,
-    /// Work in a new worktree instead of the project's folder (git projects only).
-    pub worktree: bool,
-    /// Review a pull request instead: it is checked out in the reviews folder (`review_pick.rs`). Never remembered.
-    pub review: super::review_pick::ReviewPick,
-    /// The branch a new worktree starts from (`base_pick.rs`). Never remembered: branches come and go.
-    pub base: super::base_pick::BasePick,
-    /// The draft view (`draft-N`) whose session the runner is making, one at a time. Its answer names it
-    /// (`CodeEvent::Created`, `CodeEvent::StartFailed`), so another window's start or another command's failure
-    /// leaves it alone.
-    pub starting: Option<String>,
-    /// Who may pay, once Gateway has answered.
-    pub access: Option<AgentAccess>,
-    pub blocker_index: usize,
-    /// The model panel's fold over the agents that can't run here is open (`missing_agents.rs`).
-    pub missing_open: bool,
-    pub installing_nexus: bool,
-    pub nexus_install_error: Option<String>,
-    pub harness: Option<super::harness::RemoteHarness>,
-    pub setup_line: nexus_desktop_core::setup_line::State,
-    /// No project: the context row reads "No project", "No branch" and the machine, and the session starts on an empty
-    /// workspace there. New session opens so when the person last picked it (`rememberPlace` in `session-defaults.ts`).
-    pub plain: bool,
-    /// The organization whose remembered choices the form holds.
-    org: Option<String>,
-    /// Those choices include `mode` for the shared pick and `agentModes` for agents with fewer modes.
-    remembered: Value,
-    pick_revisions: PickRevisions,
-    /// Draft values that would overwrite a pick accepted while the form was open.
-    preserved_model_pick: Option<(SessionAgent, Option<String>, Option<Effort>)>,
-    preserved_mode_pick: Option<(Option<SessionAgent>, PermissionMode)>,
-    /// The picked project's own defaults (Settings › Projects), which win over the remembered choices.
-    defaults: ProjectDefaults,
-}
-
-#[derive(Default)]
-struct PickRevisions {
-    models: HashMap<SessionAgent, u64>,
-    modes: HashMap<Option<SessionAgent>, u64>,
-}
-
-pub(super) struct SessionPick {
-    agent: SessionAgent,
-    model: Option<VersionedPick<ModelPair>>,
-    mode: Option<VersionedPick<PermissionMode>>,
-}
-
-type ModelPair = (Option<String>, Option<Effort>);
-
-struct VersionedPick<T> {
-    revision: u64,
-    value: T,
-}
-
-fn next_pick_revision() -> u64 {
-    static NEXT: AtomicU64 = AtomicU64::new(1);
-    NEXT.fetch_add(1, Ordering::Relaxed)
-}
-
-enum FirstProvider {
-    Loading(nexus_providers::InstanceId),
-    Selected,
-    ChooseAgain(String),
-}
-
-struct LocalProviderChoice {
-    id: nexus_workbench::provider::InstanceId,
-    name: String,
-    agents: Vec<SessionAgent>,
-    server_models: Option<Vec<String>>,
-}
-
-impl Default for CodeForm {
-    fn default() -> Self {
-        CodeForm {
-            project: None,
-            plain: false,
-            agent: SessionAgent::Claude,
-            model: None,
-            effort: None,
-            mode: nexus_workbench::harness::harness(SessionAgent::Claude).default_mode(),
-            via: None,
-            local_subscription: false,
-            api_once: false,
-            auto_any: false,
-            provider: None,
-            providers: Vec::new(),
-            provider_load: None,
-            provider_validation: None,
-            first_provider: None,
-            worktree: true,
-            review: Default::default(),
-            base: Default::default(),
-            starting: None,
-            access: None,
-            blocker_index: 0,
-            missing_open: false,
-            installing_nexus: false,
-            nexus_install_error: None,
-            harness: None,
-            setup_line: crate::paths::setup_line(),
-            org: None,
-            remembered: Value::Null,
-            pick_revisions: PickRevisions::default(),
-            preserved_model_pick: None,
-            preserved_mode_pick: None,
-            defaults: ProjectDefaults::default(),
-        }
-    }
-}
-
-impl CodeForm {
-    pub(super) fn begin_first_provider(&mut self, id: Option<nexus_providers::InstanceId>) {
-        self.first_provider = id.map(FirstProvider::Loading);
-    }
-
-    pub(super) fn finish_first_provider(&mut self) -> bool {
-        if self.first_provider.take().is_none() {
-            return false;
-        }
-        self.provider = None;
-        self.take_agent(SessionAgent::Claude);
-        true
-    }
-
-    pub(super) fn provider_selection_error(&self) -> Option<&str> {
-        match &self.first_provider {
-            Some(FirstProvider::ChooseAgain(error)) => Some(error),
-            _ => None,
-        }
-    }
-
-    pub(super) fn provider_loading(&self) -> bool {
-        matches!(self.first_provider, Some(FirstProvider::Loading(_)))
-    }
-
-    pub(super) fn require_provider_reselection(&mut self, error: String) {
-        self.provider = None;
-        self.first_provider = Some(FirstProvider::ChooseAgain(error));
-    }
-
-    fn update_provider_choices(&mut self, choices: Vec<LocalProviderChoice>) {
-        self.providers = choices;
-        if let Some(FirstProvider::Loading(id)) = &self.first_provider {
-            let id = id.clone();
-            let eligible = self
-                .providers
-                .iter()
-                .find(|choice| choice.id == id)
-                .and_then(|choice| Some((*choice.agents.first()?, choice.server_models.is_some())));
-            if let Some((agent, server)) = eligible {
-                self.take_agent(agent);
-                if server {
-                    self.model = None;
-                    self.effort = None;
-                }
-                self.provider = Some(id);
-                self.first_provider = Some(FirstProvider::Selected);
-            } else {
-                self.require_provider_reselection("The previous provider is unavailable.".into());
-            }
-        } else if self.provider.as_ref().is_some_and(|id| {
-            !self
-                .providers
-                .iter()
-                .any(|choice| &choice.id == id && choice.agents.contains(&self.agent))
-        }) {
-            self.require_provider_reselection("The previous provider is unavailable.".into());
-        }
-    }
-
-    fn selected_provider(&self) -> Option<&LocalProviderChoice> {
-        let selected = self.provider.as_ref()?;
-        self.providers.iter().find(|choice| &choice.id == selected)
-    }
-
-    fn server_models(&self) -> Option<&[String]> {
-        self.selected_provider()?.server_models.as_deref()
-    }
-
-    pub(super) fn selected_server_model(&self) -> Option<&str> {
-        match (self.server_models()?, self.model.as_deref()) {
-            ([model], None) => Some(model),
-            (_, selected) => selected,
-        }
-    }
-
-    pub(super) fn clear_local_provider_choices(&mut self) {
-        self.provider = None;
-        self.providers.clear();
-        self.provider_load = None;
-        self.provider_validation = None;
-        self.via = None;
-    }
-
-    pub(super) fn needs_local_provider(&self) -> bool {
-        self.local_subscription && !local_plan_agent(self.agent) && self.provider.is_none()
-    }
-
-    pub(super) fn server_model_blocker(&self) -> Option<&'static str> {
-        let models = self.server_models()?;
-        match (models, self.model.as_deref()) {
-            ([], _) => Some("Add a model to this server in Settings."),
-            ([_], None) => None,
-            (models, Some(model)) if models.iter().any(|saved| saved == model) => None,
-            _ => Some("Choose one of this server's models in the model menu."),
-        }
-    }
-
-    fn pick_catalog_model(&mut self, model: Option<String>) {
-        if self.server_models().is_some() {
-            self.provider = None;
-        }
-        self.model = model;
-        self.remember_model();
-    }
-
-    fn pick_local_provider(&mut self, id: nexus_workbench::provider::InstanceId) {
-        self.provider = Some(id);
-        if self.server_models().is_some() {
-            self.model = None;
-            self.effort = None;
-        }
-        if self.provider_selection_error().is_some() {
-            self.first_provider = Some(FirstProvider::Selected);
-        }
-    }
-
-    fn pick_server_model(&mut self, model: &str, catalog: &[nexus_workbench::agent_models::Model]) {
-        if self
-            .server_models()
-            .is_some_and(|models| models.iter().any(|saved| saved == model))
-        {
-            self.effort = effort::effort_after_model_change(
-                self.agent,
-                catalog,
-                Some(model),
-                effort::ModelEffort::Unlinked(self.effort),
-            );
-            self.model = Some(model.to_string());
-        }
-    }
-
-    /// Take `org`'s remembered choices, over a first run's.
-    fn restore(&mut self, org: &str) {
-        let remembered = crate::paths::new_session_defaults(org);
-        self.project = remembered["project"].as_str().map(String::from);
-        self.plain = remembered["plain"] == true;
-        self.org = Some(org.to_string());
-        self.remembered = remembered;
-        self.preserved_model_pick = None;
-        self.preserved_mode_pick = None;
-        self.apply_defaults(ProjectDefaults::default());
-        self.auto_any = self.remembered["autoAny"] == true;
-        if self.auto_any {
-            self.model = Some(super::code_picker::AUTO.into());
-        }
-    }
-
-    /// The choices a new session in the picked project starts with: the remembered picks, then the project's own
-    /// defaults over them (the Nexus app's `startingChoice`). Read when New session opens; a project picked on the
-    /// open form goes through [`CodeForm::switch_project`].
-    pub(super) fn use_project(&mut self) {
-        self.apply_defaults(self.project_defaults());
-    }
-
-    /// A project picked on the open New session: only the project changes. Its workspace applies, but the agent, model,
-    /// effort, mode and payer on screen stay, as what is typed does. The project's own agent and model wait for the
-    /// next New session.
-    pub(super) fn switch_project(&mut self) {
-        let defaults = self.project_defaults();
-        self.apply_workspace(&defaults);
-        self.defaults = defaults;
-    }
-
-    fn project_defaults(&self) -> ProjectDefaults {
-        self.project
-            .as_deref()
-            .map(crate::code_run::project_defaults)
-            .unwrap_or_default()
-    }
-
-    /// Another project starts on its own workspace: a pull request picked is the old repository's.
-    fn apply_workspace(&mut self, defaults: &ProjectDefaults) {
-        self.review.clear();
-        self.worktree = match defaults.workspace {
-            Some(workspace) => workspace == WorksIn::Worktree,
-            None => match self.remembered["workspace"].as_str() {
-                Some("folder") => false,
-                Some("worktree") => true,
-                _ => CodeForm::default().worktree,
-            },
-        };
-    }
-
-    fn apply_defaults(&mut self, defaults: ProjectDefaults) {
-        let first = CodeForm::default();
-        let remembered = &self.remembered;
-        let agent = defaults
-            .agent
-            .filter(|agent| agent.supported_on_current_platform())
-            .or_else(|| remembered["agent"].as_str().and_then(SessionAgent::parse))
-            .filter(|agent| agent.supported_on_current_platform())
-            .filter(|agent| !self.local_subscription || local_plan_agent(*agent))
-            .unwrap_or(if self.local_subscription {
-                self.agent
-            } else {
-                first.agent
-            });
-        self.apply_workspace(&defaults);
-        // A project's own agent or model wins over "Auto · any agent"; with none, the remembered Auto stays.
-        let explicit = defaults.agent.is_some() || defaults.model.is_some();
-        self.defaults = defaults;
-        if self.provider.is_none() {
-            self.take_agent(agent);
-        }
-        self.mode = self.saved_mode(self.agent);
-        if explicit {
-            self.auto_any = false;
-        } else if self.auto_any {
-            self.model = Some(super::code_picker::AUTO.into());
-            self.effort = None;
-        }
-    }
-
-    /// Switch to `agent`, with the model, effort and payer last picked for it, or the project's model when its default
-    /// is this agent (`modelFor`).
-    pub(super) fn take_agent(&mut self, agent: SessionAgent) {
-        if mode_preference_agent(self.agent) != mode_preference_agent(agent) {
-            self.mode = self.saved_mode(agent);
-        }
-        if self.agent != agent {
-            self.provider = None;
-        }
-        self.agent = agent;
-        (self.model, self.effort) = self.saved_pair(agent);
-        self.via = self.saved_via(agent);
-        self.api_once = false;
-    }
-
-    fn saved_mode(&self, agent: SessionAgent) -> PermissionMode {
-        let saved = match mode_preference_agent(agent) {
-            Some(agent) => &self.remembered["agentModes"][agent.as_str()],
-            None => &self.remembered["mode"],
-        };
-        let preferred = self
-            .defaults
-            .mode
-            .or_else(|| saved.as_str().and_then(PermissionMode::parse));
-        mode_for_agent(agent, preferred)
-    }
-
-    /// The model and effort `take_agent` restores for `agent`.
-    fn saved_pair(&self, agent: SessionAgent) -> (Option<String>, Option<Effort>) {
-        let pair = &self.remembered["models"][agent.as_str()];
-        let (model, keep_effort) = self.defaults.model_for(agent, pair["model"].as_str().map(String::from));
-        let mut effort = pair["effort"].as_str().and_then(Effort::parse).filter(|_| keep_effort);
-        if model.as_deref().is_some_and(effort::is_auto) {
-            effort =
-                effort::effort_after_model_change(agent, &[], model.as_deref(), effort::ModelEffort::Unlinked(effort));
-        }
-        (model, effort)
-    }
-
-    /// The payer pick `take_agent` restores for `agent`.
-    fn saved_via(&self, agent: SessionAgent) -> Option<Via> {
-        self.remembered["via"][agent.as_str()].as_str().and_then(Via::parse)
-    }
-
-    /// Who pays as picked for `agent`: the form's pick for its own agent, else the one saved for that agent, which
-    /// picking one of its rows restores.
-    pub(super) fn via_for(&self, agent: SessionAgent) -> Option<Via> {
-        if agent == self.agent {
-            self.via
-        } else {
-            self.saved_via(agent)
-        }
-    }
-
-    /// Who pays for a row of `agent` in the model panel: the pick its segments mark, the route it runs on, and what
-    /// pays on that route. Read from the row's agent, not the picked one, as the two can differ.
-    pub(super) fn row_pay(&self, agent: SessionAgent, org: &str) -> RowPay {
-        let pick = self.via_for(agent);
-        let via = match &self.access {
-            // Antigravity has no Gateway route: its plan, or nothing.
-            _ if plan_only(agent) => Via::Subscription,
-            // Nexus's own agent is no coding agent: it runs on Gateway only.
-            _ if agent.coding().is_none() || !self.plans_allowed() => Via::Nexus,
-            Some(access) => pick.unwrap_or_else(|| access.default_via(agent)),
-            None => Via::Nexus,
-        };
-        let payer = self
-            .access
-            .as_ref()
-            .map_or(Payer::Checking, |access| access.payer(agent, via, org).0);
-        RowPay { pick, via, payer }
-    }
-
-    /// Whether this organization has opted out of repeated provider handoff notices.
-    pub(super) fn skip_agent_switch_notice(&self) -> bool {
-        self.remembered["skipAgentSwitchNotice"].as_bool().unwrap_or(false)
-    }
-
-    pub(super) fn remember_agent_switch_notice(&mut self, skip: bool) {
-        if !self.remembered.is_object() {
-            self.remembered = json!({});
-        }
-        self.remembered["skipAgentSwitchNotice"] = json!(skip);
-        self.remember();
-    }
-
-    /// Remember the choices as they are now, for this organization's next new session.
-    pub(super) fn remember(&mut self) {
-        if !self.remembered.is_object() {
-            self.remembered = json!({});
-        }
-        let agent = self.agent.as_str();
-        // What the project's defaults set is not a pick: the remembered choice under it stays (`session-defaults.ts`).
-        if self.preserved_mode_pick != Some((mode_preference_agent(self.agent), self.mode)) {
-            self.preserved_mode_pick = None;
-            if self.defaults.mode != Some(self.mode) {
-                self.store_mode(self.agent, self.mode);
-            }
-        }
-        let defaults = &self.defaults;
-        // A saved provider's agent is scoped to this form, even after a project change.
-        if self.provider.is_none() && defaults.agent != Some(self.agent) {
-            self.remembered["agent"] = json!(agent);
-        }
-        let workspace = if self.worktree {
-            WorksIn::Worktree
-        } else {
-            WorksIn::Folder
-        };
-        if defaults.workspace != Some(workspace) && !self.review.on {
-            self.remembered["workspace"] = json!(if self.worktree { "worktree" } else { "folder" });
-        }
-        self.remembered["project"] = json!(self.project);
-        self.remembered["plain"] = json!(self.plain);
-        self.remembered["autoAny"] = json!(self.auto_any);
-        let model_pick = (self.agent, self.model.clone(), self.effort);
-        if self.preserved_model_pick.as_ref() != Some(&model_pick) {
-            self.preserved_model_pick = None;
-            if defaults.agent != Some(self.agent) || defaults.model != self.model {
-                self.remember_pair(model_pick.0, model_pick.1, model_pick.2);
-            }
-        }
-        if !self.remembered["via"].is_object() {
-            self.remembered["via"] = json!({});
-        }
-        self.remembered["via"][agent] = json!(self.via.map(Via::as_str));
-        self.save_picks();
-    }
-
-    /// An explicit model or effort pick also counts when the project supplied that model.
-    pub(super) fn remember_model(&mut self) {
-        self.pick_revisions.models.insert(self.agent, next_pick_revision());
-        self.remember_pair(self.agent, self.model.clone(), self.effort);
-        self.remember();
-    }
-
-    /// An explicit permission pick also counts when it matches the project's default.
-    pub(super) fn remember_mode(&mut self) {
-        self.pick_revisions
-            .modes
-            .insert(mode_preference_agent(self.agent), next_pick_revision());
-        self.store_mode(self.agent, self.mode);
-        self.remember();
-    }
-
-    fn store_mode(&mut self, agent: SessionAgent, mode: PermissionMode) {
-        if !self.remembered.is_object() {
-            self.remembered = json!({});
-        }
-        if let Some(agent) = mode_preference_agent(agent) {
-            if !self.remembered["agentModes"].is_object() {
-                self.remembered["agentModes"] = json!({});
-            }
-            self.remembered["agentModes"][agent.as_str()] = json!(mode.as_str());
-        } else {
-            self.remembered["mode"] = json!(mode.as_str());
-        }
-    }
-
-    fn remember_pair(&mut self, agent: SessionAgent, model: Option<String>, effort: Option<Effort>) {
-        if !self.remembered.is_object() {
-            self.remembered = json!({});
-        }
-        if !self.remembered["models"].is_object() {
-            self.remembered["models"] = json!({});
-        }
-        self.remembered["models"][agent.as_str()] = json!({ "model": model, "effort": effort.map(Effort::as_str) });
-    }
-
-    /// Save only the open session's explicit picks. Its other settings are not new-session defaults.
-    pub(super) fn remember_session_pick(
-        &mut self,
-        agent: SessionAgent,
-        pair: Option<ModelPair>,
-        mode: Option<PermissionMode>,
-    ) {
-        if let Some((model, effort)) = &pair
-            && agent == self.agent
-        {
-            self.model = model.clone();
-            self.effort = *effort;
-        }
-        if let Some(mode) = mode
-            && mode_preference_agent(agent) == mode_preference_agent(self.agent)
-        {
-            self.mode = mode_for_agent(self.agent, Some(mode));
-        }
-        self.store_session_pick(agent, pair, mode);
-    }
-
-    fn store_session_pick(&mut self, agent: SessionAgent, pair: Option<ModelPair>, mode: Option<PermissionMode>) {
-        if let Some((model, effort)) = pair {
-            self.remember_pair(agent, model, effort);
-        }
-        if let Some(mode) = mode {
-            self.store_mode(agent, mode);
-        }
-        self.save_picks();
-    }
-
-    pub(super) fn start_session_pick(
-        &mut self,
-        agent: SessionAgent,
-        pair: Option<ModelPair>,
-        mode: Option<PermissionMode>,
-    ) -> SessionPick {
-        let model = pair.map(|pair| {
-            let revision = next_pick_revision();
-            self.pick_revisions.models.insert(agent, revision);
-            VersionedPick { revision, value: pair }
-        });
-        let mode = mode.map(|mode| {
-            let revision = next_pick_revision();
-            self.pick_revisions.modes.insert(mode_preference_agent(agent), revision);
-            VersionedPick { revision, value: mode }
-        });
-        SessionPick { agent, model, mode }
-    }
-
-    fn save_picks(&self) {
-        if let Some(org) = &self.org {
-            crate::paths::save_new_session_defaults(org, self.remembered.clone());
-        }
-    }
-
-    /// The pinned models, in the order they were pinned: stored as `<agent>/<model id>`, `<agent>/` for the
-    /// agent's default.
-    pub(super) fn favorites(&self) -> Vec<LaunchRow> {
-        self.remembered["favorites"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(Value::as_str)
-            .filter_map(|key| {
-                let (agent, model) = key.split_once('/')?;
-                let agent = SessionAgent::parse(agent).filter(|agent| agent.supported_on_current_platform())?;
-                Some(LaunchRow {
-                    agent,
-                    model: (!model.is_empty()).then(|| model.to_string()),
-                })
-            })
-            .collect()
-    }
-
-    /// Whether Pinned is full, so a tenth pin is refused. Counts the stored pins, as the web panel does.
-    pub(super) fn pins_full(&self) -> bool {
-        self.remembered["favorites"].as_array().map_or(0, Vec::len) >= PINNED_MAX
-    }
-
-    /// Pin a model, or unpin it, and remember that. Whether it changed: a tenth pin is refused.
-    pub(super) fn toggle_favorite(&mut self, row: &LaunchRow) -> bool {
-        let key = format!("{}/{}", row.agent.as_str(), row.model.as_deref().unwrap_or(""));
-        if !self.remembered.is_object() {
-            self.remembered = json!({});
-        }
-        let mut keys: Vec<Value> = self.remembered["favorites"].as_array().cloned().unwrap_or_default();
-        match keys.iter().position(|stored| stored.as_str() == Some(key.as_str())) {
-            Some(at) => {
-                keys.remove(at);
-            }
-            None if keys.len() >= PINNED_MAX => return false,
-            None => keys.push(json!(key)),
-        }
-        self.remembered["favorites"] = json!(keys);
-        self.remember();
-        true
-    }
-
-    /// Whether the organization lets sessions run on a person's own plan (false until Gateway answers).
-    fn plans_allowed(&self) -> bool {
-        self.access.as_ref().is_some_and(|access| access.subscriptions)
-    }
-
-    /// "Auto · any agent": Gateway picks the agent too, on Auto. Remembered. Auto runs on Gateway, so the pick drops a
-    /// saved local provider.
-    pub(super) fn pick_auto_any(&mut self) {
-        self.provider = None;
-        self.auto_any = true;
-        self.model = Some(super::code_picker::AUTO.into());
-        self.effort = None;
-        self.api_once = false;
-        self.remember_model();
-    }
-
-    /// The agent Gateway named for "Auto · any agent": the form runs it on Auto, paid as [`CodeForm::across_via`]. Not a
-    /// pick of the person's, so nothing of that agent's saved choices, its payer included, replaces Auto.
-    pub(super) fn take_auto_agent(&mut self, agent: SessionAgent) {
-        if mode_preference_agent(self.agent) != mode_preference_agent(agent) {
-            self.mode = self.saved_mode(agent);
-        }
-        if self.agent != agent {
-            self.provider = None;
-        }
-        self.agent = agent;
-        self.model = Some(super::code_picker::AUTO.into());
-        self.effort = None;
-    }
-
-    /// Who pays when Auto picks the agent: the person's plan first unless the organization turned plans off, or the
-    /// person chose its API for this session.
-    pub(super) fn across_via(&self) -> Via {
-        let plans = self.access.as_ref().is_some_and(|access| access.subscriptions);
-        if self.api_once || !plans {
-            Via::Nexus
-        } else {
-            Via::Subscription
-        }
-    }
-
-    /// Who pays, as the person picks it: their pick replaces a one-session API choice, and is remembered.
-    pub(super) fn set_via(&mut self, via: Option<Via>) {
-        self.auto_any = false;
-        self.via = via;
-        self.api_once = false;
-        self.remember();
-    }
-
-    /// A plan runs its own agent, with that agent's saved model and effort.
-    fn pick_plan(&mut self, agent: SessionAgent) {
-        self.provider = None;
-        if self.provider_selection_error().is_some() {
-            self.first_provider = Some(FirstProvider::Selected);
-        }
-        if self.agent != agent {
-            self.take_agent(agent);
-        }
-        self.via = Some(Via::Subscription);
-        self.api_once = false;
-        self.remember();
-    }
-
-    /// Who pays for the session this form starts: Team API when plans are off, else the pick, else Gateway's route.
-    pub fn effective_via(&self) -> Via {
-        if self.local_subscription {
-            return if self.provider.is_some() {
-                Via::Nexus
-            } else {
-                Via::Subscription
-            };
-        }
-        // Nexus's own agent is no coding agent: it runs on Gateway only.
-        if self.agent.coding().is_none() {
-            return Via::Nexus;
-        }
-        // Antigravity has no Gateway route; with plans off, the launch says so.
-        if plan_only(self.agent) {
-            return Via::Subscription;
-        }
-        if self.auto_any {
-            return self.across_via();
-        }
-        let Some(access) = self.access.as_ref().filter(|access| access.subscriptions) else {
-            return Via::Nexus;
-        };
-        if self.api_once {
-            return Via::Nexus;
-        }
-        self.via.unwrap_or_else(|| access.default_via(self.agent))
-    }
-}
-
-/// A control in the model panel's right pane.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum PanelPick {
-    Effort(Option<Effort>),
-    Mode(PermissionMode),
-}
-
-/// What an open session's update sends: its model, effort and mode, each `None` when unchanged.
-pub(super) type SessionUpdate = (Option<Option<String>>, Option<Option<Effort>>, Option<PermissionMode>);
-
-/// Who pays for one row of the model panel ([`CodeForm::row_pay`]).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) struct RowPay {
-    /// The pick its segments mark: `None` is Auto.
-    pub pick: Option<Via>,
-    /// The route the row would run on.
-    pub via: Via,
-    /// What pays on that route.
-    pub payer: Payer,
-}
-
-impl RowPay {
-    /// The Who pays segment to mark: the route that runs. A saved plan pick that can't run (plans off, or the Nexus
-    /// agent) marks the API, which pays, so the segments and the budget line agree. While the answer is still being
-    /// checked, the saved pick stays marked.
-    pub(super) fn marked(&self) -> Option<Via> {
-        match self.pick {
-            Some(Via::Subscription) if self.via == Via::Nexus && self.payer != Payer::Checking => Some(Via::Nexus),
-            pick => pick,
-        }
-    }
-}
-
-/// The project New session shows: `pick` while it is one of `projects`, else the first of them (None when there is
-/// none). A pick from another organization is never one of them.
-fn project_pick(pick: Option<&str>, projects: &[crate::code::CodeProject]) -> Option<String> {
-    match pick {
-        Some(id)
-            if projects
-                .iter()
-                .any(|project| project.id == id && !project.empty_workspace) =>
-        {
-            Some(id.to_string())
-        }
-        _ => projects
-            .iter()
-            .find(|project| !project.empty_workspace)
-            .map(|project| project.id.clone()),
-    }
-}
 
 impl Workspace {
     pub(super) fn session_pick_org(&self, cx: &App) -> Option<String> {
@@ -843,39 +70,32 @@ impl Workspace {
             .or_else(|| crate::desktop_settings::load().org)
     }
 
-    /// Keep open-session picks in this organization's defaults, even when New session has not opened yet.
+    /// Keep an open session's model pick in this organization's defaults, even when New session has not opened yet.
     pub(super) fn accept_session_pick(&mut self, org: Option<String>, pick: SessionPick) {
-        let SessionPick { agent, model, mode } = pick;
-        let group = mode_preference_agent(agent);
+        let SessionPick { agent, model } = pick;
         let revisions = &self.code_form.pick_revisions;
-        let pair = model
+        let Some(pair) = model
             .filter(|pick| revisions.models.get(&agent) == Some(&pick.revision))
-            .map(|pick| pick.value);
-        let mode = mode
-            .filter(|pick| revisions.modes.get(&group) == Some(&pick.revision))
-            .map(|pick| pick.value);
-        if pair.is_none() && mode.is_none() {
+            .map(|pick| pick.value)
+        else {
             return;
-        }
+        };
         if let Some(org) = org {
             if matches!(self.view, View::NewCode) {
                 let form = &mut self.code_form;
                 if form.org.as_deref() == Some(org.as_str()) {
-                    if pair.is_some() && form.agent == agent {
+                    if form.agent == agent {
                         form.preserved_model_pick = Some((form.agent, form.model.clone(), form.effort));
                     }
-                    if mode.is_some() && group == mode_preference_agent(form.agent) {
-                        form.preserved_mode_pick = Some((group, form.mode));
-                    }
-                    form.store_session_pick(agent, pair, mode);
+                    form.store_session_pick(agent, pair);
                 } else {
                     let mut defaults = CodeForm::default();
                     defaults.restore(&org);
-                    defaults.remember_session_pick(agent, pair, mode);
+                    defaults.remember_session_pick(agent, pair);
                 }
             } else {
                 self.code_form.restore(&org);
-                self.code_form.remember_session_pick(agent, pair, mode);
+                self.code_form.remember_session_pick(agent, pair);
             }
         }
     }
@@ -892,7 +112,7 @@ impl Workspace {
         }
         // Before the projects are read (the launch lands as soon as the account is known), "no project" may be wrong:
         // `settle_new_session` picks again once they are, while the screen is still untouched.
-        self.new_session_unsettled = !self.code_overview_loaded;
+        self.new_session_unsettled = !self.code_list.loaded;
         self.groups.pending = None;
         self.open_new_code(window, cx);
         self.code_form.plain = self.new_session_plain(cx);
@@ -929,9 +149,10 @@ impl Workspace {
     }
 
     /// Once the projects are read, a New session opened before them picks its context row again, so the launch and a
-    /// later click show the same row. Only while nothing was typed, attached or opened there yet.
-    pub(super) fn settle_new_session(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
-        if !self.new_session_unsettled || !self.code_overview_loaded {
+    /// later click show the same row. Only while nothing was typed, attached or opened there yet. The list's read
+    /// calls it as it lands (`refresh_code_overview`): that is the only change that settles it.
+    pub(super) fn settle_new_session(&mut self, cx: &mut Context<Self>) {
+        if !self.new_session_unsettled || !self.code_list.loaded {
             return;
         }
         self.new_session_unsettled = false;
@@ -979,7 +200,8 @@ impl Workspace {
         self.cloud_ui.project = None;
         self.cloud_ui.run_picked = false;
         self.load_diff_comments(cx);
-        self.open_chat.set_title(SharedString::default());
+        self.open_chat
+            .edit_head(cx, |head| head.set_title(SharedString::default()));
         let org = self
             .org_scope
             .account(cx)
@@ -1040,6 +262,21 @@ impl Workspace {
         // Local waits for no sign-in: the link says it needs an account (`open_prompt_link`).
         if !matches!(self.auth, Auth::SignedIn) && !self.is_local() {
             self.pending_links.push(url.to_string());
+            return;
+        }
+        // An item from the catalog: Bring your setup shows it with Add to Nexus (`import_setup_install.rs`).
+        if nexus_desktop_core::install_link::is_install(url) {
+            if matches!(self.auth, Auth::SignedIn) {
+                crate::pages::import_setup_install::hand_over(url, cx);
+                self.open_native(crate::pages::PageId::ImportSetup, window, cx);
+            } else {
+                self.show_notice(
+                    "Sign in to Nexus, then open the link again.",
+                    None,
+                    std::time::Duration::from_secs(8),
+                    cx,
+                );
+            }
             return;
         }
         if crate::links::is_agent_setup(url) {
@@ -1128,6 +365,14 @@ impl Workspace {
         self.link_note = LinkNote::new(notes, missing);
         self.focus_composer(window, cx);
         cx.notify();
+    }
+
+    /// `probe_plans` on a Code session or the New session form, the views whose composer shows the plans. Not
+    /// drawing: the view changing, a model or project picked, the Code list landing and the working tick call it.
+    pub(super) fn probe_plans_in_view(&mut self, cx: &mut Context<Self>) {
+        if matches!(self.view, View::Code(_) | View::NewCode) {
+            self.probe_plans(cx);
+        }
     }
 
     /// Reads the selected execution host's plans at most once a minute (the Nexus app's 60s refetch).
@@ -1307,7 +552,70 @@ impl Workspace {
     /// The plan usage in the composer's toolbar, after the effort and in its faint ink: a donut of the 5-hour limit
     /// used, and its number. Hover names each shared limit and its reset; a click opens the usage popover in place
     /// (`usage_meter.rs`). A plan it cannot read leaves the donut hollow, and the hover says why.
-    pub(super) fn render_usage_donut(&self, palette: Palette, cx: &mut Context<Self>) -> Option<AnyElement> {
+    /// On Home (`home`), an agent with two or more plan accounts gets the plan chip instead: the same donut and number,
+    /// with the account new sessions start on, and the accounts' menu (`account_chip.rs`).
+    pub(super) fn render_usage_donut(
+        &self,
+        home: bool,
+        palette: Palette,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let usage = self.usage_parts(palette);
+        if home && self.has_account_chip() {
+            return self.render_plan_chip(usage, palette, cx);
+        }
+        let UsageParts { mark, text, hint } = usage?;
+        // A pick waits for the session's next turn (`session_accounts.rs`): the gauge still reads the account this turn
+        // runs on, and says where the next one starts.
+        let waiting = if home { None } else { self.waiting_account() };
+        let hint = match &waiting {
+            Some(name) => format!("Moves to {name} at the next turn. {hint}"),
+            None => hint,
+        };
+        let open = self.overlay.usage_meter();
+        let gauge = h_flex()
+            .id("usage-donut")
+            .role(Role::Button)
+            .aria_label(SharedString::from(hint.clone()))
+            .h(px(26.))
+            .px(px(4.))
+            .gap(px(5.))
+            .rounded(px(6.))
+            .text_size(px(13.))
+            .text_color(palette.faint)
+            .cursor_pointer()
+            .hover(|style| style.text_color(palette.foreground))
+            // The popover says what the tooltip does, so the tooltip rests while it is open.
+            .when(!open, |gauge| {
+                gauge.tooltip(move |window, cx| {
+                    gpui_kit::component::tooltip::Tooltip::new(hint.clone()).build(window, cx)
+                })
+            })
+            .menu_trigger(
+                open,
+                cx,
+                |this| this.overlay.usage_meter(),
+                |this, _, cx| this.toggle_usage_meter(cx),
+            )
+            .children(waiting.map(|_| {
+                crate::motion::fade_in(
+                    Icon::new(Lucide::Shuffle).size(px(12.)).text_color(palette.muted),
+                    "usage-donut-waiting",
+                )
+            }))
+            .child(mark)
+            .children(text);
+        Some(
+            div()
+                .relative()
+                .child(gauge)
+                .children(self.render_usage_meter(palette, cx))
+                .into_any_element(),
+        )
+    }
+
+    /// The usage gauge's parts: its mark, its number and its hover. None when the composer has no plan to read.
+    pub(super) fn usage_parts(&self, palette: Palette) -> Option<UsageParts> {
         use nexus_workbench::allowance::{self, LOW_ALLOWANCE, Source};
         let (source, read, _) = self.composer_plan()?;
         let nexus = source == Source::Nexus;
@@ -1337,51 +645,45 @@ impl Workspace {
             Some(at) if low => format!("{}% · {}", shown.used(), allowance::resets_in(at, now)),
             _ => format!("{}%", shown.used()),
         });
-        let open = self.overlay.usage_meter();
-        let gauge = h_flex()
-            .id("usage-donut")
-            .role(Role::Button)
-            .aria_label(SharedString::from(hint.clone()))
-            .h(px(26.))
-            .px(px(4.))
-            .gap(px(5.))
-            .rounded(px(6.))
-            .text_size(px(13.))
-            .text_color(palette.faint)
-            .cursor_pointer()
-            .hover(|style| style.text_color(palette.foreground))
-            // The popover says what the tooltip does, so the tooltip rests while it is open.
-            .when(!open, |gauge| {
-                gauge.tooltip(move |window, cx| {
-                    gpui_kit::component::tooltip::Tooltip::new(hint.clone()).build(window, cx)
-                })
-            })
-            .menu_trigger(
-                open,
-                cx,
-                |this| this.overlay.usage_meter(),
-                |this, _, cx| this.toggle_usage_meter(cx),
-            )
-            .child(mark)
-            .children(text);
-        Some(
-            div()
-                .relative()
-                .child(gauge)
-                .children(self.render_usage_meter(palette, cx))
-                .into_any_element(),
-        )
+        Some(UsageParts { mark, text, hint })
     }
 
-    /// The usage warning over the composer, on Home and in a session's dock.
-    pub(super) fn render_usage_warning(&self, palette: Palette, cx: &mut Context<Self>) -> Option<AnyElement> {
+    /// The usage warning the composer shows now, if any, and who pays. None when it is not low, the session's
+    /// usage-limit stop already says so, or the person dismissed it (`usage_warning.rs`).
+    fn usage_warning(
+        &self,
+        now: i64,
+    ) -> Option<(
+        nexus_workbench::allowance::Source,
+        nexus_workbench::allowance::Allowance<'_>,
+    )> {
         use nexus_workbench::allowance::{self, Reading};
         let (source, Reading::Read(Some(remaining)), limited) = self.composer_allowance()? else {
             return None;
         };
-        if !allowance::warns(Some(&remaining), limited) {
-            return None;
-        }
+        (allowance::warns(Some(&remaining), limited) && !self.plan_probe.warnings.hides(source, &remaining, now))
+            .then_some((source, remaining))
+    }
+
+    /// Hide the warning on screen until its limit resets.
+    fn dismiss_usage_warning(&mut self, cx: &mut Context<Self>) {
+        let now = crate::code::now_ms();
+        let Some(dismissal) = self
+            .usage_warning(now)
+            .map(|(source, remaining)| nexus_workbench::allowance::Dismissal::of(source, &remaining))
+        else {
+            return;
+        };
+        self.plan_probe.warnings.dismiss(dismissal, now);
+        cx.notify();
+    }
+
+    /// The usage warning over the composer, on Home and in a session's dock, with Dismiss and View usage.
+    pub(super) fn render_usage_warning(&self, palette: Palette, cx: &mut Context<Self>) -> Option<AnyElement> {
+        use super::code_dock::action_button;
+        use nexus_workbench::allowance;
+        let now = crate::code::now_ms();
+        let (source, remaining) = self.usage_warning(now)?;
         Some(
             h_flex()
                 .w_full()
@@ -1393,19 +695,21 @@ impl Workspace {
                 .bg(palette.raised)
                 .text_size(px(12.))
                 .child(Icon::new(Lucide::CircleAlert).size(px(15.)))
-                .child(v_flex().flex_1().child(allowance::warning(source, &remaining)).child(
-                    div().text_color(palette.muted).child(allowance::reset_text(
-                        &remaining,
-                        crate::code::now_ms(),
-                        &chrono::Local,
-                    )),
-                ))
                 .child(
-                    super::code_dock::action_button("plan-view-usage", None, "View usage", false, palette).on_click(
-                        cx.listener(|this, _, window, cx| {
-                            this.open_native(crate::pages::PageId::Subscriptions, window, cx)
-                        }),
+                    v_flex().flex_1().child(allowance::warning(source, &remaining)).child(
+                        div()
+                            .text_color(palette.muted)
+                            .child(allowance::reset_text(&remaining, now, &chrono::Local)),
                     ),
+                )
+                .child(
+                    action_button("plan-dismiss-usage", None, "Dismiss", false, palette)
+                        .on_click(cx.listener(|this, _, _, cx| this.dismiss_usage_warning(cx))),
+                )
+                .child(
+                    action_button("plan-view-usage", None, "View usage", false, palette).on_click(cx.listener(
+                        |this, _, window, cx| this.open_native(crate::pages::PageId::Subscriptions, window, cx),
+                    )),
                 )
                 .into_any_element(),
         )
@@ -1448,9 +752,9 @@ impl Workspace {
         }
     }
 
-    /// The "+" of a Gateway group (`gateway_groups.rs`): a session in the copy that answers (`ready`), in the cloud when
-    /// the project is Cloud ready (`cloud_default.rs`). With no copy here and no checked setup, on this computer with
-    /// the offer to clone the project's first repository.
+    /// The "+" of a Gateway group (`gateway_groups.rs`): a session in the project's own copy that answers (`ready`), in
+    /// the cloud when the project is Cloud ready (`cloud_default.rs`). With no copy of its own here and no checked
+    /// setup, the set-up dialog clones every repository into a folder for it (`project_clone_here.rs`).
     pub(super) fn open_new_in_gateway(
         &mut self,
         lead: &crate::code::CodeProject,
@@ -1467,10 +771,18 @@ impl Workspace {
         if let Some(project) = in_project {
             self.open_new_code(window, cx);
             self.code_form.project = None;
-            let repo = project.repo.clone();
+            let (repo, id, name) = (project.repo.clone(), project.id.clone(), project.name.clone());
             self.enter_project(Some(project), window, cx);
             if !self.cloud_ui.on {
-                self.set_missing(repo, None, window, cx);
+                let summary = self
+                    .org_scope
+                    .projects_mode
+                    .read(cx)
+                    .gateway_projects()
+                    .and_then(|listed| listed.projects.iter().find(|project| project.id == id).cloned());
+                if let Some(summary) = summary {
+                    super::project_clone_here::CloneHere::open(self, &summary, name, repo, window, cx);
+                }
             }
             self.focus_composer(window, cx);
             cx.notify();
@@ -1616,6 +928,10 @@ impl Workspace {
             let current = current.map(|section| section.id.as_str());
             super::section_pick::open_on(&self.groups.section_scroll, sections, current);
         }
+        // "Runs on" says when cloud machines are unavailable before Cloud is picked: their availability is read again.
+        if self.overlay.launch_menu() == Some(LaunchMenu::Machine) && crate::cloud::get().is_some() {
+            self.load_cloud_account(window, cx);
+        }
         // The account menu shows what each account has left: a reading older than a minute is read again.
         if self.overlay.launch_menu() == Some(LaunchMenu::Account) {
             self.probe_plans(cx);
@@ -1709,7 +1025,7 @@ impl Workspace {
     ) -> Stateful<Div> {
         menu_box(id, width, palette)
             // Over the art, the menu is frosted glass: the art blurred under a tint of the menu's color.
-            .when(self.frosted(), |menu| {
+            .when(self.frosted(cx), |menu| {
                 menu.relative().bg(transparent_black()).child(super::backdrop::frost(
                     crate::tokens::radius::CARD,
                     palette.solid().menu.opacity(0.8),
@@ -1738,10 +1054,28 @@ impl Workspace {
             )
     }
 
+    /// The where line under the classic composer's box (Settings › Appearance › Minimal composer off), full width. None
+    /// for the minimal composer, whose strip holds it (`composer_strip.rs`).
+    pub(super) fn classic_where_line(&self, plain: bool, palette: Palette, cx: &mut Context<Self>) -> Option<Div> {
+        (!crate::paths::minimal_composer()).then(|| {
+            div()
+                .w_full()
+                .px(px(4.))
+                .child(self.render_where_line(plain, false, palette, cx))
+        })
+    }
+
     /// The where line under the composer: the project, where it runs and the workspace. Who pays is in the model
     /// panel. Each chip opens its menu 8px under it. `plain`: no project, so the row reads "No project", "No branch" and
-    /// the machine.
-    pub(super) fn render_where_line(&self, plain: bool, palette: Palette, cx: &mut Context<Self>) -> impl IntoElement {
+    /// the machine. `in_strip`: the line shares the strip with the launch chips, so a crowded strip drops the machine's
+    /// name before the project and section truncate (`where_fit.rs`).
+    pub(super) fn render_where_line(
+        &self,
+        plain: bool,
+        in_strip: bool,
+        palette: Palette,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let form = &self.code_form;
         let project = (!plain)
             .then(|| {
@@ -1750,10 +1084,7 @@ impl Workspace {
                     .and_then(|id| self.projects.iter().find(|project| &project.id == id))
             })
             .flatten();
-        let open = self.overlay.launch_menu();
-        let frosted = self.frosted();
-        self.menu_side.track(open);
-        let side = self.menu_side.side();
+        let frosted = self.frosted(cx);
         // A chat started in a plain project names it; a cloud session names its repository (`RepoChip`).
         let plain_project = plain
             .then(|| match &self.groups.pending {
@@ -1787,42 +1118,26 @@ impl Workspace {
         } else {
             project.is_some() || missing.is_some()
         };
-        let section_chip = super::section_pick::shows(plain, has_repository)
-            .then(|| self.render_section_chip(project_label.clone(), side, frosted, palette, cx));
+        // In the strip, the room decides which names go: the machine's, then the section's, then the project truncates
+        // (`where_fit.rs`). Elsewhere, and once the strip stacks its halves, the box's width does
+        // (`composer_strip::StripTier`).
+        let tier = self.composer.state(cx).layout.strip;
+        let fit = self.composer.state(cx).where_fit.clone();
+        let fitted = in_strip && !tier.two_rows;
+        let (section_icon, machine_icon_only) = if fitted {
+            (fit.step().section_icon(), fit.step().machine_icon())
+        } else {
+            (tier.where_icons, tier.where_icons)
+        };
+        let shows_section = super::section_pick::shows(plain, has_repository);
+        let section_name: Option<SharedString> = (fitted && shows_section).then(|| {
+            super::section_pick::chip_label(self.groups.groups.sections(), self.groups.section_pending.as_deref())
+                .into()
+        });
         let project = project.filter(|_| !self.cloud_ui.on && missing.is_none());
-        let project_chip = div()
-            .relative()
-            .child(
-                context_chip(
-                    "launch-project",
-                    Lucide::Folder,
-                    project_label,
-                    Some(open == Some(LaunchMenu::Project)),
-                    frosted,
-                    palette,
-                )
-                .menu_trigger(
-                    open == Some(LaunchMenu::Project),
-                    cx,
-                    |this| this.overlay.launch_menu() == Some(LaunchMenu::Project),
-                    |this, window, cx| this.toggle_launch_menu(LaunchMenu::Project, window, cx),
-                ),
-            )
-            .when(open == Some(LaunchMenu::Project), |frame| {
-                frame.child(self.menu_side.measure_chip())
-            })
-            .when_some(
-                motion::presence("launch-project-menu", open == Some(LaunchMenu::Project), cx),
-                |frame, phase| {
-                    let menu = self.menu_side.fit(side, self.render_project_menu(plain, palette, cx));
-                    frame.child(menu_beside(
-                        side,
-                        phase.menu("launch-project-menu", drop_for(side), menu),
-                    ))
-                },
-            );
         let git = project.is_some_and(|project| project.branch.is_some());
-        let workspace_chip = git.then(|| {
+        let cloud = self.cloud_ui.on;
+        let workspace = (git && !cloud).then(|| {
             let host = self.review_host();
             let label: String = match (form.review.on, form.review.number) {
                 (true, Some(number)) => format!("Review {}", host.reference(number)),
@@ -1837,40 +1152,9 @@ impl Workspace {
             } else {
                 Lucide::Folder
             };
-            div()
-                .relative()
-                .child(
-                    context_chip(
-                        "launch-workspace",
-                        icon,
-                        label.into(),
-                        Some(open == Some(LaunchMenu::Workspace)),
-                        frosted,
-                        palette,
-                    )
-                    .menu_trigger(
-                        open == Some(LaunchMenu::Workspace),
-                        cx,
-                        |this| this.overlay.launch_menu() == Some(LaunchMenu::Workspace),
-                        |this, window, cx| this.toggle_launch_menu(LaunchMenu::Workspace, window, cx),
-                    ),
-                )
-                .when(open == Some(LaunchMenu::Workspace), |frame| {
-                    frame.child(self.menu_side.measure_chip())
-                })
-                .when_some(
-                    motion::presence("launch-workspace-menu", open == Some(LaunchMenu::Workspace), cx),
-                    |frame, phase| {
-                        let menu = self.menu_side.fit(side, self.render_workspace_menu(palette, cx));
-                        frame.child(menu_beside(
-                            side,
-                            phase.menu("launch-workspace-menu", drop_for(side), menu),
-                        ))
-                    },
-                )
+            (icon, SharedString::from(label))
         });
         // Where it runs: the cloud, the project's server, or this computer.
-        let cloud = self.cloud_ui.on;
         let server = project
             .and_then(|project| project.machine.as_deref())
             .or(missing_on.as_deref())
@@ -1883,84 +1167,34 @@ impl Workspace {
             Some(server) => (Lucide::Server, server.name.clone().into()),
             None => (Lucide::Laptop, crate::code::THIS_COMPUTER.into()),
         };
-        let machine_chip = div()
-            .relative()
-            .child(
-                context_chip(
-                    "launch-machine",
-                    machine_icon,
-                    machine,
-                    Some(open == Some(LaunchMenu::Machine)),
-                    frosted,
-                    palette,
-                )
-                .menu_trigger(
-                    open == Some(LaunchMenu::Machine),
-                    cx,
-                    |this| this.overlay.launch_menu() == Some(LaunchMenu::Machine),
-                    |this, window, cx| this.toggle_launch_menu(LaunchMenu::Machine, window, cx),
-                ),
-            )
-            .when(open == Some(LaunchMenu::Machine), |frame| {
-                frame.child(self.menu_side.measure_chip())
-            })
-            .when_some(
-                motion::presence("launch-machine-menu", open == Some(LaunchMenu::Machine), cx),
-                |frame, phase| {
-                    let menu = self.menu_side.fit(side, self.render_machine_menu(palette, cx));
-                    frame.child(menu_beside(
-                        side,
-                        phase.menu("launch-machine-menu", drop_for(side), menu),
-                    ))
-                },
-            );
-        let workspace_chip = workspace_chip.filter(|_| !cloud);
-        // No project: nothing is cloned, so there is no branch to pick.
-        let branch_chip = plain.then(|| {
-            context_chip(
-                "launch-branch",
-                Lucide::GitBranch,
-                "No branch".into(),
-                None,
-                frosted,
-                palette,
-            )
+        let shows_machine = self.account_gateway().is_some();
+        let control_reason = self.account_control_reason();
+        let measure = fitted.then(|| {
+            let machine_names: Vec<(SharedString, bool)> = shows_machine
+                .then(|| (machine.clone(), true))
+                .into_iter()
+                .chain(control_reason.map(|_| (crate::code::THIS_COMPUTER.into(), false)))
+                .collect();
+            fit.measure_names(machine_names, section_name).into_any_element()
         });
-        h_flex()
-            .w_full()
-            .px(px(4.))
-            .gap(px(2.))
-            .when(self.composer.state(cx).layout.control_icons, |line| line.flex_wrap())
-            // What and where sit together; the workspace follows.
-            .child(project_chip)
-            .children(section_chip)
-            .children(branch_chip)
-            .when(self.account_gateway().is_some(), |row| row.child(machine_chip))
-            .when_some(self.account_control_reason(), |row, reason| {
-                row.child(
-                    h_flex()
-                        .id("launch-local-machine")
-                        .h(px(28.))
-                        .px(px(8.))
-                        .gap(px(6.))
-                        .text_size(px(13.))
-                        .text_color(palette.faint)
-                        .aria_label(reason)
-                        .tooltip(move |window, cx| Tooltip::new(reason).build(window, cx))
-                        .child(glyph(Lucide::Laptop, palette.faint))
-                        .child(crate::code::THIS_COMPUTER),
-                )
-            })
-            .children(workspace_chip)
+        let look = WhereLook {
+            plain,
+            project: project_label,
+            short_project: tier.short_project,
+            section: shows_section.then_some(section_icon),
+            machine: shows_machine.then_some((machine_icon, machine)),
+            machine_icon_only,
+            control_reason,
+            workspace,
+            measure,
+            frosted,
+        };
+        render_where_line(self, look, palette, cx)
     }
 
-    /// "Runs on" (`MachinePicker`): this computer, Cloud (a machine of its own, made when the session starts), or one of
-    /// your servers with its status. With no project, this computer and Cloud keep it so; a server opens its project.
-    fn render_machine_menu(&self, palette: Palette, cx: &mut Context<Self>) -> AnyElement {
+    /// "Runs on" (`MachinePicker`, `nexus_desktop_new_session::machine_menu`): what it shows, read from the window.
+    fn machine_menu(&self, cx: &mut Context<Self>) -> MachineMenu {
         let plain = self.new_plain();
-        let cloud = self.cloud_ui.on;
-        // The project's default row is checked instead of Cloud while the session follows it.
-        let following = (!plain).then(|| self.default_chip(cx)).flatten();
         let picked_server = self
             .code_form
             .project
@@ -1968,93 +1202,39 @@ impl Workspace {
             .and_then(|id| self.projects.iter().find(|project| &project.id == id))
             .and_then(|project| project.machine.clone())
             .or_else(|| self.cloud_ui.missing_on(cx).map(String::from));
-        let servers: Vec<_> = self
-            .servers
-            .iter()
-            .map(|server| {
-                let id = server.id.clone();
-                let hint = format!(
-                    "{} · {}",
-                    crate::machine_view::status_view(&server.status).label,
-                    server.ssh
-                );
-                menu_row(
-                    SharedString::from(format!("launch-machine-{}", server.id)),
-                    server.name.clone().into(),
-                    Some(hint.into()),
-                    !cloud && !plain && picked_server.as_deref() == Some(server.id.as_str()),
-                    palette,
-                )
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    this.run_picked(false, cx);
-                    this.run_on(Some(&id), window, cx)
-                }))
-            })
-            .collect();
-        self.launch_box("launch-machine-menu", 256., palette, cx)
-            .child(menu_label("Runs on", palette))
-            .child(
-                menu_row(
-                    "launch-machine-here",
-                    crate::code::THIS_COMPUTER.into(),
-                    Some(
-                        if cfg!(target_os = "macos") {
-                            "Stops when this Mac sleeps or Nexus quits"
-                        } else {
-                            "Stops when this computer sleeps or Nexus quits"
-                        }
-                        .into(),
+        MachineMenu {
+            plain,
+            cloud: self.cloud_ui.on,
+            // The project's default row is checked instead of Cloud while the session follows it.
+            following: !plain && self.default_chip(cx).is_some(),
+            picked_server,
+            servers: self
+                .servers
+                .iter()
+                .map(|server| ServerRow {
+                    id: server.id.clone(),
+                    name: server.name.clone(),
+                    hint: format!(
+                        "{} · {}",
+                        crate::machine_view::status_view(&server.status).label,
+                        server.ssh
                     ),
-                    !cloud && (plain || picked_server.is_none()),
-                    palette,
-                )
-                .on_click(cx.listener(|this, _, window, cx| {
-                    if this.new_plain() {
-                        this.overlay.close_launch_menu();
-                        this.leave_cloud(cx);
-                        cx.notify();
-                    } else {
-                        this.run_picked(false, cx);
-                        this.run_on(None, window, cx);
-                    }
-                })),
-            )
-            .child(
-                menu_row(
-                    "launch-machine-cloud",
-                    "Cloud".into(),
-                    Some("A machine of its own. Keeps running when you close the laptop".into()),
-                    cloud && following.is_none(),
-                    palette,
-                )
-                .on_click(cx.listener(|this, _, window, cx| {
-                    if !this.new_plain() {
-                        this.run_picked(true, cx);
-                    }
-                    this.pick_cloud(window, cx)
-                })),
-            )
-            // A project's own choice (`projects_mode.rs`, `cloud_default.rs`): greyed while projects are off. Cloud
-            // above still runs a repository in the cloud in both modes.
-            .children(
-                (!plain)
-                    .then(|| {
-                        let row = self.default_row(cx);
-                        super::projects_mode::cloud_default_row(self.project_cloud(cx), row, palette)
-                    })
-                    .flatten(),
-            )
-            .children(servers)
-            .child(div().h(px(8.)))
-            .child(
-                menu_row("launch-add-server", "Add a server…".into(), None, false, palette).on_click(cx.listener(
-                    |this, _, window, cx| {
-                        this.overlay.close_launch_menu();
-                        this.open_settings(super::SettingsSection::Page(crate::pages::PageId::Servers), window, cx);
-                    },
-                )),
-            )
-            .into_any_element()
+                })
+                .collect(),
+            cloud_closed: cloud_closed(self.cloud_ui.account.as_ref()),
+        }
+    }
+
+    /// "Runs on" with the project's own choice (`projects_mode.rs`, `cloud_default.rs`) after Cloud.
+    fn render_machine_menu(&self, palette: Palette, cx: &mut Context<Self>) -> AnyElement {
+        let menu = self.machine_menu(cx);
+        let default_row = (!menu.plain)
+            .then(|| {
+                let row = self.default_row(cx);
+                super::projects_mode::cloud_default_row(self.project_cloud(cx), row, palette)
+            })
+            .flatten();
+        render_machine_menu(self, &menu, default_row, palette, cx)
     }
 
     /// Run the new session on this computer (None) or on server `server`: its latest project, as a server's + does.
@@ -2252,189 +1432,53 @@ impl Workspace {
         (menu.into_any_element(), false)
     }
 
-    /// The section chip, after the project's (board L1): the section the session goes in, or "No section", and its
-    /// menu, as the session menu's Move to section page lists it (`section_pick.rs`).
-    fn render_section_chip(
-        &self,
-        project: SharedString,
-        side: Side,
-        frosted: bool,
-        palette: Palette,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let open = self.overlay.launch_menu() == Some(LaunchMenu::Section);
-        let sections = self.groups.groups.sections();
-        let pending = self.groups.section_pending.as_deref();
-        let label = super::section_pick::chip_label(sections, pending);
-        div()
-            .relative()
-            .child(
-                context_chip(
-                    "launch-section",
-                    Lucide::Rows3,
-                    label.into(),
-                    Some(open),
-                    frosted,
-                    palette,
-                )
-                .debug_selector(|| "launch-section".into())
-                .menu_trigger(
-                    open,
-                    cx,
-                    |this| this.overlay.launch_menu() == Some(LaunchMenu::Section),
-                    |this, window, cx| this.toggle_launch_menu(LaunchMenu::Section, window, cx),
-                ),
-            )
-            .when(open, |frame| frame.child(self.menu_side.measure_chip()))
-            .when_some(motion::presence("launch-section-menu", open, cx), |frame, phase| {
-                let rows = super::section_pick::choices(sections, pending, &project);
-                let menu = self
-                    .menu_side
-                    .fit(side, self.render_section_pick_menu(rows, palette, cx));
-                frame.child(menu_beside(
-                    side,
-                    phase.menu("launch-section-menu", drop_for(side), menu),
-                ))
-            })
-            .into_any_element()
-    }
-
-    /// The section chip's menu: the project for no section, then the sections in a list that scrolls when long, then
-    /// New section (`section_pick.rs`).
-    fn render_section_pick_menu(
-        &self,
-        rows: Vec<super::section_pick::Choice>,
-        palette: Palette,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        use super::section_pick::{new_section_row, project_row, section_list, section_row, separator};
-        let pick = |id: Option<String>| {
-            cx.listener(move |this: &mut Self, _: &ClickEvent, _, cx| this.pick_new_session_section(id.clone(), cx))
-        };
-        let mut project = None;
-        let mut sections = Vec::new();
-        for choice in rows {
-            match choice.id.clone() {
-                None => {
-                    project = Some(
-                        project_row(
-                            "launch-section-project".into(),
-                            choice.name.into(),
-                            choice.picked,
-                            palette,
-                        )
-                        .on_click(pick(None)),
-                    )
-                }
-                Some(id) => sections.push(
-                    section_row(
-                        format!("launch-section-{id}"),
-                        choice.name.into(),
-                        choice.picked,
-                        palette,
-                    )
-                    .on_click(pick(Some(id))),
-                ),
-            }
-        }
-        let has_sections = !sections.is_empty();
-        self.launch_box("launch-section-menu", 240., palette, cx)
-            .text_size(px(super::sidebar::ROW_TEXT))
-            .children(project)
-            .when(has_sections, |menu| {
-                menu.child(separator(palette)).child(section_list(
-                    "launch-section-list".into(),
-                    sections,
-                    &self.groups.section_scroll,
-                ))
-            })
-            .child(separator(palette))
-            .child(
-                new_section_row("launch-section-new".into(), tr("New section"), palette)
-                    .on_click(cx.listener(|this, _, window, cx| this.new_section_for_new_session(window, cx))),
-            )
-            .into_any_element()
-    }
-
+    /// The workspace chip's menu (`nexus_desktop_new_session::workspace_menu`), with the open pick's list.
     fn render_workspace_menu(&self, palette: Palette, cx: &mut Context<Self>) -> AnyElement {
-        let rows = [
-            (false, "Project folder", "Works in the project's own checkout"),
-            (true, "New worktree", "A branch and folder of its own"),
-        ]
-        .into_iter()
-        .map(|(worktree, label, hint)| {
-            menu_row(
-                SharedString::from(format!("launch-workspace-{worktree}")),
-                label.into(),
-                Some(hint.into()),
-                !self.code_form.review.on && self.code_form.worktree == worktree,
-                palette,
-            )
-            .on_click(cx.listener(move |this, _, window, cx| {
-                if worktree {
-                    // The menu stays open on the branches to start from (`base_pick.rs`).
-                    this.choose_worktree(window, cx);
-                    return;
-                }
-                this.code_form.worktree = false;
-                this.code_form.review.clear();
-                this.code_form.remember();
-                this.overlay.close_launch_menu();
-                cx.notify();
-            }))
-        })
-        .collect::<Vec<_>>();
-        // The third choice, as the Nexus app's: someone's pull request, checked out in the reviews folder.
-        let review = menu_row(
-            "launch-workspace-review",
-            format!("Review a {}", self.review_host().request()).into(),
-            Some("Checked out in your reviews folder".into()),
-            self.code_form.review.on,
-            palette,
-        )
-        .on_click(cx.listener(|this, _, window, cx| this.choose_review(window, cx)));
-        self.launch_box("launch-workspace-menu", 340., palette, cx)
-            .children(rows)
-            .child(review)
-            .when(self.code_form.review.on, |menu| {
-                menu.child(self.render_review_list(palette, cx))
-            })
-            .when(self.code_form.worktree && !self.code_form.review.on, |menu| {
-                menu.child(self.render_base_list(palette, cx))
-            })
-            .into_any_element()
+        let list = match WorkspacePick::of(&self.code_form) {
+            WorkspacePick::Review => Some(self.render_review_list(palette, cx).into_any_element()),
+            WorkspacePick::Worktree => Some(self.render_base_list(palette, cx).into_any_element()),
+            WorkspacePick::ProjectFolder => None,
+        };
+        let request = self.review_host().request();
+        render_workspace_menu(self, request, list, palette, cx)
+    }
+
+    /// The model chip's words: the model the new session launches on, else the one Default runs ("Opus 5.5"),
+    /// else the agent while its models are read.
+    pub(super) fn launch_chip_model(&self) -> String {
+        let form = &self.code_form;
+        if let Some(model) = form.selected_server_model() {
+            return model.to_string();
+        }
+        if form.server_models().is_some() {
+            return "Choose a server model".into();
+        }
+        let models = self.agent_catalog(form.agent);
+        match &self.form_launch_model() {
+            Some(id) if id == super::code_picker::AUTO => super::auto_route_preview::chip_text(
+                form.auto_any.then_some(form.agent),
+                self.auto_route.model(form.effective_via()),
+            ),
+            Some(id) => models
+                .iter()
+                .find(|model| &model.id == id)
+                .map_or_else(|| id.clone(), |model| model.name.clone()),
+            None => crate::code::default_model_name(&models).map_or_else(
+                || label(form.agent).to_string(),
+                |name| super::code_picker::default_label(Some(&name)),
+            ),
+        }
     }
 
     /// The toolbar's right chip on Home: the one model chip, "[who pays] Opus 5.5 High", which opens the model panel.
     /// An agent that can't run here is a row under the models, in the panel's "not set up" fold.
     pub(super) fn render_launch_right(&self, palette: Palette, cx: &mut Context<Self>) -> AnyElement {
         let form = &self.code_form;
-        let compact = self.composer.state(cx).layout.chat_icons;
-        let models = self.agent_catalog(form.agent);
-        // The picked model, else the one Default runs ("Opus 5.5 · Default"), else the agent while its models are read.
-        let model: SharedString = if let Some(model) = form.selected_server_model() {
-            model.to_string()
-        } else if form.server_models().is_some() {
-            "Choose a server model".into()
-        } else {
-            match &form.model {
-                Some(id) if id == super::code_picker::AUTO => super::auto_route_preview::chip_text(
-                    form.auto_any.then_some(form.agent),
-                    self.auto_route.model(form.effective_via()),
-                ),
-                Some(id) => models
-                    .iter()
-                    .find(|model| &model.id == id)
-                    .map_or_else(|| id.clone(), |model| model.name.clone()),
-                None => crate::code::default_model_name(&models).map_or_else(
-                    || label(form.agent).to_string(),
-                    |name| super::code_picker::default_label(Some(&name)),
-                ),
-            }
-        }
-        .into();
-        // The effort has its own chip after the model, hidden for a model without effort; the mode its shield after it.
-        let efforts = self.form_efforts();
+        let tier = self.composer.state(cx).layout.strip;
+        let model: SharedString = self.launch_chip_model().into();
+        // The effort has its own chip after the model, hidden for a model without effort and in a narrow box, where the
+        // model panel holds it; the mode its shield after it.
+        let efforts = if tier.effort { self.form_efforts() } else { Vec::new() };
         let effort: SharedString = form.effort.map_or("Default", effort_name).into();
         let org = self
             .org_scope
@@ -2474,7 +1518,7 @@ impl Workspace {
             Payer::Plan => div()
                 .flex_none()
                 .when(!pinned, |mark| mark.opacity(0.55))
-                .child(maker_mark(agent_maker(form.agent), 14., palette))
+                .child(maker_mark(harness_mark(form.agent), 14., palette))
                 .into_any_element(),
             Payer::Checking => Icon::new(Lucide::LoaderCircle)
                 .size(px(14.))
@@ -2508,8 +1552,10 @@ impl Workspace {
         // One chip, "[mark] Opus 5.5 High": the mark says who pays, and the chip opens the model panel, which also
         // holds who pays, the reasoning and the permissions.
         let model_open = open == Some(LaunchMenu::Model);
-        let model_chip = toolbar_chip("launch-model", model_open, compact, palette)
+        // The model keeps its name at every width (`composer_strip::StripTier`); a long one truncates.
+        let model_chip = toolbar_chip("launch-model", model_open, false, palette)
             .min_w_0()
+            .max_w(px(200.))
             .flex_shrink(1.)
             .aria_label(tip.clone())
             .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
@@ -2520,25 +1566,23 @@ impl Workspace {
                 |this, window, cx| this.toggle_launch_menu(LaunchMenu::Model, window, cx),
             )
             .child(mark)
-            .when(!compact, |chip| {
-                chip.child(div().min_w_0().truncate().child(model)).child(
-                    Icon::new(Lucide::ChevronDown)
-                        .size(px(14.))
-                        .text_color(palette.faint)
-                        .with_tween(
-                            "launch-model-chevron",
-                            if model_open { 1. } else { 0. },
-                            motion::Tween::new(motion::COLLAPSE, motion::ease_out),
-                            |icon, turn| icon.rotate(radians(std::f32::consts::PI * turn)),
-                        ),
-                )
-            });
+            .child(div().min_w_0().truncate().child(model))
+            .child(
+                Icon::new(Lucide::ChevronDown)
+                    .size(px(14.))
+                    .text_color(palette.faint)
+                    .with_tween(
+                        "launch-model-chevron",
+                        if model_open { 1. } else { 0. },
+                        motion::Tween::new(motion::COLLAPSE, motion::ease_out),
+                        |icon, turn| icon.rotate(radians(std::f32::consts::PI * turn)),
+                    ),
+            );
+        // Which model, how hard and how free; whose plan account is the plan chip after these (`account_chip.rs`).
         h_flex()
             .h(px(28.))
             .min_w_0()
             .gap(px(4.))
-            // Whose plan account, then which model: the account chip shows when the agent has two or more.
-            .children(self.render_account_chip(palette, cx))
             .child(div().relative().min_w_0().child(model_chip).when_some(
                 motion::presence("launch-model-menu", model_open, cx),
                 |frame, phase| {
@@ -2557,7 +1601,7 @@ impl Workspace {
                                 "launch-effort-chip",
                                 effort.clone(),
                                 effort_open,
-                                compact,
+                                false,
                                 Lucide::Brain,
                                 palette,
                             )
@@ -2572,7 +1616,7 @@ impl Workspace {
                         .when_some(
                             motion::presence("launch-effort-menu", effort_open, cx),
                             |frame, phase| {
-                                let menu = self.render_launch_effort_menu(&efforts, palette, cx);
+                                let menu = render_effort_menu(self, &efforts, palette, cx);
                                 frame.child(menu_under_box(phase.menu("launch-effort-menu", DROP, menu), true))
                             },
                         ),
@@ -2590,7 +1634,8 @@ impl Workspace {
                             agent,
                             mode,
                             mode_open,
-                            compact,
+                            // A mode other than the default names itself while the box has room.
+                            tier.where_icons,
                             false,
                             palette,
                         )
@@ -2623,61 +1668,78 @@ impl Workspace {
             .into_any_element()
     }
 
-    /// The effort chip's menu for a new session: Default, then the levels the model takes.
-    fn render_launch_effort_menu(
-        &self,
-        efforts: &[(Effort, &'static str)],
-        palette: Palette,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let current = self.code_form.effort;
-        self.launch_box("launch-effort-menu", 240., palette, cx)
-            .child(menu_label("Effort", palette))
-            .child(
-                menu_row(
-                    "launch-effort-default",
-                    "Default".into(),
-                    None,
-                    current.is_none(),
-                    palette,
-                )
-                .on_click(cx.listener(|this, _, _, cx| this.pick_launch_effort(None, cx))),
-            )
-            .children(efforts.iter().map(|&(effort, _)| {
-                menu_row(
-                    SharedString::from(format!("launch-effort-{}", effort.as_str())),
-                    effort_name(effort).into(),
-                    None,
-                    current == Some(effort),
-                    palette,
-                )
-                .on_click(cx.listener(move |this, _, _, cx| this.pick_launch_effort(Some(effort), cx)))
-            }))
-            .into_any_element()
-    }
-
-    /// An effort picked for the new session, kept with its model as the panel keeps it.
-    fn pick_launch_effort(&mut self, effort: Option<Effort>, cx: &mut Context<Self>) {
-        self.code_form.effort = effort;
-        self.code_form.remember_model();
-        self.close_launch_menu(cx);
-    }
-
-    /// An agent's models, as it reported them.
     /// The agent's models, without its own "default" entry and the model it runs: the "Default" row is those.
     pub(super) fn agent_models(&self, agent: SessionAgent) -> Vec<nexus_workbench::agent_models::Model> {
         super::model_menu::listed_models(&self.agent_catalog(agent))
     }
 
-    /// The agent's models as it reported them. OpenCode on Gateway runs Gateway's models, not those of its own
-    /// providers, so its rows are Gateway's catalog then ([`Workspace::opencode_on_gateway`]).
+    /// The agent's models in the picker here, its groups' sets joined: OpenCode lists both of its row sets on a new
+    /// session (`opencode_rows::row_sets`), every other agent its one set.
     pub(super) fn agent_catalog(&self, agent: SessionAgent) -> Vec<nexus_workbench::agent_models::Model> {
+        self.agent_groups(agent)
+            .into_iter()
+            .flat_map(|group| group.models)
+            .collect()
+    }
+
+    /// The groups `agent` lists under the picker: one per source. OpenCode lists its own providers under Your plans and
+    /// Gateway's catalog under Gateway, sharing no id (`opencode_rows::split_rows`); every other agent lists its one set
+    /// under its source.
+    fn agent_groups(&self, agent: SessionAgent) -> Vec<PickerGroup> {
+        use super::code_picker::Source;
         if self.chat_picker() && agent == SessionAgent::Nexus {
-            return self.gateway_models();
+            let models = self.gateway_models();
+            return vec![PickerGroup {
+                default: default_name(&models),
+                models,
+                source: Source::Gateway,
+            }];
         }
-        if self.opencode_on_gateway(agent) {
-            return super::opencode_rows::gateway_models(&self.models);
+        if agent == SessionAgent::Opencode {
+            match self.opencode_sets() {
+                super::opencode_rows::RowSets::Both => {
+                    // The Default row names the model OpenCode's own default runs, which a shared id does not move.
+                    let own = self.reported_models(agent);
+                    let default = default_name(&own);
+                    let (own, gateway) = super::opencode_rows::split_rows(
+                        own,
+                        super::opencode_rows::gateway_models(&self.models),
+                        self.opencode_route(agent),
+                    );
+                    return vec![
+                        PickerGroup {
+                            source: Source::of(agent),
+                            default,
+                            models: own,
+                        },
+                        PickerGroup {
+                            source: Source::Gateway,
+                            default: None,
+                            models: gateway,
+                        },
+                    ];
+                }
+                super::opencode_rows::RowSets::Route if self.opencode_on_gateway(agent) => {
+                    let models = super::opencode_rows::gateway_models(&self.models);
+                    return vec![PickerGroup {
+                        default: default_name(&models),
+                        models,
+                        source: Source::of(agent),
+                    }];
+                }
+                super::opencode_rows::RowSets::Route => {}
+            }
         }
+        let models = self.reported_models(agent);
+        vec![PickerGroup {
+            default: default_name(&models),
+            models,
+            source: Source::of(agent),
+        }]
+    }
+
+    /// The models the agent reported, as it lists them on its own providers.
+    pub(super) fn reported_models(&self, agent: SessionAgent) -> Vec<nexus_workbench::agent_models::Model> {
         let info = if matches!(self.view, View::Code(_)) {
             self.picker_harness_info(agent)
         } else {
@@ -2689,14 +1751,7 @@ impl Workspace {
     /// A remembered or session model as the picker lists it: an alias the list leaves out because it runs what
     /// "Default" runs (`opus` beside Opus 5.5) is the "Default" row, so that row shows as picked.
     pub(super) fn listed_pick(&self, agent: SessionAgent, model: Option<&str>) -> Option<String> {
-        let id = model?;
-        let catalog = self.agent_catalog(agent);
-        let listed = super::model_menu::listed_models(&catalog);
-        let hidden = !listed.iter().any(|row| row.id == id)
-            && catalog
-                .iter()
-                .any(|row| row.id == id && !crate::code::is_default_entry(row));
-        (!hidden).then(|| id.to_string())
+        listed_pick_in(&self.agent_catalog(agent), model)
     }
 
     /// Whether an agent can be picked: unknown until the agents are read, then only an installed one.
@@ -2765,30 +1820,38 @@ impl Workspace {
                 }
                 None => super::harness::offers_agent_on(*agent, remote),
             })
-            .map(|agent| super::code_picker::Catalog {
+            .flat_map(|agent| self.picker_catalogs(agent))
+            .collect::<Vec<_>>();
+        super::code_picker::order_by_source(&mut catalogs);
+        catalogs
+    }
+
+    /// The catalogs `agent` lists under the picker, one per group.
+    fn picker_catalogs(&self, agent: SessionAgent) -> Vec<super::code_picker::Catalog<SessionAgent>> {
+        use super::code_picker::{Catalog, Model, with_auto};
+        use crate::agents::modes::takes_auto;
+        let installed = self.picker_agent_installed(agent);
+        let auto = self.session_pick().is_none() && self.account_gateway().is_some() && takes_auto(agent);
+        self.agent_groups(agent)
+            .into_iter()
+            .map(|group| Catalog {
                 agent,
-                source: super::code_picker::Source::of(agent),
+                source: group.source,
                 name: label(agent).to_string(),
-                installed: self.picker_agent_installed(agent),
-                default_name: super::code_picker::default_label(
-                    crate::code::default_model_name(&self.agent_catalog(agent)).as_deref(),
-                ),
-                models: super::code_picker::with_auto(
-                    self.session_pick().is_none()
-                        && self.account_gateway().is_some()
-                        && super::code_picker::takes_auto(agent),
-                    self.agent_models(agent)
+                installed,
+                default_name: group.default,
+                models: with_auto(
+                    auto,
+                    super::model_menu::listed_models(&group.models)
                         .into_iter()
-                        .map(|model| super::code_picker::Model {
+                        .map(|model| Model {
                             id: model.id,
                             name: model.name,
                         })
                         .collect(),
                 ),
             })
-            .collect::<Vec<_>>();
-        super::code_picker::order_by_source(&mut catalogs);
-        catalogs
+            .collect()
     }
 
     fn can_pick_launch_row(&self, row: &LaunchRow) -> bool {
@@ -2824,6 +1887,94 @@ impl Workspace {
         self.launch_panel(cx).rows
     }
 
+    /// The model panel's list as it draws: its rows, the items that carry them, and what each row's name and check
+    /// read. Read once for a frame, so a catalog of hundreds of models costs what the screen shows.
+    pub(super) fn launch_list(&self, cx: &App) -> LaunchList {
+        use super::code_picker::{PanelExtras, Source};
+        let panel = self.launch_panel(cx);
+        let session = self.session_pick();
+        let plain = self.chat_picker();
+        let picker = &self.composer.state(cx).picker;
+        let query = picker.query.as_str();
+        let searching = !query.trim().is_empty();
+        // The calm panel lists the pinned models and "More models"; the agents that can't run here wait for browsing.
+        let missing = self.missing_panel_rows(cx);
+        // Gateway's models the organization blocks stay listed, locked, wherever the panel lists Gateway's catalog.
+        let blocked_harness = if plain {
+            None
+        } else {
+            self.launch_picker_catalog()
+                .into_iter()
+                .map(|catalog| catalog.agent)
+                .find(|&agent| self.opencode_on_gateway(agent))
+        };
+        let blocked: Vec<crate::model::ModelChoice> = if !panel.calm && (plain || blocked_harness.is_some()) {
+            super::blocked_models::blocked_models(&self.models, query)
+                .into_iter()
+                .cloned()
+                .collect()
+        } else {
+            Vec::new()
+        };
+        // A search that finds only agents that can't run here, or only blocked models, lists them with no "No model
+        // matches." over them.
+        let extras = PanelExtras {
+            empty: panel.rows.is_empty() && !(searching && !(missing.is_empty() && blocked.is_empty())),
+            auto_any: session.is_none() && !searching && self.offers_auto_any(),
+            pinned_note: !panel.rows.is_empty() && session.is_none() && !searching && panel.starred == 0,
+            missing: missing.len(),
+            missing_settings: query.trim().is_empty(),
+            blocked: blocked.len(),
+        };
+        let items = super::code_picker::panel_list(&panel, extras);
+        // Each row agent's catalog, read once for the whole list.
+        let mut catalogs: Vec<(SessionAgent, Vec<nexus_workbench::agent_models::Model>)> = Vec::new();
+        for row in &panel.rows {
+            if !catalogs.iter().any(|(agent, _)| *agent == row.agent) {
+                catalogs.push((row.agent, self.agent_catalog(row.agent)));
+            }
+        }
+        let launch_model = self.form_launch_model();
+        let picked = catalogs
+            .iter()
+            .map(|(agent, catalog)| {
+                let model = match session.as_ref() {
+                    Some((current, model)) if current == agent => model.as_deref(),
+                    Some(_) => None,
+                    None => launch_model.as_deref(),
+                };
+                (*agent, listed_pick_in(catalog, model))
+            })
+            .collect();
+        let sources = panel
+            .rows
+            .iter()
+            .enumerate()
+            .map(|(ix, row)| source_at(&panel, ix).unwrap_or_else(|| Source::of(row.agent)))
+            .collect();
+        let org = self
+            .org_scope
+            .account(cx)
+            .map(|account| account.org_name.clone())
+            .filter(|org| !org.is_empty())
+            .unwrap_or_else(|| "our organization".into());
+        LaunchList {
+            names: RowNames::read(&catalogs, plain),
+            panel,
+            items,
+            sources,
+            missing_view: self.missing_view(cx),
+            missing,
+            blocked,
+            blocked_harness,
+            org,
+            picked,
+            session,
+            searching,
+            plain,
+        }
+    }
+
     /// The calm panel's "More models" row, after the pinned models: the cursor is on it.
     pub(super) fn cursor_on_all_models(&self, cx: &App) -> bool {
         let panel = self.launch_panel(cx);
@@ -2837,20 +1988,12 @@ impl Workspace {
         cx.notify();
     }
 
-    /// A row's name: the model's, or for the agent's own default the model it runs ("Opus 5.5 · Default").
+    /// A row's name: the model's, or for the agent's own default the model it runs ("Opus 5.5").
     fn row_name(&self, row: &LaunchRow) -> String {
-        match &row.model {
-            None if self.chat_picker() && row.agent == SessionAgent::Nexus => "Auto".into(),
-            None => super::code_picker::default_label(
-                crate::code::default_model_name(&self.agent_catalog(row.agent)).as_deref(),
-            ),
-            Some(id) if id == super::code_picker::AUTO => "Auto".into(),
-            Some(id) => self
-                .agent_catalog(row.agent)
-                .into_iter()
-                .find(|model| &model.id == id)
-                .map_or_else(|| id.clone(), |model| model.name),
-        }
+        let names = RowNames::read(&[(row.agent, self.agent_catalog(row.agent))], self.chat_picker());
+        names
+            .name(row)
+            .map_or_else(|| row.model.clone().unwrap_or_default(), str::to_owned)
     }
 
     /// Pick a row: its agent (with what was last picked for it), then its model, and close the menu.
@@ -2859,6 +2002,8 @@ impl Workspace {
             return;
         }
         self.refresh_auto_route(cx);
+        // Another agent may read its plan on demand (`plan_probe.rs`).
+        self.probe_plans_in_view(cx);
         self.overlay.close_launch_menu();
         self.focus_composer(window, cx);
         cx.notify();
@@ -2870,13 +2015,26 @@ impl Workspace {
         if !self.can_pick_launch_row(&row) {
             return false;
         }
+        // A row of OpenCode's Gateway set runs on the organization's budget, one of its own providers on its plan: the
+        // pick sets who pays with the model (`opencode_rows::pick_via`).
+        let via = super::opencode_rows::pick_via(row.agent, self.opencode_sets(), self.launch_row_source(&row));
         self.code_form.auto_any = false;
         if self.code_form.agent != row.agent {
             self.code_form.take_agent(row.agent);
         }
+        if let Some(via) = via {
+            self.code_form.provider = None;
+            self.code_form.set_via(Some(via));
+        }
         self.code_form.effort = self.launch_row_effort(&row);
         self.code_form.pick_catalog_model(row.model);
         true
+    }
+
+    /// The group a panel row lists under: the source of the catalog that lists it, else its agent's own.
+    fn launch_row_source(&self, row: &LaunchRow) -> super::code_picker::Source {
+        super::code_picker::source_of(&self.launch_picker_catalog(), row)
+            .unwrap_or_else(|| super::code_picker::Source::of(row.agent))
     }
 
     fn select_launch_options_row(&mut self, row: LaunchRow) {
@@ -2894,7 +2052,7 @@ impl Workspace {
             && self.harness_machine().is_none()
             && SessionAgent::ALL
                 .into_iter()
-                .filter(|agent| super::code_picker::takes_auto(*agent) && self.picker_agent_installed(*agent))
+                .filter(|agent| crate::agents::modes::takes_auto(*agent) && self.picker_agent_installed(*agent))
                 .count()
                 >= 2
     }
@@ -3046,599 +2204,338 @@ impl Workspace {
     /// the highlighted row's settings on the right: a pin, who pays, the reasoning and the permissions. A new
     /// session's panel and an open session's share it; a session keeps its agent and has no pin or payer.
     pub(super) fn render_launch_model_menu(&self, palette: Palette, cx: &mut Context<Self>) -> AnyElement {
+        // The rows follow catalogs, machines, Favorites, the search and the organization's policy, which change in too
+        // many places to list. The cursor keeps its row as they change: reconciled here, before the rows draw.
+        self.sync_model_rows(cx);
         if !self.launch_picker_ready() {
-            return v_flex()
-                .id("launch-model-status")
-                .occlude()
-                .on_mouse_down_out(cx.listener(|this, _: &MouseDownEvent, window, cx| {
-                    this.dismiss_code_model_menu(window, cx);
-                }))
-                .w(px(PANEL_WIDTH))
-                .p(px(16.))
-                .text_sm()
-                .text_color(palette.muted)
-                .child(
-                    self.picker_harness_error()
-                        .unwrap_or("Checking agents and models…")
-                        .to_string(),
-                )
-                .into_any_element();
+            let line = self
+                .picker_harness_error()
+                .unwrap_or("Checking agents and models…")
+                .to_string();
+            return render_model_status(model_panel_width(self.window_width()), line.into(), palette, cx);
         }
         let session = self.session_pick();
         let plain = self.chat_picker();
-        let panel = self.launch_panel(cx);
-        let (rows, starred, calm) = (panel.rows, panel.starred, panel.calm);
-        let searching = !self.composer.state(cx).picker.query.trim().is_empty();
-        let heading = |text: SharedString| {
-            div()
-                .flex_none()
-                .px(px(8.))
-                .pt(px(8.))
-                .pb(px(4.))
-                .text_size(px(11.5))
-                .text_color(palette.faint)
-                .child(text)
+        let launch = std::rc::Rc::new(self.launch_list(cx));
+        let rows = launch.panel.rows.len();
+        let missing = launch.missing.clone();
+        // The list lays out and builds only the items near the screen. It counts the items just built, so a search
+        // narrows it without building the rows off screen.
+        let picker = &self.composer.state(cx).picker;
+        picker.sync(launch.items.len());
+        let list = {
+            let launch = launch.clone();
+            gpui_kit::list(
+                picker.list.clone(),
+                cx.processor(move |this, ix: usize, _, cx| {
+                    let item = launch.items.item(ix);
+                    // Every item carries the 1px the list's rows are apart.
+                    div()
+                        .w_full()
+                        .pb(px(1.))
+                        .children(item.map(|item| this.render_launch_item(item, &launch, palette, cx)))
+                        .into_any_element()
+                }),
+            )
+            .size_full()
         };
-        let note = |text: &'static str| {
-            div()
-                .px(px(8.))
-                .pb(px(6.))
-                .text_size(px(12.))
-                .text_color(palette.faint)
-                .child(text)
-        };
-        // The calm panel lists the pinned models and "More models"; the agents that can't run here wait for browsing.
-        let missing = self.missing_panel_rows(cx);
-        let mut list = v_flex().p(px(6.)).gap(px(1.));
-        // A search that finds only agents that can't run here lists them with no "No model matches." over them.
-        if rows.is_empty() && !(searching && !missing.is_empty()) {
-            list = list.child(
-                div()
-                    .py(px(28.))
-                    .px(px(12.))
-                    .text_center()
-                    .text_size(px(13.))
-                    .text_color(palette.muted)
-                    .child(if searching {
-                        "No model matches."
-                    } else if plain {
-                        "Loading models…"
-                    } else {
-                        "No agent is installed here."
-                    }),
-            );
-        }
-        // The digit that picks a row while the search is empty: 0 on Auto, 1 to 9 on the pinned models.
-        let digit_badge = |digit: String| {
-            div()
-                .flex_none()
-                .px(px(5.))
-                .rounded(px(4.))
-                .bg(palette.hover)
-                .text_size(px(11.))
-                .text_color(palette.muted)
-                .child(digit)
-        };
-        // Auto picks the agent too: one row above the agents, for a new session with two or more agents Auto routes.
-        if session.is_none() && !searching && self.offers_auto_any() {
-            let picked = self.code_form.auto_any;
-            list = list.child(heading("Auto".into())).child(
-                h_flex()
-                    .id("launch-auto-any")
-                    .flex_none()
-                    .h(px(28.))
-                    .px(px(8.))
-                    .gap(px(8.))
-                    .rounded(px(7.))
-                    .cursor_pointer()
-                    .text_size(px(13.))
-                    .hover(|style| super::code_dock::menu_item_hover(style, palette))
-                    .on_click(self.composer.ask(super::composer::ComposerEvent::PickAnyAgent))
-                    .child(Icon::new(Lucide::Sparkles).size(px(13.)).text_color(palette.icon))
-                    .child(div().flex_1().min_w(px(0.)).truncate().child("Auto · any agent"))
-                    .child(digit_badge("0".into()))
-                    .child(div().w(px(14.)).flex_none().when(picked, |slot| {
-                        slot.child(Icon::new(Lucide::Check).size(px(13.)).text_color(palette.foreground))
-                    })),
-            );
-        }
-        // Pinned follows Auto, as when it holds models. Empty, it says how to fill it.
-        if !rows.is_empty() && session.is_none() && !searching && starred == 0 {
-            list = list
-                .child(heading("Pinned".into()))
-                .child(note("Pin a model to keep it here, with a digit to pick it."));
-        }
-        // Browsing lists by source (P32): Your plans, then Gateway. A plan's rows end with the agent that runs them.
-        let mut last = None;
-        for (ix, row) in rows.iter().enumerate() {
-            let favorite = ix < starred;
-            let source = super::code_picker::Source::of(row.agent);
-            if favorite && ix == 0 {
-                list = list.child(heading("Pinned".into()));
-            } else if !favorite && last != Some(source) {
-                list = list.child(heading(source.heading().into()));
-            }
-            if !favorite {
-                last = Some(source);
-            }
-            let runs_by = (source == super::code_picker::Source::Plans).then(|| label(row.agent));
-            let cursor = ix == self.composer.state(cx).picker.cursor;
-            let picked = self.launch_row_picked(row, session.as_ref());
-            // Pinned rows list only with an empty search, where the bare digit picks (Mod+digit does too).
-            let shortcut = favorite
-                .then_some(ix)
-                .filter(|ix| *ix < PINNED_MAX)
-                .map(|ix| (ix + 1).to_string());
-            let pick_row = row.clone();
-            list = list.child(
-                h_flex()
-                    .id(("launch-row", ix))
-                    .flex_none()
-                    .h(px(28.))
-                    .px(px(8.))
-                    .gap(px(8.))
-                    .rounded(px(7.))
-                    .cursor_pointer()
-                    .text_size(px(13.))
-                    .when(cursor, |item| item.bg(palette.menu_hover))
-                    .on_mouse_move(cx.listener(move |this, _, _, cx| {
-                        if this.composer.state(cx).picker.cursor != ix {
-                            this.composer.edit(cx, |composer, _| composer.picker.cursor = ix);
-                            cx.notify();
-                        }
-                    }))
-                    .on_click(self.composer.ask(super::composer::ComposerEvent::PickModel(pick_row)))
-                    .child(maker_mark(agent_maker(row.agent), 13., palette))
-                    .child(div().flex_1().min_w(px(0.)).truncate().child(self.row_name(row)))
-                    .when_some(runs_by, |item, agent| {
-                        item.child(
-                            div()
-                                .flex_none()
-                                .text_size(px(11.5))
-                                .text_color(palette.faint)
-                                .child(agent),
-                        )
-                    })
-                    .when_some(shortcut, |item, shortcut| item.child(digit_badge(shortcut)))
-                    .child(div().w(px(14.)).flex_none().when(picked, |slot| {
-                        slot.child(Icon::new(Lucide::Check).size(px(13.)).text_color(palette.foreground))
-                    })),
-            );
-        }
-        // Calm: "More models" opens the browse groups.
-        if calm {
-            let cursor = self.composer.state(cx).picker.cursor == rows.len();
-            list = list.child(
-                h_flex()
-                    .id("launch-all-models")
-                    .flex_none()
-                    .h(px(28.))
-                    .px(px(8.))
-                    .gap(px(8.))
-                    .rounded(px(7.))
-                    .cursor_pointer()
-                    .text_size(px(13.))
-                    .text_color(palette.muted)
-                    .when(cursor, |item| item.bg(palette.menu_hover))
-                    .on_mouse_move(cx.listener(move |this, _, _, cx| {
-                        if !this.cursor_on_all_models(cx) {
-                            let all_models = this.launch_rows(cx).len();
-                            this.composer
-                                .edit(cx, |composer, _| composer.picker.cursor = all_models);
-                            cx.notify();
-                        }
-                    }))
-                    .on_click(cx.listener(|this, _, _, cx| this.browse_all_models(cx)))
-                    .child(Icon::new(Lucide::LayoutGrid).size(px(13.)).text_color(palette.icon))
-                    .child(div().flex_1().child("More models"))
-                    .child(Icon::new(Lucide::ChevronRight).size(px(13.)).text_color(palette.faint)),
-            );
-        }
-        // Agents that can't run here follow the models as quiet rows (`missing_agents.rs`).
-        if !missing.is_empty() {
-            list = list
-                .child(div().h(px(6.)).flex_none())
-                .children(self.render_missing_rows(&missing, rows.len(), palette, cx));
-        }
-        let at_missing = self.missing_at_cursor(rows.len(), &missing, cx);
-        let enter = match at_missing {
-            Some(super::missing_agents::MissingRow::Fold(_)) if self.code_form.missing_open => "↵ close",
-            Some(super::missing_agents::MissingRow::Fold(_)) => "↵ open",
-            Some(super::missing_agents::MissingRow::Agent(_)) => "↵ install",
-            None => "↵ pick",
-        };
-        let keys = h_flex()
-            .flex_none()
-            .h(px(28.))
-            .px(px(12.))
-            .gap(px(10.))
-            .border_t_1()
-            .border_color(palette.border)
-            .text_size(px(11.))
-            .text_color(palette.faint)
-            .child("↑↓ move")
-            .child(enter)
-            .when(session.is_none(), |keys| {
-                keys.child(if cfg!(target_os = "macos") {
-                    "⌘↵ pin"
-                } else {
-                    "Ctrl+↵ pin"
-                })
-            })
-            .child("esc close");
-        let detail = match rows.get(self.composer.state(cx).picker.cursor) {
-            Some(row) if plain && row.agent == SessionAgent::Nexus => {
-                Some(self.render_gateway_detail(row.clone(), palette, cx))
-            }
-            Some(row) => Some(self.render_model_detail(row.clone(), session.is_some() && !plain, palette, cx)),
+        let at_missing = self.missing_at_cursor(rows, &missing, cx);
+        let enter = enter_hint(at_missing, self.code_form.missing_open);
+        let keys = panel_keys(enter, session.is_none(), palette);
+        let detail = match launch.panel.rows.get(self.composer.state(cx).picker.cursor) {
+            Some(row) if plain => Some(self.render_gateway_detail(row.clone(), palette, cx)),
+            Some(row) => Some(self.render_model_detail(row.clone(), session.is_some(), palette, cx)),
             None => at_missing.map(|row| self.render_missing_detail(row, palette, cx)),
         };
 
-        v_flex()
-            .id("launch-model-menu")
-            .occlude()
-            .w(px(PANEL_WIDTH))
-            .h(px(LAUNCH_BODY))
-            .rounded(px(12.))
-            .bg(palette.menu)
-            // Over the art, the panel is frosted glass, as the other menus.
-            .when(self.frosted(), |menu| {
-                menu.relative().bg(transparent_black()).child(super::backdrop::frost(
-                    12.,
-                    palette.solid().menu.opacity(0.8),
-                    None,
-                ))
-            })
-            .shadow(palette.pop_shadow(palette.pop_ring()))
-            .overflow_hidden()
-            .text_color(palette.foreground)
-            .on_mouse_down_out(cx.listener(|this, _: &MouseDownEvent, window, cx| {
-                this.dismiss_code_model_menu(window, cx);
-            }))
-            .child(
-                h_flex()
-                    .w_full()
-                    .flex_1()
-                    .min_h(px(0.))
-                    .items_start()
-                    .child(
-                        v_flex()
-                            .w(px(232.))
-                            .flex_none()
-                            .h_full()
-                            .border_r_1()
-                            .border_color(palette.border)
-                            .child(
-                                h_flex()
-                                    .flex_none()
-                                    .h(px(38.))
-                                    .px(px(12.))
-                                    .gap(px(8.))
-                                    .border_b_1()
-                                    .border_color(palette.border)
-                                    .child(Icon::new(Lucide::Search).size(px(14.)).text_color(palette.faint))
-                                    .child(
-                                        div().flex_1().text_size(px(13.)).child(
-                                            Input::new(&self.composer.state(cx).picker.search).appearance(false),
-                                        ),
-                                    ),
-                            )
-                            .child(
-                                div()
-                                    .relative()
-                                    .flex_1()
-                                    .min_h(px(0.))
-                                    .child(
-                                        list.id("launch-model-list")
-                                            .size_full()
-                                            .overflow_y_scroll()
-                                            .track_scroll(&self.composer.state(cx).picker.scroll),
-                                    )
-                                    .child(bottom_fade(palette.menu)),
-                            )
-                            .child(keys),
+        let parts = PanelParts {
+            width: model_panel_width(self.window_width()),
+            frosted: self.frosted(cx),
+            search: Input::new(&self.composer.state(cx).picker.search)
+                .appearance(false)
+                .into_any_element(),
+            list: list.into_any_element(),
+            keys,
+            detail: detail.map(IntoElement::into_any_element),
+        };
+        render_model_panel(parts, palette, cx)
+    }
+
+    /// One item of the model panel's list. The list builds only the items near the screen, so this runs for what a
+    /// person can see.
+    fn render_launch_item(
+        &self,
+        item: super::code_picker::PanelItem,
+        launch: &LaunchList,
+        palette: Palette,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        use super::code_picker::PanelItem;
+        match item {
+            PanelItem::Empty => render_empty(launch.searching, launch.plain, palette),
+            PanelItem::Heading(heading) => render_heading(heading, palette),
+            PanelItem::PinnedNote => render_pinned_note(palette),
+            PanelItem::AutoAgent => render_auto_any_row(self, palette, cx),
+            PanelItem::Model(ix) => self.render_model_row(ix, launch, palette, cx),
+            PanelItem::MoreModels => render_more_models_row(self, launch.panel.rows.len(), palette, cx),
+            PanelItem::Gap => render_gap(),
+            PanelItem::Missing(ix) => match launch.missing.get(ix).copied() {
+                Some(row) => {
+                    let first = launch.panel.rows.len();
+                    self.render_missing_row(&launch.missing_view, row, first + ix, palette, cx)
+                }
+                None => div().into_any_element(),
+            },
+            PanelItem::MissingSettings => self.render_missing_settings(palette, cx),
+            PanelItem::Blocked(ix) => match launch.blocked.get(ix) {
+                Some(model) => {
+                    let fixer = self.fixer(cx);
+                    super::blocked_models::render_blocked_model(
+                        model,
+                        launch.blocked_harness,
+                        &launch.org,
+                        &fixer,
+                        palette,
+                        cx,
                     )
-                    .child(
-                        v_flex()
-                            .id("launch-model-detail")
-                            .flex_1()
-                            .min_w(px(0.))
-                            .h_full()
-                            .overflow_y_scroll()
-                            .children(detail),
-                    ),
-            )
-            // Its caller draws it through `motion::presence`, which plays the entrance and the exit.
-            .into_any_element()
+                }
+                None => div().into_any_element(),
+            },
+        }
+    }
+
+    /// One of the panel's model rows, at its place in the rows.
+    fn render_model_row(&self, ix: usize, launch: &LaunchList, palette: Palette, cx: &mut Context<Self>) -> AnyElement {
+        let Some(row) = launch.panel.rows.get(ix) else {
+            return div().into_any_element();
+        };
+        let favorite = ix < launch.panel.starred;
+        let source = launch
+            .sources
+            .get(ix)
+            .copied()
+            .unwrap_or_else(|| super::code_picker::Source::of(row.agent));
+        let runs_by =
+            (source == super::code_picker::Source::Plans || row.agent.coding().is_some()).then(|| label(row.agent));
+        let picked = launch.picked.get(&row.agent).and_then(|model| model.as_deref());
+        let picked = self.launch_row_picked_in(row, launch.session.as_ref(), picked);
+        let maker = if launch.plain {
+            let model = row.model.as_deref();
+            let catalog_maker = model
+                .and_then(|id| self.models.iter().find(|choice| choice.id == id))
+                .map(|choice| choice.maker.as_str());
+            provider_model_maker(model, catalog_maker)
+        } else {
+            Some(harness_mark(row.agent).into())
+        };
+        let name = launch
+            .names
+            .name(row)
+            .map_or_else(|| row.model.clone().unwrap_or_default(), str::to_owned);
+        let look = ModelRowLook {
+            name,
+            runs_by: runs_by.map(String::from),
+            mark: maker.map(|maker| maker_mark(&maker, 13., palette)),
+            favorite,
+            picked,
+        };
+        render_model_row(self, ix, row.clone(), look, palette, cx)
     }
 
     /// Whether a row is the model the session runs, or the one the new session will.
     fn launch_row_picked(&self, row: &LaunchRow, session: Option<&(SessionAgent, Option<String>)>) -> bool {
+        let launch_model = self.form_launch_model();
+        let model = match session {
+            Some((agent, model)) if *agent == row.agent => model.as_deref(),
+            Some(_) => None,
+            None => launch_model.as_deref(),
+        };
+        let picked = listed_pick_in(&self.agent_catalog(row.agent), model);
+        self.launch_row_picked_in(row, session, picked.as_deref())
+    }
+
+    /// [`Workspace::launch_row_picked`] with the agent's model as `listed_pick_in` gives it already read, so a list
+    /// reads each catalog once.
+    fn launch_row_picked_in(
+        &self,
+        row: &LaunchRow,
+        session: Option<&(SessionAgent, Option<String>)>,
+        picked: Option<&str>,
+    ) -> bool {
+        /// "anthropic/claude-opus-5-5" and "claude-opus-5-5" are the same model.
+        fn raw(id: &str) -> &str {
+            id.rsplit('/').next().unwrap_or(id)
+        }
         match session {
             Some((agent, _)) if *agent != row.agent => false,
-            Some((_, model)) => {
-                let raw = |id: &str| id.rsplit('/').next().unwrap_or(id).to_string();
-                self.listed_pick(row.agent, model.as_deref()).as_deref().map(raw) == row.model.as_deref().map(raw)
-            }
+            Some(_) => picked.map(raw) == row.model.as_deref().map(raw),
             None => {
                 let form = &self.code_form;
-                !form.auto_any
-                    && form.agent == row.agent
-                    && self.listed_pick(form.agent, form.model.as_deref()) == row.model
+                !form.auto_any && form.agent == row.agent && picked.map(raw) == row.model.as_deref().map(raw)
             }
         }
     }
 
-    /// The model panel's right pane for the highlighted row. A control on a row that is not picked picks it first,
-    /// and the panel stays open.
+    /// The model panel's right pane for the highlighted row (`model_detail.rs` draws it).
     fn render_model_detail(&self, row: LaunchRow, in_session: bool, palette: Palette, cx: &mut Context<Self>) -> Div {
+        let look = self.detail_look(&row, in_session, palette, cx);
+        render_model_detail(row, look, palette, cx)
+    }
+
+    /// What the model panel's right pane shows for `row`.
+    fn detail_look(&self, row: &LaunchRow, in_session: bool, palette: Palette, cx: &mut Context<Self>) -> DetailLook {
         let form = &self.code_form;
-        let picked = self.launch_row_picked(&row, self.session_pick().as_ref());
+        let picked = self.launch_row_picked(row, self.session_pick().as_ref());
         let session = self.code_session().filter(|_| in_session);
         let values = session.map(|session| session.picker_values());
-        let section = |name: &'static str| div().text_size(px(11.5)).text_color(palette.faint).child(name);
-        let segment = |id: SharedString, content: AnyElement, on: bool, enabled: bool| {
-            h_flex()
-                .id(id)
-                .flex_1()
-                .min_w(px(0.))
-                .h(px(26.))
-                .px(px(8.))
-                .justify_center()
-                .rounded(px(6.))
-                .text_size(px(12.5))
-                .when(on, |button| button.bg(palette.selected).text_color(palette.foreground))
-                .when(!on, |button| button.text_color(palette.muted))
-                .map(|button| {
-                    if enabled {
-                        button
-                            .cursor_pointer()
-                            .when(!on, |button| button.hover(|style| menu_item_hover(style, palette)))
-                    } else {
-                        button.opacity(0.45)
+        let new_local = !in_session && self.is_local();
+
+        let providers = if new_local {
+            form.providers
+                .iter()
+                .filter(|provider| provider.agents.contains(&row.agent))
+                .map(|choice| {
+                    let on = form.provider.as_ref() == Some(&choice.id);
+                    let server_models = match (&choice.server_models, on) {
+                        (Some(models), true) => models
+                            .iter()
+                            .map(|model| (model.clone(), form.selected_server_model() == Some(model.as_str())))
+                            .collect(),
+                        _ => Vec::new(),
+                    };
+                    ProviderLook {
+                        id: choice.id.clone(),
+                        name: choice.name.clone(),
+                        on,
+                        server_models,
                     }
                 })
-                .child(content)
+                .collect()
+        } else {
+            Vec::new()
         };
-        let track = || h_flex().p(px(2.)).gap(px(2.)).rounded(px(8.)).bg(palette.hover);
-
-        // The head: the maker, the model's name and, for a new session, its pin.
-        let head = h_flex()
-            .gap(px(10.))
-            .child(
-                div()
-                    .flex_none()
-                    .size(px(30.))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .rounded(px(8.))
-                    .bg(palette.raised)
-                    .child(maker_mark(agent_maker(row.agent), 16., palette)),
+        let plan = (new_local && local_plan_agent(row.agent)).then(|| {
+            (
+                plan_payer_label(row.agent),
+                form.agent == row.agent && form.provider.is_none(),
             )
-            .child(
-                div()
-                    .flex_1()
-                    .min_w(px(0.))
-                    .truncate()
-                    .text_size(px(14.))
-                    .font_weight(FontWeight::MEDIUM)
-                    .child(self.row_name(&row)),
-            )
-            .when(!in_session, |head| {
-                head.child(self.pin_button(row.clone(), palette, cx))
-            });
-        let mut pane = v_flex().p(px(14.)).gap(px(12.)).child(head);
+        });
+        let who_pays =
+            (!in_session && !self.is_local()).then(|| self.render_who_pays(row, palette, cx).into_any_element());
 
-        if !in_session && self.is_local() {
-            let choices = form
-                .providers
-                .iter()
-                .filter(|provider| provider.agents.contains(&row.agent));
-            if choices.clone().next().is_some() {
-                let mut providers = v_flex().gap(px(6.)).child(section("Local provider"));
-                for choice in choices {
-                    let id = choice.id.clone();
-                    let row = row.clone();
-                    providers = providers.child(
-                        segment(
-                            SharedString::from(id.as_str().to_string()).into(),
-                            choice.name.clone().into_any_element(),
-                            form.provider.as_ref() == Some(&id),
-                            true,
-                        )
-                        .map(|control| super::first_connection::focusable_connection_control(control, palette.strong))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            if (this.code_form.provider.as_ref() != Some(&id) || this.failed_provider_draft().is_some())
-                                && this.select_launch_row(row.clone())
-                            {
-                                this.clear_failed_provider_draft();
-                                this.code_form.pick_local_provider(id.clone());
-                            }
-                            cx.notify();
-                        })),
-                    );
-                    if form.provider.as_ref() == Some(&choice.id)
-                        && let Some(models) = &choice.server_models
-                    {
-                        for model in models {
-                            let model = model.clone();
-                            providers = providers.child(
-                                segment(
-                                    SharedString::from(format!("server-model-{model}")).into(),
-                                    model.clone().into_any_element(),
-                                    form.selected_server_model() == Some(model.as_str()),
-                                    true,
-                                )
-                                .map(|control| {
-                                    super::first_connection::focusable_connection_control(control, palette.strong)
-                                })
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    let catalog = this.agent_catalog(this.code_form.agent);
-                                    this.code_form.pick_server_model(&model, &catalog);
-                                    cx.notify();
-                                })),
-                            );
-                        }
-                    }
-                }
-                pane = pane.child(providers);
-            }
-        }
-
-        if !in_session && self.is_local() && local_plan_agent(row.agent) {
-            let row = row.clone();
-            pane = pane.child(
-                v_flex().gap(px(6.)).child(section("CLI subscription")).child(
-                    segment(
-                        "launch-local-plan".into(),
-                        plan_payer_label(row.agent).into_any_element(),
-                        form.agent == row.agent && form.provider.is_none(),
-                        true,
-                    )
-                    .map(|control| super::first_connection::focusable_connection_control(control, palette.strong))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        if this.select_launch_row(row.clone()) {
-                            this.clear_failed_provider_draft();
-                            this.code_form.pick_plan(row.agent);
-                        }
-                        cx.notify();
-                    })),
-                ),
-            );
-        } else if !in_session && !self.is_local() {
-            pane = pane.child(self.render_who_pays(&row, palette, cx));
-        }
-
-        // Reasoning: Default and the model's own levels.
         let efforts = self.row_efforts(row.agent, row.model.as_deref());
-        if !efforts.is_empty() {
-            let current = match (&values, picked) {
-                (Some(values), true) => values.effort,
-                (Some(values), false) => self.panel_session_effort(&row, values.effort),
-                (None, _) => self.launch_row_effort(&row),
-            };
-            let buttons = std::iter::once((None, "Default"))
-                .chain(efforts.iter().map(|&(effort, name)| (Some(effort), name)))
-                .map(|(effort, name)| {
-                    let row = row.clone();
-                    segment(
-                        SharedString::from(format!("launch-effort-{}", effort.map_or("default", Effort::as_str))),
-                        name.into_any_element(),
-                        current == effort,
-                        true,
-                    )
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        if in_session && this.session_pick().is_some_and(|(agent, _)| agent != row.agent) {
-                            this.request_agent_switch(row.clone(), effort, cx);
-                        } else if in_session {
-                            let (model, effort, mode) = this.panel_session_update(&row, PanelPick::Effort(effort));
-                            this.update_session_from_panel(model, effort, mode, cx);
-                        } else {
-                            this.select_launch_options_row(row.clone());
-                            this.code_form.effort = effort;
-                            if this.code_form.server_models().is_none() {
-                                this.code_form.remember_model();
-                            }
-                            cx.notify();
-                        }
-                    }))
-                });
-            pane = pane.child(
-                v_flex()
-                    .gap(px(6.))
-                    .child(section("Reasoning"))
-                    .child(track().flex_wrap().children(buttons)),
-            );
-        }
+        let effort = match (&values, picked) {
+            (Some(values), true) => values.effort,
+            (Some(values), false) => self.panel_session_effort(row, values.effort),
+            (None, _) => self.launch_row_effort(row),
+        };
 
-        // Speed: an open session's fast mode, on a model that has one (`effort::has_fast`).
-        if let Some(session) = self
+        let speed = self
             .code_session()
             .filter(|session| in_session && session.agent == row.agent)
-            && super::code_dock::effort::has_fast(
-                row.agent,
-                session.via,
-                &self.agent_catalog(row.agent),
-                row.model.as_deref(),
-            )
-        {
-            let fast = session.fast_shown();
-            let off = session
-                .connection
-                .as_ref()
-                .and_then(|connection| connection.fast_off.as_deref());
-            let hint = super::code_dock::fast_hint(row.agent, fast.then_some(off).flatten());
-            let buttons = [(false, "Standard"), (true, "Fast")].map(|(on, name)| {
-                let row = row.clone();
-                segment(
-                    SharedString::from(if on {
-                        "launch-speed-fast"
-                    } else {
-                        "launch-speed-standard"
-                    }),
-                    h_flex()
-                        .gap(px(4.))
-                        .when(on, |content| content.child(Icon::new(Lucide::Zap).size(px(14.))))
-                        .child(name)
-                        .into_any_element(),
-                    fast == on,
-                    true,
+            .filter(|session| {
+                super::code_dock::effort::has_fast(
+                    row.agent,
+                    session.via,
+                    &self.agent_catalog(row.agent),
+                    row.model.as_deref(),
                 )
-                .on_click(cx.listener(move |this, _, _, cx| this.pick_panel_fast(&row, on, cx)))
+            })
+            .map(|session| {
+                let fast = session.fast_shown();
+                let off = session
+                    .connection
+                    .as_ref()
+                    .and_then(|connection| connection.fast_off.as_deref());
+                (
+                    fast,
+                    super::code_dock::fast_hint(row.agent, fast.then_some(off).flatten()),
+                )
             });
-            pane = pane.child(
-                v_flex()
-                    .gap(px(6.))
-                    .child(section("Speed"))
-                    .child(track().children(buttons))
-                    .child(div().text_size(px(12.)).text_color(palette.faint).child(hint)),
-            );
-        }
 
-        // Permissions: one icon per mode, and the picked one's name and meaning under them.
         let mode_agent = session.map_or(row.agent, |session| session.agent);
         let started = session.and_then(|session| session.started_mode);
         let behavior = nexus_workbench::harness::harness(mode_agent);
         let mode = values.as_ref().map_or(form.mode, |values| values.mode);
         let mode = mode_for_agent(mode_agent, Some(mode));
-        let buttons = MODES
+        let modes = MODES
             .iter()
             .filter(|(each, ..)| behavior.offered_modes().contains(each))
             .map(|&(each, ..)| {
-                let (name, _) = super::code_dock::mode_words(mode_agent, each);
+                let (name, _) = crate::agents::modes::mode_words(mode_agent, each);
                 let hint = super::code_dock::mode_restart_hint(mode_agent, started, each)
                     .map_or_else(|| SharedString::from(name), SharedString::from);
-                let on = mode == each;
-                segment(
-                    SharedString::from(format!("launch-mode-{}", each.as_str())),
-                    Icon::new(mode_icon(each))
-                        .size(px(15.))
-                        .text_color(if on { palette.foreground } else { palette.muted })
-                        .into_any_element(),
-                    on,
-                    true,
-                )
-                .tooltip(move |window, cx| Tooltip::new(hint.clone()).build(window, cx))
-                .on_click({
-                    let row = row.clone();
-                    cx.listener(move |this, _, _, cx| this.pick_panel_mode(row.clone(), each, cx))
-                })
-            });
-        let (mode_name, mode_hint) = super::code_dock::mode_words(mode_agent, mode);
-        pane.child(
-            v_flex()
-                .gap(px(6.))
-                .child(section("Permissions"))
-                .child(track().children(buttons))
-                .child(
-                    h_flex()
-                        .gap(px(6.))
-                        .text_size(px(12.))
-                        .child(div().flex_none().child(mode_name))
-                        .child(div().min_w(px(0.)).text_color(palette.faint).child(mode_hint)),
-                ),
-        )
+                ModeLook {
+                    mode: each,
+                    hint,
+                    on: mode == each,
+                }
+            })
+            .collect();
+
+        DetailLook {
+            mark: maker_mark(harness_mark(row.agent), 16., palette),
+            name: self.row_name(row),
+            pin: (!in_session).then(|| self.pin_button(row.clone(), palette, cx).into_any_element()),
+            configured: row
+                .model
+                .is_none()
+                .then(|| format!("Uses {}'s configured model.", label(row.agent))),
+            providers,
+            plan,
+            who_pays,
+            efforts,
+            effort,
+            speed,
+            modes,
+            mode_words: crate::agents::modes::mode_words(mode_agent, mode),
+            in_session,
+        }
+    }
+
+    /// A control in the model panel's right pane. One on a row that is not picked picks it first, and the panel stays
+    /// open.
+    fn pick_detail_control(&mut self, row: LaunchRow, pick: DetailPick, cx: &mut Context<Self>) {
+        match pick {
+            DetailPick::Provider(id) => {
+                if (self.code_form.provider.as_ref() != Some(&id) || self.failed_provider_draft().is_some())
+                    && self.select_launch_row(row)
+                {
+                    self.clear_failed_provider_draft();
+                    self.code_form.pick_local_provider(id);
+                }
+                cx.notify();
+            }
+            DetailPick::ServerModel(model) => {
+                let catalog = self.agent_catalog(self.code_form.agent);
+                self.code_form.pick_server_model(&model, &catalog);
+                cx.notify();
+            }
+            DetailPick::Plan => {
+                if self.select_launch_row(row.clone()) {
+                    self.clear_failed_provider_draft();
+                    self.code_form.pick_plan(row.agent);
+                }
+                cx.notify();
+            }
+            DetailPick::Effort { effort, in_session } => {
+                if in_session && self.session_pick().is_some_and(|(agent, _)| agent != row.agent) {
+                    self.request_agent_switch(row, effort, cx);
+                } else if in_session {
+                    let (model, effort, mode) = self.panel_session_update(&row, PanelPick::Effort(effort));
+                    self.update_session_from_panel(model, effort, mode, cx);
+                } else {
+                    self.select_launch_options_row(row);
+                    self.code_form.effort = effort;
+                    if self.code_form.server_models().is_none() {
+                        self.code_form.remember_model();
+                    }
+                    cx.notify();
+                }
+            }
+            DetailPick::Fast(on) => self.pick_panel_fast(&row, on, cx),
+            DetailPick::Mode(mode) => self.pick_panel_mode(row, mode, cx),
+        }
     }
 
     /// A Permissions pick in the model panel. For a new session it picks the highlighted row first, as Who pays and
@@ -3823,7 +2720,7 @@ impl Workspace {
                     .child("All sessions"),
             );
         // On a background, the list sits on frosted glass (`backdrop.rs`) so it reads over the art.
-        let frosted = self.frosted();
+        let frosted = self.frosted(cx);
         Some(
             v_flex()
                 .w_full()
@@ -3845,6 +2742,36 @@ impl Workspace {
     }
 
     pub(super) fn render_new_code(&self, palette: Palette, cx: &mut Context<Self>) -> impl IntoElement {
+        let link_note = self.link_note.as_ref().map(|note| {
+            home_note(
+                note.text.clone(),
+                self.render_link_note_actions(note, palette, cx),
+                palette,
+            )
+        });
+        if self.ide_active() {
+            return div()
+                .id("ide-project-chat")
+                .debug_selector(|| "ide-project-chat".into())
+                .size_full()
+                .overflow_y_scroll()
+                .child(
+                    v_flex()
+                        .min_h_full()
+                        .w_full()
+                        .justify_end()
+                        .p(px(crate::side::INSET))
+                        .gap(px(8.))
+                        .children(self.render_usage_warning(palette, cx))
+                        .children(self.render_setup_line(palette, cx))
+                        .children(link_note)
+                        .children(self.render_home_read_only(palette, cx))
+                        // The where line is the composer's strip (`composer_strip.rs`), or under a classic box.
+                        .child(self.composer.element())
+                        .children(self.classic_where_line(false, palette, cx)),
+                )
+                .into_any_element();
+        }
         // The art behind the window marks this screen, and its "Background" button is last, over the scrolling column,
         // so it takes its clicks.
         let (art, background) = self.render_backdrop(palette, cx);
@@ -3876,23 +2803,17 @@ impl Workspace {
                                     .into_any_element(),
                             }),
                     )
-                    .child(
-                        div()
-                            .mt(px(8.))
-                            .w_full()
-                            .child(self.render_where_line(self.code_form.plain, palette, cx)),
+                    // The where line is the composer's strip, under its box (`composer_strip.rs`), or 8px under a
+                    // classic box.
+                    .children(
+                        self.classic_where_line(self.code_form.plain, palette, cx)
+                            .map(|line| line.mt(px(8.))),
                     )
                     .children(
                         self.render_setup_line(palette, cx)
                             .map(|line| div().mt(px(12.)).child(line)),
                     )
-                    .children(self.link_note.as_ref().map(|note| {
-                        home_note(
-                            note.text.clone(),
-                            self.render_link_note_actions(note, palette, cx),
-                            palette,
-                        )
-                    }))
+                    .children(link_note)
                     .children(
                         self.render_home_read_only(palette, cx)
                             .map(|line| div().mt(px(12.)).child(line)),
@@ -3909,134 +2830,152 @@ impl Workspace {
                     })),
             ),
         );
-        root.child(background)
+        root.child(background).into_any_element()
     }
 }
 
-/// Agents with every mode share a preference. A smaller set gets its own pick.
-fn mode_preference_agent(agent: SessionAgent) -> Option<SessionAgent> {
-    let offered = nexus_workbench::harness::harness(agent).offered_modes();
-    EVERY_MODE.iter().any(|mode| !offered.contains(mode)).then_some(agent)
-}
-
-pub(crate) fn mode_for_agent(agent: SessionAgent, picked: Option<PermissionMode>) -> PermissionMode {
-    let behavior = nexus_workbench::harness::harness(agent);
-    picked
-        .filter(|mode| behavior.offered_modes().contains(mode))
-        .unwrap_or_else(|| behavior.default_mode())
-}
-
-pub(crate) fn local_plan_agent(agent: SessionAgent) -> bool {
-    nexus_workbench::harness::harness(agent).offers_local_plan()
-}
-
-pub(super) fn plan_only(agent: SessionAgent) -> bool {
-    agent
-        .coding()
-        .is_some_and(|agent| agent.entry().billing.gateway.is_none())
-        && nexus_workbench::cloud_agent::cloud_agent(agent)
-            .refused(Via::Nexus)
-            .is_some()
-}
-
-/// Which maker's mark stands for an agent.
-pub(super) fn agent_maker(agent: SessionAgent) -> &'static str {
-    crate::agents::ui(agent).brand_slug()
-}
-
-/// A chip of the where line: an icon, a value and, when it opens a menu, a chevron. The label truncates, its tooltip has it whole.
-fn context_chip(
-    id: &'static str,
-    icon: Lucide,
-    label: SharedString,
-    open: Option<bool>,
-    frosted: bool,
-    palette: Palette,
-) -> Stateful<Div> {
-    h_flex()
-        .id(id)
-        .relative()
-        .when(frosted, |chip| {
-            chip.child(super::backdrop::frost(
-                6.,
-                palette.solid().raised.opacity(0.6),
-                Some(palette.solid().border),
-            ))
-        })
-        .flex_shrink(1.)
-        .min_w_0()
-        .max_w(px(240.))
-        .h(px(28.))
-        .px(px(8.))
-        .gap(px(6.))
-        .rounded(px(6.))
-        .text_size(px(13.))
-        .line_height(px(18.))
-        .text_color(palette.muted)
-        .when(open == Some(true), |chip| chip.bg(palette.hover))
-        .child(glyph(icon, palette.muted).size(px(14.)))
-        .role(if open.is_some() || id == "launch-repo" {
-            Role::Button
-        } else {
-            Role::Label
-        })
-        .aria_label(label.clone())
-        .tooltip({
-            let label = label.clone();
-            move |window, cx| Tooltip::new(label.clone()).build(window, cx)
-        })
-        .child(div().min_w_0().truncate().child(label))
-        .when_some(open, |chip, open| {
-            chip.cursor_pointer().hover(|style| style.bg(palette.hover)).child(
-                // The chevron turns over while the menu is open, as the chat composer's model chip's.
-                Icon::new(Lucide::ChevronDown)
-                    .size(px(14.))
-                    .text_color(palette.faint)
-                    .with_tween(
-                        SharedString::from(format!("{id}-chevron")),
-                        if open { 1. } else { 0. },
-                        motion::Tween::new(motion::COLLAPSE, motion::ease_out),
-                        |icon, turn| icon.rotate(radians(std::f32::consts::PI * turn)),
-                    ),
-            )
-        })
-}
-
-/// A where-line menu beside its 28px chip, above everything: under it, or over it when `side` says so
-/// (`menu_side.rs`).
-fn menu_beside(side: Side, menu: impl IntoElement) -> impl IntoElement {
-    let gap = px(super::menu_side::GAP);
-    let (top, anchor, offset) = if side.above {
-        (px(0.), Anchor::BottomLeft, -gap)
-    } else {
-        (px(28.), Anchor::TopLeft, gap)
-    };
-    div().absolute().left_0().top(top).child(
-        deferred(
-            anchored()
-                .anchor(anchor)
-                .offset(point(px(0.), offset))
-                .snap_to_window_with_margin(px(super::menu_side::MARGIN))
-                .child(menu),
-        )
-        .with_priority(1),
-    )
-}
-
-/// How far a menu travels as it opens: away from its chip, so down under it and up over it.
-fn drop_for(side: Side) -> f32 {
-    if side.above { -DROP } else { DROP }
-}
-
-/// The permission mode's icon in the effort menu's row.
-pub(super) fn mode_icon(mode: PermissionMode) -> Lucide {
-    match mode {
-        PermissionMode::Default => Lucide::Lock,
-        PermissionMode::AcceptEdits => Lucide::Pencil,
-        PermissionMode::Auto => Lucide::ShieldCheck,
-        PermissionMode::Plan => Lucide::Map,
-        PermissionMode::BypassPermissions => Lucide::ShieldOff,
+/// New session's drawing in `nexus-desktop-new-session` asks the window for its form and its menus.
+impl NewSessionHost for Workspace {
+    fn form(&self) -> &CodeForm {
+        &self.code_form
     }
+
+    fn form_mut(&mut self) -> &mut CodeForm {
+        &mut self.code_form
+    }
+
+    fn launch_box(&self, id: &'static str, width: f32, palette: Palette, cx: &mut Context<Self>) -> Stateful<Div> {
+        Workspace::launch_box(self, id, width, palette, cx)
+    }
+
+    fn close_launch_menu(&mut self, cx: &mut Context<Self>) {
+        Workspace::close_launch_menu(self, cx);
+    }
+
+    fn launch_menu(&self) -> Option<LaunchMenu> {
+        self.overlay.launch_menu()
+    }
+
+    fn toggle_launch_menu(&mut self, menu: LaunchMenu, window: &mut Window, cx: &mut Context<Self>) {
+        Workspace::toggle_launch_menu(self, menu, window, cx);
+    }
+
+    fn menu_side(&self) -> &super::menu_side::MenuSide {
+        &self.menu_side
+    }
+
+    fn sections(&self) -> &[crate::project_groups::Section] {
+        self.groups.groups.sections()
+    }
+
+    fn section_pending(&self) -> Option<&str> {
+        self.groups.section_pending.as_deref()
+    }
+
+    fn section_scroll(&self) -> &ScrollHandle {
+        &self.groups.section_scroll
+    }
+
+    fn pick_section(&mut self, id: Option<String>, cx: &mut Context<Self>) {
+        self.pick_new_session_section(id, cx);
+    }
+
+    /// A row of "Runs on": with no project, this computer and Cloud keep it so; a server opens its project.
+    fn pick_machine(&mut self, pick: MachinePick, window: &mut Window, cx: &mut Context<Self>) {
+        match pick {
+            MachinePick::Here if self.new_plain() => {
+                self.overlay.close_launch_menu();
+                self.leave_cloud(cx);
+                cx.notify();
+            }
+            MachinePick::Here => {
+                self.run_picked(false, cx);
+                self.run_on(None, window, cx);
+            }
+            MachinePick::Cloud => {
+                if !self.new_plain() {
+                    self.run_picked(true, cx);
+                }
+                self.pick_cloud(window, cx)
+            }
+            MachinePick::Server(id) => {
+                self.run_picked(false, cx);
+                self.run_on(Some(&id), window, cx)
+            }
+            MachinePick::AddServer => {
+                self.overlay.close_launch_menu();
+                self.open_settings(super::SettingsSection::Page(crate::pages::PageId::Servers), window, cx);
+            }
+        }
+    }
+
+    fn pick_workspace(&mut self, pick: WorkspacePick, window: &mut Window, cx: &mut Context<Self>) {
+        match pick {
+            // The menu stays open on the branches to start from (`base_pick.rs`).
+            WorkspacePick::Worktree => self.choose_worktree(window, cx),
+            // The third choice, as the Nexus app's: someone's pull request, checked out in the reviews folder.
+            WorkspacePick::Review => self.choose_review(window, cx),
+            WorkspacePick::ProjectFolder => {
+                self.code_form.worktree = false;
+                self.code_form.review.clear();
+                self.code_form.remember();
+                self.overlay.close_launch_menu();
+                cx.notify();
+            }
+        }
+    }
+
+    fn dismiss_model_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.dismiss_code_model_menu(window, cx);
+    }
+
+    fn picker_cursor(&self, cx: &App) -> usize {
+        self.composer.state(cx).picker.cursor
+    }
+
+    fn hover_panel_row(&mut self, ix: usize, cx: &mut Context<Self>) {
+        if self.composer.state(cx).picker.cursor != ix {
+            self.composer.edit(cx, |composer, _| composer.picker.cursor = ix);
+            cx.notify();
+        }
+    }
+
+    fn pick_any_agent(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.pick_auto_any(window, cx);
+    }
+
+    fn browse_all_models(&mut self, cx: &mut Context<Self>) {
+        Workspace::browse_all_models(self, cx);
+    }
+
+    fn pick_panel_model(&mut self, row: LaunchRow, window: &mut Window, cx: &mut Context<Self>) {
+        self.pick_model_row(row, window, cx);
+    }
+
+    fn launch_menu_body(&self, menu: LaunchMenu, plain: bool, palette: Palette, cx: &mut Context<Self>) -> AnyElement {
+        match menu {
+            LaunchMenu::Project => self.render_project_menu(plain, palette, cx),
+            LaunchMenu::Machine => self.render_machine_menu(palette, cx),
+            LaunchMenu::Workspace => self.render_workspace_menu(palette, cx),
+            _ => div().into_any_element(),
+        }
+    }
+
+    fn pick_detail(&mut self, row: LaunchRow, pick: DetailPick, cx: &mut Context<Self>) {
+        self.pick_detail_control(row, pick, cx);
+    }
+
+    fn new_section(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.new_section_for_new_session(window, cx);
+    }
+}
+
+/// The usage gauge's parts (`Workspace::usage_parts`): the donut (or the Gateway's gauge), the 5-hour number, and the
+/// hover that names each limit.
+pub(super) struct UsageParts {
+    pub mark: AnyElement,
+    pub text: Option<String>,
+    pub hint: String,
 }
 
 /// The limit the donut shows: the plan's 5-hour limit, else the tightest one the session's `model` works against. None
@@ -4111,139 +3050,6 @@ fn usage_hint(source: nexus_workbench::allowance::Source, read: PlanRead<'_>, no
     lines.join("\n")
 }
 
-/// The donut: the share used as an arc over a full track, 2px thick. Low, the arc is the billing amber. Hollow (no
-/// arc) when nothing was read or nothing is used.
-fn usage_donut(used: Option<i64>, low: bool, palette: Palette) -> impl IntoElement {
-    let arc = if low { palette.warning } else { palette.muted };
-    gpui_kit::canvas(
-        |_, _, _| (),
-        move |bounds, _, window, _| {
-            let center = bounds.center();
-            let radius = 5.5_f32;
-            for (fraction, color) in [(1., palette.border), (used.unwrap_or(0) as f32 / 100., arc)] {
-                if fraction <= 0. {
-                    continue;
-                }
-                let mut path = gpui_kit::PathBuilder::stroke(px(2.));
-                for step in 0..=100 {
-                    let angle = -std::f32::consts::FRAC_PI_2 + fraction * std::f32::consts::TAU * step as f32 / 100.;
-                    let point =
-                        gpui_kit::point(center.x + px(radius * angle.cos()), center.y + px(radius * angle.sin()));
-                    if step == 0 {
-                        path.move_to(point);
-                    } else {
-                        path.line_to(point);
-                    }
-                }
-                if let Ok(path) = path.build() {
-                    window.paint_path(path, color);
-                }
-            }
-        },
-    )
-    .size(px(14.))
-    // A crowded toolbar row would shrink its width and clip the ring's sides.
-    .flex_none()
-}
-
-/// A one-row note under the where line (a link that found no project, or the Nexus app owning Code sessions), its
-/// text on the chips' icon column, with an optional action at the right.
-fn home_note(note: SharedString, action: Option<AnyElement>, palette: Palette) -> impl IntoElement {
-    h_flex()
-        .mt(px(16.))
-        .h(px(28.))
-        .pl(px(12.))
-        .pr(px(4.))
-        .gap(px(8.))
-        .child(
-            div()
-                .flex_1()
-                .min_w(px(0.))
-                .truncate()
-                .text_size(px(13.))
-                .line_height(px(18.))
-                .text_color(palette.muted)
-                .child(note),
-        )
-        .children(action)
-}
-
-/// A chip in the composer's toolbar: 28 tall, the 14 icon and 13 text, `menu-hover` while hovered or open. `icon_only`
-/// makes it a 28 square (narrow panes, or a chip with no words).
-pub(super) fn toolbar_chip(id: &'static str, open: bool, icon_only: bool, palette: Palette) -> Stateful<Div> {
-    h_flex()
-        .id(id)
-        .role(Role::Button)
-        .flex_none()
-        .h(px(28.))
-        .gap(px(6.))
-        .rounded(px(6.))
-        .cursor_pointer()
-        .text_size(px(13.))
-        .line_height(px(18.))
-        .text_color(palette.foreground)
-        .map(|chip| {
-            if icon_only {
-                chip.w(px(28.)).justify_center()
-            } else {
-                chip.px(px(8.))
-            }
-        })
-        .hover(|style| style.bg(palette.menu_hover))
-        .when(open, |chip| chip.bg(palette.menu_hover))
-}
-
-/// The model panel by its chip: under a new session's box, or over an open session's, docked at the window's foot.
-pub(super) fn menu_by_chip(menu: AnyElement, below: bool) -> AnyElement {
-    if below {
-        return menu_under_box(menu, true).into_any_element();
-    }
-    div()
-        .absolute()
-        .top_0()
-        .left_0()
-        .child(
-            deferred(
-                anchored()
-                    .anchor(Anchor::BottomLeft)
-                    .offset(point(px(0.), px(-8.)))
-                    .snap_to_window_with_margin(px(12.))
-                    .child(menu),
-            )
-            .with_priority(1),
-        )
-        .into_any_element()
-}
-
-/// A menu opened from a control in the Home composer's toolbar: 8px under the box (the toolbar sits 10px above its
-/// bottom edge), left- or right-aligned to the control.
-pub(super) fn menu_under_box(menu: AnyElement, right: bool) -> impl IntoElement {
-    let corner = div().absolute().top(px(28.));
-    let corner = if right { corner.right_0() } else { corner.left_0() };
-    corner.child(
-        deferred(
-            anchored()
-                .anchor(if right { Anchor::TopRight } else { Anchor::TopLeft })
-                .offset(point(px(0.), px(18.)))
-                .snap_to_window_with_margin(px(8.))
-                .child(menu),
-        )
-        .with_priority(1),
-    )
-}
-
-/// An effort's word in the chip and the picker ("XHigh" reads "Extra high", no thinking reads "Off").
-fn effort_name(effort: Effort) -> &'static str {
-    match effort {
-        Effort::Disabled => "Off",
-        Effort::Xhigh => "Extra high",
-        _ => EFFORTS
-            .iter()
-            .find(|(level, _)| *level == effort)
-            .map_or("Default", |(_, name)| *name),
-    }
-}
-
 /// Who pays, by name: "Claude plan", "ChatGPT plan", or the organization's budget. Never "Credits" or "key".
 /// Subtitle of the Auto row. Before access loads (`None`) it says "checking", like the chip does.
 fn auto_row_hint(resolved: Option<Payer>, plans: bool, agent: SessionAgent, org: &str) -> String {
@@ -4296,7 +3102,6 @@ mod tests {
         }
     }
 
-    #[cfg(feature = "grok")]
     #[test]
     fn grok_can_start_on_its_own_local_plan() {
         use super::*;
@@ -4486,30 +3291,6 @@ mod tests {
     }
 
     #[test]
-    fn cursor_starts_in_accept_edits_and_keeps_an_explicit_plan_pick() {
-        use super::*;
-        let mut form = CodeForm::default();
-        assert_eq!(form.mode, PermissionMode::Auto);
-        form.take_agent(SessionAgent::Cursor);
-        assert_eq!(form.mode, PermissionMode::AcceptEdits);
-        assert_eq!(form.effective_via(), Via::Subscription);
-        form.mode = PermissionMode::Plan;
-        form.remember_mode();
-        form.take_agent(SessionAgent::Claude);
-        assert_eq!(form.mode, PermissionMode::Auto);
-        form.take_agent(SessionAgent::Cursor);
-        form.remember_session_pick(SessionAgent::Codex, None, Some(PermissionMode::Default));
-        assert_eq!(form.mode, PermissionMode::Plan);
-        form.take_agent(SessionAgent::Claude);
-        assert_eq!(form.mode, PermissionMode::Default);
-        assert_eq!(form.remembered["mode"], PermissionMode::Default.as_str());
-        assert_eq!(
-            form.remembered["agentModes"][SessionAgent::Cursor.as_str()],
-            PermissionMode::Plan.as_str()
-        );
-    }
-
-    #[test]
     fn auto_row_says_checking_until_access_loads() {
         use super::{Payer, SessionAgent, auto_row_hint};
         assert_eq!(
@@ -4622,18 +3403,12 @@ mod tests {
     }
 
     #[test]
-    fn the_donut_hover_explains_where_to_check_unreported_plan_usage() {
-        use nexus_workbench::allowance::{self, Source};
+    fn nexus_and_plans_with_readers_do_not_use_the_unreported_plan_state() {
+        use nexus_workbench::allowance::Source;
         assert!(PlanRead::not_reported(Source::Nexus).is_none());
         for agent in [SessionAgent::Claude, SessionAgent::Codex, SessionAgent::Antigravity] {
             assert!(PlanRead::not_reported(Source::Plan(agent)).is_none());
         }
-        let source = allowance::source(SessionAgent::Cursor, Via::Subscription, None).expect("the agent's plan pays");
-        let read = PlanRead::not_reported(source).expect("the agent has no plan reader");
-        assert_eq!(
-            usage_hint(source, read, 0),
-            "Nexus can't read Cursor's plan usage. Check it in Cursor."
-        );
     }
 
     #[cfg(feature = "grok")]
@@ -5007,11 +3782,7 @@ mod tests {
         let mut choices = form(saved.clone());
         choices.apply_defaults(ProjectDefaults::default());
         choices.project = Some("saved-project".into());
-        choices.remember_session_pick(
-            SessionAgent::Codex,
-            Some((Some("gpt-6.1".into()), Some(Effort::Ultra))),
-            Some(PermissionMode::BypassPermissions),
-        );
+        choices.remember_session_pick(SessionAgent::Codex, (Some("gpt-6.1".into()), Some(Effort::Ultra)));
         // A later favorite or payer change must not overwrite the saved pair with stale form values.
         choices.remember();
         let mut reopened = form(choices.remembered);
@@ -5019,7 +3790,7 @@ mod tests {
         assert_eq!(reopened.agent, SessionAgent::Codex);
         assert_eq!(reopened.model.as_deref(), Some("gpt-6.1"));
         assert_eq!(reopened.effort, Some(Effort::Ultra));
-        assert_eq!(reopened.mode, PermissionMode::BypassPermissions);
+        assert_eq!(reopened.mode, PermissionMode::Plan);
         for field in ["workspace", "project", "favorites", "via"] {
             assert_eq!(reopened.remembered[field], saved[field]);
         }
@@ -5029,19 +3800,29 @@ mod tests {
     }
 
     #[test]
-    fn permission_only_picks_preserve_models_and_explicit_defaults_clear_the_pair() {
+    fn an_open_sessions_default_model_pick_clears_the_pair_and_keeps_the_mode() {
         let saved = json!({
             "agent": "codex", "mode": "plan",
             "models": { "codex": { "model": "gpt-5", "effort": "ultra" } }
         });
         let mut choices = form(saved.clone());
-        choices.remember_session_pick(SessionAgent::Codex, None, Some(PermissionMode::BypassPermissions));
-        assert_eq!(choices.remembered["models"], saved["models"]);
+        choices.remember_session_pick(SessionAgent::Codex, (None, None));
         assert_eq!(choices.remembered["agent"], saved["agent"]);
-        choices.remember_session_pick(SessionAgent::Codex, Some((None, None)), None);
         choices.apply_defaults(ProjectDefaults::default());
         assert_eq!((choices.model, choices.effort), (None, None));
-        assert_eq!(choices.mode, PermissionMode::BypassPermissions);
+        assert_eq!(choices.mode, PermissionMode::Plan);
+    }
+
+    #[test]
+    fn an_open_sessions_mode_change_is_not_a_new_session_default() {
+        let mut form = CodeForm::default();
+        form.remembered = json!({ "agent": "claude", "mode": "plan" });
+        form.apply_defaults(ProjectDefaults::default());
+        // The open session's update carries a mode and no model: nothing reaches New session's choices.
+        let pick = form.start_session_pick(SessionAgent::Claude, None);
+        assert!(pick.model.is_none());
+        assert_eq!(form.remembered["mode"], "plan");
+        assert_eq!(form.mode, PermissionMode::Plan);
     }
 
     #[test]
@@ -5075,50 +3856,22 @@ mod tests {
         choices.remember_mode();
         choices.apply_defaults(ProjectDefaults::default());
         assert_eq!(choices.mode, PermissionMode::BypassPermissions);
-        choices.remember_session_pick(SessionAgent::Codex, None, Some(PermissionMode::Default));
         choices.apply_defaults(defaults);
         assert_eq!(choices.mode, PermissionMode::BypassPermissions);
-        choices.apply_defaults(ProjectDefaults::default());
-        assert_eq!(choices.mode, PermissionMode::Default);
     }
 }
 
 #[cfg(test)]
 #[path = "model_picker_tests.rs"]
 mod model_picker_tests;
+#[cfg(test)]
+#[path = "new_session_settle_tests.rs"]
+mod new_session_settle_tests;
 
 #[cfg(test)]
 #[path = "project_picker_tests.rs"]
 mod project_picker_tests;
 
 #[cfg(test)]
-mod donut_tests {
-    use super::{Palette, usage_donut};
-    // `gpui_kit::*` brings a `test` attribute of its own: the standard one is named, so `#[gpui_kit::test]` expands.
-    use core::prelude::v1::test;
-    use gpui_kit::prelude::*;
-    use gpui_kit::*;
-
-    /// A toolbar row too narrow for its children: the donut, then a wide neighbour.
-    struct Crowded;
-
-    impl Render for Crowded {
-        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-            let palette = Palette::for_choice(crate::palette::ThemeChoice::Dark, WindowAppearance::Dark);
-            div()
-                .flex()
-                .w(px(40.))
-                .child(usage_donut(Some(93), false, palette))
-                .child(div().debug_selector(|| "after-donut".into()).w(px(200.)).h(px(10.)))
-        }
-    }
-
-    #[gpui_kit::test]
-    fn donut_keeps_its_width_in_a_crowded_row(cx: &mut TestAppContext) {
-        cx.update(gpui_kit::init);
-        let (_, cx) = cx.add_window_view(|_, _| Crowded);
-        cx.update(|window, cx| window.draw(cx).clear(cx));
-        let after = cx.debug_bounds("after-donut").expect("the neighbour is drawn");
-        assert_eq!(after.left(), px(14.), "the donut shrank below 14px");
-    }
-}
+#[path = "runs_on_cloud_tests.rs"]
+mod runs_on_cloud_tests;

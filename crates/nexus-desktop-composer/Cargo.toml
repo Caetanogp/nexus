@@ -1,0 +1,34 @@
+# Nexus Desktop's composer: its state, its view, its cached drawing, the model panel's state and the strip's rules
+# (`apps/desktop/ARCHITECTURE.md`, step 8). The app draws its contents through a hook. Every dependency at the app's
+# versions.
+[package]
+name = "nexus-desktop-composer"
+description = "Nexus Desktop's composer: its state, view and cached drawing."
+version = "0.1.0"
+edition = "2024"
+rust-version.workspace = true
+publish = false
+license = "MIT"
+
+[features]
+# `Marks::shown`, for the app's tests. `cfg(test)` is set only for this crate's own tests.
+test-support = []
+
+[dependencies]
+gpui-kit = { version = "=0.9.0", features = ["tree-sitter-languages"] }
+nexus-desktop-ui = { path = "../nexus-desktop-ui" }
+# The answer footer shows the agent's mark (`answer_footer.rs`).
+nexus-desktop-agents = { path = "../nexus-desktop-agents" }
+nexus-desktop-models = { path = "../nexus-desktop-models" }
+nexus-desktop-services = { path = "../nexus-desktop-services" }
+# The "@" menu reads the agent's PATH and session ages (`mention.rs`).
+nexus-desktop-sessions = { path = "../nexus-desktop-sessions" }
+# A rewind restores the message under the typed text (`message_editor.rs`).
+nexus-desktop-core = { path = "../nexus-desktop-core" }
+serde_json = { version = "=1.0.157", features = ["preserve_order"] }
+log = { version = "=0.4.35", features = ["std"] }
+nexus-workbench = { path = "../nexus-workbench", features = ["opencode"] }
+
+[dev-dependencies]
+# GPUI's test platform for the cached composer's tests.
+gpui-pre = { version = "=0.3.11", features = ["test-support"] }

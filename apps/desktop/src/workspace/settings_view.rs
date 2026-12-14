@@ -2,6 +2,7 @@
 //! Notifications and Shortcuts, Keys and Account. Appearance is this computer's (`paths::AppSettings`); notification
 //! channels and API keys live on Gateway. The shell around them, its nav and its stacked pages are `settings_shell.rs`.
 
+use crate::pages::PageExt as _;
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::{h_flex, v_flex};
@@ -16,6 +17,7 @@ use crate::palette::Palette;
 use crate::settings::{
     ApiToken, ChannelPreferences, ChannelSetting, GROUPS, MonthReport, MonthReportPreference, NewToken,
 };
+use nexus_desktop_core::org_locks::LockedSetting;
 
 // The theme cards live beside this file, so the Appearance section stays one call here.
 #[path = "theme_cards.rs"]
@@ -25,14 +27,14 @@ pub(super) mod transparency_tune;
 // This computer's part of Notifications: the pause, "Your work" and the muted sessions.
 #[path = "notifications_view.rs"]
 pub(super) mod notifications_view;
+// The organization table's head, rows and columns, so heads and cells share one width.
+#[path = "channel_table.rs"]
+mod channel_table;
 
 /// The channels a person turns on per group. The Inbox is not one: it always gets every group.
 const CHANNELS: [(&str, &str, Lucide); 2] = [("email", "Email", Lucide::Mail), ("push", "Push", Lucide::Smartphone)];
-/// A channel column's width in the notifications card.
-const CELL: f32 = 84.;
-/// The "This computer" column: its head, and its width, wider than a channel's for the longer name.
-const COMPUTER: &str = "This computer";
-const COMPUTER_CELL: f32 = 116.;
+/// The "This computer" column's head, after the channels'.
+const COMPUTER: (&str, Lucide) = ("This computer", Lucide::Laptop);
 
 /// A section of Settings.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -343,8 +345,51 @@ impl Workspace {
                 None,
                 cx,
             ))
+            .child(
+                self.settings
+                    .shell
+                    .fields
+                    .field("agent-logos", self.render_agent_logos(palette, cx), None, cx),
+            )
+            .child(self.settings.shell.fields.field(
+                "minimal-composer",
+                self.render_minimal_composer(palette, cx),
+                None,
+                cx,
+            ))
+            .child(
+                self.settings
+                    .shell
+                    .fields
+                    .field("show-replies", self.render_show_replies(palette, cx), None, cx),
+            )
             .child(self.render_chat_width(palette, cx))
             .child(self.render_privacy(account, palette, cx))
+    }
+
+    /// "Show replies" (`show_replies.rs`): a pick is saved here and goes to the session core at once.
+    fn render_show_replies(&self, palette: Palette, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let this = cx.entity().downgrade();
+        super::show_replies::render(
+            self.row_status_tag(super::show_replies::ANCHOR, palette),
+            self.row_failure(super::show_replies::ANCHOR),
+            palette,
+            move |mode, _, cx| {
+                this.update(cx, |this, cx| {
+                    let status = match super::show_replies::save(mode, cx) {
+                        Ok(settings) => {
+                            this.settings_saved(&settings);
+                            crate::desktop_settings::Changed::publish(&settings, cx);
+                            RowStatus::Saved(std::time::Instant::now())
+                        }
+                        Err(error) => RowStatus::Failed(format!("{} {error}", tr("Not changed.")).into()),
+                    };
+                    this.set_row_status(super::show_replies::ANCHOR, status, cx);
+                })
+                .ok();
+            },
+            cx,
+        )
     }
 
     /// Language (`ui/i18n.rs`): the interface's language, or the computer's. Kept on this computer, in `settings.json`.
@@ -535,6 +580,79 @@ impl Workspace {
         )
     }
 
+    /// Agent logos: each session row in the sidebar shows its agent's mark (`session_menu.rs`). Kept on this computer.
+    fn render_agent_logos(&self, palette: Palette, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let on = crate::paths::agent_logos();
+        let row = h_flex()
+            .pt(px(14.))
+            .gap(px(16.))
+            .child(
+                v_flex()
+                    .flex_1()
+                    .min_w(px(0.))
+                    .gap(px(2.))
+                    .child(div().text_size(px(13.)).child(tr("Agent logos")))
+                    .child(note(
+                        tr("Show which agent runs each session, as Claude's or Codex's mark."),
+                        palette,
+                    )),
+            )
+            .children(self.row_status_tag("agent-logos", palette))
+            .child(
+                ui::switch("settings-agent-logos", on, false, palette).on_click(cx.listener(move |this, _, _, cx| {
+                    let status = match crate::paths::save_agent_logos(!on) {
+                        Ok(()) => RowStatus::Saved(std::time::Instant::now()),
+                        Err(error) => RowStatus::Failed(format!("{} {error}", tr("Not changed.")).into()),
+                    };
+                    this.set_row_status("agent-logos", status, cx);
+                })),
+            );
+        v_flex().child(row).children(
+            self.row_failure("agent-logos")
+                .map(|why| error_line(why, palette).mt(px(6.))),
+        )
+    }
+
+    /// Minimal composer: the composer keeps one line, with its chips in a strip under the box (`composer_strip.rs`).
+    /// Off, the classic box: the text over a toolbar with the chips. Kept on this computer. The whole window draws
+    /// again, so every composer changes at once.
+    fn render_minimal_composer(&self, palette: Palette, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let on = crate::paths::minimal_composer();
+        let row = h_flex()
+            .pt(px(14.))
+            .gap(px(16.))
+            .child(
+                v_flex()
+                    .flex_1()
+                    .min_w(px(0.))
+                    .gap(px(2.))
+                    .child(div().text_size(px(13.)).child(tr("Minimal composer")))
+                    .child(note(
+                        tr("One line to type in, with the project, model and usage under it. Off: the classic box with its toolbar."),
+                        palette,
+                    )),
+            )
+            .children(self.row_status_tag("minimal-composer", palette))
+            .child(
+                ui::switch("settings-minimal-composer", on, false, palette).on_click(cx.listener(
+                    move |this, _, window, cx| {
+                        let status = match crate::paths::save_minimal_composer(!on) {
+                            Ok(()) => RowStatus::Saved(std::time::Instant::now()),
+                            Err(error) => RowStatus::Failed(format!("{} {error}", tr("Not changed.")).into()),
+                        };
+                        this.set_row_status("minimal-composer", status, cx);
+                        // The composer draws in a view of its own: it draws again for the new style.
+                        this.composer.edit(cx, |_, cx| cx.notify());
+                        window.refresh();
+                    },
+                )),
+            );
+        v_flex().child(row).children(
+            self.row_failure("minimal-composer")
+                .map(|why| error_line(why, palette).mt(px(6.))),
+        )
+    }
+
     /// Privacy: "Send usage data" (off until chosen, PRIVACY.md) and "Send crash and error reports", as
     /// Nexus UI's Appearance page has it. Both kept on this computer.
     fn render_privacy(
@@ -543,7 +661,8 @@ impl Workspace {
         palette: Palette,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let on = crate::paths::error_reports();
+        let crash_lock = crate::setup::setting_locks::lock(LockedSetting::CrashReports, cx);
+        let on = crate::setup::setting_locks::error_reports(cx);
         let usage = crate::paths::usage_data() == Some(true);
         v_flex()
             .child(ui::section_head("Privacy", palette))
@@ -600,10 +719,19 @@ impl Workspace {
                     palette,
                 )
                 .children(self.row_status_tag("error-reports", palette))
+                .children(
+                    crash_lock
+                        .as_ref()
+                        .map(|lock| crate::setup::setting_locks::reason(lock, palette)),
+                )
                 .child(
-                    ui::switch("settings-error-reports", on, false, palette).on_click(cx.listener(
+                    ui::switch("settings-error-reports", on, crash_lock.is_some(), palette).on_click(cx.listener(
                         move |this, _, _, cx| {
-                            let status = match crate::paths::save_error_reports(!on) {
+                            // The organization locked it: the person cannot change it.
+                            if crate::setup::setting_locks::lock(LockedSetting::CrashReports, cx).is_some() {
+                                return;
+                            }
+                            let status = match crate::setup::setting_locks::save_error_reports(!on, cx) {
                                 Ok(()) => RowStatus::Saved(std::time::Instant::now()),
                                 Err(error) => RowStatus::Failed(format!("{} {error}", tr("Not changed.")).into()),
                             };
@@ -632,46 +760,40 @@ impl Workspace {
             palette,
         )));
         if self.is_local() {
-            let cell_width = px(52.);
-            let mut card = ui::card_frame(palette).child(
-                ui::card_row()
-                    .child(div().flex_1().child(ui::requires_sign_in(palette)))
-                    .children(
-                        CHANNELS
-                            .map(|(_, label, _)| label)
-                            .into_iter()
-                            .chain([COMPUTER])
-                            .map(|label| {
-                                div()
-                                    .w(cell_width)
-                                    .text_center()
-                                    .child(ui::setting_detail(label, palette))
-                            }),
-                    ),
-            );
-            for (group, label) in GROUPS.into_iter().filter(|(group, _)| *group != "my_sessions") {
-                card = card.child(ui::card_rule(palette)).child(
-                    ui::card_row()
-                        .child(
-                            ui::setting_lines(label, group_detail(group), palette)
-                                .flex_1()
-                                .opacity(0.7),
-                        )
-                        .children(
-                            CHANNELS
-                                .map(|(channel, _, _)| channel)
-                                .into_iter()
-                                .chain(["computer"])
-                                .map(|channel| {
-                                    h_flex().w(cell_width).justify_center().child(ui::switch(
-                                        SharedString::from(format!("notify-{group}-{channel}")),
-                                        false,
-                                        true,
-                                        palette,
-                                    ))
-                                }),
-                        ),
-                );
+            let heads: Vec<(&'static str, Lucide)> = CHANNELS
+                .map(|(_, label, icon)| (label, icon))
+                .into_iter()
+                .chain([COMPUTER])
+                .collect();
+            let mut card = ui::card_frame(palette).child(channel_table::head(
+                Some(ui::requires_sign_in(palette).into_any_element()),
+                &heads,
+                palette,
+            ));
+            let groups = GROUPS.into_iter().filter(|(group, _)| *group != "my_sessions");
+            for (ix, (group, label)) in groups.enumerate() {
+                let cells = CHANNELS
+                    .map(|(channel, _, _)| channel)
+                    .into_iter()
+                    .chain(["computer"])
+                    .map(|channel| {
+                        channel_table::column(ui::switch(
+                            SharedString::from(format!("notify-{group}-{channel}")),
+                            false,
+                            true,
+                            palette,
+                        ))
+                    });
+                if ix > 0 {
+                    card = card.child(ui::card_rule(palette));
+                }
+                card = card.child(channel_table::row(
+                    ui::setting_lines(label, group_detail(group), palette)
+                        .flex_1()
+                        .opacity(0.7),
+                    cells,
+                    false,
+                ));
             }
             return v_flex().child(head).child(card);
         }
@@ -731,92 +853,81 @@ impl Workspace {
             .filter(|(group, _)| shown.iter().any(|(channel, ..)| available(group, channel).is_some()))
             .collect();
         let pending = self.settings.notifications.pending;
-        let mut card = ui::card_frame(palette).child(
-            h_flex()
-                .h(px(36.))
-                .px(px(16.))
-                .border_b_1()
-                .border_color(palette.border)
-                .text_size(px(12.))
-                .text_color(palette.faint)
-                .child(
-                    h_flex()
-                        .flex_1()
-                        .gap(px(6.))
-                        .child(glyph(Lucide::Inbox, palette.faint))
-                        .child("The Inbox gets every topic")
-                        .children(self.row_status_tag("channels", palette).map(|tag| tag.ml(px(8.)))),
-                )
-                .children(shown.iter().map(|(_, label, icon)| {
-                    h_flex()
-                        .w(px(CELL))
-                        .flex_none()
-                        .justify_center()
-                        .gap(px(6.))
-                        .child(glyph(*icon, palette.faint))
-                        .child(*label)
-                }))
-                .child(
-                    h_flex()
-                        .w(px(COMPUTER_CELL))
-                        .flex_none()
-                        .justify_center()
-                        .gap(px(6.))
-                        .child(glyph(Lucide::Laptop, palette.faint))
-                        .child(COMPUTER),
-                ),
-        );
+        let heads: Vec<(&'static str, Lucide)> = shown
+            .iter()
+            .map(|(_, label, icon)| (*label, *icon))
+            .chain([COMPUTER])
+            .collect();
+        let shown_ids: Vec<&'static str> = shown.iter().map(|(channel, ..)| *channel).collect();
+        let mut card = ui::card_frame(palette).child(channel_table::head(
+            self.row_status_tag("channels", palette)
+                .map(IntoElement::into_any_element),
+            &heads,
+            palette,
+        ));
         for (ix, (group, label)) in groups.iter().enumerate() {
             let group: &'static str = group;
-            let row = ui::card_row().child(ui::setting_lines(*label, group_detail(group), palette).flex_1());
-            let row = row.children(shown.iter().map(|(channel, ..)| {
-                let channel: &'static str = channel;
-                let cell = h_flex().w(px(CELL)).flex_none().justify_center();
-                match available(group, channel) {
-                    // A required notice's channel: its state and a lock, not a greyed switch that reads as off.
-                    Some(setting) if setting.locked => {
-                        cell.child(locked_state(format!("locked-{group}-{channel}"), setting.on, palette))
-                    }
-                    Some(setting) => cell.child(
-                        ui::switch(
-                            SharedString::from(format!("notify-{group}-{channel}")),
+            let mut cells: Vec<Div> = shown_ids
+                .iter()
+                .map(|channel| {
+                    let channel: &'static str = channel;
+                    match available(group, channel) {
+                        // A required notice's channel: its state and a lock, not a greyed switch that reads as off.
+                        Some(setting) if setting.locked => channel_table::column(locked_state(
+                            format!("locked-{group}-{channel}"),
                             setting.on,
-                            pending,
                             palette,
-                        )
-                        .on_click(cx.listener(move |this, _, _, cx| this.toggle_channel(group, channel, cx))),
-                    ),
-                    None => cell.child(div().text_color(palette.faint).child("–")),
-                }
-            }));
+                        )),
+                        Some(setting) => channel_table::column(
+                            ui::switch(
+                                SharedString::from(format!("notify-{group}-{channel}")),
+                                setting.on,
+                                pending,
+                                palette,
+                            )
+                            .on_click(cx.listener(move |this, _, _, cx| this.toggle_channel(group, channel, cx))),
+                        ),
+                        None => channel_table::column(div().text_color(palette.faint).child("–")),
+                    }
+                })
+                .collect();
             // Gateway sends this computer a group's notices only while its Push is on.
             let push_off = available(group, "push").is_some_and(|setting| !setting.on);
-            let row = row.child(
-                h_flex()
-                    .w(px(COMPUTER_CELL))
-                    .flex_none()
-                    .justify_center()
-                    .child(self.settings.this_computer.cell(group, push_off, palette, cx)),
-            );
+            cells.push(channel_table::column(
+                self.settings.this_computer.cell(group, push_off, palette, cx),
+            ));
             if ix > 0 {
                 card = card.child(ui::card_rule(palette));
             }
-            card = card.child(row);
+            card = card.child(channel_table::row(
+                ui::setting_lines(*label, group_detail(group), palette).flex_1(),
+                cells,
+                false,
+            ));
             if group == "usage_and_billing"
                 && let Some(report) = self.settings.month_report.visible()
             {
-                card =
-                    card.child(ui::card_rule(palette))
-                        .child(self.month_report_row(report, shown.len(), palette, cx));
+                card = card
+                    .child(channel_table::nested_rule(palette))
+                    .child(self.month_report_row(report, &shown_ids, palette, cx));
             }
         }
+        let push_shown = shown_ids.contains(&"push");
+        let card = card.child(channel_table::footnote(
+            channel_table::footnote_text(push_shown),
+            palette,
+        ));
         column.when(!groups.is_empty(), |column| column.child(card))
     }
 
-    /// "Monthly usage report", under Usage and billing: one switch, across the channel columns, for the report's email
-    /// and push. Shown only to the people the report reaches (`MonthReport::applies`).
-    fn month_report_row(&self, report: MonthReport, columns: usize, palette: Palette, cx: &mut Context<Self>) -> Div {
-        ui::card_row()
+    /// "Monthly usage report", nested under Usage and billing. Its one switch sets the report's email and push; it
+    /// sits in the Email column, the channel its text names (`channel_table::report_column`). Shown only to the people
+    /// the report reaches (`MonthReport::applies`).
+    fn month_report_row(&self, report: MonthReport, shown: &[&str], palette: Palette, cx: &mut Context<Self>) -> Div {
+        let text = h_flex()
+            .flex_1()
+            .min_w(px(0.))
+            .gap(px(8.))
             .child(
                 ui::setting_lines(
                     "Monthly usage report",
@@ -826,19 +937,18 @@ impl Workspace {
                 )
                 .flex_1(),
             )
-            .children(self.row_status_tag("month-report", palette))
-            .child(
-                h_flex()
-                    .w(px(CELL * columns as f32))
-                    .flex_none()
-                    .justify_center()
-                    .child(
-                        ui::switch("notify-month-report", report.on, self.settings.month_report.pending(), palette)
-                            .on_click(cx.listener(|this, _, _, cx| this.toggle_month_report(cx))),
-                    ),
-            )
-            // The report is an email: "This computer" has nothing to say about it.
-            .child(div().w(px(COMPUTER_CELL)).flex_none())
+            .children(self.row_status_tag("month-report", palette));
+        let switch = ui::switch(
+            "notify-month-report",
+            report.on,
+            self.settings.month_report.pending(),
+            palette,
+        )
+        .on_click(cx.listener(|this, _, _, cx| this.toggle_month_report(cx)));
+        // One cell per channel column and one for "This computer", which has nothing to say about an email.
+        let mut cells: Vec<Div> = (0..=shown.len()).map(|_| channel_table::empty_column()).collect();
+        cells[channel_table::report_column(shown)] = channel_table::column(switch);
+        channel_table::row(text, cells, true)
     }
 
     pub(super) fn render_notifications(&self, palette: Palette, cx: &mut Context<Self>) -> impl IntoElement {
@@ -924,6 +1034,28 @@ impl Workspace {
                     .text_color(palette.strong)
                     .child(ctx.map_or_else(|| "–".into(), |ctx| gateway_label(ctx.gateway.url()))),
             );
+        // Google, Apple and the email code connect on the web's account page: this app signs in through the web.
+        let manage = if ctx.is_none() {
+            ui::disabled_button("settings-sign-in-methods", "Manage sign-in methods", palette)
+        } else {
+            ui::button("settings-sign-in-methods", "Manage sign-in methods", palette)
+                .on_click(cx.listener(|this, _, _, cx| this.open_sign_in_methods(cx)))
+        };
+        let methods = h_flex()
+            .min_h(px(48.))
+            .px(px(16.))
+            .gap(px(16.))
+            .border_t_1()
+            .border_color(palette.border)
+            .child(
+                ui::setting_lines(
+                    "Sign-in methods",
+                    "Google, Apple and email code. Opens in your browser.",
+                    palette,
+                )
+                .flex_1(),
+            )
+            .child(manage);
         v_flex()
             .child(
                 v_flex()
@@ -938,7 +1070,8 @@ impl Workspace {
                             .child(who)
                             .child(sign_out),
                     )
-                    .child(gateway),
+                    .child(gateway)
+                    .child(methods),
             )
             .child(
                 ui::setting_detail("Signing out also signs out the Nexus app on this computer.", palette)
@@ -999,15 +1132,12 @@ fn card_head(title: &'static str, icon: Lucide, place: &'static str, palette: Pa
         )
 }
 
-/// A channel nobody can change here: its state beside a lock, and why on hover.
+/// A channel nobody can change here: its state beside a lock, and why on hover. Plain text, not a chip, so it does
+/// not read as a button.
 fn locked_state(id: String, on: bool, palette: Palette) -> Stateful<Div> {
     h_flex()
         .id(SharedString::from(id))
         .gap(px(4.))
-        .px(px(7.))
-        .py(px(2.))
-        .rounded(px(6.))
-        .bg(palette.hover)
         .text_size(px(12.))
         .text_color(palette.faint)
         .child(glyph(Lucide::Lock, palette.faint).size(px(12.)))

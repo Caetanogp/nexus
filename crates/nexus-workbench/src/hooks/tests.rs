@@ -115,6 +115,7 @@ fn env_names_the_session_its_worktree_and_the_check() {
         pull_request: Some("https://github.com/a/b/pull/3".into()),
         pull_requests: Vec::new(),
         review: None,
+        changes: None,
     });
     let project: Project = serde_json::from_value(json!({
         "id": "p1", "name": "acme", "path": "/src/acme", "branch": "main", "addedAt": 1

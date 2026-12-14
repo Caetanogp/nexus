@@ -26,7 +26,8 @@
 #              NEXUS_MOBILE_ANDROID_PACKAGE and NEXUS_MOBILE_ASC_APP_ID (the store accounts: not secrets, kept as
 #              secrets so this public repository's logs never show them); BRAND_ASSETS_KEY (a read-only deploy key of
 #              the private nexus-xyz/nexus-brand, which holds Nexus's icons); RELEASE_SLACK_TOKEN (optional: the
-#              token of a Slack app that can only post, for the release's notice).
+#              token of a Slack app that can only post, for the release's notice); RELEASE_SLACK_PEOPLE (optional: a
+#              JSON object of GitHub login to Slack user id, so the notice mentions the person who asked).
 #   variables  GCP_WORKLOAD_IDENTITY_PROVIDER and GCP_SERVICE_ACCOUNT (the Play uploader, through Workload Identity
 #              Federation: no key file), GOOGLE_PLAY_UPLOAD_CERT_SHA256, MOBILE_VERSION_CODE_BASE (added to the run
 #              number for Android's versionCode, which must stay above every code Play has seen),
@@ -484,6 +485,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           SLACK_TOKEN: ${{ secrets.RELEASE_SLACK_TOKEN }}
           SLACK_CHANNEL: ${{ vars.RELEASE_SLACK_CHANNEL_ID }}
+          SLACK_PEOPLE: ${{ secrets.RELEASE_SLACK_PEOPLE }}
           VERSION: ${{ needs.plan.outputs.version }}
           TRACK: ${{ needs.plan.outputs.track }}
           PLAY_COMPLETED: ${{ steps.play-completed.outcome }}
@@ -494,8 +496,17 @@ jobs:
             echo "::notice title=No Slack notice::RELEASE_SLACK_TOKEN or RELEASE_SLACK_CHANNEL_ID is not set in the mobile-release environment."
             exit 0
           fi
-          # The person who started the run: a release has one run, so no one else to name.
-          who="$GITHUB_ACTOR"
+          # The requester's Slack mention, from the environment secret RELEASE_SLACK_PEOPLE: a JSON object of GitHub
+          # login to Slack user id. A secret, so the run's public log shows *** for it. The map and the id are never
+          # printed. Without an entry, with a bad map, or for a bot, the notice names the login.
+          login="$GITHUB_TRIGGERING_ACTOR"
+          id="$(jq -r --arg login "$login" 'if type == "object" then ([to_entries[] | select((.key | ascii_downcase) == ($login | ascii_downcase)) | .value | strings] | first // empty) else empty end' <<< "$SLACK_PEOPLE" 2> /dev/null)" || id=""
+          # GitHub masks the whole secret, not a value taken out of it: mask the id before anything else can print it.
+          if [[ -n "$id" ]]; then echo "::add-mask::$id"; fi
+          if [[ "$login" != *"[bot]" && "$id" =~ ^[UW][A-Z0-9]{2,}$ ]]; then who="<@$id>"; else who="@$login"; fi
+          if [[ -n "$SLACK_PEOPLE" ]] && ! jq -e 'type == "object"' <<< "$SLACK_PEOPLE" > /dev/null 2>&1; then
+            echo "::warning title=Slack mention::RELEASE_SLACK_PEOPLE is not a JSON object, so the notice names the requester by login."
+          fi
           approvers="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/approvals" \
             --jq '[.[] | select(.state == "approved") | .user.login] | unique | join(", ")' 2> /dev/null)" || approvers=""
           if [ "$PLAY_COMPLETED" = success ]; then

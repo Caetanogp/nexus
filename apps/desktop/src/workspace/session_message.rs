@@ -5,7 +5,9 @@
 //!
 //! A batch of its children's results is one fold that starts open, with one folded row per child: how it ended, its
 //! title and agent, and one line of its report. The batch rule is `nexus_workbench::session_results`; this file only
-//! draws it.
+//! draws it. A child whose card is in the transcript (`subsession_card.rs`) shows its result there instead, so the
+//! fold lists only the others, and a batch with none draws nothing. The cards' actions are dispatched here
+//! ([`Workspace::subsession_card_action`]).
 
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::tooltip::Tooltip;
@@ -14,7 +16,9 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 use nexus_workbench::event::{Sender, SessionAgent};
 use nexus_workbench::linked::results::ResultStatus;
-use nexus_workbench::session_results::{ReadResult, own_results, session_results};
+use nexus_workbench::session_results::ReadResult;
+
+use super::subsession_card::rules::SubsessionCardAction;
 
 use super::{View, Workspace, disclosure, glyph};
 use crate::i18n::tr;
@@ -66,9 +70,17 @@ impl Workspace {
             return div().into_any_element();
         };
         let Sender::Session { thread_id, title } = from;
-        let results = own_results(session_results(text), thread_id, Some(view.id.as_str()), |id| {
-            self.session_by_id(id).map(|session| session.parent.as_deref())
+        // A child with a card in this transcript shows its result on its card (`subsession_card.rs`): the batch
+        // lists the others only, and draws nothing when it has none (`code_view.rs` skips it).
+        let results = super::subsession_card::own_results(self, thread_id, text).map(|results| {
+            results
+                .into_iter()
+                .filter(|result| !view.subsessions.has_card(&result.session_id))
+                .collect::<Vec<_>>()
         });
+        if results.as_ref().is_some_and(Vec::is_empty) {
+            return div().into_any_element();
+        }
         let shown = view.hovered_message == Some(seq) || view.copied == Some(seq);
         let age = (at > 0).then(|| crate::code::age(at, crate::code::now_ms()));
         let body = match results {
@@ -187,12 +199,11 @@ impl Workspace {
             .child(agent_tag(result.agent, palette))
             .child(div().flex_1())
             .child(motion::fade_to(
-                div().flex_none().child(self.open_button(
-                    ("session-result-open", key),
-                    &result.session_id,
-                    palette,
-                    cx,
-                )),
+                h_flex()
+                    .flex_none()
+                    .gap(px(2.))
+                    .child(self.beside_button(("session-result-beside", key), &result.session_id, palette, cx))
+                    .child(self.open_button(("session-result-open", key), &result.session_id, palette, cx)),
                 ("session-result-actions", key),
                 if shown { 1. } else { 0. },
             ))
@@ -232,6 +243,57 @@ impl Workspace {
             .into_any_element()
     }
 
+    /// What a subsession card's button does, for subsession `child`: the one place every card action goes through.
+    pub(super) fn subsession_card_action(
+        &mut self,
+        child: &str,
+        action: SubsessionCardAction,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use nexus_workbench::event::Decision;
+        match action {
+            // #778: switch to open_subsession_beside
+            SubsessionCardAction::Open => self.open_code(child, window, cx),
+            // The child's own composer: a turn sent there stays in the child, and its card follows it.
+            SubsessionCardAction::Message => {
+                self.open_code(child, window, cx);
+                self.focus_composer(window, cx);
+            }
+            // As the crew line's Stop: this child, and the sessions it started (`linked/halts.rs`).
+            SubsessionCardAction::Stop => {
+                if let Some(runs) = self.runs(child) {
+                    runs.stop(child.to_string());
+                }
+                super::subsession_card::read_soon(self);
+                cx.notify();
+            }
+            SubsessionCardAction::Allow => super::subsession_card::answer(self, child, Decision::Allow, cx),
+            SubsessionCardAction::AllowSession => {
+                super::subsession_card::answer(self, child, Decision::AllowSession, cx)
+            }
+            SubsessionCardAction::Deny => super::subsession_card::answer(self, child, Decision::Deny, cx),
+            // The pull request it has, else the form that commits, pushes its branch and opens one, in its top bar.
+            SubsessionCardAction::OpenPr => {
+                if self
+                    .session_by_id(child)
+                    .is_some_and(|session| session.pull_request.is_some())
+                {
+                    self.open_pull(child, window, cx);
+                } else {
+                    self.open_code(child, window, cx);
+                    self.open_pr_form(child, window, cx);
+                }
+            }
+            // Its branch into the branch where this parent works; refused, and nothing changed, on a conflict or
+            // uncommitted work (`subsession_merge.rs`, `nexus_workbench::linked::merge`).
+            SubsessionCardAction::Merge => self.merge_subsession(child.to_string(), cx),
+            SubsessionCardAction::ReviewDiff => self.review_subsession_diff(child.to_string(), window, cx),
+            // Stop it if it runs, then archive it, with Undo. Its branch stays.
+            SubsessionCardAction::Discard => self.discard_subsession(child.to_string(), cx),
+        }
+    }
+
     /// Open or fold message `seq` (list row `ix`), or its batch's child `child`.
     fn toggle_message(&mut self, ix: usize, seq: i64, child: Option<usize>, cx: &mut Context<Self>) {
         if let View::Code(view) = &mut self.view {
@@ -258,6 +320,27 @@ impl Workspace {
                 this.open_code(&thread, window, cx);
             },
         ))
+    }
+
+    /// Show the child that wrote a result in this session's Workbench, beside the conversation (`subsession_view.rs`).
+    fn beside_button(
+        &self,
+        id: impl Into<ElementId>,
+        thread: &str,
+        palette: Palette,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let thread = thread.to_string();
+        icon_button(
+            id,
+            Lucide::PanelRightOpen,
+            tr(super::subsession_view::OPEN_BESIDE),
+            palette,
+        )
+        .on_click(cx.listener(move |this, _, window, cx| {
+            cx.stop_propagation();
+            this.open_subsession_beside(&thread, window, cx);
+        }))
     }
 
     /// Copy the message as written; a check and "Copied" for a moment after.
@@ -546,6 +629,10 @@ fn message_body(text: String, color: Hsla) -> Div {
         .text_color(color)
         .child(text)
 }
+
+/// Other sessions' messages in the agent inbox, drawn with this file's row helpers.
+#[path = "agent_messages.rs"]
+mod agent_messages;
 
 #[cfg(test)]
 #[path = "session_message_tests.rs"]

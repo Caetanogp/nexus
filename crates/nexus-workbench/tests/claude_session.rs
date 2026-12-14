@@ -758,6 +758,9 @@ async fn a_deleted_project_folder_is_named_when_the_agent_cannot_start() {
 #[tokio::test]
 async fn runs_a_turn_and_numbers_its_events() {
     let s = setup("turn");
+    // Word by word: the fake agent's one-line answer streams as it comes.
+    s.workbench
+        .set_reply_streaming(nexus_workbench::reply_stream::ReplyStreaming::Word);
     let created = s
         .workbench
         .create_thread(new_thread(&s.project, "Where do calls go? env"))
@@ -2505,6 +2508,8 @@ async fn saves_a_mode_change_only_once_claude_code_accepts_it() {
         tokio::time::sleep(Duration::from_millis(25)).await;
     }
     assert_eq!(thread(&s.workbench, &id).permission_mode, PermissionMode::AcceptEdits);
+    // The transcript marks the change in one line.
+    wait_for(&s.workbench, &id, |e| mode_marks(e) == ["Mode: Auto-accept edits"]).await;
     s.workbench.stop(&id).unwrap_or_else(|e| panic!("{e}"));
     until_stopped(&s.workbench, &id).await;
 
@@ -2527,6 +2532,57 @@ async fn saves_a_mode_change_only_once_claude_code_accepts_it() {
     })
     .await;
     assert_eq!(thread(&s.workbench, &id).permission_mode, PermissionMode::AcceptEdits);
+    // A refused mode never ran, so it is not marked.
+    let events = s.workbench.events(&id, 0).unwrap_or_default();
+    assert_eq!(mode_marks(&events), ["Mode: Auto-accept edits"]);
+    s.workbench.shutdown().await;
+    let _ = std::fs::remove_dir_all(&s.root);
+}
+
+/// The transcript's mode markers, in order, as a surface without its own mode names shows them. Each names the
+/// session's agent and the mode it saved.
+fn mode_marks(events: &[StoredEvent]) -> Vec<String> {
+    events
+        .iter()
+        .filter_map(|e| match &e.event {
+            WbEvent::ModeChanged { agent, mode, text } => {
+                assert_eq!(*agent, SessionAgent::Claude);
+                assert_eq!(text, &nexus_workbench::connection_view::mode_notice(*mode));
+                Some(text.clone())
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn a_stopped_sessions_mode_change_is_marked_once() {
+    let s = setup("mode-mark");
+    let id = s
+        .workbench
+        .create_thread(new_thread(&s.project, "hello"))
+        .await
+        .map(|t| t.id)
+        .unwrap_or_else(|e| panic!("{e}"));
+    wait_for(&s.workbench, &id, |e| turn_ends(e).len() == 1).await;
+    s.workbench.stop(&id).unwrap_or_else(|e| panic!("{e}"));
+    until_stopped(&s.workbench, &id).await;
+    let patch = |mode| nexus_workbench::ThreadPatch {
+        permission_mode: Some(mode),
+        ..Default::default()
+    };
+    // Saved at once, and marked at once.
+    let summary = s
+        .workbench
+        .update(&id, patch(PermissionMode::Plan))
+        .unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(summary.permission_mode, PermissionMode::Plan);
+    // The same mode again changes nothing, so nothing more is marked.
+    s.workbench
+        .update(&id, patch(PermissionMode::Plan))
+        .unwrap_or_else(|e| panic!("{e}"));
+    let events = s.workbench.events(&id, 0).unwrap_or_default();
+    assert_eq!(mode_marks(&events), ["Mode: Plan only"]);
     s.workbench.shutdown().await;
     let _ = std::fs::remove_dir_all(&s.root);
 }
@@ -3522,6 +3578,30 @@ async fn a_queued_message_can_be_taken_back_or_rewritten_before_the_agent_reads_
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert_eq!(turn_ends(&s.workbench.events(&id, 0).unwrap_or_default()).len(), 2);
     assert_eq!(thread(&s.workbench, &id).status, ThreadStatus::Idle);
+    s.workbench.shutdown().await;
+    let _ = std::fs::remove_dir_all(&s.root);
+}
+
+/// A rewrite made in the composer can add images: they join the message's own, so words alone may go.
+#[tokio::test]
+async fn a_queued_rewrite_that_adds_an_image_may_have_no_words() {
+    let s = setup("queue-edit-adding");
+    let (id, seqs) = busy_with_queue(&s, &["first recall"]).await;
+    assert!(s.workbench.queue_edit(&id, seqs[0], "  ").is_err());
+    let image = nexus_workbench::event::Image {
+        media_type: "image/png".into(),
+        data: "iVBORw0KGgo=".into(),
+        name: Some("shot.png".into()),
+    };
+    s.workbench
+        .queue_edit_adding(&id, seqs[0], "  ", vec![image])
+        .unwrap_or_else(|e| panic!("{e}"));
+    let events = s.workbench.events(&id, 0).unwrap_or_default();
+    assert!(events.iter().any(|e| e.event
+        == WbEvent::QueueEdit {
+            seq: seqs[0],
+            text: "".into()
+        }));
     s.workbench.shutdown().await;
     let _ = std::fs::remove_dir_all(&s.root);
 }
@@ -5335,6 +5415,129 @@ async fn moves_a_session_on_the_plan_to_the_account_with_the_most_left() {
     let _ = std::fs::remove_dir_all(&s.root);
 }
 
+#[tokio::test]
+async fn a_pick_moves_a_running_session_at_its_next_turn() {
+    let s = setup("pick");
+    let (accounts, home) = (s.root.join("accounts"), s.root.join("home-claude"));
+    let _ = std::fs::create_dir_all(&home);
+    let extra =
+        nexus_workbench::accounts::add(&accounts, SessionAgent::Claude, &home).unwrap_or_else(|e| panic!("{e}"));
+    let plan = |account: Option<&str>, email: &str, session: f64| PlanUsage {
+        agent: SessionAgent::Claude,
+        account: account.map(String::from),
+        email: Some(email.into()),
+        plan: Some("Claude Max".into()),
+        signed_in: true,
+        active: false,
+        limits: vec![Limit {
+            models: Vec::new(),
+            label: "Session".into(),
+            used_percent: session,
+            resets_at: None,
+        }],
+        resets: None,
+        error: None,
+        google_cloud: false,
+        unavailable: false,
+        source: nexus_workbench::plans::PlanSource::Live,
+        fetched_at: None,
+    };
+    // Both have room: nothing moves by itself.
+    *s.host.plans.lock().unwrap_or_else(|p| p.into_inner()) = vec![
+        plan(None, "work@example.com", 30.0),
+        plan(Some(&extra), "me@example.com", 10.0),
+    ];
+    let config = Config {
+        scope: "gw|org".into(),
+        accounts: Some(accounts.clone()),
+        shell: nexus_workbench::process::Shell::sh(),
+        ..Config::default()
+    };
+    let workbench = Workbench::new(
+        Store::in_memory().unwrap_or_else(|e| panic!("{e}")),
+        s.host.clone(),
+        config,
+    )
+    .unwrap_or_else(|e| panic!("{e}"));
+    let project = workbench
+        .add_project(&s.root.join("repo"))
+        .map(|p| p.id)
+        .unwrap_or_default();
+    let account_dir = || {
+        s.host
+            .launches
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .last()
+            .and_then(|launch| launch.account_dir.clone())
+    };
+    let launches = || s.host.launches.lock().unwrap_or_else(|p| p.into_inner()).len();
+    let notices = |events: &[StoredEvent]| -> Vec<String> {
+        events
+            .iter()
+            .filter_map(|e| match &e.event {
+                WbEvent::Notice { text } => Some(text.clone()),
+                _ => None,
+            })
+            .collect()
+    };
+    let pick = |account: Option<String>| nexus_workbench::ThreadPatch {
+        account: Some(account),
+        ..Default::default()
+    };
+    let id = workbench
+        .create_thread(NewThread {
+            name: None,
+            via: Via::Subscription,
+            provider: None,
+            ..new_thread(&project, "hello")
+        })
+        .await
+        .map(|t| t.id)
+        .unwrap_or_else(|e| panic!("{e}"));
+    wait_for(&workbench, &id, |e| turn_ends(e).len() == 1).await;
+    assert_eq!(account_dir(), None);
+    let started = launches();
+
+    // Picked between turns: saved at once, and the agent runs on until the next message.
+    let summary = workbench
+        .update(&id, pick(Some(extra.clone())))
+        .unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(summary.account.as_deref(), Some(extra.as_str()));
+    assert!(workbench.is_live(&id));
+    assert_eq!(launches(), started);
+    // The next message resumes the conversation on the pick, and the log says where.
+    workbench.send(&id, "again").await.unwrap_or_else(|e| panic!("{e}"));
+    let events = wait_for(&workbench, &id, |e| turn_ends(e).len() == 2).await;
+    assert_eq!(notices(&events), ["Moved to me@example.com's Claude plan."]);
+    assert_eq!(account_dir(), Some(accounts.join("claude").join(&extra)));
+    assert_eq!(launches(), started + 1);
+    // A pick for one session leaves where new sessions start.
+    assert_eq!(workbench.active_account(), None);
+
+    // Back to Claude Code's own login, the same way.
+    workbench.update(&id, pick(None)).unwrap_or_else(|e| panic!("{e}"));
+    workbench.send(&id, "back").await.unwrap_or_else(|e| panic!("{e}"));
+    let events = wait_for(&workbench, &id, |e| turn_ends(e).len() == 3).await;
+    assert_eq!(
+        notices(&events).last().map(String::as_str),
+        Some("Moved to work@example.com's Claude plan.")
+    );
+    assert_eq!(account_dir(), None);
+    assert_eq!(turn_ends(&events), [TurnStatus::Completed; 3]);
+
+    // An account no longer on this computer is refused, and the session keeps its own.
+    let refused = workbench.update(&id, pick(Some("a_gone".into())));
+    assert_eq!(
+        refused.err().as_deref(),
+        Some("That account is no longer on this computer.")
+    );
+    assert_eq!(thread(&workbench, &id).account, None);
+
+    workbench.shutdown().await;
+    let _ = std::fs::remove_dir_all(&s.root);
+}
+
 /// What "Continue at reset" and archiving send through `wb_thread_update`.
 fn continue_at_reset(on: bool) -> nexus_workbench::ThreadPatch {
     nexus_workbench::ThreadPatch {
@@ -5962,19 +6165,71 @@ async fn a_crash_is_reported_even_while_a_leftover_process_holds_the_agents_outp
 #[cfg(unix)]
 #[tokio::test]
 async fn a_crash_is_reported_when_a_process_out_of_the_agents_group_holds_its_output() {
-    // The leftover left the agent's process group, so ending the group misses it: only the drain deadline ends the
-    // read, in about `DRAIN`, not when the leftover ends (30 s).
+    // The leftover left the agent's process group, so ending the group misses it. The crash still shows within about
+    // `DRAIN`, not when the leftover would end by itself (30 s), and the run's mark ends the leftover (`run_mark`).
     let started = std::time::Instant::now();
     let (s, id, pid) = crash_leaving_a_process("detach", "orphan holdout detach").await;
     until_stopped(&s.workbench, &id).await;
     let took = started.elapsed();
     let status = thread(&s.workbench, &id).status;
-    let still = running(pid);
+    let ended = until_gone(pid).await;
     kill_pid(pid);
-    assert!(still, "the detached process {pid} should be out of the stop's reach");
+    assert!(ended, "the detached process {pid} still runs");
     assert_eq!(status, ThreadStatus::Interrupted);
     assert!(took < Duration::from_secs(8), "the crash took {took:?} to show");
     let _ = std::fs::remove_dir_all(&s.root);
+}
+
+/// Waits up to 5 s for `pid` to end: the sweep of a run's mark gives a process 2 s after SIGTERM.
+#[cfg(unix)]
+async fn until_gone(pid: i32) -> bool {
+    for _ in 0..200 {
+        if !running(pid) {
+            return true;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    false
+}
+
+/// A session whose agent keeps a child running, as an MCP server, out of the agent's process group (`detach`, as
+/// Codex starts one) or session (`session`, as OpenCode does). Stopping the session ends that child too.
+#[cfg(target_os = "linux")]
+async fn a_stop_ends_a_child_out_of_the_agents_reach(name: &str, words: &str) {
+    let s = setup(name);
+    let id = s
+        .workbench
+        .create_thread(new_thread(&s.project, words))
+        .await
+        .map(|t| t.id)
+        .unwrap_or_else(|e| panic!("{e}"));
+    wait_for(&s.workbench, &id, |e| turn_ends(e).len() == 1).await;
+    let pids = std::fs::read_to_string(s.root.join("repo/keepchild.pids")).unwrap_or_default();
+    let child: i32 = pids
+        .split_whitespace()
+        .nth(1)
+        .and_then(|pid| pid.parse().ok())
+        .unwrap_or_else(|| panic!("fake-claude wrote no keepchild.pids: {pids:?}"));
+    let group = std::fs::read_to_string(format!("/proc/{child}/stat")).unwrap_or_default();
+    assert!(running(child), "the child {child} is not running before the stop");
+    s.workbench.stop(&id).unwrap_or_else(|e| panic!("{e}"));
+    until_stopped(&s.workbench, &id).await;
+    let ended = until_gone(child).await;
+    kill_pid(child);
+    assert!(ended, "the child {child} outlived the session's stop ({group})");
+    let _ = std::fs::remove_dir_all(&s.root);
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_stop_ends_a_child_in_a_process_group_of_its_own() {
+    a_stop_ends_a_child_out_of_the_agents_reach("stop-detached", "keepchild detach").await;
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_stop_ends_a_child_in_a_session_of_its_own() {
+    a_stop_ends_a_child_out_of_the_agents_reach("stop-session", "keepchild session").await;
 }
 
 #[tokio::test]
@@ -6928,6 +7183,7 @@ async fn a_new_plan_session_starts_on_the_handed_account() {
         agent: SessionAgent::Claude,
         account: Some(account.into()),
         rotate: false,
+        skip: Vec::new(),
     };
     workbench.apply_account_choices(&[handed(&account)]);
     let session = workbench

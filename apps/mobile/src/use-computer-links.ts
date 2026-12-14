@@ -1,18 +1,19 @@
 /**
- * The app's device links (`computer-links.ts`) on the platform: React Native's WebSocket, Gateway's relay leg, the
- * phone's device key, the remembered direct address in the app's store, and the app's foreground. One manager per
- * signed-in client.
+ * The app's device links (`computer-links.ts`) on the platform: React Native's WebSocket (and on Android the app's
+ * pinned TLS socket for direct addresses), Gateway's relay leg, the phone's device key, the remembered direct address
+ * in the app's store, the app's foreground, and network changes (`expo-network`). One manager per signed-in client.
  */
 import type { CoreClient } from "@nexus/kit";
 import { b64u, fromB64u, sign, signBytes, verifyBytes } from "@nexus/kit/e2e";
 import { gatewayOrigin } from "@nexus/kit/link/protocol";
 import { RunnerTrustError, trustedRunner } from "@nexus/kit/remote-control";
-import { useEffect, useSyncExternalStore } from "react";
+import { addNetworkStateListener } from "expo-network";
+import { useEffect, useMemo, useSyncExternalStore } from "react";
 import { AppState, Platform } from "react-native";
 import { useAuth } from "./auth";
-import { ComputerLinks, type LinkPeerInfo, type LinkStatus } from "./computer-links";
+import { ComputerLinks, type LinkPeerInfo, type LinkState, type LinkStatus, readRemembered } from "./computer-links";
 import { computerAccount, verifiedPresence } from "./computers";
-import { openLinkSocket } from "./link-socket";
+import { openLinkSocket, openPinnedLinkSocket } from "./link-socket";
 import { DEVICES_TTL_MS, gatewayNow, onTrustChange } from "./remote-cache";
 import { load, save } from "./store";
 
@@ -75,19 +76,33 @@ export function computerLinks(core: CoreClient, gateway: string): ComputerLinks 
       };
     },
     relay: (computerId, proof) => core.computerLinkConnect(computerId, proof, openLinkSocket),
-    dial: (url) => openLinkSocket(url),
+    dial: ({ url, cert }) => {
+      if (cert === undefined) return openLinkSocket(url);
+      // A pinned address goes over the pinned socket or not at all: never as a plain one.
+      if (!openPinnedLinkSocket) throw new Error("This app can't open a pinned connection.");
+      return openPinnedLinkSocket(url, cert);
+    },
     remembered: {
-      get: (computerId) => load<string>(directKey(computerId)),
-      set: (computerId, url) => save(directKey(computerId), url),
+      get: (computerId) => readRemembered(load<unknown>(directKey(computerId))),
+      set: (computerId, target) => save(directKey(computerId), target),
     },
     gatewayNow: () => gatewayNow(core),
     verify: verifyBytes,
-    // Android's release builds refuse cleartext `ws://`, and the app does not open that up: there, the relay only.
-    direct: Platform.OS !== "android",
+    // Android's release builds refuse cleartext `ws://`, and the app does not open that up: there, only the direct
+    // path over TLS with the computer's certificate pinned (section 10.9), through the app's own module. Without the
+    // module (Expo Go), the relay only.
+    direct: Platform.OS !== "android" ? "ws" : openPinnedLinkSocket ? "tls" : "off",
   });
   links.setForeground(AppState.currentState === "active");
-  // Links live only in the foreground: the app closes every one on its way to the background.
+  // Links live only in the foreground: the app closes every one on its way to the background, and resumes them back.
   const foreground = AppState.addEventListener("change", (state) => links.setForeground(state === "active"));
+  // A new network (Wi-Fi to cellular, a new Wi-Fi) can leave a link dead without a word: check each one.
+  let network: string | undefined;
+  const networkChanges = addNetworkStateListener((state) => {
+    const now = `${state.type ?? ""}:${state.isConnected ?? ""}:${state.isInternetReachable ?? ""}`;
+    if (network !== undefined && now !== network && state.isConnected !== false) links.networkChanged();
+    network = now;
+  });
   const untrust = onTrustChange(core, () => {
     account = undefined;
     notDestinations.clear();
@@ -97,6 +112,7 @@ export function computerLinks(core: CoreClient, gateway: string): ComputerLinks 
     links,
     close: () => {
       foreground.remove();
+      networkChanges.remove();
       untrust();
       links.close();
     },
@@ -119,7 +135,10 @@ export function useComputerLinksOwner() {
   }, [core]);
 }
 
-/** Not a secret: the computer's private network address that last answered, kept so the next open tries it first. */
+/**
+ * Not a secret: the computer's private network address that last answered, kept so the next open tries it first, as
+ * `{url, cert?}` (`cert`: the pin on Android's TLS path). Kept before as a plain URL string, which still reads.
+ */
 function directKey(computerId: string) {
   return `link-direct:${b64u(new TextEncoder().encode(computerId))}`;
 }
@@ -146,6 +165,17 @@ export function useComputerLink(computerId: string | undefined): { links?: Compu
     () => "idle" as LinkStatus,
   );
   return { links, status };
+}
+
+/** A computer's link as the screens name it (`direct`, `relay`, `connecting`, `asleep`, `offline`, `error`). */
+export function useComputerLinkState(computerId: string | undefined): LinkState | undefined {
+  const links = useComputerLinks();
+  const key = useSyncExternalStore(
+    (listener) => (links && computerId ? links.subscribe(computerId, listener) : () => {}),
+    () => (links && computerId ? JSON.stringify(links.state(computerId) ?? null) : "null"),
+    () => "null",
+  );
+  return useMemo(() => (JSON.parse(key) as LinkState | null) ?? undefined, [key]);
 }
 
 /** Re-renders on any link's status change and on a new connected list: for lists of computers. */

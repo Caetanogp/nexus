@@ -20,7 +20,7 @@ const T: f32 = 0.420;
 const WORKING_FROM: f32 = 0.300;
 const WORKING: f32 = 0.500;
 /// The last piece (the working line) is in place by then.
-const END: f32 = WORKING_FROM + WORKING;
+pub(super) const END: f32 = WORKING_FROM + WORKING;
 /// How far the home's content lifts while it leaves, the first message rises and the working line rises.
 const LIFT: f32 = 4.;
 const MESSAGE_RISE: f32 = 8.;
@@ -124,7 +124,7 @@ fn launching(view: &View, empty_chat: bool) -> bool {
 impl Workspace {
     /// Start the clock on the click, before the launch view is replaced. Existing conversations never get a flight.
     pub(super) fn begin_launch_motion(&mut self, cx: &Context<Self>) {
-        let launch = launching(&self.view, self.open_chat.entries().is_empty());
+        let launch = launching(&self.view, self.open_chat.entries(cx).is_empty());
         self.launch_motion.flight = None;
         if !launch || cx.reduce_motion() {
             return;
@@ -134,7 +134,7 @@ impl Workspace {
                 origin,
                 at: Instant::now(),
                 chat: matches!(self.view, View::Chat),
-                art: self.backdrop_art(),
+                art: self.backdrop_art(cx),
                 setup_line: self.offer_setup_line(),
             });
         }
@@ -185,9 +185,9 @@ impl Workspace {
         self.launch_motion.flight.is_some() || cx.reduce_motion()
     }
 
-    pub(super) fn move_launch_composer(&self, element: impl IntoElement, _cx: &Context<Self>) -> AnyElement {
+    pub(super) fn move_launch_composer(&self, element: impl IntoElement, cx: &Context<Self>) -> AnyElement {
         let element = div().w_full().child(element);
-        if launching(&self.view, self.open_chat.entries().is_empty()) {
+        if launching(&self.view, self.open_chat.entries(cx).is_empty()) {
             return measured(element, self.launch_motion.origin.clone()).into_any_element();
         }
         match self.launch_motion.flight {
@@ -232,21 +232,26 @@ impl Workspace {
             let x = origin.bounds.left();
             self.launch_motion.ghost.set(true);
             let head = self.render_launch_head(palette).into_any_element();
-            let below = if flight.chat {
-                // A new chat's column (`transcript.rs`): the where line 8px under the box, the starters 20px under it.
-                v_flex()
+            // The where line is the composer's strip now (`composer_strip.rs`): it travels with the box, so the
+            // measured origin already holds it and only what came after it is redrawn here.
+            // A classic box has the where line 8px under it, outside the box: it is redrawn here.
+            let classic = !crate::paths::minimal_composer();
+            let (below, below_gap) = if flight.chat {
+                // A new chat's column (`transcript.rs`): the starters 20px under the composer.
+                let below = v_flex()
                     .w_full()
                     .items_center()
                     .gap(px(20.))
-                    .child(div().w_full().child(self.render_where_line(true, palette, cx)))
-                    .children(self.render_starters(palette, cx))
+                    .children(self.classic_where_line(true, palette, cx))
+                    .children(self.render_starters(palette, cx));
+                (below, if classic { 8. } else { 20. })
             } else {
-                // A new Code session's column (`new_code.rs`): the where line and the setup line, then the
-                // recents and the starters. Home notes (a link, the owner) are not redrawn.
+                // A new Code session's column (`new_code.rs`): the setup line, then the recents and the starters.
+                // Home notes (a link, the owner) are not redrawn.
                 let gap = px(if flight.setup_line { 32. } else { 40. });
-                v_flex()
+                let below = v_flex()
                     .w_full()
-                    .child(self.render_where_line(self.code_form.plain, palette, cx))
+                    .children(self.classic_where_line(self.code_form.plain, palette, cx))
                     .children(
                         self.render_setup_line(palette, cx)
                             .map(|line| div().mt(px(12.)).child(line)),
@@ -258,7 +263,8 @@ impl Workspace {
                     .children(
                         self.render_starters(palette, cx)
                             .map(|starters| div().mt(gap).child(starters)),
-                    )
+                    );
+                (below, if classic { 8. } else { 0. })
             };
             self.launch_motion.ghost.set(false);
             let leaving = |child: AnyElement| div().w(width).opacity(frame.home).child(child).into_any_element();
@@ -272,7 +278,7 @@ impl Workspace {
                 ))
                 .child(Pinned::new(
                     leaving(below.into_any_element()),
-                    point(x, origin.bounds.bottom() + px(8. - frame.lift)),
+                    point(x, origin.bounds.bottom() + px(below_gap - frame.lift)),
                     false,
                     width,
                     origin.viewport,

@@ -16,6 +16,7 @@ use nexus_workbench::attachment_upload::{CANCELLED, Outcome, UploadRun};
 use super::{View, Workspace};
 use crate::attachments::Draft;
 use crate::palette::Palette;
+pub(super) use crate::services::put_back::{ahead, kept, restored};
 
 /// How often the chips read the upload's progress while it runs.
 const POLL: Duration = Duration::from_millis(100);
@@ -27,34 +28,6 @@ pub(super) struct Uploading {
     text: String,
     draft: Draft,
     run: Arc<UploadRun>,
-}
-
-/// After a cancel or a failure: every one of the message's files, ready to send again.
-fn kept(mut draft: Draft) -> Draft {
-    draft.upload = None;
-    draft
-}
-
-/// The text of a message that did not go, back in the composer ahead of what was typed since; None when it had none.
-/// The side chat's composer puts a message back the same way (`side_chat/commands.rs`).
-pub(super) fn restored(sent: &str, typed: &str) -> Option<String> {
-    if sent.trim().is_empty() {
-        return None;
-    }
-    Some(if typed.trim().is_empty() {
-        sent.to_string()
-    } else {
-        format!("{sent}\n\n{typed}")
-    })
-}
-
-/// `front`'s attachments ahead of `back`'s, as the composer shows them.
-pub(super) fn ahead(front: Draft, back: Draft) -> Draft {
-    Draft {
-        images: front.images.into_iter().chain(back.images).collect(),
-        files: front.files.into_iter().chain(back.files).collect(),
-        upload: None,
-    }
 }
 
 impl Workspace {
@@ -249,7 +222,6 @@ impl Workspace {
 mod tests {
     use std::sync::Arc;
 
-    use super::{ahead, kept};
     use crate::attachments::{Attachment, Draft};
 
     fn file(id: u64, name: &str) -> Attachment {
@@ -261,33 +233,6 @@ mod tests {
             media_type: None,
             thumbnail: None,
         }
-    }
-
-    /// A cancel keeps every file, the cancelled one too: ready to send again.
-    #[test]
-    fn a_cancel_keeps_every_file() {
-        let draft = Draft {
-            images: vec![],
-            files: vec![file(1, "a.bin"), file(2, "b.bin")],
-            upload: Some(Arc::default()),
-        };
-        let kept = kept(draft);
-        assert_eq!(kept.files.iter().map(|file| file.id).collect::<Vec<_>>(), [1, 2]);
-        assert!(kept.upload.is_none());
-    }
-
-    #[test]
-    fn kept_files_go_ahead_of_files_attached_since() {
-        let sent = Draft {
-            files: vec![file(1, "sent.bin")],
-            ..Draft::default()
-        };
-        let since = Draft {
-            files: vec![file(2, "new.bin")],
-            ..Draft::default()
-        };
-        let names: Vec<_> = ahead(sent, since).files.into_iter().map(|file| file.name).collect();
-        assert_eq!(names, ["sent.bin", "new.bin"]);
     }
 
     fn workspace(

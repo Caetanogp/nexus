@@ -3,7 +3,7 @@
 Use this guide to connect the desktop or a headless host to encrypted session storage.
 The runner engine lives in `../session_sync.rs`.
 The default `Host::session_sync` returns `None`, so a host that does not opt in syncs nothing.
-The desktop opts in by default (`apps/desktop/src/code_run.rs`).
+The desktop opts in by default (`crates/nexus-desktop-sessions/src/code_run.rs`).
 The managed `AllowLocalCache` policy, the sign-in, the device key and device trust still gate it.
 
 ## Adapter boundary
@@ -53,9 +53,16 @@ Every computer keeps approvals when Gateway says `gateway`, a new one too.
 It follows Gateway's trust only after the person opts in (`KeyStore::trust_gateway`).
 The opt-in is Trust Gateway's list on the Devices page, or `nexus devices trust gateway`.
 A return to approvals needs no opt-in, and a later Gateway trust needs a new one.
-Remember revocations durably and refresh the directory before preparing each batch's key.
-Each read of phone commands verifies the directory again, and checks each command's sender against it.
-A claim, a result or a lease names only this device, so it reuses this device's id from a verification in the last 30 seconds.
+Remember revocations durably, and verify a directory read at most 5 seconds before each batch's key (`DIRECTORY_FRESH`).
+Each read of phone commands verifies that directory too, and checks each command's sender against it.
+Callers that ask at once share one read, and pairing reads it fresh.
+The run loop uploads a thread whose agent is in a turn (`running`) at most every 10 seconds (`UPLOAD_GAP`).
+The first events after a quiet spell, a full batch and a deletion go at once.
+A thread's events also go at once when its agent stops: a turn's end, an approval or a question.
+A CLI run's notices and approvals (`cli_events`) go at once too.
+A claim, a result, a lease or a presence names only this device, so it reuses this device's id from a verification in the last 30 seconds.
+A refused presence waits longer each time, from 15 seconds up to a minute (`PRESENCE_EVERY`).
+Without the live stream, the local-children queue is read every 20 seconds.
 A verification that refuses this device forgets that id.
 Persist keys and locked copies before returning a `ContentKey`.
 The key store holds each key only as this device's own HPKE copy.

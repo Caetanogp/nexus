@@ -27,6 +27,8 @@ pub(super) struct ChatColumn {
     widths: Widths,
     room: f32,
     window: f32,
+    pub(super) ide_width: Option<f32>,
+    pub(super) ide_chat_open: bool,
     sliders: Option<Sliders>,
     /// Why the last change was not saved.
     problem: Option<SharedString>,
@@ -50,6 +52,8 @@ impl Default for ChatColumn {
             },
             room: 0.,
             window: 0.,
+            ide_width: None,
+            ide_chat_open: true,
             sliders: None,
             problem: None,
         }
@@ -59,7 +63,10 @@ impl Default for ChatColumn {
 impl Workspace {
     /// The width the main area has: the window's, less the sidebar and the docked side pane when open. A drawer floats
     /// over the session and leaves it its room.
-    fn chat_room(&self, window: &Window) -> f32 {
+    fn chat_room(&self, window: &Window, cx: &App) -> f32 {
+        if self.ide_active() {
+            return self.ide_chat_width(window, cx);
+        }
         let mut room = f32::from(window.viewport_size().width);
         if self.panel {
             return room;
@@ -74,7 +81,7 @@ impl Workspace {
     /// changes their width, and they do so by themselves.
     pub(super) fn sync_chat_column(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let choice = crate::chat_width::choice(cx);
-        let room = self.chat_room(window);
+        let room = self.chat_room(window, cx);
         let widths = crate::chat_width::in_room(room, cx);
         let changed = choice != self.chat_column.choice;
         if changed {
@@ -173,6 +180,11 @@ impl Workspace {
     /// The composer's column with its 24px gutters.
     pub(super) fn composer_width(&self) -> f32 {
         self.chat_column.widths.composer + GUTTERS
+    }
+
+    /// The window's width at the last frame.
+    pub(super) fn window_width(&self) -> f32 {
+        self.chat_column.window
     }
 
     /// The widths at the last frame, without the gutters.

@@ -15,7 +15,7 @@ This rule covers the reads that clippy cannot see.
 - A store open or store read in `render`, an event handler, a click handler or a `cx.update` closure.
   Name the call and the handler.
   Move the read into `cx.background_spawn` or `cx.background_executor().spawn`, and apply the result with `this.update`.
-  `read_code_transcript` in `workspace/mod.rs` shows the shape.
+  `read_code_transcript` in `workspace/code_recovery.rs` shows the shape.
 - A call to `nexus_workbench::store::Store::open`, `nexus_workbench::reader::open_in` or `summaries_in` in the app.
   These migrate the schema and wait for a running session's write lock, up to 5 s.
   Use `crate::local_store::open_in`, which opens for reads only.

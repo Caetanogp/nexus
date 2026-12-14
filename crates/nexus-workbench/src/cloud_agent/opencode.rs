@@ -1,4 +1,5 @@
-//! OpenCode on a cloud machine: it runs there through Nexus credits, so it needs GitHub to clone and push.
+//! OpenCode on a cloud machine: it runs there on Team API, so it needs GitHub to clone and push. Gateway's chat
+//! completions pay its calls with the organization's own provider key.
 
 use nexus_agents::Opencode;
 
@@ -12,7 +13,7 @@ impl CloudAgent for Opencode {
         &[Check::Github]
     }
 
-    /// OpenCode on Cloud runs on Nexus credits (Team API), not a local configured provider.
+    /// OpenCode on Cloud runs on Team API (the organization's own provider key), not a local configured provider.
     fn refused(&self, via: Via) -> Option<&'static str> {
         match via {
             Via::Subscription => {

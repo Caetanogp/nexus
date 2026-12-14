@@ -94,6 +94,12 @@ pub trait Backend: Send + Sync {
     fn set_archived(&self, _thread: &str, _archived: bool) -> BoxFuture<'_, Result<()>> {
         Box::pin(async { Err(NO_ARCHIVES.to_string()) })
     }
+    /// Keep a synced thread from the person's teammates. Gateway takes it before the first event once this person's
+    /// keys for the thread are stored, and then makes the thread private. A backend that cannot refuses, so a thread
+    /// that must stay private is never uploaded.
+    fn set_private(&self, _thread: &str) -> BoxFuture<'_, Result<()>> {
+        Box::pin(async { Err("session sync: this backend cannot keep a thread private".to_string()) })
+    }
     /// Whether the person deleted this synced thread elsewhere: true only when Gateway keeps its deletion (410
     /// `thread_deleted`). A thread Gateway never had (404) is not deleted: its first upload may not have landed yet.
     fn deleted(&self, _thread: &str) -> BoxFuture<'_, Result<bool>> {

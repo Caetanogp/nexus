@@ -1,6 +1,6 @@
 //! The panel: Ask Nexus, the small chat window under the tray item or menu-bar item. A click on the item and the
 //! global shortcut open it or close it; the tray's Ask Nexus opens it. The tray's other rows go to an app window
-//! (`workspace/shell.rs`). Esc, Close or a click in another app closes it. "Open in the app window" (Ctrl+Enter,
+//! (`workspace/dispatch.rs`). Esc, Close or a click in another app closes it. "Open in the app window" (Ctrl+Enter,
 //! Cmd+Enter on macOS) moves its chat to the main window and closes it.
 //!
 //! The window is 440 by 600 points, or the larger size the person left it at, kept in `settings.json` (`panel_size`).
@@ -18,7 +18,7 @@
 //!
 //! GPUI cannot hide a window, so closing the panel closes its window, and opening it makes a new one. What it showed
 //! survives in [`PanelState`]: opened again within ten minutes, it opens the same chat; later, a new chat
-//! ([`FRESH_AFTER`]). The window takes a side of the shared Gateway and the shared Code runner
+//! ([`FRESH_AFTER`]), with the end-of-call cards of the voice calls held in it ([`PanelState::voice_cards`]). The window takes a side of the shared Gateway and the shared Code runner
 //! (`windows.rs`), but is not in the routing order: the tray, notifications and links go to an app window.
 
 use std::time::{Duration, Instant};
@@ -65,6 +65,18 @@ pub struct PanelState {
     closing: Option<u64>,
     /// The last close motion's number.
     closes: u64,
+    /// The end-of-call cards of the panel's voice calls, by chat: each under the message it followed, by its place in
+    /// the chat (`workspace/chat_voice.rs`). Gateway does not keep them, so a chat opened again gets them from here.
+    voice: Vec<VoiceCard>,
+}
+
+/// A voice call's end-of-call card, kept for the panel's next window.
+#[derive(Debug, Clone, PartialEq)]
+pub struct VoiceCard {
+    pub chat: String,
+    /// The message it follows: its place in the chat, from 0.
+    pub after: usize,
+    pub summary: crate::voice::VoiceSummary,
 }
 
 impl PanelState {
@@ -152,6 +164,16 @@ impl PanelState {
         self.had_focus = false;
         self.closing = None;
         self.left = chat.map(|chat| (chat, now));
+    }
+
+    /// A voice call in `chat` ended after message `after`: its card is kept for the next window.
+    pub fn keep_voice_card(&mut self, chat: String, after: usize, summary: crate::voice::VoiceSummary) {
+        self.voice.push(VoiceCard { chat, after, summary });
+    }
+
+    /// The cards of the calls held in `chat`, oldest first.
+    pub fn voice_cards(&self, chat: &str) -> impl Iterator<Item = &VoiceCard> {
+        self.voice.iter().filter(move |card| card.chat == chat)
     }
 
     /// The chat a panel opened `now` continues: the one it left less than [`FRESH_AFTER`] ago.
@@ -350,11 +372,17 @@ pub fn show(cx: &mut App) {
 /// Close the panel, if it is open, and keep its size when the person changed it. On macOS it fades out first
 /// (`panel_motion.rs`); a second close while it fades does nothing.
 pub fn hide(cx: &mut App) {
-    let Some((window, _)) = crate::windows::panel(cx) else {
+    let Some((window, workspace)) = crate::windows::panel(cx) else {
         return;
     };
     if crate::windows::panel_state(cx).is_closing() {
         return;
+    }
+    // A voice call ends with the panel: the microphone closes, and the call's card is kept for the next window.
+    if let Err(error) = window.update(cx, |_, window, cx| {
+        workspace.update(cx, |workspace, cx| workspace.panel_closing(window, cx))
+    }) {
+        log::warn!("the panel's voice call did not end: {error}");
     }
     let closing = window
         .update(cx, |_, window, _| {
@@ -636,6 +664,28 @@ mod tests {
         state.opened((WIDTH, HEIGHT));
         state.closed(None, now);
         assert_eq!(state.resume(now), None);
+    }
+
+    #[test]
+    fn a_voice_calls_card_is_kept_for_its_chat_only() {
+        let summary = |line: &str| crate::voice::VoiceSummary {
+            length: "10 s".into(),
+            done: Vec::new(),
+            acted: false,
+            line: line.into(),
+            turns: Vec::new(),
+            started_at: 0,
+        };
+        let mut state = PanelState::default();
+        state.keep_voice_card("a".into(), 1, summary("first"));
+        state.keep_voice_card("b".into(), 3, summary("other"));
+        state.keep_voice_card("a".into(), 5, summary("second"));
+        let kept: Vec<(usize, &str)> = state
+            .voice_cards("a")
+            .map(|card| (card.after, card.summary.line.as_str()))
+            .collect();
+        assert_eq!(kept, [(1, "first"), (5, "second")]);
+        assert_eq!(state.voice_cards("c").count(), 0);
     }
 
     #[test]

@@ -28,6 +28,9 @@ create table if not exists code_control_revoked_devices (
 create table if not exists code_control_poll (
   thread_id text primary key, last_poll integer not null, last_lease integer not null default 0
 );
+create table if not exists code_control_gone (
+  sync_id text primary key, at integer not null
+);
 create table if not exists code_control_receipts (
   command_id text primary key, scope text not null, owner text not null, sync_id text not null,
   completed integer check (completed in (0,1)),
@@ -316,7 +319,8 @@ impl Store {
         tx.commit().map_err(sql)
     }
 
-    /// Poll idle and completed threads too. Bound each pass and rotate the oldest poll first.
+    /// Poll idle and completed threads too. Bound each pass and rotate the oldest poll first. A thread Gateway no
+    /// longer has ([`Store::control_gone`]) is never a target again.
     pub(crate) fn control_targets(&self, identity: &Identity) -> Result<Vec<Target>> {
         let mut statement = self
             .db
@@ -324,6 +328,7 @@ impl Store {
                 "select s.thread_id from session_sync_threads s join threads t on t.id=s.thread_id
              left join code_control_poll p on p.thread_id=s.thread_id
              where s.scope=?1 and s.owner=?2 and t.scope=s.scope and s.confirmed>0
+               and s.sync_id not in (select sync_id from code_control_gone)
              order by (coalesce(p.last_lease,0)>0),coalesce(p.last_poll,0),s.sync_id limit 4",
             )
             .map_err(sql)?;
@@ -342,6 +347,18 @@ impl Store {
             "insert into code_control_poll(thread_id,last_poll) values (?1,?2) on conflict(thread_id) do update set last_poll=excluded.last_poll",
             params![target.local,crate::now_ms()],
         ).map(|_|()).map_err(sql)
+    }
+
+    /// Gateway answered that it no longer has `target`'s thread (410, `session_sync::THREAD_GONE`): its lease is never
+    /// sent again. A deletion is final, so nothing clears the mark. It names Gateway's thread, not the local one.
+    pub(crate) fn control_gone(&self, target: &Target) -> Result<()> {
+        self.db
+            .execute(
+                "insert into code_control_gone(sync_id,at) values (?1,?2) on conflict(sync_id) do nothing",
+                params![target.sync_id, crate::now_ms()],
+            )
+            .map(|_| ())
+            .map_err(sql)
     }
 
     pub(crate) fn control_unbound(&self, target: &Target) -> Result<bool> {

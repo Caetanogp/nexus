@@ -256,21 +256,6 @@ mod tests {
     }
 
     #[test]
-    #[cfg(feature = "cursor")]
-    fn cursor_cycles_only_between_accept_edits_and_plan() {
-        use crate::event::SessionAgent;
-        let offered = crate::harness::harness(SessionAgent::Cursor).offered_modes();
-        assert_eq!(
-            next_mode(PermissionMode::AcceptEdits, offered),
-            Some(PermissionMode::Plan)
-        );
-        assert_eq!(
-            next_mode(PermissionMode::Plan, offered),
-            Some(PermissionMode::AcceptEdits)
-        );
-    }
-
-    #[test]
     fn a_model_reads_as_people_say_it() {
         assert_eq!(model_label("claude-opus-5-5"), "Opus 5.5");
         assert_eq!(model_label("anthropic/claude-opus-5.5"), "Opus 5.5");

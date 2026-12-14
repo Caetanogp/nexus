@@ -45,8 +45,6 @@ pub(super) fn phone_offers(agent: SessionAgent) -> bool {
         SessionAgent::Antigravity => false,
         #[cfg(feature = "grok")]
         SessionAgent::Grok => false,
-        #[cfg(feature = "cursor")]
-        SessionAgent::Cursor => false,
         #[cfg(feature = "opencode")]
         SessionAgent::Opencode => false,
     }

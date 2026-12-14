@@ -285,6 +285,7 @@ fn user(text: &str) -> WbEvent {
         text: text.into(),
         images: vec![],
         from: None,
+        inbox_ids: vec![],
     }
 }
 
@@ -412,6 +413,8 @@ async fn a_thread_run_on_a_reaches_paired_b_across_an_outage_and_a_gateway_resta
     let b = register(&direct, &b_key, "desktop").await;
     approve(&direct, (&a, &a_key), &b, &b_key).await;
     revoke(&direct, (&a, &a_key), &c).await;
+    // Made through another connection: it reaches the runner's directory within `DIRECTORY_FRESH`.
+    backend.directory_changed();
 
     proxy.set_down(false);
     assert_eq!(sync_online(2).await, 2);

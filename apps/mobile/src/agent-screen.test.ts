@@ -114,7 +114,7 @@ vi.mock("@/answer-sheet", () => ({ AnswerSheet: () => null }));
 vi.mock("@/controls", () => ({ TextInput: ({ value, onChangeText, placeholder }: { value: string; onChangeText: (value: string) => void; placeholder?: string }) =>
   createElement("input", { value, placeholder, onInput: (event: FormEvent<HTMLInputElement>) => onChangeText(event.currentTarget.value) }) }));
 vi.mock("@/icon", () => ({ Icon: () => null }));
-// The errands strip's menu (`errand-menu.tsx`): a toast and the row menus, which draw nothing here.
+// A toast and the row menus, which draw nothing here.
 vi.mock("@/toast", () => ({ useToast: () => () => undefined }));
 vi.mock("@/row-menu", () => ({ RowMenu: ({ children }: { children: (onLongPress: undefined) => ReactNode }) => children(undefined) }));
 vi.mock("@/nexus-mark", () => ({ NexusMark: () => null }));

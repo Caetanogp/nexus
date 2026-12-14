@@ -17,6 +17,7 @@ import { connectionIntent, forgetConnectionIntent, keepConnectionIntent, keepRun
 
 const fixture = vi.hoisted(() => ({
   signedIn: true,
+  camera: { granted: true, canAskAgain: true }, askCamera: vi.fn(async () => ({ granted: true, canAskAgain: true })),
   connectionCore: undefined as object | undefined, scan: "", from: undefined as string | undefined, approve: undefined as string | undefined, computers: vi.fn(), replace: vi.fn(), back: vi.fn(), chosen: { save: vi.fn() }, reader: vi.fn(), paired: vi.fn(),
   core: { approveE2eDevice: vi.fn<CoreClient["approveE2eDevice"]>(), e2eDevices: vi.fn(), phonePairingRequests: vi.fn(), phonePairingReceipt: vi.fn() },
   invitation: { version: 1, scope: { gateway: "https://gateway.test" }, inviteId: "invite_one", inviterDeviceId: "dev_computer", computerName: "My computer", computerId: "computer_selected", expiresAt: Number.MAX_SAFE_INTEGER },
@@ -35,7 +36,7 @@ vi.mock("react-native", () => {
 vi.mock("expo-camera", () => ({
   CameraView: ({ onBarcodeScanned }: { onBarcodeScanned: (scan: { data: string }) => void }) =>
     createElement("button", { onClick: () => onBarcodeScanned({ data: fixture.scan }) }, "Scan QR"),
-  useCameraPermissions: () => [{ granted: true }, vi.fn(), vi.fn()],
+  useCameraPermissions: () => [fixture.camera, fixture.askCamera, vi.fn(async () => fixture.camera)],
 }));
 vi.mock("expo-clipboard", () => ({ getStringAsync: vi.fn() }));
 vi.mock("expo-linking", () => ({ useLinkingURL: () => undefined }));
@@ -65,6 +66,7 @@ beforeEach(() => {
   setDeviceTrustStore(memoryDeviceTrust());
   vi.clearAllMocks();
   fixture.signedIn = true;
+  fixture.camera = { granted: true, canAskAgain: true };
   fixture.core.approveE2eDevice.mockReset();
   fixture.from = undefined;
   fixture.approve = undefined;
@@ -311,6 +313,26 @@ it("clears a pending invitation and returns to the previous screen when cancelle
 
   expect(fixture.back).toHaveBeenCalledOnce();
   expect(connectionIntent()).toBeUndefined();
+});
+
+it("says why it needs the camera and asks the system with a neutral Continue, not Enable or Allow", async () => {
+  fixture.camera = { granted: false, canAskAgain: true };
+  await act(async () => { root.render(createElement(Connect)); });
+
+  expect(host.textContent).toContain("Nexus uses the camera to scan the connection code on your computer.");
+  expect(host.textContent).not.toMatch(/Enable|Allow/);
+  const next = [...host.querySelectorAll("button")].find((button) => button.textContent === "Continue");
+  expect(next).toBeDefined();
+  await act(async () => next?.click());
+  expect(fixture.askCamera).toHaveBeenCalledTimes(1);
+});
+
+it("sends a person who said no to Settings", async () => {
+  fixture.camera = { granted: false, canAskAgain: false };
+  await act(async () => { root.render(createElement(Connect)); });
+
+  expect([...host.querySelectorAll("button")].map((button) => button.textContent)).toContain("Open camera settings");
+  expect(host.textContent).not.toContain("Continue");
 });
 
 it("shows recovery and gives feedback once for a QR code it cannot use", async () => {

@@ -1,23 +1,18 @@
 //! Mid-turn steers from a parent session to a running direct child.
 //!
-//! Only agents with `SessionFeatures::steers_mid_turn` accept a steer mid-turn.
-//! Every other busy target returns `OrchCode::Busy` with [`BUSY`].
+//! Only agents with `SessionFeatures::steers_mid_turn` accept a steer mid-turn. Every other busy target, and a steer
+//! the agent did not take, gets the message in its inbox, delivered at its next idle point (`linked::inbox`).
 
-use super::{OrchCode, OrchError, refuse};
-use crate::Workbench;
+use super::inbox::{Accepted, InboxId};
+use super::messages::{MessageStatus, SentMessage};
+use super::{MessageTiming, OrchCode, OrchError, refuse};
+use std::time::Duration;
+use tokio::sync::oneshot;
+
 use crate::driver::Say;
 use crate::event::{Sender, ThreadStatus, WbEvent};
-use crate::harness::harness;
 use crate::store::ThreadRecord;
-
-/// Refusal text when `message_session` cannot deliver to a busy target.
-pub(crate) const BUSY: &str = "That session is at work and cannot take a message now. Wait for its turn to end, or \
-                               call stop_session and message it again.";
-
-/// Refusal text when `message_session` cannot deliver to a busy peer. A peer is not a child, so `stop_session` is
-/// not offered.
-pub(crate) const PEER_BUSY: &str =
-    "That session is at work and cannot take a message now. Wait for its turn to end, then message it again.";
+use crate::{Live, LiveState, SteerSource, Workbench};
 
 /// Refusal text when `message_child` targets an archived child session.
 pub(crate) const ARCHIVED: &str = "That session is archived and cannot take messages. Restore it first, or start a \
@@ -28,7 +23,9 @@ pub(super) enum BusyState {
     /// No active turn, no pending input, not stopping, and not starting.
     Idle,
     /// Live process with an active turn or lined-up input, neither done nor stopping.
-    ActiveTurn,
+    ActiveTurn(String),
+    /// A notice can still start a follow-up before the inbox is delivered.
+    NoticeHeld,
     /// Starting, stopping, or exited while still registered.
     Unavailable,
 }
@@ -38,9 +35,11 @@ pub(super) enum ChildDelivery {
     /// The child has no active turn or pending input. Start a normal message turn.
     Idle,
     /// The child runs an agent that takes steers mid-turn. Deliver at its next step.
-    Steer,
-    /// The child is starting, stopping, done, or runs an agent that cannot steer mid-turn.
-    Busy,
+    Steer(String),
+    /// The child is in a turn on an agent that cannot steer mid-turn. Its inbox holds it until that turn ends.
+    Queue,
+    /// The child is starting, stopping, or done.
+    Unavailable,
 }
 
 /// Formats a parent's steer so the child sees which session sent it and knows it is not from the person.
@@ -53,18 +52,138 @@ pub(crate) fn steer_text(parent_title: &str, parent_id: &str, text: &str) -> Str
     )
 }
 
+fn admits_timing(state: &LiveState, timing: MessageTiming) -> bool {
+    timing == MessageTiming::Normal || state.turns.front().is_some_and(|turn| !turn.person)
+}
+
+pub(crate) struct SteerCarrier {
+    pub seq: i64,
+    pub inbox: Option<InboxId>,
+}
+
+pub(crate) struct PendingSteer {
+    inbox: Option<InboxId>,
+    turn: String,
+    timing: MessageTiming,
+    answer: oneshot::Sender<bool>,
+}
+
+impl LiveState {
+    pub(crate) fn linked_steer_current(&self, seq: i64) -> bool {
+        !self.done
+            && self.stop.is_none()
+            && !self.paused
+            && !self.blocks_linked_steer()
+            && !self.steered_notices.holds()
+            && self.linked_steers.get(&seq).is_some_and(|steer| {
+                admits_timing(self, steer.timing)
+                    && self
+                        .turns
+                        .front()
+                        .is_some_and(|turn| turn.id == steer.turn && !turn.stopping)
+            })
+    }
+}
+
 impl Workbench {
+    pub(crate) fn answer_linked_steer(&self, thread_id: &str, live: &Live, seq: i64, taken: bool) -> crate::Result<()> {
+        let pending = {
+            let mut state = live.state();
+            let Some(pending) = state.linked_steers.remove(&seq) else {
+                return Ok(());
+            };
+            if taken && let Some(turn) = state.turns.front_mut().filter(|turn| turn.id == pending.turn) {
+                turn.watch_turn = false;
+                turn.spontaneous = false;
+            }
+            if !taken {
+                state.unread.retain(|(row, _)| *row != seq);
+            } else if state.unread.iter().any(|(row, _)| *row == seq) {
+                state.steering.insert(seq, SteerSource::Linked);
+            }
+            pending
+        };
+        let logged = match (taken, pending.inbox) {
+            (taken, Some(id)) => self.settle_inbox_steer(thread_id, id, taken),
+            (true, None) => self.append(thread_id, WbEvent::QueueSteer { seq }).map(|_| ()),
+            (false, None) => Ok(()),
+        };
+        let _ = pending.answer.send(taken);
+        logged
+    }
+
+    pub(crate) fn decline_unanswered_steers(&self, thread_id: &str, live: &Live, turn: &str) {
+        let seqs: Vec<_> = live
+            .state()
+            .linked_steers
+            .iter()
+            .filter_map(|(&seq, steer)| (steer.turn == turn).then_some(seq))
+            .collect();
+        for seq in seqs {
+            if let Err(error) = self.answer_linked_steer(thread_id, live, seq, false) {
+                eprintln!("nexus-workbench: {thread_id}: {error}");
+            }
+        }
+    }
+
+    pub(crate) fn begin_linked_steer(
+        &self,
+        thread_id: &str,
+        live: &Live,
+        carrier: SteerCarrier,
+        text: String,
+        turn: String,
+        timing: MessageTiming,
+    ) -> crate::Result<Option<oneshot::Receiver<bool>>> {
+        let SteerCarrier { seq, inbox } = carrier;
+        let (answer, received) = oneshot::channel();
+        {
+            let mut state = live.state();
+            state.linked_steers.insert(
+                seq,
+                PendingSteer {
+                    turn,
+                    timing,
+                    answer,
+                    inbox,
+                },
+            );
+        }
+        let started = self.begin_turn_if(
+            thread_id,
+            live,
+            true,
+            Some(Say::LinkedSteer { seq, text }),
+            Some(seq),
+            false,
+            |state| admits_timing(state, timing),
+            crate::steered_notices::TurnCause::Ordinary,
+        );
+        if matches!(started, Ok(true)) {
+            return Ok(Some(received));
+        }
+        self.answer_linked_steer(thread_id, live, seq, false)?;
+        started.map(|_| None)
+    }
+
     /// Classifies whether `thread_id` is idle, in an active live turn, or unavailable.
     pub(super) fn busy_state(&self, thread_id: &str) -> Result<BusyState, OrchError> {
         if let Some(live) = self.live(thread_id) {
             let state = live.state();
-            if state.done || state.stop.is_some() {
+            if state.done || state.stop.is_some() || state.blocks_linked_steer() {
                 return Ok(BusyState::Unavailable);
             }
-            if !state.turns.is_empty() || !state.unsent.is_empty() {
-                return Ok(BusyState::ActiveTurn);
+            if state.steered_notices.holds() {
+                return Ok(BusyState::NoticeHeld);
             }
-            return Ok(BusyState::Idle);
+            if let Some(turn) = state.turns.front() {
+                return Ok(BusyState::ActiveTurn(turn.id.clone()));
+            }
+            return Ok(if state.unsent.is_empty() {
+                BusyState::Idle
+            } else {
+                BusyState::Unavailable
+            });
         }
         let starting = self
             .reader()
@@ -81,72 +200,172 @@ impl Workbench {
     pub(super) fn child_delivery(&self, child: &ThreadRecord) -> Result<ChildDelivery, OrchError> {
         Ok(match self.busy_state(&child.summary.id)? {
             BusyState::Idle => ChildDelivery::Idle,
-            BusyState::ActiveTurn if harness(child.summary.agent).session_features().steers_mid_turn => {
-                ChildDelivery::Steer
+            BusyState::ActiveTurn(turn) if self.live_steering(&child.summary.id, child.summary.agent) => {
+                ChildDelivery::Steer(turn)
             }
-            BusyState::ActiveTurn | BusyState::Unavailable => ChildDelivery::Busy,
+            BusyState::ActiveTurn(_) | BusyState::NoticeHeld => ChildDelivery::Queue,
+            BusyState::Unavailable => ChildDelivery::Unavailable,
         })
     }
 
-    /// Steers a running direct child with a message from `parent`.
-    ///
-    /// Refunds the counted automatic turn on failure. A halt refusal returns `halted`.
-    /// Any other delivery failure returns `busy`.
-    pub(super) fn steer_running_child(
+    /// Logs the steer's carrier and claims the inbox message in one write.
+    pub(super) fn start_parent_steer(
         &self,
         parent: &ThreadRecord,
         child_id: &str,
         text: &str,
-        root: &str,
-        pauses: bool,
-    ) -> Result<(), OrchError> {
-        let marked = steer_text(&parent.summary.title, &parent.summary.id, text);
-        let from = Sender::Session {
-            thread_id: parent.summary.id.clone(),
-            title: parent.summary.title.clone(),
+        timing: MessageTiming,
+        inbox_id: InboxId,
+        turn: String,
+    ) -> crate::Result<Option<oneshot::Receiver<bool>>> {
+        let Some(live) = self.live(child_id) else {
+            return Ok(None);
         };
-        if let Err(error) = self.send_parent_steer(child_id, marked, from) {
-            self.give_back_turn(root);
-            if super::halts::is_refusal(&error) {
-                return refuse(OrchCode::Halted, error);
-            }
-            return refuse(OrchCode::Busy, BUSY);
+        if !admits_timing(&live.state(), timing)
+            || self
+                .store()
+                .inbox_has_older_pending(child_id, &parent.summary.id, inbox_id.0)?
+        {
+            return Ok(None);
         }
-        if pauses {
-            self.emit_tree(root);
-        }
-        Ok(())
-    }
-
-    fn send_parent_steer(&self, child_id: &str, text: String, from: Sender) -> crate::Result<()> {
-        let live = self.live(child_id).ok_or(BUSY)?;
-        let row = self.append(
+        let text = steer_text(&parent.summary.title, &parent.summary.id, text);
+        let row = self.claim_inbox_steer(
             child_id,
             WbEvent::User {
                 text: text.clone(),
                 images: vec![],
-                from: Some(from),
+                from: Some(Sender::Session {
+                    thread_id: parent.summary.id.clone(),
+                    title: parent.summary.title.clone(),
+                }),
+                inbox_ids: vec![inbox_id.0],
             },
+            inbox_id,
         )?;
-        let say = Say::Steer {
+        self.begin_linked_steer(
+            child_id,
+            &live,
+            SteerCarrier {
+                seq: row.seq,
+                inbox: Some(inbox_id),
+            },
             text,
-            images: vec![],
-            person: false,
-        };
-        match self.begin_turn(child_id, &live, true, Some((say, row.seq)), false) {
-            Ok(true) => Ok(()),
-            Ok(false) => {
-                self.append(child_id, WbEvent::QueueCancel { seq: row.seq })?;
-                Err(BUSY.into())
+            turn,
+            timing,
+        )
+    }
+
+    /// Settles the inbox delivery even when the sending request disconnects.
+    pub(super) async fn finish_parent_steer(
+        &self,
+        child_id: &str,
+        root: String,
+        pauses: bool,
+        id: InboxId,
+        started: crate::Result<Option<oneshot::Receiver<bool>>>,
+    ) -> Result<SentMessage, OrchError> {
+        let (this, child_id) = (self.clone(), child_id.to_owned());
+        let settle = tokio::spawn(async move {
+            let taken = match started {
+                Ok(Some(answer)) => answer.await.unwrap_or(false),
+                Err(error) if super::halts::is_refusal(&error) => {
+                    this.settle_inbox_steer(&child_id, id, false)?;
+                    if let Ok(Some(row)) = this.reader().inbox_row(id.0) {
+                        this.inbox_withdraw(&row);
+                    }
+                    this.give_back_turn(&root);
+                    return refuse(OrchCode::Halted, error);
+                }
+                Ok(None) | Err(_) => false,
+            };
+            if pauses {
+                this.show_result_resume_pause(&root);
             }
-            Err(error) => Err(self.not_taken(child_id, row.seq, error)),
-        }
+            if taken {
+                return Ok(SentMessage {
+                    message_id: Some(id.0),
+                    status: MessageStatus::Steered,
+                    interrupted: false,
+                    repeat: None,
+                });
+            }
+
+            this.settle_inbox_steer(&child_id, id, false)?;
+            if this
+                .reader()
+                .thread(&child_id)?
+                .is_some_and(|record| record.summary.archived)
+            {
+                this.expire_inbox_of(&child_id);
+            }
+            if let Err(error) = this.pump_inbox(&child_id).await {
+                eprintln!("nexus-workbench: {child_id}: {error}");
+            }
+            let delivered = this.reader().inbox_row(id.0)?.is_some_and(|row| {
+                matches!(
+                    row.state,
+                    crate::event::InboxStatus::Delivered | crate::event::InboxStatus::Read
+                )
+            });
+            Ok(SentMessage::of(Accepted {
+                id,
+                delivered,
+                interrupted: false,
+            }))
+        });
+        await_steer(settle, id).await
+    }
+}
+
+const STEER_REPLY_WAIT: Duration = Duration::from_secs(20);
+
+async fn await_steer(
+    settle: tokio::task::JoinHandle<Result<SentMessage, OrchError>>,
+    id: InboxId,
+) -> Result<SentMessage, OrchError> {
+    match tokio::time::timeout(STEER_REPLY_WAIT, settle).await {
+        Ok(result) => result.map_err(|error| OrchError::from(error.to_string()))?,
+        Err(_) => Ok(SentMessage::of(Accepted {
+            id,
+            delivered: false,
+            interrupted: false,
+        })),
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test(start_paused = true)]
+    async fn steer_reply_timeout_keeps_the_settlement_task_running() {
+        let (finish, wait) = oneshot::channel();
+        let (settled, receipt) = oneshot::channel();
+        let task = tokio::spawn(async move {
+            wait.await.expect("finish settlement");
+            settled.send(()).expect("report settlement");
+            Ok(SentMessage {
+                message_id: Some(7),
+                status: MessageStatus::Steered,
+                interrupted: false,
+                repeat: None,
+            })
+        });
+        let started = tokio::time::Instant::now();
+        let answer = await_steer(task, InboxId(7)).await.expect("send receipt");
+        assert_eq!(started.elapsed(), STEER_REPLY_WAIT);
+        assert_eq!(
+            answer,
+            SentMessage {
+                message_id: Some(7),
+                status: MessageStatus::Queued,
+                interrupted: false,
+                repeat: None
+            }
+        );
+        finish.send(()).expect("task still waiting");
+        receipt.await.expect("task settled");
+    }
 
     #[test]
     fn steer_text_marks_parent_and_avoids_special_notice_markers() {
@@ -158,93 +377,5 @@ mod tests {
         );
         assert!(!text.starts_with(crate::moving::MOVED));
         assert!(!text.to_lowercase().contains("compacted the conversation"));
-    }
-
-    #[test]
-    fn busy_text_matches_contract_and_sentence_limit() {
-        assert_eq!(
-            BUSY,
-            "That session is at work and cannot take a message now. Wait for its turn to end, or call stop_session \
-             and message it again."
-        );
-        for sentence in BUSY.split(". ") {
-            assert!(sentence.split_whitespace().count() <= 20, "{sentence}");
-        }
-    }
-
-    #[test]
-    fn failed_steer_refunds_the_counted_automatic_turn_and_returns_busy() {
-        use std::sync::Arc;
-
-        use futures::future::BoxFuture;
-        use serde_json::json;
-
-        use crate::event::{ThreadSummary, Usage};
-        use crate::linked::Limits;
-        use crate::store::Store;
-        use crate::{Config, Emit, Host, Launch, LaunchRequest, ProcessEnd};
-
-        struct NoopHost;
-        impl Host for NoopHost {
-            fn launch(&self, _: LaunchRequest) -> BoxFuture<'static, crate::Result<Launch>> {
-                Box::pin(async { Err("unused".into()) })
-            }
-            fn ended(&self, _: String, _: ProcessEnd) -> BoxFuture<'static, bool> {
-                Box::pin(async { true })
-            }
-            fn price(&self, _: &str, _: &Usage) -> Option<f64> {
-                None
-            }
-            fn emit(&self, _: Emit) {}
-        }
-
-        let store = Store::in_memory().expect("in-memory store");
-        let config = Config {
-            scope: "gw|org".into(),
-            orchestration: Limits {
-                max_auto_turns: Some(2),
-                ..Default::default()
-            },
-            ..Config::default()
-        };
-        let wb = Workbench::new(store, Arc::new(NoopHost), config).expect("workbench");
-        let record = |id: &str, title: &str, parent: Option<&str>| -> ThreadRecord {
-            let summary: ThreadSummary = serde_json::from_value(json!({
-                "id": id, "projectId": "p_1", "title": title, "agent": "claude", "model": null,
-                "permissionMode": "acceptEdits", "via": "nexus", "status": "idle", "costUsd": 0.0,
-                "nexusSessions": [], "contextTokens": null, "contextWindow": null,
-                "createdAt": 0, "updatedAt": 0, "archived": false,
-                "orchestration": true, "parentThreadId": parent,
-            }))
-            .expect("thread summary");
-            ThreadRecord {
-                summary,
-                native_id: format!("native_{id}"),
-                native_started: false,
-                scope: "gw|org".into(),
-                fork_from: None,
-                seed: None,
-                automatic_title: false,
-                delivered_seq: 0,
-                halt: None,
-            }
-        };
-        let parent = record("t_parent", "Coordinator", None);
-        let child = record("t_child", "Fixer", Some("t_parent"));
-        {
-            let store = wb.store();
-            store.insert_thread(&parent).expect("insert parent");
-            store.insert_thread(&child).expect("insert child");
-        }
-        assert_eq!(wb.list_children("t_parent").expect("list").limits.turns_left, Some(2));
-        wb.trees().entry("t_parent".into()).or_default().auto_turns += 1;
-        assert_eq!(wb.list_children("t_parent").expect("list").limits.turns_left, Some(1));
-
-        let err = wb
-            .steer_running_child(&parent, "t_child", "Redirect", "t_parent", false)
-            .expect_err("non-live child refuses steer");
-        assert_eq!(err.code, OrchCode::Busy);
-        assert_eq!(err.message, BUSY);
-        assert_eq!(wb.list_children("t_parent").expect("list").limits.turns_left, Some(2));
     }
 }

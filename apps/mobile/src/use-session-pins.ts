@@ -2,7 +2,9 @@ import { CoreError, type CoreClient, type SessionPinList, type SessionPinSource 
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { AppState } from "react-native";
 import { useStored } from "./auth";
+import { useCloudPins } from "./cloud-pins";
 import { acceptPin, migrateLocalPins, pinKey, queuePin, visiblePinKeys, type PinSnapshot } from "./session-pin-state";
+import { sessionKey } from "@nexus/kit/session-history";
 import type { UnifiedSession } from "./session-history";
 import { useToast } from "./toast";
 
@@ -45,6 +47,7 @@ export function useSessionPins(core: CoreClient, opened: boolean, local: readonl
     return () => { active = false; };
   }, [core, opened, userId]);
   const toast = useToast();
+  const cloud = useCloudPins(core);
   const localPins = useRef(local);
   localPins.current = local;
   const owner = useMemo(() => userId ? pinOwner(core, userId, storage.load) : emptyOwner(), [core, storage, userId]);
@@ -112,11 +115,17 @@ export function useSessionPins(core: CoreClient, opened: boolean, local: readonl
     };
   }, [opened, owner, sync, userId]);
 
-  const set = (source: SessionPinSource, id: string, pinned: boolean): boolean => {
+  const set = (source: SessionPinSource | "cloud", id: string, pinned: boolean): boolean => {
+    if (source === "cloud") {
+      cloud.set(sessionKey({ source, id }), pinned);
+      return true;
+    }
     if (!owner.view.snapshot) return false;
     persist(queuePin(owner.view.snapshot, source, id, pinned));
     void sync();
     return true;
   };
-  return { userId, available: !!snapshot, keys: snapshot ? visiblePinKeys(snapshot) : local, set, rows };
+  // Cloud pins live on this phone (`cloud-pins.ts`) and come first, as the newest pins do.
+  const keys = [...cloud.keys, ...(snapshot ? visiblePinKeys(snapshot) : local)];
+  return { userId, available: !!snapshot, keys, set, rows };
 }

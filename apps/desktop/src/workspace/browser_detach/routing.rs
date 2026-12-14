@@ -7,6 +7,7 @@ use crate::side::browser::{
     BrowserEvent,
     agent::{Guard, LocalOrigin},
 };
+use crate::workspace::gateway_access::AccountApp;
 use gpui_kit::{App, EntityId};
 use std::sync::{Arc, atomic::Ordering};
 
@@ -162,6 +163,7 @@ pub(in crate::workspace) fn event(id: u64, browser: EntityId, event: &BrowserEve
             }
         }
         BrowserEvent::Permission => notify(&origin.key, cx),
+        BrowserEvent::Receipt(receipt) => origin.runs.receipt(origin.key.session.clone(), receipt.clone()),
         BrowserEvent::Activity(tab) => presentation_event(origin.key, Some(tab.clone()), cx),
         BrowserEvent::Navigated => presentation_event(origin.key, None, cx),
     }

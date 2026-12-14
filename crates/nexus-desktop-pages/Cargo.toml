@@ -1,0 +1,72 @@
+# Nexus Desktop's pages: Settings and the Gateway places (Overview, Usage) drawn natively, and a Code session's pull
+# request page (`apps/desktop/ARCHITECTURE.md`, step 8). Every dependency at the app's versions.
+[package]
+name = "nexus-desktop-pages"
+description = "Nexus Desktop's native pages: Settings, Overview, Usage and the pull request page."
+version = "0.1.0"
+edition = "2024"
+rust-version.workspace = true
+publish = false
+license = "MIT"
+
+[features]
+default = ["grok"]
+grok = ["nexus-desktop-sessions/grok", "nexus-workbench/grok", "nexus-desktop-agents/grok", "nexus-desktop-setup/grok", "nexus-desktop-models/grok"]
+# Test-only fixtures and fakes the app's tests use (`cfg(test)` never reaches a dependent crate's tests).
+test-support = ["nexus-desktop-services/test-support", "nexus-desktop-sessions/test-support"]
+
+[dependencies]
+nexus-desktop-sessions = { path = "../nexus-desktop-sessions" }
+nexus-credentials.workspace = true
+nexus-client = { path = "../nexus-client", features = ["mcp"] }
+nexus-agent-memory = { path = "../nexus-agent-memory" }
+nexus-providers = { path = "../nexus-providers" }
+nexus-workbench = { path = "../nexus-workbench", features = ["opencode"] }
+nexus-desktop-core = { path = "../nexus-desktop-core" }
+nexus-desktop-ui = { path = "../nexus-desktop-ui" }
+nexus-desktop-services = { path = "../nexus-desktop-services" }
+nexus-desktop-models = { path = "../nexus-desktop-models" }
+nexus-desktop-agents = { path = "../nexus-desktop-agents" }
+nexus-desktop-voice = { path = "../nexus-desktop-voice" }
+nexus-desktop-keep-awake = { path = "../nexus-desktop-keep-awake" }
+nexus-desktop-setup = { path = "../nexus-desktop-setup" }
+nexus-desktop-gateway = { path = "../nexus-desktop-gateway" }
+nexus-desktop-mcp = { path = "../nexus-desktop-mcp" }
+# Bring your setup: Claude Code, Cursor and Codex setups found on this computer (`import_setup.rs`).
+nexus-importers = { path = "../nexus-importers" }
+nexus-desktop-record = { path = "../nexus-desktop-record" }
+nexus-pull-requests = { path = "../nexus-pull-requests" }
+nexus-desktop-updates = { path = "../nexus-desktop-updates", features = ["net"] }
+nexus-remote = { path = "../nexus-remote" }
+nexus-cloud = { path = "../nexus-cloud" }
+gpui-kit = { version = "=0.9.0", features = ["tree-sitter-languages"] }
+serde_json = { version = "=1.0.157", features = ["preserve_order"] }
+serde = { version = "1", features = ["derive"] }
+tokio = { version = "=1.53.3", features = ["rt-multi-thread", "sync", "time", "process", "io-util", "macros"] }
+futures = "=0.3.34"
+file_watch = { package = "notify", version = "8", default-features = false, features = ["macos_fsevent"] }
+chrono = { version = "=0.4.45", default-features = false, features = ["clock", "std"] }
+qrcodegen = "=1.8.0"
+dirs = "=6.0.0"
+uuid = { version = "=1.28.0", features = ["v4"] }
+anyhow = "=1.0.104"
+log = { version = "=0.4.35", features = ["std"] }
+regex = "=1.13.1"
+unicode-normalization = "=0.1.26"
+url = "=2.5.9"
+tempfile = "=3.27.0"
+
+[dev-dependencies]
+nexus-desktop-sessions = { path = "../nexus-desktop-sessions", features = ["test-support"] }
+nexus-desktop-ui = { path = "../nexus-desktop-ui", features = ["test-support"] }
+nexus-desktop-services = { path = "../nexus-desktop-services", features = ["test-support"] }
+nexus-desktop-models = { path = "../nexus-desktop-models", features = ["test-support"] }
+nexus-desktop-agents = { path = "../nexus-desktop-agents", features = ["test-support"] }
+nexus-desktop-setup = { path = "../nexus-desktop-setup", features = ["test-support"] }
+nexus-desktop-voice = { path = "../nexus-desktop-voice", features = ["test-support"] }
+nexus-desktop-gateway = { path = "../nexus-desktop-gateway", features = ["test-support"] }
+gpui-pre = { version = "=0.3.11", features = ["test-support"] }
+nexus-cloud = { path = "../nexus-cloud", features = ["fake"] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"

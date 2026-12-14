@@ -6,10 +6,12 @@ import Svg, { Path } from "react-native-svg";
 import type { Provider } from "@/app-sign-in";
 import { useAuth } from "@/auth";
 import { DEVELOPMENT_GATEWAY } from "@/development";
+import { Icon } from "@/icon";
 import { SITE_PAGES } from "@/links";
 import { open } from "@/markdown";
 import { NexusMark } from "@/nexus-mark";
 import { ripple } from "@/press";
+import { signInDisabled, TERMS_AGREEMENT } from "@/terms-consent";
 import { font, text, useTheme, type Theme } from "@/theme";
 
 /** Google's "G" in its own colours, as Google's sign-in button guidelines draw it on a light or a dark button. */
@@ -50,9 +52,11 @@ export default function SignIn() {
   const theme = useTheme();
   const insets = useSafeAreaInsets();
   const [error, setError] = useState<string | null>(null);
+  const [agreed, setAgreed] = useState(false);
   const running = signInStatus.kind !== "idle" ? signInStatus.provider : null;
 
   const run = async (provider: Provider) => {
+    if (!agreed) return;
     setError(null);
     try {
       await signIn(provider);
@@ -92,6 +96,34 @@ export default function SignIn() {
             </Text>
           )}
         </View>
+        {/* An explicit agreement before any sign-in (App Review 1.2). Unticked each time the screen shows. */}
+        <Pressable
+          accessibilityRole="checkbox"
+          accessibilityLabel={TERMS_AGREEMENT}
+          accessibilityState={{ checked: agreed }}
+          accessibilityActions={[
+            { name: "terms", label: "Open Customer Terms" },
+            { name: "privacy", label: "Open Privacy Policy" },
+          ]}
+          onAccessibilityAction={({ nativeEvent }) => open(nativeEvent.actionName === "terms" ? SITE_PAGES.terms : SITE_PAGES.privacyPolicy)}
+          onPress={() => setAgreed((on) => !on)}
+          style={styles.agreement}
+        >
+          <View style={styles.box} accessibilityElementsHidden importantForAccessibility="no-hide-descendants">
+            <Icon name={agreed ? "picked" : "unpicked"} size={22} color={agreed ? theme.primary : theme.muted} />
+          </View>
+          <Text style={[styles.agreementText, { color: theme.muted }]}>
+            I agree to the{" "}
+            <Text style={[styles.underline, { color: theme.foreground }]} onPress={() => open(SITE_PAGES.terms)}>
+              Customer Terms
+            </Text>{" "}
+            and{" "}
+            <Text style={[styles.underline, { color: theme.foreground }]} onPress={() => open(SITE_PAGES.privacyPolicy)}>
+              Privacy Policy
+            </Text>
+            . Nexus has no tolerance for objectionable content or abusive users.
+          </Text>
+        </Pressable>
         <View style={styles.actions}>
           {METHODS.map((provider, index) => (
             <SignInButton
@@ -99,7 +131,7 @@ export default function SignIn() {
               provider={provider}
               primary={index === 0}
               active={running === provider}
-              busy={running !== null}
+              disabled={signInDisabled(agreed, running !== null)}
               theme={theme}
               onPress={() => { void run(provider); }}
             />
@@ -107,27 +139,16 @@ export default function SignIn() {
         </View>
         {/* Said before the sheet asks a new account for an invitation code (App Review 2.1 and 5.6). */}
         <Text style={[styles.consent, { color: theme.muted }]}>{INVITE_ONLY}</Text>
-        <Text style={[styles.consent, { color: theme.muted }]}>
-          By continuing, you agree to the{" "}
-          <Text accessibilityRole="link" style={[styles.underline, { color: theme.foreground }]} onPress={() => open(SITE_PAGES.terms)}>
-            Customer Terms
-          </Text>{" "}
-          and{" "}
-          <Text accessibilityRole="link" style={[styles.underline, { color: theme.foreground }]} onPress={() => open(SITE_PAGES.privacyPolicy)}>
-            Privacy Policy
-          </Text>
-          .
-        </Text>
       </View>
     </ScrollView>
   );
 }
 
-function SignInButton({ provider, primary, active, busy, theme, onPress }: {
+function SignInButton({ provider, primary, active, disabled, theme, onPress }: {
   provider: Provider;
   primary: boolean;
   active: boolean;
-  busy: boolean;
+  disabled: boolean;
   theme: Theme;
   onPress: () => void;
 }) {
@@ -137,16 +158,16 @@ function SignInButton({ provider, primary, active, busy, theme, onPress }: {
     <Pressable
       accessibilityRole="button"
       accessibilityLabel={label}
-      accessibilityState={{ busy: active, disabled: busy }}
+      accessibilityState={{ busy: active, disabled }}
       android_ripple={ripple(theme)}
-      disabled={busy}
+      disabled={disabled}
       onPress={onPress}
       style={({ pressed }) => [
         styles.button,
         !primary && styles.outline,
         { backgroundColor: primary ? theme.primary : theme.card, borderColor: theme.border },
         pressed && styles.pressed,
-        busy && !active && styles.inactive,
+        disabled && !active && styles.inactive,
       ]}
     >
       <View style={styles.buttonIcon} accessibilityElementsHidden importantForAccessibility="no-hide-descendants">
@@ -180,5 +201,8 @@ const styles = StyleSheet.create({
   pressed: { opacity: 0.85 },
   inactive: { opacity: 0.6 },
   consent: { ...text.caption, marginTop: 20, fontFamily: font.regular, textAlign: "center" },
+  agreement: { minHeight: 44, flexDirection: "row", alignItems: "center", gap: 10, paddingVertical: 8, marginBottom: 8 },
+  box: { minWidth: 28, minHeight: 28, alignItems: "center", justifyContent: "center" },
+  agreementText: { ...text.caption, flex: 1, fontFamily: font.regular },
   underline: { textDecorationLine: "underline" },
 });

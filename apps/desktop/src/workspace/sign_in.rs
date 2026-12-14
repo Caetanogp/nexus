@@ -92,14 +92,14 @@ impl Workspace {
         self.finish_sign_in_attempt(None, window, cx);
     }
 
-    /// Sign in the way the form shows: the browser, or the API key. On an internal build, a changed Gateway is saved
+    /// Sign in the way the form shows: the browser, or the API key. On a development build, a changed Gateway is saved
     /// first and the app starts again on it, then signs in there.
     pub(super) fn submit_sign_in(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
         if matches!(self.auth, Auth::Restoring | Auth::Checking | Auth::Waiting { .. }) {
             return;
         }
         let attempt = self.sign_in.view.update(cx, |view, cx| view.attempt(cx));
-        if crate::channel::internal() && locked_url().is_none() {
+        if crate::channel::gateway_editable() && locked_url().is_none() {
             let typed = attempt.gateway;
             if !typed.is_empty() && typed != self.gateway.url().trim_end_matches('/') {
                 if !(typed.starts_with("https://") || typed.starts_with("http://")) {

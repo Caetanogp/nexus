@@ -440,6 +440,8 @@ impl Workspace {
         }
         self.project_picked(cx);
         self.check_claude_trust(cx);
+        // Another project may sit on another machine, whose plans the composer shows (`plan_probe.rs`).
+        self.probe_plans_in_view(cx);
     }
 
     /// Up, Down and Enter in the project menu's search; Tab (Shift+Tab: `back`) cycles the scope while something is

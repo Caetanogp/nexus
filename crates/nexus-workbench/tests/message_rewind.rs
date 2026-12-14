@@ -130,6 +130,7 @@ async fn mid_turn_cut_keeps_the_prefix_and_rolls_back_if_logging_fails() {
         text: text.into(),
         images: vec![],
         from: None,
+        inbox_ids: vec![],
     };
     store
         .append(&id, 2000, &user("keep the middle prompt"))
@@ -197,6 +198,7 @@ async fn replay_quotes_message_markup_and_preserves_the_saved_events() {
         text: text.into(),
         images: vec![],
         from: None,
+        inbox_ids: vec![],
     };
     let retained = store
         .append(&id, 2000, &user("original retained prompt"))

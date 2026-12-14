@@ -69,7 +69,7 @@ export interface SessionOutput {
   /** Newest first. */
   screenshots: Screenshot[];
   pr: PullRequest | null;
-  /** How many files the agent edited, for "4 files changed · no pull request yet". */
+  /** How many files the agent edited. */
   changedFiles: number;
   /** What the history left out as too large: screenshots the machine could not shrink, and whole events. */
   tooLarge: TooLarge;
@@ -367,9 +367,17 @@ function firstLine(value: string, max = 80): string {
 // The pull request.
 
 const PULL = /https:\/\/github\.com\/([\w.-]+)\/([\w.-]+)\/pull\/(\d+)/g;
-const ALONE = /^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/\d+\/?$/;
+const PULL_START = new RegExp(`^${PULL.source}`);
+const ALONE = new RegExp(`^${PULL.source}/?$`);
 const GH_PR = /\bgh\s+pr\s+(create|view|edit|merge|ready|close|reopen|checks)\b/;
 const GITHUB_TOOL = /github|pull|connector/i;
+
+export function pullRequestFromUrl(url: string, title: string | null = null): PullRequest | null {
+  const match = ALONE.exec(url);
+  if (!match) return null;
+  const [, owner, repo, number] = match;
+  return { url: match[0].replace(/\/$/, ""), repo: `${owner}/${repo}`, number: Number(number), title, state: null, checks: null };
+}
 
 /** The pull requests the agent touched, by URL, and which it touched last. */
 class PullRequests {
@@ -436,10 +444,11 @@ class PullRequests {
   }
 
   private touch(url: string, facts: Partial<Pick<PullRequest, "title" | "state" | "checks">>) {
-    const match = /^https:\/\/github\.com\/([\w.-]+)\/([\w.-]+)\/pull\/(\d+)/.exec(url);
-    if (!match) return;
-    const key = match[0];
-    const held = this.byUrl.get(key) ?? { url: key, repo: `${match[1]}/${match[2]}`, number: Number(match[3]), title: null, state: null, checks: null };
+    const match = PULL_START.exec(url)?.[0];
+    const pull = match && pullRequestFromUrl(match);
+    if (!pull) return;
+    const key = pull.url;
+    const held = this.byUrl.get(key) ?? pull;
     this.byUrl.set(key, {
       ...held,
       title: facts.title?.trim() || held.title,
@@ -556,7 +565,11 @@ export function checksWords(checks: PullChecks): string {
 
 /** "4 files changed · no pull request yet". */
 export function noPullWords(changedFiles: number): string {
-  return `${changedFiles} ${changedFiles === 1 ? "file" : "files"} changed · no pull request yet`;
+  return `${changedFileWords(changedFiles)} · no pull request yet`;
+}
+
+export function changedFileWords(count: number): string {
+  return `${count} ${count === 1 ? "file" : "files"} changed`;
 }
 
 /** "2 screenshots were too large to show", "1 screenshot and 3 events were too large to show"; null when none were. */

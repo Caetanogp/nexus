@@ -2,7 +2,7 @@
 
 This page is for people who build a fork of a Nexus app, or their own client, on the public API.
 It covers the OAuth client ID, the scopes your client gets, its limits, the write rules, the session protocol, the terms, and how to name your client.
-The contract is `../openapi/`, and `../openapi/README.md` says the rules in plain words.
+The Gateway serves the [public API contract](https://api.nexus.inc/v1/openapi.json).
 When this page and the contract differ, the contract wins.
 
 ## Your OAuth client ID
@@ -28,7 +28,7 @@ The client ID identifies a client. It is not a secret and does not authenticate 
 To stop a client, send `POST /v1/developer/clients/{id}/revoke`.
 The revocation also revokes the client's tokens and ends its agent links.
 You cannot use a token of a third-party client to manage clients.
-The sign-in flows are in `../openapi/README.md`, "Sign-in (OAuth 2.0)".
+See `POST /v1/auth/device` and `POST /v1/auth/token` in the contract for the sign-in flows.
 
 The Gateway applies client IDs only where a server setting turns OAuth client tiers on.
 Where the setting is off, the Gateway ignores `client_id`, and the `/v1/developer/clients` routes answer 404 `oauth_client_tiers_off`.
@@ -66,7 +66,11 @@ It lists each scope the token will hold.
 ## Limits and concurrency
 
 A third-party client has its own limits, on top of the person's and the organization's.
-`../openapi/README.md`, "OAuth client tiers", gives the default numbers for each tier.
+
+- Registered forks default to 300 requests per minute per organization and 6,000 per minute across organizations.
+  They can have eight requests in flight per person.
+- Unregistered clients default to 120 requests per minute per organization and four in flight per person.
+  They have no global rate limit.
 
 - Over the client's rate limit, the Gateway answers 429 `rate_limited`.
 - Over the requests in flight for one person through your client, the Gateway answers 429 `client_concurrency_limit` with `Retry-After: 1`.
@@ -80,8 +84,7 @@ Two rules keep retries and concurrent edits safe:
 - Send an `Idempotency-Key` on every state-changing `POST`. Without it, the Gateway answers 428 `idempotency_key_required`.
 - Send `If-Match` with the last `ETag` on every edit of an editable resource. A stale value gets 412 `version_mismatch`.
 
-`../openapi/README.md` has the full rules in "Idempotency-Key" and "If-Match".
-Each operation states its rule in `x-idempotency` and `x-if-match`.
+Check `x-idempotency` and `x-if-match` on the operation in the contract.
 
 ## The session protocol
 

@@ -12,6 +12,7 @@ use nexus_workbench::event::SessionAgent;
 use nexus_workbench::plan_book::PlanBook;
 use nexus_workbench::plans::PlanUsage;
 
+use super::usage_warning::UsageWarnings;
 use crate::pages::subscriptions::Progress;
 
 /// A host's plans as read, or why the reading failed.
@@ -38,6 +39,8 @@ pub(super) struct PlanProbe {
     book_seen: u64,
     /// A server's plans as known: its readings, newest per limit (`nexus_workbench::plan_book`).
     remote_book: PlanBook,
+    /// The usage warnings over the composer that the person dismissed (`usage_warning.rs`).
+    pub(super) warnings: UsageWarnings,
 }
 
 impl PlanProbe {
@@ -86,6 +89,7 @@ impl PlanProbe {
                 host: host.clone(),
                 book_seen: self.book_seen,
                 turn: self.turn,
+                warnings: std::mem::take(&mut self.warnings),
                 ..Default::default()
             };
         }
@@ -169,4 +173,14 @@ impl PlanProbe {
     pub(super) fn clear_waiting(&mut self) {
         self.waiting.clear();
     }
+
+    /// Tests: the execution host the plans are read on.
+    #[cfg(test)]
+    pub(super) fn host(&self) -> Option<&str> {
+        self.host.as_deref()
+    }
 }
+
+#[cfg(test)]
+#[path = "plan_probe_trigger_tests.rs"]
+mod trigger_tests;

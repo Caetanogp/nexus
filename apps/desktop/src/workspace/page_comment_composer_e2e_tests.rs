@@ -1,6 +1,6 @@
 //! Headless, end to end: the comment composer in the card and at the list's foot, as Claude's artifacts have it. Send
-//! to Nexus stands for the `@Nexus` chip, is remembered, posts then asks, and is the owner's only; Esc closes the card
-//! and then the list; Nexus's replies name who asked; the card's … menu deletes the thread.
+//! to Nexus stands for the `@Nexus` chip, is remembered, posts, and is the owner's only; Esc closes the card and then
+//! the list; an older build's Ask Nexus marker never shows; the card's … menu deletes the thread.
 use super::super::Workspace;
 use super::super::navigation::test_backend::BackendProbe;
 use super::CardOn;
@@ -99,7 +99,7 @@ fn the_chip_and_the_check_stay_in_step_and_are_remembered(cx: &mut TestAppContex
 }
 
 #[gpui_kit::test]
-fn send_to_nexus_posts_then_asks(cx: &mut TestAppContext) {
+fn send_to_nexus_posts_and_asks_nothing_of_gateway(cx: &mut TestAppContext) {
     let _settings = IsolatedAppSettings::new();
     let (workspace, backend, cx) = new_pin_card(json!([]), true, cx);
     answer(&backend, Verb::Post, comments_path(), pinned_thread());
@@ -119,11 +119,8 @@ fn send_to_nexus_posts_then_asks(cx: &mut TestAppContext) {
     );
     assert_eq!(
         calls(&backend),
-        vec![
-            (Verb::Post, comments_path()),
-            (Verb::Post, nexus_client::page_comments::ask("pag_1", "pcm_1")),
-        ],
-        "the comment is posted, then Nexus is asked on its thread"
+        vec![(Verb::Post, comments_path())],
+        "the comment is posted; Nexus runs on this computer (`page_comment_side_e2e_tests.rs`)"
     );
     assert_eq!(
         card(&workspace, cx).map(|(on, _)| on),
@@ -196,7 +193,7 @@ fn escape_closes_the_card_then_the_list(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn the_thread_card_names_who_asked_and_deletes_from_its_menu(cx: &mut TestAppContext) {
+fn the_thread_card_hides_old_markers_and_deletes_from_its_menu(cx: &mut TestAppContext) {
     let _settings = IsolatedAppSettings::new();
     let reply = json!({
         "id": "pcm_2", "threadId": "pcm_1", "author": "Ruy", "body": "Asked Nexus to make this change.",
@@ -220,7 +217,10 @@ fn the_thread_card_names_who_asked_and_deletes_from_its_menu(cx: &mut TestAppCon
             .map(super::super::page_comment_rules::byline)
             .collect::<Vec<_>>()
     });
-    assert_eq!(names, vec!["Nexus · via Ruy".to_string()]);
+    assert!(
+        names.is_empty(),
+        "an older build's Ask Nexus marker never shows: {names:?}"
+    );
     assert!(
         cx.debug_bounds("page-comment-card-head").is_some(),
         "a pin's card has its breadcrumb"

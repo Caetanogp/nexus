@@ -28,8 +28,8 @@ use crate::style::{
 use crate::usage_signals;
 use crate::{
     Context, VERSION, agent_routes, agent_share, agents, apps, artifacts, audit, billing, budgets, chat, completion,
-    connections, design_systems, exports, jobs, machines, mcp, members, models, notifications, org, pages, routines,
-    search, service_accounts, skills, slack, spend, teams, tokens, update,
+    connections, design_systems, exports, jobs, machines, mcp, members, models, notices, notifications, org, pages,
+    routines, search, service_accounts, skills, slack, spend, teams, tokens, update,
 };
 
 /// Every Gateway client the CLI makes: idempotent, retried writes, `x-nexus-client: cli/<version>` and
@@ -317,11 +317,23 @@ fn dispatch(args: &Args, json: bool, style: &Style, ctx: &Context, saved: &Confi
         return crate::recordings::recordings_command(words, ctx, args, json, style);
     }
 
-    // Code sessions in Nexus for desktop, through its outside access: no sign-in, nothing sent to Gateway.
+    // Code sessions in Nexus for desktop, through its outside access: no sign-in, nothing sent to Gateway. With
+    // `start --cloud`, a headless cloud session through Gateway instead, under the sign-in.
     if command == "sessions" || command == "session" {
         let help = ["help".to_string()];
         let words = if args.has("help") { &help[..] } else { &rest[..] };
+        if words.first().map(String::as_str) == Some("start") && args.has("cloud") {
+            return crate::sessions::start_cloud(words, ctx, config, args, json, style);
+        }
         return crate::sessions::sessions_command(words, ctx, args, json, style);
+    }
+
+    // The Nexus app's actions (`nexus app find|do`), through the same outside access: no sign-in. Not `nexus apps`,
+    // which lists the organization's Vercel apps.
+    if command == "app" {
+        let help = ["help".to_string()];
+        let words = if args.has("help") { &help[..] } else { &rest[..] };
+        return crate::app_actions::app_command(words, ctx, json, style);
     }
 
     if command == "memory" {
@@ -653,6 +665,18 @@ fn dispatch(args: &Args, json: bool, style: &Style, ctx: &Context, saved: &Confi
         }
         return Ok(0);
     }
+    // Bots: shown when the Gateway serves them, or NEXUS_BOTS forces them on (`bots::enabled`).
+    if command == "bots" && crate::bots::enabled(ctx, config) && (rest0 == Some("help") || args.has("help")) {
+        if json {
+            return Ok(print(
+                &json!({ "usage": "nexus bots <command>", "commands": crate::bots::bot_command_names() }),
+            ));
+        }
+        for line in crate::bots::bots_help(style) {
+            out(line);
+        }
+        return Ok(0);
+    }
     if command == "slack"
         && (rest0 == Some("help") || rest.get(1).map(String::as_str) == Some("help") || args.has("help"))
     {
@@ -699,6 +723,12 @@ fn dispatch(args: &Args, json: bool, style: &Style, ctx: &Context, saved: &Confi
         return agent_routes::agents_command(&rest, ctx, config, style, json);
     }
 
+    // Notices: anyone reads and dismisses them, signed in or not; the staff commands need a sign-in, and the Gateway
+    // decides who may.
+    if command == "notices" {
+        return notices::notices_command(&rest, ctx, config, style, json, args);
+    }
+
     let Some(api_key) = &config.api_key else {
         // Without an account (NEXUS_BYO_PROVIDERS): chat says how to get one or use an agent instead; any other
         // command says it needs an account, and where to make one.
@@ -726,7 +756,7 @@ fn dispatch(args: &Args, json: bool, style: &Style, ctx: &Context, saved: &Confi
         .into());
     };
     let cmd = Cmd {
-        core: cli_client(&config.url, Some(api_key)),
+        core: cli_client(&config.url, Some(api_key)).with_host_redaction(crate::host_redaction::host_dir(config)),
         style,
         json,
         args,
@@ -776,6 +806,8 @@ fn dispatch(args: &Args, json: bool, style: &Style, ctx: &Context, saved: &Confi
         "jobs" => return jobs::jobs_command(&rest, &cmd),
         // Routines (W4.1): your routines, such as a morning brief, on a schedule.
         "routines" => return routines::routines_command(&rest, &cmd),
+        // Bots: agents that stick around, Nexus first; shown when the Gateway serves them (`bots::enabled`).
+        "bots" if crate::bots::enabled(ctx, config) => return crate::bots::bots_command(&rest, &cmd),
         // Nexus Apps: a folder deployed to Vercel on Nexus's team; off unless the Gateway turns it on.
         "apps" => return apps::apps_command(&rest, &cmd),
         // Notifications: your inbox, as Nexus UI's notifications page shows it.
@@ -794,6 +826,8 @@ fn dispatch(args: &Args, json: bool, style: &Style, ctx: &Context, saved: &Confi
         "design-system" | "design-systems" => return design_systems::design_system_command(&rest, &cmd),
         // Skills: a person's own SKILL.md files, in versions that never change.
         "skills" | "skill" => return skills::skills_command(&rest, &cmd),
+        // Instructions: yours and a project's, which Nexus gives every agent session it starts for you.
+        "instructions" => return crate::instructions::instructions_command(&rest, &cmd),
         // Your organizations (Rust gateway): Personal first, then your companies; switch with a new token. And the
         // organization's settings: chat retention, subscription mode, sharing artifacts outside it.
         "org" | "orgs" => return org::org_command(&rest, &cmd),
@@ -1512,7 +1546,7 @@ fn auth_help(style: &Style) -> Vec<String> {
 
 /// Commands with a help screen of their own, for `--help` alone or with one argument; `tests/help.rs` runs `--help` on
 /// every command.
-const OWN_HELP: [&str; 31] = [
+const OWN_HELP: [&str; 32] = [
     "auth",
     "team",
     "teams",
@@ -1542,6 +1576,7 @@ const OWN_HELP: [&str; 31] = [
     "memory",
     "sessions",
     "session",
+    "app",
     "completion",
     "update",
 ];
@@ -3049,9 +3084,9 @@ mod tests {
         let rows: Vec<_> = home_launcher_rows(Some(Platform::Linux)).collect();
         let commands: Vec<_> = rows.iter().map(|(command, _)| *command).collect();
         #[cfg(feature = "grok")]
-        let expected = ["claude", "codex", "agy", "cursor-agent", "grok"];
+        let expected = ["claude", "codex", "agy", "grok"];
         #[cfg(not(feature = "grok"))]
-        let expected = ["claude", "codex", "agy", "cursor-agent"];
+        let expected = ["claude", "codex", "agy"];
         assert_eq!(commands, expected);
         assert_eq!(
             rows[0],

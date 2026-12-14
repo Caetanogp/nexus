@@ -9,7 +9,7 @@ edition = "2024"
 homepage = "https://nexus.inc"
 publish = false
 repository = "https://github.com/nexus-xyz/nexus"
-rust-version = "1.94"
+rust-version = "1.97"
 version = "0.1.0"
 
 [workspace.dependencies]
@@ -33,13 +33,14 @@ nexus-workbench = { path = "crates/nexus-workbench" }
 nix = { version = "=0.31.3", default-features = false, features = ["poll", "signal", "user"] }
 qrcodegen = "=1.8.0"
 rand = "=0.10.3"
+rcgen = { version = "=0.14.12", default-features = false, features = ["aws_lc_rs"] }
 reqwest = { version = "=0.13.5", default-features = false, features = ["json", "stream", "http2"] }
 # ring: Ed25519 and SHA-256 in nexus-client. Not TLS.
 ring = "=0.17.14"
 # TLS: aws-lc-rs as rustls' provider. `prefer-post-quantum` offers the hybrid post-quantum key exchange X25519MLKEM768
 # first, with a plain X25519 share in the same hello, so a server without it still connects in one round trip.
 rustls = { version = "=0.23.46", default-features = false, features = ["aws_lc_rs", "prefer-post-quantum", "std", "tls12", "logging"] }
-serde = { version = "=1.0.229", features = ["derive"] }
+serde = { version = "=1.0.230", features = ["derive"] }
 serde_json = { version = "=1.0.157", features = ["preserve_order"] }
 sha2 = "=0.11.1"
 signal-hook = "=0.4.6"

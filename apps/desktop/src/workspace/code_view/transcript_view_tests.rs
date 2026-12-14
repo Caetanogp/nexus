@@ -62,6 +62,7 @@ fn turn(done: bool) -> Transcript {
             text: "Run the tests".into(),
             images: Vec::new(),
             from: None,
+            inbox_ids: vec![],
         },
         WbEvent::TurnStart { turn_id: "turn".into() },
         WbEvent::Tool {
@@ -134,4 +135,51 @@ fn a_tool_output_draws_the_code_view_and_not_the_window(cx: &mut TestAppContext)
             "the transcript holds the tool's row"
         );
     });
+}
+
+#[gpui_kit::test]
+fn a_streamed_token_leaves_the_code_composer_cached(cx: &mut TestAppContext) {
+    let (workspace, cx) = fixture(cx);
+    cx.update(|_, cx| cx.set_reduce_motion(true));
+    workspace.update(cx, |workspace, cx| {
+        workspace.land_code_transcript(Some(Ok((Some(turn(false)), None))), false, cx);
+        cx.notify();
+    });
+    for _ in 0..3 {
+        draw(cx);
+        cx.run_until_parked();
+    }
+    let composer = drawn::count(Region::Composer);
+    assert!(composer > 0, "the Code view drew its composer");
+    let transcript = drawn::count(Region::CodeTranscript);
+
+    // The agent writes on: the transcript draws again, the composer keeps its cached frame.
+    crate::stream::delta(&nexus_workbench::event::Delta {
+        thread_id: SESSION.into(),
+        id: "answer".into(),
+        text: "Running".into(),
+        parent: None,
+        offset: None,
+    });
+    workspace.update(cx, |workspace, cx| workspace.sync_stream(cx));
+    draw(cx);
+    assert!(
+        drawn::count(Region::CodeTranscript) > transcript,
+        "the streamed text draws the transcript again"
+    );
+    assert_eq!(
+        drawn::count(Region::Composer),
+        composer,
+        "the composer keeps its cached frame"
+    );
+
+    // A read lands: the composer shows what it brings (the queue, the activity, reply chips), so it draws again.
+    workspace.update(cx, |workspace, cx| {
+        workspace.land_code_transcript(Some(Ok((Some(turn(true)), None))), false, cx);
+    });
+    draw(cx);
+    assert!(
+        drawn::count(Region::Composer) > composer,
+        "a landed read draws the composer again"
+    );
 }

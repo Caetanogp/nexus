@@ -184,7 +184,7 @@ impl Workspace {
                     workspace.back_to_app(window, cx);
                 }
                 workspace.recheck_readiness(cx);
-                if chat && matches!(workspace.view, View::Chat) && workspace.chat_waits_for_limit() {
+                if chat && matches!(workspace.view, View::Chat) && workspace.chat_waits_for_limit(cx) {
                     workspace.retry(cx);
                 }
             });
@@ -218,9 +218,9 @@ impl Workspace {
     }
 
     /// The last chat answer was refused for a budget or a limit.
-    fn chat_waits_for_limit(&self) -> bool {
+    fn chat_waits_for_limit(&self, cx: &App) -> bool {
         self.open_chat
-            .entries()
+            .entries(cx)
             .last()
             .and_then(|entry| entry.error.as_ref())
             .is_some_and(|error| limit_stop::stop_of(error).is_some())

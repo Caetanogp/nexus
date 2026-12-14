@@ -77,11 +77,11 @@ pub(super) fn fresh_source_factory(
                         workspace.terminal_identity = None;
                         workspace.gateway_account_authority = None;
                         workspace.code = None;
-                        workspace.files_fixture_runs = None;
-                        workspace.browser_detach_runs = None;
+                        workspace.returns.files_runs = None;
+                        workspace.returns.browser_runs = None;
                     }
                     assert!(
-                        workspace.navigation_place_sink.is_some(),
+                        workspace.journal.place_sink.is_some(),
                         "fresh test navigation stays in memory"
                     );
                     workspace
@@ -124,6 +124,7 @@ fn files_native_return_after_source_close_keeps_browser_alive_then_both_share_th
     original_files.update_in(cx, |files, window, cx| {
         files.open_at("hello.rs".into(), Some(1), window, cx)
     });
+    cx.run_until_parked();
     let before = original_files.read_with(cx, |files, cx| files.snapshot(cx));
     let (page, page_probe) = crate::web::fixture_page(8101);
     let (browser_window, detached_browser, _, files_window, detached_files) =
@@ -181,6 +182,15 @@ fn files_native_return_after_source_close_keeps_browser_alive_then_both_share_th
 
 #[gpui_kit::test]
 fn both_return_tickets_survive_internal_navigation_and_restore_once_in_real_render(cx: &mut TestAppContext) {
+    both_return_tickets_survive(cx, false);
+}
+
+#[gpui_kit::test]
+fn both_return_tickets_survive_internal_navigation_with_the_bottom_panel_on(cx: &mut TestAppContext) {
+    both_return_tickets_survive(cx, true);
+}
+
+fn both_return_tickets_survive(cx: &mut TestAppContext, bottom_panel: bool) {
     let _agents = crate::code_run::fixture_agents(vec![]);
     let probe = Probe::new();
     let source = SourceStore::new(&probe);
@@ -193,8 +203,10 @@ fn both_return_tickets_survive_internal_navigation_and_restore_once_in_real_rend
         workspace.browser_detach_key(THREAD, cx).expect("original Browser key")
     });
     let source_window = workspace.update_in(cx, |workspace, window, cx| {
-        // Leaving the last attached tool may open the real Shell fallback. This fixture
-        // exercises its normal view construction without an OS PTY waking the test scheduler.
+        // Leaving the last attached tool may open the real Shell fallback; with the bottom panel on it opens none,
+        // since terminals live in that panel. Fixture views keep any shell from waking the test scheduler with an OS
+        // PTY.
+        workspace.side.bottom_beta = bottom_panel;
         workspace.fixture_terminal_views();
         assert_eq!(workspace.fixture_private_terminal_count(), 0);
         workspace.new_chat(window, cx);
@@ -202,10 +214,18 @@ fn both_return_tickets_survive_internal_navigation_and_restore_once_in_real_rend
     });
     draw(source_window, cx);
     workspace.read_with(cx, |workspace, _| {
-        assert!(
-            workspace.fixture_private_terminal_count() > 0,
-            "the actual Chat-route fallback constructed an isolated terminal view"
-        );
+        if bottom_panel {
+            assert_eq!(
+                workspace.fixture_private_terminal_count(),
+                0,
+                "the Chat route starts no shell in the Workbench"
+            );
+        } else {
+            assert!(
+                workspace.fixture_private_terminal_count() > 0,
+                "the actual Chat-route fallback constructed an isolated terminal view"
+            );
+        }
     });
     let pending_seen = Rc::new(Cell::new(false));
     let observed = pending_seen.clone();
@@ -221,14 +241,16 @@ fn both_return_tickets_survive_internal_navigation_and_restore_once_in_real_rend
             let workspace = target.read(cx);
             assert!(
                 workspace
-                    .browser_return
+                    .returns
+                    .browser
                     .as_ref()
                     .is_some_and(|ticket| ticket.key == expected_browser),
                 "Browser has its own exact route ticket"
             );
             assert!(
                 workspace
-                    .files_return
+                    .returns
+                    .files
                     .as_ref()
                     .is_some_and(|ticket| ticket.key == expected_files),
                 "Files has its own exact route ticket"
@@ -243,7 +265,7 @@ fn both_return_tickets_survive_internal_navigation_and_restore_once_in_real_rend
     );
     draw(source_window, cx);
     workspace.read_with(cx, |workspace, _| {
-        assert!(workspace.browser_return.is_none() && workspace.files_return.is_none());
+        assert!(workspace.returns.browser.is_none() && workspace.returns.files.is_none());
         assert!(matches!(&workspace.view, crate::workspace::View::Code(view) if view.id == THREAD));
         assert!(workspace.fixture_session_browser(THREAD).is_some());
     });
@@ -376,8 +398,8 @@ fn pending_account_returns_coalesce(browser_first: bool, cx: &mut TestAppContext
     let (window, fresh) = created.borrow()[0].clone();
     fresh.read_with(cx, |workspace, cx| {
         assert!(workspace.org_scope.account(cx).is_none() && workspace.code.is_none());
-        assert_eq!(workspace.browser_return.is_some(), browser_first);
-        assert_eq!(workspace.files_return.is_some(), !browser_first);
+        assert_eq!(workspace.returns.browser.is_some(), browser_first);
+        assert_eq!(workspace.returns.files.is_some(), !browser_first);
     });
     cx.cx.update(|cx| {
         if browser_first {
@@ -395,7 +417,7 @@ fn pending_account_returns_coalesce(browser_first: bool, cx: &mut TestAppContext
     draw(window, cx);
     fresh.read_with(cx, |workspace, cx| {
         assert!(workspace.org_scope.account(cx).is_none() && workspace.code.is_none());
-        assert!(workspace.browser_return.is_some() && workspace.files_return.is_some());
+        assert!(workspace.returns.browser.is_some() && workspace.returns.files.is_some());
         assert!(workspace.fixture_session_browser(THREAD).is_none());
     });
     assert!(
@@ -413,14 +435,14 @@ fn pending_account_returns_coalesce(browser_first: bool, cx: &mut TestAppContext
                 workspace.gateway_account_authority = Some(proof);
                 workspace.org_scope.put_account(Some(account), cx);
                 install_source(workspace, &source.source(), &rpc);
-                workspace.files_fixture_runs = None;
-                workspace.browser_detach_runs = None;
+                workspace.returns.files_runs = None;
+                workspace.returns.browser_runs = None;
                 assert!(
                     workspace.restore_primary_terminals(window, cx),
                     "actual retained primary is adopted"
                 );
                 assert!(
-                    workspace.browser_return.is_some() && workspace.files_return.is_some(),
+                    workspace.returns.browser.is_some() && workspace.returns.files.is_some(),
                     "internal first-Account adoption must preserve both queued tools"
                 );
             });
@@ -428,7 +450,7 @@ fn pending_account_returns_coalesce(browser_first: bool, cx: &mut TestAppContext
         .expect("accepted source metadata arrives in the real fresh window");
     draw(window, cx);
     fresh.read_with(cx, |workspace, _| {
-        assert!(workspace.browser_return.is_none() && workspace.files_return.is_none());
+        assert!(workspace.returns.browser.is_none() && workspace.returns.files.is_none());
         assert!(matches!(&workspace.view, crate::workspace::View::Code(view) if view.id == THREAD));
     });
     assert!(attached(&fresh, cx).is_some());

@@ -12,6 +12,7 @@ import MermaidRenderer from "@/mermaid-renderer";
 import { parseMarkdownInline, type MarkdownInline as Inline, type MarkdownList } from "@nexus/kit";
 import { pressedFill, ripple } from "@/press";
 import { font, mono, text, useTheme, type Theme } from "@/theme";
+import { codeBlockText } from "@/code-block-style";
 import { openWeb } from "@/web-links";
 
 /**
@@ -493,7 +494,7 @@ const styles = StyleSheet.create({
   codeHead: { flexDirection: "row", justifyContent: "space-between", alignItems: "center", minHeight: 44 },
   headButton: { minWidth: 44, minHeight: 44, alignItems: "flex-end", justifyContent: "center" },
   codeLang: { ...text.xs, fontFamily: font.medium },
-  codeText: { fontFamily: mono, fontSize: 13, lineHeight: 19 },
+  codeText: codeBlockText,
   inlineCode: { fontFamily: mono, fontSize: 15 },
   strong: { fontFamily: font.medium },
   em: { fontFamily: font.italic },

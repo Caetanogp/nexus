@@ -2,7 +2,7 @@
 use super::{NO_UPDATE, Offer, RevokedNotice, content};
 use crate::revoked::Revoked;
 use nexus_desktop_updates::{
-    App, Coordinator, DOWNLOAD_PAGE, Disabled, Failure, INTERNAL_INSTALL, Phase, Snapshot, Trigger,
+    App, BETA_DOWNLOAD_PAGE, Coordinator, DOWNLOAD_PAGE, Disabled, Failure, Phase, Snapshot, Trigger,
 };
 
 const MESSAGE: &str = "This version of the Nexus app (0.11.0) was withdrawn. Update Nexus to continue.";
@@ -94,13 +94,9 @@ fn a_build_that_cannot_update_itself_offers_its_channels_manual_way() {
     let notice = content(&revoked(), Some(&stable), false, None, None);
     assert_eq!(notice.offer, Offer::Download(DOWNLOAD_PAGE.into()));
     assert!(!notice.check_again);
-    let internal = Coordinator::of(App::Desktop, "0.11.0-internal.42".into(), Some(Disabled::MissingKey), 0).snapshot;
-    let notice = content(&revoked(), Some(&internal), false, None, None);
-    // Release builds carry the internal installer (`NEXUS_DESKTOP_INTERNAL_INSTALL`); other builds offer the page.
-    let expected = INTERNAL_INSTALL.map_or(Offer::Download(DOWNLOAD_PAGE.into()), |command| {
-        Offer::Command(command.into())
-    });
-    assert_eq!(notice.offer, expected);
+    let beta = Coordinator::of(App::Desktop, "0.12.0-beta.1".into(), Some(Disabled::MissingKey), 0).snapshot;
+    let notice = content(&revoked(), Some(&beta), false, None, None);
+    assert_eq!(notice.offer, Offer::Download(BETA_DOWNLOAD_PAGE.into()));
 }
 
 #[test]

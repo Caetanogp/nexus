@@ -4,7 +4,7 @@ use nexus_workbench::event::{SessionAgent, Via};
 use nexus_workbench::plans::{PlanUsage, read_claude};
 use serde_json::json;
 
-use super::{account_choices, left};
+use super::{account_choices, left, next_account};
 use crate::code_run::AgentAccess;
 use crate::palette::{Palette, ThemeChoice};
 use crate::workspace::new_code::LaunchMenu;
@@ -54,6 +54,24 @@ fn choices_are_signed_in_logins_one_per_email_keeping_the_active_one() {
 }
 
 #[test]
+fn next_account_steps_after_the_active_one_and_wraps() {
+    let own = login(None, "own@acme.dev", 0., 0.);
+    let mut work = login(Some("a_1"), "work@acme.dev", 0., 0.);
+    let home = login(Some("a_2"), "home@acme.dev", 0., 0.);
+    // One account: nothing to step to.
+    assert_eq!(next_account(&[&own]), None);
+    // None active: the chip shows the first, so the second is next.
+    assert_eq!(next_account(&[&own, &work, &home]), Some(Some("a_1".into())));
+    work.active = true;
+    assert_eq!(next_account(&[&own, &work, &home]), Some(Some("a_2".into())));
+    // The last wraps round to the first, the agent's own login.
+    work.active = false;
+    let mut last = home.clone();
+    last.active = true;
+    assert_eq!(next_account(&[&own, &work, &last]), Some(None));
+}
+
+#[test]
 fn left_is_the_busiest_limit() {
     assert_eq!(left(&login(None, "ana@acme.dev", 20., 92.)), Some(8));
     let mut unknown = login(None, "ana@acme.dev", 0., 0.);
@@ -98,17 +116,17 @@ fn the_chip_offers_the_accounts_and_a_pick_moves_the_check(cx: &mut gpui_kit::Te
 
         // One account: nothing to pick.
         workspace.plan_probe.set_reading(Some(Ok(vec![own])));
-        assert!(workspace.render_account_chip(palette, cx).is_none());
+        assert!(workspace.render_plan_chip(None, palette, cx).is_none());
         // Two: the chip shows.
         workspace.plan_probe.set_reading(Some(Ok(two)));
-        assert!(workspace.render_account_chip(palette, cx).is_some());
+        assert!(workspace.render_plan_chip(None, palette, cx).is_some());
         // Paid through Nexus, the plan's account does not matter.
         workspace.code_form.via = Some(Via::Nexus);
-        assert!(workspace.render_account_chip(palette, cx).is_none());
+        assert!(workspace.render_plan_chip(None, palette, cx).is_none());
         workspace.code_form.via = Some(Via::Subscription);
         // In the cloud, this computer's logins do not run it.
         workspace.cloud_ui.on = true;
-        assert!(workspace.render_account_chip(palette, cx).is_none());
+        assert!(workspace.render_plan_chip(None, palette, cx).is_none());
         workspace.cloud_ui.on = false;
 
         workspace.toggle_launch_menu(LaunchMenu::Account, window, cx);

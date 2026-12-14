@@ -52,22 +52,17 @@ TestFlight ("TestFlight" below).
   "Sent using Nexus" and "Review in Nexus" name the product and stay. The approval card shows an email's subject, the
   body and its signature apart (A7·a), and a written result with a title gets its own row with Open (A7·f).
 - **Voice mode** (Assistant A18 and A25): a build with `EXPO_PUBLIC_NEXUS_AGENT_VOICE=on` (the release workflow sets it from the `mobile-release` environment's `NEXUS_MOBILE_AGENT_VOICE`) shows a voice
-  button in the Assistant. Tap Talk to talk and tap again to send, or hold it while you talk. The words go as a normal
-  ask, and Nexus says the answer. The Nexus mark shows the state (`src/voice-mark.tsx`), and `src/voice.ts` runs
-  the turns. The phone's own recognizer makes the words (expo-speech-recognition), on the phone when it can. When it
-  cannot, Apple's or the phone's speech service hears the audio, and the first press says so. iOS speaks in a solo
-  ambient session, so the silent switch mutes it. Android speaks at the media volume. A tone picks one of A17's
+  button in the Assistant. The Nexus mark is the Talk button: tap it to talk and tap again to send, or hold it while you
+  talk. Mute, Type and End sit under the captions as three round buttons, each name under its button.
+  The words go as a normal ask, marked as spoken, and Nexus says the answer as it streams. Each sentence is said as
+  soon as it is written (`src/voice-sentences.ts`). The Gateway's voice fetches the next sentence while one plays
+  (`src/voice-gateway.ts`). The caption shows only the words already said, the current one emphasized.
+  The voice says no Markdown, code or links. A refusal is one short line, and its next step shows on screen in the
+  phone's words; the call then waits on you. A failed ask is one short line too, and the detail is in the thread. The Nexus mark shows the state (`src/voice-mark.tsx`), and `src/voice.ts` runs the turns. The phone's own recognizer makes the words (expo-speech-recognition), on the phone when it can. When it
+  cannot, Apple's or the phone's speech service hears the audio, and the first press says so. iOS speaks in a
+  playback session, so the silent switch does not mute the answer. Android speaks at the media volume. A tone picks one of A17's
   voices, as a pitch and a rate. Until the app reads the profile's tone, Calm's voice speaks. A build without the
   module shows no voice button.
-- **Errands** (Assistant A12): a build with `EXPO_PUBLIC_NEXUS_AGENT_ERRANDS=on` shows the errands that
-  need you and those that run in a strip on top of the Assistant. When any errand waits on you, the chat says
-  "2 errands need you" with a row per errand. A tap opens the errand as its own thread (
-  `src/errand-thread.tsx`): its goal, steps and replies, with their approval cards. Reply about it in its composer.
-  A draft has Confirm and Cancel. Long-press an errand in the strip or the drawer, or tap More in its thread, for
-  Pin, Rename, Move to project, Mark done and Archive (`src/errand-menu.tsx`). Move to project (A14)
-  lists the projects your errands are filed in, takes a new name, and moves a filed errand out; a filed errand says
-  "in Fundraise". Errands in the Assistant's menu lists the open errands and the History, which a search narrows. An
-  agent API with errands off hides them (`src/agent-errands.ts`).
 - **Your accounts in Integrations** (Assistant A6): a build with `EXPO_PUBLIC_NEXUS_INTEGRATIONS=on`
   starts Integrations with your accounts. The title counts them and the ones that need you. Each service is one row,
   with its accounts inside, and says what Nexus can do with it, in Nexus UI's words. A connector's page says it too.
@@ -175,8 +170,8 @@ TestFlight ("TestFlight" below).
 - **Cloud sessions**: the phone steers a cloud session and does not review its code.
   - Every build has them, for everyone. No build switch turns them off.
   - A person finds them in three places. The sidebar and Recents list each cloud session beside the other
-    sessions. In a new session, Run on › Cloud opens New Cloud session. Its last row, Cloud sessions, opens the full
-    list, which says what a cloud session is while it is empty.
+    sessions. In a new session, Run on › Cloud opens New Cloud session. View all, at the end of the sidebar's
+    sessions, opens every session, cloud sessions included (`chats.tsx`).
   - Where the person can't use them, the pages say "Cloud sessions aren't available in this organization." in
     place of the list or the form (`src/cloud-off.ts`). Gateway answers 404 when it has no cloud sessions. It answers
     403 when the person's role may not use them, or (`cloud_not_enabled`) when a session starts in an organization
@@ -385,6 +380,8 @@ controls keep their own device-controlled feedback. Typing, streaming tokens and
 
 - `npm run typecheck` here.
 - `npx expo export --platform ios --platform android` bundles both apps, which shows Metro resolves `@nexus/kit`.
+- `node scripts/release-bundle-check.mjs` builds the production Android bundle and fails if it holds the debug-only
+  API-key sign-in (`src/app/dev/key-sign-in.tsx`). Exit 2 means it could not tell, which is not a pass. CI runs it.
 - `src/*.test.ts` runs in the repository's vitest, with the kit's tests: `npm ci && npm test` at the repository root.
 - `npm run prebuilt-symbols` checks the Swift symbols that each precompiled Expo framework imports from another
   precompiled Expo framework: each must be defined there. A miss ends the app at launch, before any JavaScript runs.
@@ -438,12 +435,18 @@ What the App Store build declares, and what it shows in each storefront:
 - Release builds have no route that only a hidden link opens: the crash test (and the native `crash` function) and
   the `dev/` routes work in development builds only. `app.json` turns off Expo Router's Sitemap, and a link to no
   screen opens the app's start (`src/app/+not-found.tsx`), not Expo's "Unmatched Route" page.
-- A feature that a build switch turns off is not in the build at all (guideline 2.3.1(a), "hidden, dormant, or
-  undocumented features"): `metro.config.js` leaves its routes out of the bundle (`scripts/route-blocklist.js`):
-  errands and projects (`ERRANDS_ON`, `src/agent-errands.ts`) and guest mode, and in a production bundle the `dev/`
-  and `diagnostics/` routes. No card, push, Inbox item, notification group, memory section or sentence names them, and
-  copy that lists what the phone has leaves them out. Check after a change with
-  `NODE_ENV=production npx expo export --platform ios` and a search of the bundle for the screens' words.
+- No feature can be switched on after approval (guideline 2.5.19).
+  The build switches are `EXPO_PUBLIC_NEXUS_*` variables, which Metro writes into the bundle at build time, and the
+  app has no `expo-updates`, so no new JavaScript reaches a store build without a new review. Only the route
+  blocklist takes a switched-off feature's code out of the bundle: `metro.config.js` leaves out guest mode
+  (`EXPO_PUBLIC_NEXUS_GUEST`), and in a production bundle the `dev/` and `diagnostics/` routes
+  (`scripts/route-blocklist.js`). The other switches the store build leaves off (`EXPO_PUBLIC_NEXUS_INTEGRATIONS`,
+  `EXPO_PUBLIC_NEXUS_ORG_WAITING`, `EXPO_PUBLIC_NEXUS_THREAD_ANSWER_RATINGS`, `EXPO_PUBLIC_NEXUS_AGENT_VIA_GATEWAY`)
+  leave their code in the bundle, behind a constant that is false. The release workflow sets only
+  `EXPO_PUBLIC_NEXUS_AGENTS_API_URL` and `EXPO_PUBLIC_NEXUS_AGENT_VOICE`. No card, push, Inbox item, notification
+  group, memory section, review note or sentence names a switched-off feature, and copy that lists what the phone has
+  leaves them out. Check after a change with `NODE_ENV=production npx expo export --platform ios` and a search of the
+  bundle for the blocklisted screens' words.
 - Every screen opens from something the person can see. No route exists only for a link (Search's old route and
   the `code/<id>` redirect are gone; the Android share target redirects on iOS), and Organizations is a row in
   Settings, not only a Search result.
@@ -486,15 +489,24 @@ What the App Store build declares, and what it shows in each storefront:
 ## App Review notes
 
 App Store Connect keeps the notes for App Review. Nothing here sends them: paste this text into the version's "Notes"
-field when you submit a build. This text is the only copy: change it here first, then in App Store Connect
-.
+field when you submit a build. This text is the only copy: change it here first, then in App Store Connect.
 
 - Put the demo account's email and password in App Review Information › Sign-in information, never in this file.
 - Before you submit, sign in to the selected build with the demo account on a physical iPhone and on an iPad, each
   new to the account. App Review rejected 0.1.0 build 10 on an iPad Air with iPadOS 27.2.1: the sign-in kept loading
   (guideline 2.1(a)).
-- Paste the whole quoted block below into Notes, sign-in steps first. Build 10's Notes held only the content
+- Paste the quoted block below as the next item says, sign-in steps first. Build 10's Notes held only the content
   paragraph, with no sign-in steps.
+- The Notes field holds at most 4000 characters, and the quoted block is longer. Paste it in two places:
+  - Notes: from the start of the block up to, not including, the paragraph that begins "Two parts of the app". The
+    part ends with the "Features" paragraph, which names every area and points to the attached guide. Then add the
+    second account and the titles of the seeded content (see below). The block's part is about 3,460 characters, and
+    about 3,800 with them. Check the count before you save.
+  - App Review Information › Attachment: a PDF review guide with the rest of the block, from the paragraph that
+    begins "Two parts of the app" to the end. It holds the desktop app's parts, cloud sessions with the demo
+    repository and the two session titles, Where each permission is used, Every feature, and Managed devices. Attach
+    it next to the screen recording.
+  - Never shorten a feature's line to make it fit.
 - Submit only after the Nexus UI release that carries the sheet's time limits is live (`stall.ts`). The
   sheet loads from production, so an old Nexus UI keeps the old sheet, whatever the build.
 - Submit only a build whose processing has finished, and check its number against the mobile release record.
@@ -509,6 +521,13 @@ field when you submit a build. This text is the only copy: change it here first,
     features are on as in production.
   - A second account, a member that is not an owner, exists for App Review to delete. Put its email and password in
     the Notes field in App Store Connect, after the quoted block, never in this file. Make a new one after each review.
+  - The demo account sees Settings › Referrals. The row needs the `referrals.read` permission (`settings-map.ts`).
+  - Content by ANOTHER member of the demo organization, so the reviewer can see Report and Hide:
+    - one page shared with the demo account;
+    - one chat shared with the demo account;
+    - one comment on a page the demo account can open.
+    Name the three in the Notes field, after the quoted block, with the second account: each title, and the page
+    that holds the comment. The notes' Report paragraph points there.
   - The store description and screenshots show nothing the store build leaves out (errands, guest mode, the
     Integrations accounts view) and nothing that needs the Nexus desktop app without saying so.
   - Cloud sessions work with the demo account, so the reviewer can follow the notes' steps without the desktop app:
@@ -522,23 +541,32 @@ field when you submit a build. This text is the only copy: change it here first,
       repository.
     - A machine sleeps and a session can end over time. Open both sessions on the selected build the day you
       submit, and make new ones if a step no longer works.
-    - Put the demo repository's name and the two sessions' titles in the Notes field, after the quoted block.
+    - Put the demo repository's name and the two sessions' titles after the cloud session steps: in the Notes
+      field after the quoted block, or in the review guide while the block is split (see above).
   - Every permission the binary asks for has a step in the notes that reaches it with the demo account: Camera and
     Photos (attach a photo in a chat), Microphone and Speech Recognition (dictation and voice mode, so the
-    `mobile-release` environment's `NEXUS_MOBILE_AGENT_VOICE` is `on`), Contacts (a text card, see below). Try each step with the demo account on the selected build.
-  - The text card works with the demo account: in the Assistant, "Text Alex that I'm running late" shows a card that
+    `mobile-release` environment's `NEXUS_MOBILE_AGENT_VOICE` is `on`), Contacts (a text card, see below), Local
+    Network (a paired computer on the same Wi-Fi, shown in the screen recording). Try each step with the demo account
+    on the selected build.
+  - Every feature the binary ships has a line in the notes: the Siri and Spotlight actions and the controls
+    (`plugins/app-shortcuts/`, `targets/controls/`), the Share extension (`targets/share/`), shared links, Referrals,
+    and each place in the sidebar and Settings. Add a line when a change adds a screen or a system entry point, and
+    name its area in the notes' Features paragraph (guideline 2.3.1(a)). Leave out what the store build does not
+    ship: switched-off features, the `dev/` and `diagnostics/` routes, and guest mode.
+  - The text card works with the demo account: in Nexus (the sidebar's first row), "Text Alex that I'm running late" shows a card that
     asks for Contacts, then opens Messages. If the agent service no longer makes text cards, remove `expo-contacts`,
     `expo-sms` and `src/text-card.tsx` from the build instead, so the binary declares no Contacts use.
   - The demo organization has at least one product registered (Settings › Model access › Gateway), so Products shows a
     product and its run form, not "No products are registered."
   - Production's Gateway has speech-to-text set up, so dictation does not answer "Dictation isn't available here."
-  - Attach a short screen recording of Computers (pairing with the desktop app's QR code and controlling a session)
-    to App Review Information › Attachment. The reviewer has no Nexus desktop app to pair with.
+  - Attach a short screen recording of Computers (pairing with the desktop app's QR code, the Local Network prompt,
+    and controlling a session) to App Review Information › Attachment. The reviewer has no Nexus desktop app to pair
+    with.
 
-> Nexus is an AI gateway for companies. An organization's people use AI models from several providers under the
-> organization's own model policies and budgets. The iPhone app is a client for a Nexus account.
+> Nexus is the open-source multi-model coding agent. An organization's people use AI models from several providers
+> under the organization's own model policies and budgets. The iPhone app is a client for a Nexus account.
 >
-> Sign-in: tap "Sign in with email". Enter the demo account's email and password from the Sign-in information.
+> Sign-in: tick the terms agreement checkbox, then tap "Sign in with email". Enter the demo account's email and password from the Sign-in information.
 > Tap Continue. If the sheet asks you to confirm the account, tap Continue again.
 > The sheet closes and the app opens the demo organization.
 >
@@ -546,43 +574,49 @@ field when you submit a build. This text is the only copy: change it here first,
 > account for an invitation code, so please use the demo account. If a sign-in step takes longer than 30 seconds, the
 > sheet or the app shows a message. Please send us that message, and we will answer the same day.
 >
-> Settings: tap the sidebar button at the top left, then the gear at the bottom of the sidebar.
+> Settings: tap the sidebar button at the top left, then the round button with your initials at the bottom left of
+> the sidebar.
 >
 > AI providers: before the first message, the app says which provider receives it and asks for permission.
 > Dictation and voice mode ask the same way before the first audio goes to their speech providers. Settings › Privacy
 > withdraws each permission.
 >
-> Nexus answers with AI models from several providers. Each provider's own safety system filters the questions and
-> answers. An organization's owners and admins choose which models its members may use.
->
-> To report an answer: under any answer, in a chat or in the Assistant, tap the More button (…), then Report, then a
+> To report an answer: under any answer, in a chat or in Nexus, tap the More button (…), then Report, then a
 > reason. The report goes to the Nexus team with the answer, the model that wrote it, and the sender's name, email
 > and organization. Settings › Send feedback reaches the same team.
+> Another member's shared page, doc, site or chat: open it from Artifacts, tap the Share icon in its bar, then Report
+> or Hide content from this author. Another member's comment: tap the page's Comments icon, then More (…) beside the
+> comment, then Report or Hide comments from this person. Try these on the content named below these notes.
 >
 > Contact: Settings › About › Support opens <https://nexus.inc/support> in Safari.
 >
-> People in Nexus belong to an organization. In Nexus on the web, its owners and admins remove a member, and the
-> member then loses access to the organization's chats and shared content.
->
-> Account deletion: Settings, at the bottom of the page, Delete account. The demo account owns its organization, so
-> the app asks it to transfer ownership first. Please test deletion with the second account below these notes, a
-> member, which deletes at once.
+> Account deletion: in Settings, tap your name at the top to open Profile, then Delete account at the bottom of
+> Profile. The demo account owns its organization, so the app asks it to transfer ownership first. Please test
+> deletion with the second account below these notes, a member, which deletes at once.
 >
 > Billing (Settings › Billing, for an organization's owners; the demo account is an owner): the app sells nothing,
 > links to no purchase and opens no page where one is possible. It shows billing status, with two controls that charge
 > nothing: turning auto top-up off, and lowering the monthly usage limit.
 >
-> Links to Nexus on the web (Approvals, Integrations, Support) open in Safari, outside the app.
+> Links to Nexus on the web (Approvals, Integrations, Sign-in methods, Support) open in Safari, outside the app.
 >
 > The app works the same in every country and storefront. No feature depends on the storefront, the region, or a
 > hidden link. What a person sees depends on their role in their organization (owners and admins see more
 > settings) and on the organization's own settings, such as which models it allows. The demo account is an owner.
 >
+> Features (the attached guide says where each is and what to try): chats, Nexus, Search, View all, cloud sessions,
+> Computers, Inbox, Artifacts, Trash, sites, shared links, Customize, More, Discover, Settings (Organizations,
+> Profile, Preferences, Nexus: Memory, Privacy, Approvals, Sounds; Agents and plans: agent sessions; API keys,
+> Connections, Sign-in methods, Privacy, Referrals, organization settings, Billing, receipts, Products), Share
+> sheet, Siri and Spotlight, Controls, managed devices.
+>
 > Two parts of the app work with Nexus's desktop app on a Mac or PC, which a reviewer's iPhone alone does not have:
+>
 > - Computers: the phone controls coding sessions that run on the person's own computer. Settings › Connections ›
 >   Computers shows "No computer paired" and how to connect one with the desktop app's QR code.
-> - Passwords and payments (Settings › Assistant): the logins live in the desktop app. With nothing linked, the page
+> - Passwords and payments (Settings › Nexus): the logins live in the desktop app. With nothing linked, the page
 >   says so.
+>
 > The attached screen recording shows Computers paired with the desktop app.
 >
 > Cloud sessions need no desktop app. A cloud session is a coding agent that works on a GitHub repository on a
@@ -590,8 +624,8 @@ field when you submit a build. This text is the only copy: change it here first,
 > requests, and read a summary of what it made. The phone does not show or review code.
 >
 > Where to find them: tap the sidebar button at the top left. The demo organization's cloud sessions are in the
-> list with the other sessions. To start one, tap New session, then "Run on · Chat" above the message field, then
-> Cloud. The last row of that page, Cloud sessions, opens the full list.
+> list with the other sessions. View all, at the end of the sidebar's sessions, opens every session, cloud sessions
+> included. To start one, tap New session, then "Run on · Chat" above the message field, then Cloud.
 >
 > To try them with the demo account:
 >
@@ -606,18 +640,76 @@ field when you submit a build. This text is the only copy: change it here first,
 > An organization that has cloud sessions off sees "Cloud sessions aren't available in this organization." in
 > their place. The demo organization has them on.
 >
+> Nexus answers with AI models from several providers. Each provider's own safety system filters the questions and
+> answers. An organization's owners and admins choose which models its members may use.
+>
+> People in Nexus belong to an organization. In Nexus on the web, its owners and admins remove a member, and the
+> member then loses access to the organization's chats and shared content.
+>
 > Where each permission is used:
+>
 > - Camera and Photos: in a chat, tap the Attach images button beside the message field. Camera also scans the
 >   desktop app's QR code in Settings › Connections › Computers.
-> - Microphone and Speech Recognition: tap the microphone in a chat's message field to dictate, or tap Talk in the
->   Assistant for voice mode.
-> - Contacts: in the Assistant, ask "Text Alex that I'm running late". Nexus shows a text card, asks for Contacts to
->   find Alex, and opens Messages with the text. Nothing sends until you tap Send in Messages.
+> - Microphone and Speech Recognition: tap the microphone in a chat's message field to dictate. For voice mode, open
+>   Nexus (the sidebar's first row) and, while its message field is empty, tap the voice icon at the field's right.
+> - Contacts: in Nexus (the sidebar's first row), ask "Text Alex that I'm running late". Nexus shows a text card,
+>   asks for Contacts to find Alex, and opens Messages with the text. Nothing sends until you tap Send in Messages.
+> - Local Network: the phone talks straight to a paired computer on the same Wi-Fi. iOS asks the first time the
+>   phone connects to a paired computer (Settings › Connections › Computers, or one of its sessions). Without a paired
+>   computer it never asks. The attached recording shows the prompt.
 >
-> Share sheet: in another app, share text, a link or a photo to Nexus to add it to a chat.
+> Every feature, and where to find it:
 >
-> Products (Settings › Model access › Gateway) lists the tools the organization has registered on its Gateway, each with
-> a form that starts a run. The demo organization has one registered.
+> - Organizations: tap the organization's name at the top of the sidebar to switch, Personal first. Settings ›
+>   Organizations has the same list.
+> - Nexus (the sidebar's first row): the person's own assistant. Type a question and tap Send. Under an answer, More
+>   (…) has Report.
+> - Search (the round magnifier at the top right of the sidebar): searches your sessions. Type a word, then tap a
+>   result to open it.
+> - View all (at the end of the sidebar's sessions): every session, cloud sessions included, with filters and search.
+> - More (sidebar): Archived lists archived sessions. Help and feedback holds Inbox, Archived sessions, Docs, Send
+>   feedback and About.
+> - Inbox (sidebar): what waits for you. Tap an item to open it. Swipe left for Done.
+> - Artifacts (sidebar): your pages and what others shared with you. Open a page, then the Share icon for Copy link,
+>   or the Comments icon for comments.
+> - Trash (Artifacts): touch and hold one of your pages, then Move to Trash. The Trash row under Artifacts' tabs
+>   opens it, with Restore, Delete permanently and Empty Trash.
+> - Site overview: open a site from Artifacts, then the bar's More (…). It shows the address, who can open it, Open,
+>   Export and Deploys. Deploys lists every version.
+> - Shared links: a Nexus link to a page or chat (`https://nexus.inc/a/…`) opens it in the app. Copy one from a page's
+>   Share, then tap it in Notes.
+> - Customize (sidebar): one page with Connectors, Skills, Models and Agents tabs. Tap a tab to switch.
+> - Discover: in an empty Nexus chat tap "See what I can do", or Settings › Nexus › Discover. Tap an idea to send it.
+> - Referrals (Settings › Referrals): your invitation link, Message, Share, and who joined. The iPhone app shows no
+>   reward.
+> - Share sheet: in another app, share text, a link or a photo to Nexus, then tap Save. The sheet says "Open Nexus to
+>   choose where it goes." Open Nexus, then choose New chat or Nexus under "Continue in". It opens there as an
+>   unsent draft. Nothing sends until you tap Send.
+> - Siri, Spotlight and Shortcuts: "Ask Nexus", "Analyze a photo with Nexus" and "Go to Nexus". Each asks you to
+>   unlock the iPhone, then opens the app. Ask opens an unsent draft. Analyze Photo opens the camera in a new chat.
+>   Nothing sends until you tap Send.
+> - Controls (iOS 18): add Ask Nexus, Analyze Photo or Open Nexus to Control Center, the Lock Screen or the Action
+>   button. They run the same actions.
+> - Products (Settings › Model access › Gateway): the tools the organization registered on its Gateway, each with a
+>   form that starts a run. The demo organization has one.
+> - Profile (Settings, tap your name at the top): your name, email, time zone and language, and Delete account.
+> - Preferences (Settings › Preferences): Appearance (theme, text size, motion and haptics) and Notifications (what
+>   reaches you, and where).
+> - Settings › Nexus: Discover, Integrations, Passwords and payments, and these:
+>   - Memory: what Nexus keeps about you, one row per kind. Tap a row to read each fact. Export shares a ZIP. Forget
+>     all asks first, then deletes them.
+>   - Privacy: Pause Nexus stops every brief and message at once. Revoke all access ends every agent link and
+>     disconnects your accounts. Both ask first. The page also lists what Nexus can see in each account.
+>   - Approvals: opens Nexus on the web in Safari.
+>   - Sounds: a switch for the chat's send and receive sounds.
+> - Agents and plans (Settings): who pays for coding agents. Its Agents row lists coding agent sessions, Running or
+>   Done. Tap one to read its status, model, who pays and the command that resumes it. The phone reads them only.
+> - Your other settings: API keys (create and revoke), Connections › Integrations, and Sign-in methods (opens in
+>   Safari).
+> - Billing › Receipts (Settings › Billing): the latest receipts. All receipts opens every one when there are more.
+> - Organization settings (Settings, under the organization's name): General, Data, Members, Teams, Models, Policy,
+>   Providers, Usage, Budgets, Analytics, Observability, Billing, Repositories, Skills and Audit log. Owners and
+>   admins see all of them and make changes. A member sees fewer, read only.
 >
 > Managed devices: a company that manages its iPhones may set the managed app configuration key `org` to open the
 > app in its organization. Without it, the app works as described above.

@@ -7,7 +7,7 @@ name = "nexus-remote"
 description = "Nexus for desktop's remote machines: installs, reaches and updates nexus-host over SSH, and relays the Code workbench's calls and events."
 version = "0.1.0"
 edition = "2024"
-rust-version = "1.94"
+rust-version.workspace = true
 publish = false
 license = "MIT"
 
@@ -15,7 +15,7 @@ license = "MIT"
 # The wire types (`api::{Request, Reply, HostInfo, PROTOCOL}`) and `process::async_command` (no console on Windows).
 nexus-workbench = { path = "../nexus-workbench" }
 # Pinned to the desktop app's versions.
-serde = { version = "=1.0.229", features = ["derive"] }
+serde = { version = "=1.0.230", features = ["derive"] }
 serde_json = { version = "=1.0.157", features = ["preserve_order"] }
 tokio = { version = "=1.53.3", features = ["fs", "io-util", "macros", "net", "process", "rt-multi-thread", "sync", "time"] }
 futures = "=0.3.34"
@@ -28,6 +28,7 @@ tokio-rustls = { version = "=0.26.6", default-features = false, features = ["aws
 rustls-platform-verifier = "=0.7.1"
 # A host downloaded on the laptop is checked against the manifest's SHA-256 before it is copied over.
 sha2 = "=0.11.1"
+semver = "=1.0.28"
 # The updater's minisign verifier: a host must carry a signature from the key the app holds.
 nexus-desktop-updates = { path = "../nexus-desktop-updates" }
 

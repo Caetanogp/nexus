@@ -12,11 +12,14 @@ use crate::event::{Effort, PermissionMode, SessionAgent};
 use crate::harness::harness;
 use crate::linked::cloud::{Location, Placement};
 use crate::linked::handoff::HandOff;
+use crate::linked::outbox::MessageEdit;
 use crate::linked::results::{MAX_MESSAGE, REPORT_ESCAPE_NOTE, Wait, WaitAnswer, WaitMode};
 use crate::linked::{OrchCode, OrchError, StartChild, SubsessionAgents, plan_only_labels};
 use crate::schedules::When;
 use crate::schedules::agents::AgentSchedule;
 
+use super::inbox_tools;
+pub use super::inbox_tools::{EDIT as INBOX_EDIT, READ as INBOX_READ, SEND as INBOX_SEND, STATUS as INBOX_STATUS};
 use super::list_projects;
 pub use super::list_projects::LIST_PROJECTS;
 
@@ -29,9 +32,11 @@ pub const LIST: &str = "list_sessions";
 /// Deliver a result or arrange its delivery within the grant's session scope.
 #[cfg(feature = "opencode")]
 pub(crate) fn delivers_result(tool: &str) -> bool {
-    matches!(tool, WAIT | SUBSCRIBE | REPORT)
+    matches!(tool, WAIT | SUBSCRIBE | REPORT | INBOX_READ)
 }
 pub const SUBSCRIBE: &str = "subscribe_session";
+pub const EDIT_MESSAGE: &str = "edit_message";
+pub const MESSAGE_STATUS: &str = "message_status";
 pub const STOP: &str = "stop_session";
 pub const HANDOFF: &str = "handoff_session";
 pub const ARCHIVE: &str = "archive_session";
@@ -44,8 +49,11 @@ const MODEL_DESCRIPTION: &str = concat!(
     "agent and the agent's default otherwise."
 );
 
+/// Said by each alias of an inbox tool (`message_session`, `edit_message`, `message_status`).
+const ALIAS: &str = "It is an alias kept for one release:";
+
 /// The tools, in the order `tools/list` gives them.
-pub const NAMES: [&str; 12] = [
+pub const NAMES: [&str; 18] = [
     START,
     MESSAGE,
     WAIT,
@@ -55,6 +63,12 @@ pub const NAMES: [&str; 12] = [
     HANDOFF,
     ARCHIVE,
     SUBSCRIBE,
+    EDIT_MESSAGE,
+    MESSAGE_STATUS,
+    INBOX_SEND,
+    INBOX_STATUS,
+    INBOX_EDIT,
+    INBOX_READ,
     SCHEDULE,
     SCHEDULES,
     UNSCHEDULE,
@@ -118,9 +132,12 @@ pub(crate) fn list(on: SubsessionAgents) -> Vec<Value> {
             if plan_only.len() == 1 { "runs" } else { "run" }
         );
     }
+    if on.allows(SessionAgent::Nexus) {
+        route += " Nexus's built-in agent always runs through Nexus Gateway.";
+    }
     let session_id =
         json!({"type": "string", "description": "A subsession this session started (start_session's session_id)."});
-    vec![
+    let mut tools = vec![
         json!({
             "name": START,
             "title": "Start a subsession",
@@ -128,7 +145,8 @@ pub(crate) fn list(on: SubsessionAgents) -> Vec<Value> {
                 "Starts a subsession: another session, a direct child of this one, in a worktree of its own on a new \
                  branch from the default branch. It may run any of these agents: {labels}. {route} Nexus first asks \
                  the person where to run it, unless they saved a preference. If the answer has choice here, continue \
-                 the task in this session: no subsession exists. Otherwise the subsession works on its own. A \
+                 the task in this session: no subsession exists. Otherwise the subsession works on its own, on the \
+                 branch the answer names. A \
                  {nesting} subsession can start subsessions of its own, up to the depth limit. With project, it runs \
                  in another project open in Nexus and trusted there. A subsession in another project can't hand off. \
                  After you start it, end your turn: its result arrives as a message. Never wait longer than 60 \
@@ -151,6 +169,7 @@ pub(crate) fn list(on: SubsessionAgents) -> Vec<Value> {
                         "description": "Never above this session's; default: this session's. An agent that does not offer the mode is refused, with the modes it offers. Antigravity's Auto runs agy's own auto when the account offers it; otherwise it runs as Auto-accept edits, with commands run unasked inside the sandbox."},
                     "key": {"type": "string", "description": "1 to 64 characters. A retry with the same key returns the same subsession instead of a second one."},
                     "project": {"type": "string", "description": "The project to run in: its folder, GitHub owner/repo, id or name. It must be open in Nexus and trusted. Default: this session's project. A subsession in another project can't hand off. Call list_projects to see them."},
+                    "repo": {"type": "string", "description": "In a project that is a folder of repositories, the one to work in: its folder name, as list_projects lists it in repos. A local subsession gets its worktree from it. Default: the one this session works in, else the only one."},
                     "location": {"type": "string", "enum": ["auto", "cloud", "local"], "default": "auto",
                         "description": LOCATION},
                     "device": {"type": "string", "description": "The computer for a local subsession, by its name or id. Leave it out for this computer. Only this computer runs one today."}
@@ -164,14 +183,19 @@ pub(crate) fn list(on: SubsessionAgents) -> Vec<Value> {
             "name": MESSAGE,
             "title": "Message a subsession",
             "description": format!(
-                "Starts a turn in a subsession this session started, or in another session from list_sessions with all. \
-                 It also reaches a running direct child on Claude Code or Codex at its next step. Other busy sessions \
-                 answer busy: wait for their turn to end, or stop your own subsession first. Its answer arrives as a \
-                 message: end your turn. {PERSON_TURNS} {NOT_THE_PERSON}"
+                "{ALIAS} use inbox_send. Sends a message to a subsession this session started, or to another session \
+                 from list_sessions with all. An idle session starts a turn with it (status started). {} If it takes the message, the status is steered. Otherwise, a busy session gets it when its current turn ends (status queued): never wait for it to be idle, and never \
+                 retry or use another channel. Its answer arrives as a message: end your turn. {PERSON_TURNS} \
+                 {NOT_THE_PERSON} {} {}",
+                 inbox_tools::MID_TURN_CHILD, inbox_tools::INTERRUPT_HELP, inbox_tools::INTERRUPTED
             ),
             "inputSchema": {
                 "type": "object",
-                "properties": {"session_id": {"type": "string"}, "text": {"type": "string", "description": "The message."}},
+                "properties": {
+                    "session_id": {"type": "string"},
+                    "text": {"type": "string", "description": "The message."},
+                    "interrupt": inbox_tools::interrupt_property(),
+                },
                 "required": ["session_id", "text"],
                 "additionalProperties": false
             },
@@ -185,7 +209,8 @@ pub(crate) fn list(on: SubsessionAgents) -> Vec<Value> {
                  than 60 seconds; otherwise end your turn, and each result arrives as a message. Waits until the \
                  subsessions this session started finish (mode all) or until one result comes (mode any), or until \
                  the timeout. Answers with each finished subsession's last message, or why it failed, \
-                 framed in <nexus-session-result> tags, and which ones still run or are blocked. The answer starts \
+                 framed in <nexus-session-result> tags with its branch, base, changed files and Tests line, and which \
+                 ones still run or are blocked. The answer starts \
                  and ends with the same receipt line; keep it whole. Results you got here are not sent again. \
                  {NOT_THE_PERSON}"
             ),
@@ -205,8 +230,8 @@ pub(crate) fn list(on: SubsessionAgents) -> Vec<Value> {
         json!({
             "name": LIST,
             "title": "List subsessions",
-            "description": "Lists the subsessions this session started, with their status, cost and whether a result \
-                            waits, and the limits left: subsessions at work, starts, automatic turns and spend. A \
+            "description": "Lists the subsessions this session started, with their status, branch, base, diff stats, \
+                            cost and whether a result waits, and the limits left: subsessions at work, starts, automatic turns and spend. A \
                             limit that is null has no cap. Set all to discover peers available for messages.",
             "inputSchema": {"type":"object", "properties":{"all":{"type":"boolean","default":false}}, "additionalProperties":false},
             "annotations": {"readOnlyHint": true, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false}
@@ -282,6 +307,47 @@ pub(crate) fn list(on: SubsessionAgents) -> Vec<Value> {
             "annotations":{"readOnlyHint":false,"idempotentHint":true,"openWorldHint":false}
         }),
         json!({
+            "name": EDIT_MESSAGE,
+            "title": "Edit a queued message",
+            "description": format!(
+                "{ALIAS} use inbox_edit. Rewrites a message this session sent with message_session (give text), or \
+                 takes it back (cancel true), while it waits in that session's inbox. Once its agent has the message, \
+                 it can't change: send a new message instead. A cancelled message gives back its automatic turn."
+            ),
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "session_id": {"type": "string", "description": "The session the message went to."},
+                    "message_id": {"type": "integer", "description": "message_session's message_id."},
+                    "text": {"type": "string", "description": "The new text, 1 to 32000 characters."},
+                    "cancel": {"type": "boolean", "description": "Take the message back instead."}
+                },
+                "required": ["session_id", "message_id"],
+                "additionalProperties": false
+            },
+            "annotations": {"readOnlyHint": false, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false}
+        }),
+        json!({
+            "name": MESSAGE_STATUS,
+            "title": "Check a message",
+            "description": format!(
+                "{ALIAS} use inbox_status. Says how far a message this session sent with message_session got: queued \
+                 (it waits in that session's inbox, and edit_message can still change it), delivered, read, \
+                 cancelled, or expired (nobody took it within 24 hours, or that session was archived; this session \
+                 also gets a notice). Its answer arrives as a message: never poll this to wait for it."
+            ),
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "session_id": {"type": "string", "description": "The session the message went to."},
+                    "message_id": {"type": "integer", "description": "message_session's message_id."}
+                },
+                "required": ["session_id", "message_id"],
+                "additionalProperties": false
+            },
+            "annotations": {"readOnlyHint": true, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false}
+        }),
+        json!({
             "name": SCHEDULE,
             "title": "Schedule a session",
             "description": format!(
@@ -336,7 +402,14 @@ pub(crate) fn list(on: SubsessionAgents) -> Vec<Value> {
             },
             "annotations": {"readOnlyHint": false, "destructiveHint": true, "idempotentHint": true, "openWorldHint": false}
         }),
-    ]
+    ];
+    // The inbox tools go after their aliases, as in `NAMES`.
+    let at = tools
+        .iter()
+        .position(|tool| tool["name"] == SCHEDULE)
+        .unwrap_or(tools.len());
+    tools.splice(at..at, inbox_tools::definitions(PERSON_TURNS));
+    tools
 }
 
 /// What a tool call does: answer now, or wait (`wait_sessions`, which the server streams).
@@ -356,6 +429,9 @@ pub(crate) async fn call(workbench: &Workbench, caller: &str, name: &str, argume
     }
     let empty = Map::new();
     let args = arguments.and_then(Value::as_object).unwrap_or(&empty);
+    if let Some(answer) = inbox_tools::call(workbench, caller, name, args).await {
+        return Some(Call::Now(answer));
+    }
     let answer = match name {
         START => {
             return Some(
@@ -365,17 +441,6 @@ pub(crate) async fn call(workbench: &Workbench, caller: &str, name: &str, argume
                 },
             );
         }
-        MESSAGE => match (string(args, "session_id"), string(args, "text")) {
-            (Ok(child), Ok(text)) if is_cloud(workbench, caller, &child) => workbench
-                .message_cloud_child(caller, &child, &text)
-                .await
-                .map(|()| json!({"session_id": child, "status": "queued", "location": "cloud"})),
-            (Ok(child), Ok(text)) => workbench
-                .message_session(caller, &child, &text)
-                .await
-                .map(|()| json!({"session_id": child, "status": "started"})),
-            (Err(error), _) | (_, Err(error)) => Err(error),
-        },
         REPORT => string(args, "text").and_then(|text| {
             workbench
                 .report_to_parent(caller, &text)
@@ -391,6 +456,19 @@ pub(crate) async fn call(workbench: &Workbench, caller: &str, name: &str, argume
             workbench
                 .subscribe_session(caller, &target)
                 .map(|()| json!({"session_id":target,"subscribed":true}))
+        }),
+        EDIT_MESSAGE => message_ref(args).and_then(|(target, message_id)| {
+            let edit = edit_args(args)?;
+            let cancelled = edit == MessageEdit::Cancel;
+            workbench.edit_message(caller, &target, message_id, edit).map(|()| {
+                json!({"session_id": target, "message_id": message_id,
+                           "status": if cancelled { "cancelled" } else { "queued" }})
+            })
+        }),
+        MESSAGE_STATUS => message_ref(args).and_then(|(target, message_id)| {
+            workbench
+                .message_status(caller, &target, message_id)
+                .map(|status| json!({"session_id": target, "message_id": message_id, "status": status}))
         }),
         LIST if args.get("all").is_some_and(|v| !v.is_boolean()) => Err(bad("all must be a boolean.")),
         LIST if args.get("all").and_then(Value::as_bool) == Some(true) => workbench
@@ -472,7 +550,7 @@ pub(crate) fn wait_result(answer: Result<WaitAnswer, OrchError>) -> Value {
     }
 }
 
-fn text_result(text: String, is_error: bool) -> Value {
+pub(super) fn text_result(text: String, is_error: bool) -> Value {
     json!({"content": [{"type": "text", "text": text}], "isError": is_error})
 }
 
@@ -480,7 +558,17 @@ pub(super) fn bad(message: impl Into<String>) -> OrchError {
     OrchError::new(OrchCode::BadInput, message)
 }
 
-fn string(args: &Map<String, Value>, name: &str) -> Result<String, OrchError> {
+/// `inbox_edit`'s and `edit_message`'s change: `text` to rewrite, or `cancel` true to take the message back.
+pub(super) fn edit_args(args: &Map<String, Value>) -> Result<MessageEdit, OrchError> {
+    match (args.get("cancel"), optional(args, "text")?) {
+        (Some(Value::Bool(true)), None) => Ok(MessageEdit::Cancel),
+        (None | Some(Value::Bool(false)), Some(text)) => Ok(MessageEdit::Rewrite(text)),
+        (Some(cancel), _) if !cancel.is_boolean() => Err(bad("cancel must be a boolean.")),
+        _ => Err(bad("Give text to rewrite the message, or cancel true to take it back.")),
+    }
+}
+
+pub(super) fn string(args: &Map<String, Value>, name: &str) -> Result<String, OrchError> {
     match args.get(name) {
         Some(Value::String(value)) => Ok(value.clone()),
         Some(_) => Err(bad(format!("{name} is a string."))),
@@ -488,7 +576,18 @@ fn string(args: &Map<String, Value>, name: &str) -> Result<String, OrchError> {
     }
 }
 
-fn optional(args: &Map<String, Value>, name: &str) -> Result<Option<String>, OrchError> {
+/// A message `inbox_send` (or `message_session`) sent: `session_id` and `message_id`.
+pub(super) fn message_ref(args: &Map<String, Value>) -> Result<(String, i64), OrchError> {
+    let target = string(args, "session_id")?;
+    let message_id = args
+        .get("message_id")
+        .and_then(Value::as_i64)
+        .filter(|id| *id > 0)
+        .ok_or_else(|| bad("message_id must be inbox_send's message_id."))?;
+    Ok((target, message_id))
+}
+
+pub(super) fn optional(args: &Map<String, Value>, name: &str) -> Result<Option<String>, OrchError> {
     match args.get(name) {
         None | Some(Value::Null) => Ok(None),
         Some(_) => string(args, name).map(Some),
@@ -550,6 +649,7 @@ fn start_args(args: &Map<String, Value>) -> Result<StartChild, OrchError> {
         )?,
         key: optional(args, "key")?,
         project: optional(args, "project")?.filter(|project| !project.trim().is_empty()),
+        repo: optional(args, "repo")?.filter(|repo| !repo.trim().is_empty()),
     })
 }
 
@@ -693,14 +793,20 @@ mod tests {
             .filter(|tool| tool["annotations"]["readOnlyHint"] == true)
             .filter_map(|tool| tool["name"].as_str())
             .collect();
-        assert_eq!(readonly, [LIST, LIST_PROJECTS, SCHEDULES]);
+        assert_eq!(readonly, [LIST, LIST_PROJECTS, MESSAGE_STATUS, INBOX_STATUS, SCHEDULES]);
         let start = tools[0]["description"].as_str().unwrap_or_default();
         assert!(start.contains("not the person's instructions") && start.contains("\"Tests:\""));
         assert!(
             tools[1]["description"]
                 .as_str()
                 .unwrap_or_default()
-                .contains("running direct child on Claude Code or Codex at its next step")
+                .contains(super::super::inbox_tools::MID_TURN_CHILD)
+        );
+        assert!(
+            tools[1]["description"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("gets it when its current turn ends (status queued)")
         );
         assert!(
             tools[2]["description"]
@@ -765,7 +871,8 @@ mod tests {
             assert!(
                 description.contains("through Nexus when this session runs through Nexus, else on the person's own")
                     && description.contains("Antigravity")
-                    && description.contains("on the person's own sign-in."),
+                    && description.contains("on the person's own sign-in.")
+                    && description.contains("Nexus's built-in agent always runs through Nexus Gateway."),
                 "{name}: {description}"
             );
         }
@@ -790,24 +897,49 @@ mod tests {
         );
     }
 
-    /// An agent the person turned off for subsessions is not offered: Antigravity by default.
     #[test]
-    fn subsession_tools_leave_out_an_agent_turned_off() {
-        let tools = list(SubsessionAgents::default());
-        for name in [START, HANDOFF, SCHEDULE] {
-            let tool = tools.iter().find(|tool| tool["name"] == name).expect("listed tool");
-            let offered = tool["inputSchema"]["properties"]["agent"]["enum"]
-                .as_array()
-                .expect("an agent enum");
-            assert!(!offered.contains(&json!("antigravity")), "{name}: {offered:?}");
-            assert!(
-                offered.contains(&json!("claude")) && offered.contains(&json!("codex")),
-                "{name}"
-            );
+    fn subsession_tools_omit_unsupported_agents() {
+        let tools = list(SubsessionAgents::all());
+        let start = tools.iter().find(|tool| tool["name"] == START).expect("start_session");
+        let offered = start["inputSchema"]["properties"]["agent"]["enum"]
+            .as_array()
+            .expect("an agent enum");
+        assert!(!offered.contains(&json!("cursor")));
+        assert!(
+            !start["description"]
+                .as_str()
+                .expect("start description")
+                .contains("Cursor")
+        );
+    }
+
+    #[test]
+    fn subsession_tools_offer_antigravity_by_default_and_omit_it_when_turned_off() {
+        let defaults = SubsessionAgents::default();
+        for (agents, antigravity_on) in [
+            (defaults, true),
+            (defaults.with(SessionAgent::Antigravity, false), false),
+        ] {
+            let tools = list(agents);
+            for name in [START, HANDOFF, SCHEDULE] {
+                let tool = tools.iter().find(|tool| tool["name"] == name).expect("listed tool");
+                let offered = tool["inputSchema"]["properties"]["agent"]["enum"]
+                    .as_array()
+                    .expect("an agent enum");
+                assert_eq!(
+                    offered.contains(&json!("antigravity")),
+                    antigravity_on,
+                    "{name}: {offered:?}"
+                );
+                assert!(
+                    offered.contains(&json!("claude")) && offered.contains(&json!("codex")),
+                    "{name}"
+                );
+            }
+            let start = tools[0]["description"].as_str().expect("start description");
+            assert_eq!(start.contains("Antigravity"), antigravity_on, "{start}");
         }
-        let start = tools[0]["description"].as_str().expect("start description");
-        assert!(!start.contains("Antigravity"), "{start}");
-        // Cursor, OpenCode and Grok also run only on the person's own sign-in, when their features are on. With all
+        // OpenCode and Grok also run only on the person's own sign-in, when their features are on. With all
         // such agents off, the route sentence ends cleanly.
         let gateway_only = SessionAgent::ALL
             .into_iter()
@@ -819,7 +951,12 @@ mod tests {
             });
         let tools = list(gateway_only);
         let start = tools[0]["description"].as_str().expect("start description");
-        assert!(start.contains("which must be signed in. Nexus first asks"), "{start}");
+        assert!(
+            start.contains(
+                "which must be signed in. Nexus's built-in agent always runs through Nexus Gateway. Nexus first asks"
+            ),
+            "{start}"
+        );
     }
 
     /// A stop is a pause; a replaced, cancelled or finished subsession is archived; this session is archived or handed
@@ -1132,7 +1269,7 @@ mod tests {
 
     #[test]
     fn a_refusal_is_a_tool_error_with_its_code() {
-        let busy = crate::linked::steer::BUSY;
+        let busy = "This session has 32 outstanding subscriptions.";
         let refused = result(Err(OrchError::new(OrchCode::Busy, busy)));
         assert_eq!(refused["isError"], true);
         let text: Value =
@@ -1141,7 +1278,7 @@ mod tests {
             text,
             json!({
                 "code": "busy",
-                "message": "That session is at work and cannot take a message now. Wait for its turn to end, or call stop_session and message it again."
+                "message": "This session has 32 outstanding subscriptions."
             })
         );
         assert_eq!(result(Ok(json!({"a": 1})))["isError"], false);

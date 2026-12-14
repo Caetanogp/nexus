@@ -3,6 +3,9 @@
 # name for Debian and Ubuntu, and by soname for RPM, which every RPM distribution resolves to its own package.
 # Ubuntu 24.04's "t64" name comes first: there `libasound2` is a virtual package that apt can satisfy with
 # liboss4-salsa-asound2, which lacks symbols libcef.so needs (seen on 0.11.1: `undefined symbol: snd_device_name_get_hint`).
+# bubblewrap is not linked: the app runs `bwrap` to start local agents in their read sandbox
+# (crates/nexus-desktop-core/src/agent_sandbox.rs). The distribution's package also carries the AppArmor rule that lets
+# it make user namespaces where unprivileged ones are restricted (Ubuntu 24.04).
 name: nexus-desktop
 arch: amd64
 platform: linux
@@ -67,6 +70,7 @@ overrides:
       - libcairo2
       - libpango-1.0-0
       - libudev1
+      - bubblewrap
     recommends:
       - xdg-utils
   rpm:
@@ -96,6 +100,7 @@ overrides:
       - libcairo.so.2()(64bit)
       - libpango-1.0.so.0()(64bit)
       - libudev.so.1()(64bit)
+      - bubblewrap
 
 rpm:
   group: Development/Tools

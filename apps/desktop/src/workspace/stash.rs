@@ -207,6 +207,20 @@ impl Workspace {
         cx.notify();
     }
 
+    /// A spoken turn goes out through the composer (`session_voice.rs`): a draft already typed there goes to the stash
+    /// first, so it is neither lost nor sent with the spoken words. Returns whether it did.
+    pub(super) fn stash_for_voice(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let here = self.current_draft(cx);
+        if here.is_empty() {
+            return false;
+        }
+        update(cx, |stash| {
+            stash.stash(here, now_ms());
+        });
+        self.show_draft(StashedDraft::default(), window, cx);
+        true
+    }
+
     /// A prompt link fills New session's composer: a different draft already there goes to the stash first, so
     /// nothing typed is lost. Returns whether it did.
     pub(super) fn stash_for_link(&mut self, prompt: &str, cx: &mut Context<Self>) -> bool {

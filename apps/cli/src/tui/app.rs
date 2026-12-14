@@ -21,6 +21,7 @@ use super::turn::{Load, TurnEvent};
 use super::view::{self, Hint, Theme};
 
 mod agent;
+use agent::ApprovalLevel;
 mod agents;
 mod btw;
 mod slash;
@@ -258,9 +259,11 @@ pub struct App {
     suggestion: Option<String>,
     /// What the agent asks the person to approve, and the answer chosen so far.
     approval: Option<(Ask, usize)>,
-    /// "Don't ask again" for edits, and for commands, in this session.
+    approval_level: ApprovalLevel,
+    /// "Don't ask again" choices in this session.
     always_edits: bool,
     always_commands: bool,
+    always_tools: std::collections::HashSet<String>,
     /// The workspace's files for `@` mentions, once listed; the match chosen; whether esc closed the list.
     files: Option<Vec<String>>,
     files_asked: bool,
@@ -328,8 +331,10 @@ impl App {
             popup_closed: false,
             suggestion: None,
             approval: None,
+            approval_level: ApprovalLevel::Ask,
             always_edits: false,
             always_commands: false,
+            always_tools: Default::default(),
             files: None,
             files_asked: false,
             mention: 0,

@@ -69,11 +69,15 @@ fn state(workspace: &Entity<Workspace>, local: &str, cx: &mut VisualTestContext)
 fn import_links_makes_keeps_and_retries_only_the_failed_row(cx: &mut TestAppContext) {
     let (workspace, backend, cx) = fixture(cx);
     start(&workspace, &backend, "import-run", computer(), cx);
+    // web is Web App's own copy here (its set-up dialog made it).
+    workspace.update_in(cx, |workspace, _, _| {
+        workspace.groups.groups.set_gateway_link("web", "web")
+    });
     // The offer's read of the linked repositories, once.
     answer(&backend, LINKED_REPOS, Ok(linked()), cx);
     open_sheet(&workspace, cx);
     assert!(drawn(cx, "import-sheet"));
-    assert!(drawn(cx, "import-joined"), "web joined Web App by its remote already");
+    assert!(drawn(cx, "import-joined"), "web is in Web App already");
     sheet(&workspace, cx).read_with(cx, |sheet, _| {
         let rows: Vec<&str> = sheet.plan.rows.iter().map(|row| row.local.as_str()).collect();
         assert_eq!(rows, ["shared-ui", "checkout", "notes", "dotfiles"]);

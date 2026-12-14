@@ -7,7 +7,8 @@
 //!
 //! It keeps out of the conversation's text: beside a gutter wide enough, each row shows its icon and name; beside a
 //! narrower one, its icon only; beside none, it hides. Either way it sits left of the minimap's rail (`minimap.rs`).
-//! A row's tooltip names it with its shortcut, so a row keeps no room for a hint and its name is never cut.
+//! A row's tooltip names it with its shortcut, so a row keeps no room for a hint and its name is never cut. A project
+//! page over the session hides it: the page fills the main area, with no gutter to sit in.
 //!
 //! Its rows are the Workbench's entries (`entries.rs`), as "+" offers them: the tools under their tabs' names, with
 //! their tabs' unread dot and Agents count, then New terminal under a hairline. Side chat carries its side chat's
@@ -101,7 +102,8 @@ impl Workspace {
     pub(super) fn can_pick_tool(&self, tool: Tool) -> bool {
         let available = match tool {
             Tool::Changes | Tool::Files => self.side.has_folder(),
-            Tool::Artifacts => self.page.is_some(),
+            // A started session or a chat can open it with nothing made yet, on its empty state (`artifact_list.rs`).
+            Tool::Artifacts => self.page.is_some() || self.side.lists_artifacts() || self.offers_artifacts_page(),
             Tool::Agents => matches!(self.view, View::Code(_)),
             Tool::Terminal | Tool::Browser => true,
         };
@@ -130,8 +132,12 @@ impl Workspace {
         if open && !moving {
             return None;
         }
-        // The find bar takes the same corner (`find_bar.rs`).
-        if !matches!(self.side_scope(), Scope::Session(_) | Scope::Chat(_)) || self.find.open {
+        // The find bar takes the same corner (`find_bar.rs`): a chat's find, or a Code session's (`code_find.rs`).
+        let finding = self.find.open || matches!(&self.view, View::Code(view) if view.find.open);
+        // A project page takes the whole main area over the session (`project_ui.rs`): there is no conversation, so no
+        // gutter, and the column would lie over the page's head.
+        let paged = self.org_scope.project_ui.page().is_some();
+        if !matches!(self.side_scope(cx), Scope::Session(_) | Scope::Chat(_)) || finding || paged {
             return None;
         }
         let mut room = f32::from(window.viewport_size().width);
@@ -208,7 +214,7 @@ impl Workspace {
     ) -> Stateful<Div> {
         let slug = entry.slug();
         let label = self.entry_label(entry);
-        let refusal = self.entry_refusal(entry);
+        let refusal = self.entry_refusal(entry, cx);
         let dot = matches!(entry, Entry::Tab(Tab::Tool(tool)) if self.side_tab_dot(tool, cx));
         let agents = entry == Entry::Tab(Tab::Tool(Tool::Agents));
         // The side chat's state (`side_chat_status.rs`): its mark takes the unread dot's place.

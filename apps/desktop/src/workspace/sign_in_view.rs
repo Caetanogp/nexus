@@ -14,7 +14,7 @@
 //! it breathes while the browser opens and the code waits, and eases to rest when that stops. A state change rises its
 //! column in again. Less motion shows each state at once, still. On a first run, onboarding's progress sits at the top.
 //!
-//! The Gateway and the version sit in one quiet line at the foot. Internal builds (`services/channel.rs`) change the Gateway
+//! The Gateway and the version sit in one quiet line at the foot. Development builds (`services/channel.rs`) change the Gateway
 //! from there; an organization's managed Gateway locks it.
 
 use std::time::{Duration, Instant};
@@ -83,7 +83,7 @@ pub(super) struct SignIn {
     /// The API key form instead of the browser's.
     key_mode: bool,
     gateway: Entity<InputState>,
-    /// Internal builds: the Gateway field is open (Change, in the foot).
+    /// Development builds: the Gateway field is open (Change, in the foot).
     gateway_open: bool,
     key: Entity<InputState>,
     copied: Option<Instant>,
@@ -383,7 +383,7 @@ impl SignIn {
             Some(error) => parts::error_line(error, palette),
             None => rise(parts::lede(lede, palette), "lede", 1),
         });
-        let editable_gateway = crate::channel::internal() && locked_url().is_none();
+        let editable_gateway = crate::channel::gateway_editable() && locked_url().is_none();
         if editable_gateway && self.gateway_open {
             column.push(rise(
                 parts::field("Nexus Gateway", &self.gateway, palette),
@@ -596,7 +596,7 @@ impl SignIn {
         column
     }
 
-    /// The foot: the Gateway and the version. Internal builds change the Gateway here; a managed one is locked.
+    /// The foot: the Gateway and the version. Development builds change the Gateway here; a managed one is locked.
     fn render_foot(&self, screen: &Screen, palette: Palette, cx: &mut Context<Self>) -> AnyElement {
         let locked = locked_url();
         let url = locked.clone().unwrap_or_else(|| screen.gateway_url.to_string());
@@ -606,7 +606,7 @@ impl SignIn {
             .trim_end_matches('/')
             .to_string();
         let dot = || div().size(px(3.)).rounded_full().bg(palette.border);
-        let change = (crate::channel::internal() && locked.is_none() && !self.gateway_open).then(|| {
+        let change = (crate::channel::gateway_editable() && locked.is_none() && !self.gateway_open).then(|| {
             div()
                 .id("sign-in-gateway-change")
                 // 24 px tall to hit, though the line's text is shorter.

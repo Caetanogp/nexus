@@ -1,10 +1,8 @@
 import type { ChatSessionSummary } from "@nexus/kit";
 import { useEffect, useState } from "react";
-import { StyleSheet } from "react-native";
 import { useCore } from "@/auth";
-import { TextInput } from "@/controls";
+import { RenameStep } from "@/rename-step";
 import { Sheet, SheetRow, SheetTitle } from "@/sheet";
-import { font, text, useTheme } from "@/theme";
 
 type Step = "menu" | "rename" | "delete";
 
@@ -23,7 +21,6 @@ export function ChatMenu(props: {
   onError: (message: string) => void;
 }) {
   const core = useCore();
-  const theme = useTheme();
   const [step, setStep] = useState<Step>("menu");
   const [title, setTitle] = useState("");
   const chat = props.chat;
@@ -66,21 +63,7 @@ export function ChatMenu(props: {
           <SheetRow label="Cancel" tone="muted" onPress={props.onClose} />
         </>
       ) : step === "rename" ? (
-        <>
-          <SheetTitle>Rename</SheetTitle>
-          <TextInput
-            style={[styles.input, { color: theme.foreground, backgroundColor: theme.screen, borderColor: theme.border }]}
-            value={title}
-            onChangeText={setTitle}
-            onSubmitEditing={rename}
-            autoFocus
-            selectTextOnFocus
-            returnKeyType="done"
-            accessibilityLabel="Chat title"
-          />
-          <SheetRow label="Save" tone={title.trim() ? "primary" : "muted"} onPress={rename} />
-          <SheetRow label="Cancel" tone="muted" onPress={props.onClose} />
-        </>
+        <RenameStep value={title} onChange={setTitle} onSave={rename} onCancel={props.onClose} label="Chat title" />
       ) : (
         <>
           <SheetTitle>Delete "{chat?.title || "Untitled"}" and its messages? This can't be undone.</SheetTitle>
@@ -100,7 +83,3 @@ export function ChatMenu(props: {
     </Sheet>
   );
 }
-
-const styles = StyleSheet.create({
-  input: { ...text.base, fontFamily: font.regular, minHeight: 48, borderRadius: 14, borderWidth: 1, marginHorizontal: 16, marginBottom: 4, paddingHorizontal: 14 },
-});

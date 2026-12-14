@@ -7,8 +7,8 @@
 //!   panels, the theme and the system's light or dark): this view observes the Workspace.
 //! - A Code session's transcript read (the turn's cost, the cache clock, the project commands): the read notifies only
 //!   the transcript, so it also calls `Workspace::notify_title`.
-//! - The Assistant's thread page (its title, whether it can switch or start over) and the Errands page (an errand
-//!   alone): the Workspace's observers of those pages call `notify_title`.
+//! - The Assistant's thread page (its title, whether it can switch or start over): the Workspace's observer of that
+//!   page calls `notify_title`.
 //! - Views drawn inside it (the rename field, the git panel's and the pull request form's fields) and its own
 //!   animations draw it again through GPUI, as their parent.
 //! - A window refresh (focus, size, Transparency) draws every view again.

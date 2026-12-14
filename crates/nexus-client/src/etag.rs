@@ -18,6 +18,7 @@ use reqwest::Method;
 /// Each path's `GET` serves the `ETag`.
 // Known gap: a copied list; derive it from the published contract once the contract marks `x-if-match`.
 pub(crate) const IF_MATCH_REQUIRED: &[(&str, &str)] = &[
+    ("PUT", "/v1/agent-instructions"),
     ("PUT", "/v1/agents/access"),
     ("PATCH", "/v1/chat/sessions/{id}"),
     ("DELETE", "/v1/chat/sessions/{id}"),
@@ -31,6 +32,7 @@ pub(crate) const IF_MATCH_REQUIRED: &[(&str, &str)] = &[
     ("PUT", "/v1/policies/review-events"),
     ("PUT", "/v1/policies/teams/{slug}"),
     ("PUT", "/v1/presence/settings"),
+    ("PUT", "/v1/projects/{id}/instructions"),
     ("PATCH", "/v1/teams/{slug}"),
     ("DELETE", "/v1/teams/{slug}"),
 ];
@@ -145,8 +147,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn only_the_fifteen_edits_need_if_match() {
+    fn only_the_seventeen_edits_need_if_match() {
+        assert_eq!(IF_MATCH_REQUIRED.len(), 17);
         assert!(needs_if_match(&Method::PATCH, "/v1/chat/sessions/s1"));
+        // Instructions: a save over someone else's newer text is refused 412, not lost.
+        assert!(needs_if_match(&Method::PUT, "/v1/agent-instructions"));
+        assert!(needs_if_match(&Method::PUT, "/v1/projects/prj_1/instructions"));
+        assert!(!needs_if_match(&Method::DELETE, "/v1/agent-instructions"));
         assert!(needs_if_match(&Method::PUT, "/v1/policies/grants/robustness/review"));
         assert!(!needs_if_match(&Method::PUT, "/v1/policies/grants/robustness"));
         assert!(needs_if_match(&Method::DELETE, "/v1/teams/web%2Fa"));

@@ -44,15 +44,7 @@ pub(super) fn touched_files(blocks: &[crate::code::Block]) -> Vec<String> {
         .collect()
 }
 
-/// Where the file an answer names as `path` is, from the session's `folder` and the paths its calls `touched`
-/// (`file_refs::locate`). Blocking: run it off the UI thread.
-pub(super) async fn locate(folder: PathBuf, path: String, touched: Vec<String>) -> Option<String> {
-    file_refs::locate(&folder, &path, &touched, |folder| {
-        nexus_workbench::files::list(folder)
-            .map(|list| list.files.to_vec())
-            .unwrap_or_default()
-    })
-}
+pub(super) use crate::side::file_peek::locate;
 
 impl Workspace {
     /// The chips for the open Code session's answers; None outside a stored session.
@@ -89,6 +81,17 @@ impl Workspace {
             },
         );
         Some(FileChips::new(handler, place, palette, local))
+    }
+
+    /// Opens a sent message's file in the Workbench's Files tool (`sent_files.rs`). The path is absolute on the
+    /// session's computer, so Files reads it there, outside the session's folder too.
+    pub(super) fn sent_file_opener(&self, cx: &Context<Self>) -> super::sent_files::OpenFile {
+        let this = cx.entity().downgrade();
+        std::rc::Rc::new(move |path, window, cx| {
+            if let Err(error) = this.update(cx, |this, cx| this.open_in_files(path, None, window, cx)) {
+                log::warn!("a sent file's window is gone: {error}");
+            }
+        })
     }
 
     /// The open Code session's folder on this computer; None for a server's session or a draft.

@@ -82,12 +82,6 @@ async fn session_id_reaches_nexus_agent() {
     check_session_ids(SessionAgent::Nexus, Via::Nexus, PermissionMode::Default).await;
 }
 
-#[cfg(feature = "cursor")]
-#[tokio::test]
-async fn session_id_reaches_cursor() {
-    check_session_ids(SessionAgent::Cursor, Via::Subscription, PermissionMode::AcceptEdits).await;
-}
-
 #[cfg(feature = "opencode")]
 #[tokio::test]
 async fn session_id_reaches_opencode() {

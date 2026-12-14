@@ -1,11 +1,10 @@
-import { answerTexts, rememberedNotes, safeUrl, type AgentErrand, type AgentMessage, type AgentRemembered } from "@nexus/kit";
+import { answerTexts, rememberedNotes, safeUrl, type AgentMessage, type AgentRemembered } from "@nexus/kit";
 import { useState, type ReactNode } from "react";
 import { Pressable, StyleSheet, Text, View } from "react-native";
 import { answerLine, sourcesOf } from "@/agent-chat";
-import { ERRANDS_ON } from "@/agent-errands";
 import { ApprovalCard, type DecideWrite, type EditWrite } from "@/approval-card";
 import { useAuth } from "@/auth";
-import { connectCards, errandCard, OPENED_ERRAND, sessionCards } from "@/assistant-cards";
+import { connectCards, sessionCards } from "@/assistant-cards";
 import { ConnectCard } from "@/connect-card";
 import { Markdown, open } from "@/markdown";
 import { messageStyles } from "@/messages";
@@ -14,7 +13,7 @@ import { ProviderMark } from "@/provider-mark";
 import { afterUndo, rememberedRow, type RememberedState } from "@/remembered";
 import { TextCard } from "@/text-card";
 import { font, mono, text, type Theme } from "@/theme";
-import { ErrandCard, SessionCard } from "@/thread-cards";
+import { SessionCard } from "@/thread-cards";
 import { useAssistantName } from "@/use-assistant-name";
 import { messageConsent } from "@/write-consent";
 import { WriteConsentPrompt } from "@/write-consent-prompt";
@@ -26,9 +25,8 @@ import { WriteConsentPrompt } from "@/write-consent-prompt";
  * waits is the approval card (A9, `approval-card.tsx`): with `decide`, the person approves or declines it in the
  * thread; without, its link opens Nexus UI's approval page in the browser. `line: false` leaves out the line under an
  * answer, for an answer read back (`entriesOf`). The Assistant's thread draws an answer as a session's prose, full
- * width with no bubble (`assistant-bubbles.tsx`). An answer's sessions end it with their link cards, and an "I opened
- * an errand" notice is the errand's link card (A1·5, `thread-cards.tsx`). A text Nexus prepared is its text card
- * (`text-card.tsx`). `errandNow` gives the errand as the list has it now. A refusal of a write that needs the person's
+ * width with no bubble (`assistant-bubbles.tsx`). An answer's sessions end it with their link cards
+ * (A1·5, `thread-cards.tsx`). A text Nexus prepared is its text card (`text-card.tsx`). A refusal of a write that needs the person's
  * consent at the service ends with the write consent prompt. A note Nexus kept, told or learned, ends the reply with
  * its "Remembered" row and Undo (P-156, `remembered.ts`).
  */
@@ -39,7 +37,6 @@ export function AgentReply({
   line = true,
   decide,
   edit,
-  errandNow,
 }: {
   message: AgentMessage;
   name: (model: string) => string;
@@ -47,7 +44,6 @@ export function AgentReply({
   line?: boolean;
   decide?: DecideWrite;
   edit?: EditWrite;
-  errandNow?: (id: string) => AgentErrand | undefined;
 }) {
   const assistant = useAssistantName();
   switch (message.kind) {
@@ -95,17 +91,6 @@ export function AgentReply({
         return (
           <View style={messageStyles.answer}>
             <RememberedRows message={message} theme={theme} />
-          </View>
-        );
-      }
-      // The agent opened an errand for a bigger job (A1·5): the board's line, then the errand's link card. A build
-      // without errands shows the notice's own words, with no card to a screen it does not have.
-      const card = ERRANDS_ON ? errandCard(message, errandNow) : undefined;
-      if (card) {
-        return (
-          <View style={[messageStyles.answer, styles.cards]}>
-            <Text style={[styles.body, { color: theme.foreground }]}>{OPENED_ERRAND}</Text>
-            <ErrandCard card={card} theme={theme} />
           </View>
         );
       }

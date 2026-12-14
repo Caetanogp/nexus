@@ -105,6 +105,7 @@ mod tests {
             pull_request: None,
             pull_requests: Vec::new(),
             review: None,
+            changes: None,
         }
     }
 

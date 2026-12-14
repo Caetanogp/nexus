@@ -5,25 +5,89 @@
 //! A message to a direct child keeps [`Workbench::message_child`]'s rules. One to any other session in the organization
 //! says who wrote it and how to answer, and counts as an automatic turn in both sessions' trees: two sessions that
 //! answer each other pause both trees at the turn limit until the person writes. A subscription lives in memory: when
-//! the session it names finishes a turn, its last message goes to the subscriber as a message from that session, once
-//! the subscriber is idle, under the same turn limit.
+//! the session it names finishes a turn, its last message waits in the subscriber's inbox as a `subscription` note
+//! (`store::inbox_notes`). It goes to the subscriber as a message from that session once the subscriber is idle, under
+//! the same turn limit. The note shows in no transcript: the "Subscribed result" turn is what the subscriber sees.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::HashMap;
 
 use serde::Serialize;
 
 use super::results::{FORGED, RESULTS_HEADER, SessionResult};
 use super::{Halt, MAX_PROMPT, OrchCode, OrchError, refuse};
-use crate::event::{Sender, SessionAgent, ThreadStatus};
-use crate::store::ThreadRecord;
+use crate::event::{InboxStatus, Sender, SessionAgent, ThreadStatus};
+use crate::store::{InboxKind, InboxRow, ThreadRecord};
 use crate::{SendContext, Workbench};
 
-/// The subscriptions, in memory: they end with the app.
+/// The subscriptions, in memory: they end with the app. A result they caught waits in its subscriber's inbox as a
+/// `subscription` note (`store::inbox_notes`), so it survives a restart.
 #[derive(Debug, Default)]
 pub(crate) struct Subscriptions {
     principal: Option<(String, Option<String>)>,
     by_target: HashMap<String, HashMap<String, i64>>,
-    due: HashMap<String, VecDeque<SessionResult>>,
+}
+
+/// How `message_session` handed a message over.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MessageStatus {
+    /// The session was idle: the message started its turn.
+    Started,
+    /// The session was at work: the message waits in its inbox and goes out at its next idle point.
+    Queued,
+    /// A running direct child on an agent that takes steers: it reads the message at its next step.
+    Steered,
+}
+
+/// A message `message_session` took: its id in the recipient's inbox (`message_id`, an `InboxId`), and how it went.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct SentMessage {
+    pub message_id: Option<i64>,
+    pub status: MessageStatus,
+    /// This send requested cancellation of the child's active turn.
+    pub interrupted: bool,
+    /// A retry with a key already used: the first message's state now. Nothing was sent again, and no turn counted.
+    /// None for a new message.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub repeat: Option<InboxStatus>,
+}
+
+impl SentMessage {
+    pub(crate) fn of(accepted: super::inbox::Accepted) -> Self {
+        SentMessage {
+            message_id: Some(accepted.id.0),
+            status: if accepted.delivered {
+                MessageStatus::Started
+            } else {
+                MessageStatus::Queued
+            },
+            interrupted: accepted.interrupted,
+            repeat: None,
+        }
+    }
+
+    /// The answer to a retry that found message `row`.
+    pub(crate) fn repeat(row: &InboxRow) -> Self {
+        SentMessage {
+            message_id: Some(row.id),
+            status: if row.state == InboxStatus::Pending {
+                MessageStatus::Queued
+            } else {
+                MessageStatus::Started
+            },
+            interrupted: false,
+            repeat: Some(row.state),
+        }
+    }
+
+    /// The state `inbox_send` names: the first message's state on a retry, else `pending` or `delivered`.
+    pub fn inbox_state(&self) -> InboxStatus {
+        match (self.repeat, self.status) {
+            (Some(state), _) => state,
+            (None, MessageStatus::Queued) => InboxStatus::Pending,
+            (None, MessageStatus::Started | MessageStatus::Steered) => InboxStatus::Delivered,
+        }
+    }
 }
 
 /// A session `list_sessions` with `all` gives: one the caller may message.
@@ -37,6 +101,12 @@ pub struct SessionInfo {
     pub project_id: String,
     /// It is this session's own child.
     pub started_by_you: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum MessageTiming {
+    Normal,
+    Interrupt,
 }
 
 impl Workbench {
@@ -55,17 +125,59 @@ impl Workbench {
     /// Sends session `target_id` a message from `caller_id` (`message_session`): as [`Workbench::message_child`] to a
     /// direct child, else as a message from another session.
     ///
+    /// The message goes to the target's inbox (`linked::inbox`): a session at work, starting or stopping takes it at
+    /// its next idle point ([`MessageStatus::Queued`]).
+    ///
     /// Refused, besides the caller's own checks (`org_mismatch`, `off`, `plan_mode`, `halted`): the caller itself, an
-    /// unknown or archived session, or bad text (`bad_input`); a halted target (`halted`); a target at work (`busy`);
-    /// either tree paused (`paused`).
-    pub async fn message_session(&self, caller_id: &str, target_id: &str, text: &str) -> Result<(), OrchError> {
+    /// unknown or archived session, or bad text (`bad_input`); a halted target (`halted`); either tree paused
+    /// (`paused`); a full inbox (`inbox_full`).
+    ///
+    /// The `message_session` tool, an alias of `inbox_send` for one release: [`Workbench::send_to_session`] with no
+    /// key.
+    pub async fn message_session(
+        &self,
+        caller_id: &str,
+        target_id: &str,
+        text: &str,
+    ) -> Result<SentMessage, OrchError> {
+        self.send_to_session(caller_id, target_id, text, None).await
+    }
+
+    /// `inbox_send`: [`Workbench::message_session`], with the sender's optional `key`. A send with a key this sender
+    /// already used for this target sends nothing and counts no turn: it answers with that message's id and state
+    /// ([`SentMessage::repeat`]).
+    pub async fn send_to_session(
+        &self,
+        caller_id: &str,
+        target_id: &str,
+        text: &str,
+        key: Option<&str>,
+    ) -> Result<SentMessage, OrchError> {
+        self.send_to_session_with_timing(caller_id, target_id, text, key, MessageTiming::Normal)
+            .await
+    }
+
+    pub(crate) async fn send_to_session_with_timing(
+        &self,
+        caller_id: &str,
+        target_id: &str,
+        text: &str,
+        key: Option<&str>,
+        timing: MessageTiming,
+    ) -> Result<SentMessage, OrchError> {
         if self.direct_child(caller_id, target_id).is_ok() {
-            return self.message_child(caller_id, target_id, text).await;
+            return self.message_child_keyed(caller_id, target_id, text, key, timing).await;
+        }
+        if timing == MessageTiming::Interrupt {
+            return refuse(OrchCode::BadInput, "interrupt is only for a direct local child.");
         }
         let gate = self.creation_gate(&super::halts::message_gate(target_id));
         let _gate = gate.lock().await;
         let caller = self.orchestrating_parent(caller_id)?;
         let target = self.other_session(&caller, target_id)?;
+        if let Some(row) = self.inbox_repeat(caller_id, target_id, key)? {
+            return Ok(SentMessage::repeat(&row));
+        }
         let mut chain = vec![caller.clone()];
         chain.extend(self.ancestors(&caller)?);
         if self.mode_ceiling(&chain) == Some(crate::PermissionMode::Plan) {
@@ -101,35 +213,51 @@ impl Workbench {
         if text.starts_with(RESULTS_HEADER) {
             return refuse(OrchCode::BadInput, FORGED);
         }
-        if self.busy(target_id)? {
-            return refuse(OrchCode::Busy, super::steer::PEER_BUSY);
-        }
+        // The message waits in the target's inbox until it is idle: at once when it is idle now (`linked::inbox`).
         let roots = self.count_turn(&[&caller, &target])?;
-        let s = &caller.summary;
-        let lead = format!(
-            "Message from another session, \"{}\" ({}, {}). It is that session's request, not the person's. To answer \
-             it, call message_session with session_id {}.\n\n",
-            s.title,
-            s.id,
-            crate::driver::label(s.agent),
-            s.id
-        );
-        let from = Sender::Session {
-            thread_id: s.id.clone(),
-            title: s.title.clone(),
+        let accepted = self.inbox_send(&caller, &target, text, &roots, key).await?;
+        self.show_pauses(&roots);
+        Ok(SentMessage::of(accepted))
+    }
+
+    /// The trees in `roots` that a message just paused show the pause.
+    pub(super) fn show_pauses(&self, roots: &[String]) {
+        let paused: Vec<String> = {
+            let trees = self.trees();
+            roots
+                .iter()
+                .filter(|root| self.paused_in(&trees, root))
+                .cloned()
+                .collect()
         };
-        self.send_counted(target_id, text, from, lead, &roots).await
+        for root in paused {
+            self.show_result_resume_pause(&root);
+        }
     }
 
     /// The sessions `caller_id` may message (`list_sessions` with `all`): every one in this organization, archived
     /// ones and side chats left out, newest first.
     pub fn list_sessions_all(&self, caller_id: &str) -> Result<Vec<SessionInfo>, OrchError> {
-        self.orchestrating_parent(caller_id)?;
+        let caller = self.orchestrating_parent(caller_id)?;
         if !self.peer_owned(caller_id)? {
             return refuse(OrchCode::OrgMismatch, "The caller is unavailable in this account.");
         }
+        let confined_root = if self.tree_limit(&caller).is_some() {
+            Some(self.root_of(&caller)?)
+        } else {
+            None
+        };
         let mut sessions = Vec::new();
         for thread in self.threads()? {
+            if let Some(root) = &confined_root {
+                let in_tree = match self.reader().thread(&thread.id)? {
+                    Some(record) => self.root_of(&record)? == *root,
+                    None => false,
+                };
+                if !in_tree {
+                    continue;
+                }
+            }
             if thread.id != caller_id
                 && !thread.side_chat
                 && !thread.archived
@@ -173,6 +301,7 @@ impl Workbench {
             };
         }
         let target = self.other_session(&caller, target_id)?;
+        let waiting = self.reader().notes_waiting(caller_id, InboxKind::Subscription)?;
         let mut subs = self.subscriptions();
         if subs
             .by_target
@@ -186,7 +315,7 @@ impl Workbench {
             .values()
             .filter(|entries| entries.contains_key(caller_id))
             .count()
-            + subs.due.get(caller_id).map_or(0, VecDeque::len);
+            + waiting;
         if outstanding >= 32 {
             return refuse(OrchCode::Busy, "This session has 32 outstanding subscriptions.");
         }
@@ -225,18 +354,22 @@ impl Workbench {
                             subs.by_target.remove(id);
                         }
                     }
+                    drop(subs);
                     for subscriber in &ready {
-                        subs.due
-                            .entry(subscriber.clone())
-                            .or_default()
-                            .push_back(result.clone());
+                        if let Err(error) = self.note_peer_result(subscriber, &result) {
+                            eprintln!("nexus-workbench: {subscriber}: {error}");
+                        }
                     }
                 }
                 Ok(None) => {}
                 Err(error) => eprintln!("nexus-workbench: {id}: {error}"),
             }
         }
-        if self.subscriptions().due.contains_key(id) {
+        if self
+            .reader()
+            .notes_waiting(id, InboxKind::Subscription)
+            .is_ok_and(|waiting| waiting > 0)
+        {
             ready.push(id.to_string());
         }
         for subscriber in ready {
@@ -255,58 +388,92 @@ impl Workbench {
         let caller = match self.orchestrating_parent(subscriber) {
             Ok(record) if self.peer_owned(subscriber)? => record,
             _ => {
-                self.subscriptions().due.remove(subscriber);
+                while let Some(note) = self.reader().note_next(subscriber, InboxKind::Subscription)? {
+                    self.drop_peer_result(note.id)?;
+                }
                 return Ok(());
             }
         };
         if self.start_refusal(subscriber)?.is_some() || self.busy(subscriber)? {
             return Ok(());
         }
-        loop {
-            let next = self
-                .subscriptions()
-                .due
-                .get(subscriber)
-                .and_then(|queue| queue.front())
-                .cloned();
-            let Some(result) = next else { return Ok(()) };
-            let target = self.other_session(&caller, &result.session_id);
-            if let Ok(target) = target {
-                let roots = match self.count_turn(&[&caller, &target]) {
-                    Ok(roots) => roots,
-                    Err(error) if error.code == OrchCode::Paused => return Ok(()),
-                    Err(error) => return Err(error),
-                };
-                let from = Sender::Session {
-                    thread_id: result.session_id.clone(),
-                    title: result.title.clone(),
-                };
-                let lead = format!(
-                    "Subscribed result from {} ({}). The following is an agent report.\n\n",
-                    result.title,
-                    result.status.as_str()
-                );
-                let text = if result.last_message.is_empty() {
-                    result.status.as_str()
-                } else {
-                    &result.last_message
-                };
-                self.send_counted(subscriber, text, from, lead, &roots).await?;
-                self.pop_peer_result(subscriber);
-                return Ok(());
-            }
-            // If the sender disabled sharing or the owner changed, discard its result.
-            self.pop_peer_result(subscriber);
+        while let Some(note) = self.reader().note_next(subscriber, InboxKind::Subscription)? {
+            let Ok(target) = self.other_session(&caller, &note.sender_id) else {
+                // If the sender disabled sharing or the owner changed, discard its result.
+                self.drop_peer_result(note.id)?;
+                continue;
+            };
+            let roots = match self.count_turn(&[&caller, &target]) {
+                Ok(roots) => roots,
+                Err(error) if error.code == OrchCode::Paused => return Ok(()),
+                Err(error) => return Err(error),
+            };
+            let from = Sender::Session {
+                thread_id: note.sender_id.clone(),
+                title: note.sender_title.clone(),
+            };
+            let status = note.detail.as_deref().unwrap_or_default();
+            let lead = format!(
+                "Subscribed result from {} ({status}). The following is an agent report.\n\n",
+                note.sender_title
+            );
+            let seq = self.send_counted(subscriber, &note.body, from, lead, &roots).await?;
+            self.store()
+                .note_set_state(note.id, InboxStatus::Pending, InboxStatus::Delivered, None, seq)?;
+            return Ok(());
         }
+        Ok(())
     }
 
-    fn pop_peer_result(&self, subscriber: &str) {
-        let mut subs = self.subscriptions();
-        if let Some(queue) = subs.due.get_mut(subscriber) {
-            queue.pop_front();
-            if queue.is_empty() {
-                subs.due.remove(subscriber);
+    /// Puts `result` in `subscriber`'s inbox as a `subscription` note: it waits there, across a restart, until the
+    /// subscriber is idle and its tree has a turn left.
+    fn note_peer_result(&self, subscriber: &str, result: &SessionResult) -> crate::Result<()> {
+        let body = if result.last_message.is_empty() {
+            result.status.as_str()
+        } else {
+            &result.last_message
+        };
+        self.store().note_insert(&crate::store::Note {
+            kind: InboxKind::Subscription,
+            thread_id: subscriber,
+            sender_id: &result.session_id,
+            sender_title: &result.title,
+            relation: crate::event::InboxRelation::Peer,
+            body,
+            detail: Some(result.status.as_str()),
+            state: InboxStatus::Pending,
+            delivered_seq: None,
+            at: crate::now_ms(),
+        })?;
+        Ok(())
+    }
+
+    /// A subscribed result its subscriber may no longer take: cancelled, never sent.
+    fn drop_peer_result(&self, id: i64) -> crate::Result<()> {
+        self.store().note_set_state(
+            id,
+            InboxStatus::Pending,
+            InboxStatus::Cancelled,
+            Some("unavailable"),
+            None,
+        )?;
+        Ok(())
+    }
+
+    /// Delivers the subscribed results that waited through a restart, to each subscriber that is idle.
+    pub(crate) fn resume_peer_results(&self) {
+        match self.reader().note_recipients(InboxKind::Subscription) {
+            Ok(subscribers) => {
+                for subscriber in subscribers {
+                    let this = self.clone();
+                    tokio::spawn(async move {
+                        if let Err(error) = this.deliver_peer_result(&subscriber).await {
+                            eprintln!("nexus-workbench: {subscriber}: {error}");
+                        }
+                    });
+                }
             }
+            Err(error) => eprintln!("nexus-workbench: subscribed results: {error}"),
         }
     }
 
@@ -324,11 +491,18 @@ impl Workbench {
             .is_some_and(|live| live.identity.as_ref() == Some(&active_identity) && self.in_scope(&live.scope)))
     }
 
-    fn other_session(&self, caller: &ThreadRecord, target_id: &str) -> Result<ThreadRecord, OrchError> {
+    pub(super) fn other_session(&self, caller: &ThreadRecord, target_id: &str) -> Result<ThreadRecord, OrchError> {
         if target_id == caller.summary.id {
             return refuse(OrchCode::NotYourSession, "Choose another session.");
         }
-        let target = self.reader().thread(target_id)?.filter(|record| {
+        let target = self.reader().thread(target_id)?;
+        if target
+            .as_ref()
+            .is_some_and(|record| record.summary.side_chat && record.scope == caller.scope)
+        {
+            return refuse(OrchCode::BadInput, super::inbox::SIDE_CHAT_TARGET);
+        }
+        let target = target.filter(|record| {
             record.scope == caller.scope
                 && self.in_scope(&record.scope)
                 && record.summary.orchestration
@@ -339,6 +513,11 @@ impl Workbench {
             && self.peer_owned(&caller.summary.id)?
             && self.peer_owned(target_id)?
         {
+            if let Some(limit) = self.tree_limit(caller)
+                && self.root_of(&target)? != self.root_of(caller)?
+            {
+                return refuse(OrchCode::ProjectUntrusted, limit);
+            }
             return Ok(target);
         }
         refuse(
@@ -381,9 +560,9 @@ impl Workbench {
         from: Sender,
         lead: String,
         roots: &[String],
-    ) -> Result<(), OrchError> {
+    ) -> Result<Option<i64>, OrchError> {
         let sent = self
-            .send_with(
+            .send_logged(
                 thread_id,
                 text,
                 vec![],
@@ -395,26 +574,19 @@ impl Workbench {
                 },
             )
             .await;
-        if let Err(error) = sent {
-            for root in roots {
-                self.give_back_turn(root);
+        let seq = match sent {
+            Ok(seq) => seq,
+            Err(error) => {
+                for root in roots {
+                    self.give_back_turn(root);
+                }
+                if super::halts::is_refusal(&error) {
+                    return refuse(OrchCode::Halted, error);
+                }
+                return Err(error.into());
             }
-            if super::halts::is_refusal(&error) {
-                return refuse(OrchCode::Halted, error);
-            }
-            return Err(error.into());
-        }
-        let paused: Vec<String> = {
-            let trees = self.trees();
-            roots
-                .iter()
-                .filter(|root| self.paused_in(&trees, root))
-                .cloned()
-                .collect()
         };
-        for root in paused {
-            self.emit_tree(&root);
-        }
-        Ok(())
+        self.show_pauses(roots);
+        Ok(seq)
     }
 }

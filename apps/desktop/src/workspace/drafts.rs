@@ -289,8 +289,13 @@ pub(super) struct DetachedDraft {
 }
 impl Workspace {
     pub(super) fn detach_draft(&self) -> Option<DetachedDraft> {
+        let owner = self.draft_slot.at.clone()?;
+        // A queued message's edit is not a draft: the person's own stays parked under the chat's key.
+        if owner.key.starts_with("draft-queued-edit:") {
+            return None;
+        }
         Some(DetachedDraft {
-            owner: self.draft_slot.at.clone()?,
+            owner,
             draft: ParkedDraft {
                 text: self.draft_slot.text.to_string(),
                 images: self.draft.images.clone(),
@@ -322,7 +327,12 @@ impl Workspace {
             return None;
         }
         match &self.view {
-            View::Code(view) => Some(view.id.clone()),
+            // A queued message rewritten in the composer has a key of its own, so the session's draft stays parked
+            // under the session's key until the edit ends (`queued_edit.rs`).
+            View::Code(view) => Some(match view.dock.rewriting() {
+                Some(seq) => super::queued_edit::edit_key(&view.id, seq),
+                None => view.id.clone(),
+            }),
             View::NewCode => {
                 let org = if self.is_local() {
                     nexus_workbench::session_scope::SessionScope::local_text()
@@ -331,10 +341,17 @@ impl Workspace {
                 };
                 Some(composer_drafts::new_session_key(org, composer_drafts::MAIN_WINDOW))
             }
-            View::Chat => Some(format!(
-                "chat:{}",
-                serde_json::to_string(&(&self.org_scope.account(cx)?.org, self.open_chat.id())).ok()?
-            )),
+            View::Chat => {
+                let key = format!(
+                    "chat:{}",
+                    serde_json::to_string(&(&self.org_scope.account(cx)?.org, self.open_chat.head(cx).id())).ok()?
+                );
+                // A queued chip rewritten in the composer has a key of its own too (`chat_queue.rs`).
+                Some(match &self.chat_queue.rewriting {
+                    Some((_, seq)) => super::queued_edit::edit_key(&key, *seq as i64),
+                    None => key,
+                })
+            }
             _ => None,
         }
     }
@@ -380,7 +397,36 @@ impl Workspace {
             persistent: persisted.is_some() && crate::managed::local_cache(crate::managed::policy()),
         })
     }
-    fn capture_draft(&self, cx: &App) -> ParkedDraft {
+    /// Put `draft` in the composer as the open place's draft, in place of what it shows, and keep it in the store as
+    /// that place's: a queued message being rewritten, or the empty draft its edit leaves (`queued_edit.rs`). With no
+    /// store for the place, the composer alone takes it.
+    pub(super) fn replace_draft(&mut self, draft: ParkedDraft, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(owner) = self.draft_owner(cx) else {
+            self.put_draft_on_screen(draft, window, cx);
+            return;
+        };
+        ensure_scope(&owner, true, cx);
+        let revision = cx.update_global::<ComposerDrafts, _>(|global, _| {
+            global
+                .scopes
+                .get_mut(&owner.scope)
+                .map_or(0, |store| store.put(&owner.key, draft.clone(), false))
+        });
+        self.apply_draft(owner, draft, revision, window, cx);
+    }
+
+    /// Show `draft` in the composer without the store: the place has none (the panel, or no account yet).
+    pub(super) fn put_draft_on_screen(&mut self, draft: ParkedDraft, window: &mut Window, cx: &mut Context<Self>) {
+        self.draft.images = draft.images;
+        self.draft.files = draft.files;
+        let empty = draft.text.trim().is_empty();
+        self.composer.text.update(cx, |state, cx| {
+            state.set_value(super::slash::mention::pills::content(&draft.text), window, cx)
+        });
+        self.composer.edit(cx, |composer, _| composer.empty = empty);
+    }
+
+    pub(super) fn capture_draft(&self, cx: &App) -> ParkedDraft {
         ParkedDraft {
             text: self.composer.text.read(cx).value().to_string(),
             images: self.draft.images.clone(),
@@ -404,9 +450,9 @@ impl Workspace {
             .hold(owner, revision, draft.text.clone().into(), signature(&self.draft));
         self.composer.edit(cx, |composer, _| composer.empty = empty);
         if different {
-            self.composer
-                .text
-                .update(cx, |state, cx| state.set_value(draft.text, window, cx));
+            self.composer.text.update(cx, |state, cx| {
+                state.set_value(super::slash::mention::pills::content(&draft.text), window, cx)
+            });
         }
         self.capture_gateway_draft();
     }

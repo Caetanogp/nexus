@@ -93,15 +93,19 @@ export function ConnectScanner({ active, onScan }: { active: boolean; onScan: (v
   </>;
 
   if (!permission) return <ActivityIndicator color={theme.muted} />;
-  if (!permission.granted) return <ConnectButton
-    label={permission.canAskAgain ? "Enable camera" : "Open camera settings"}
-    icon="camera"
-    onPress={() => {
-      const request = permission.canAskAgain ? requestPermission() : Linking.openSettings();
-      void request.catch(() => setFailed(true));
-    }}
-    primary
-  />;
+  // App Review 5.1.1(iv): before the system prompt, one neutral button and the reason. No "Enable" or "Allow".
+  if (!permission.granted) return <>
+    <ConnectMessage>Nexus uses the camera to scan the connection code on your computer.</ConnectMessage>
+    <ConnectButton
+      label={permission.canAskAgain ? "Continue" : "Open camera settings"}
+      icon="camera"
+      onPress={() => {
+        const request = permission.canAskAgain ? requestPermission() : Linking.openSettings();
+        void request.catch(() => setFailed(true));
+      }}
+      primary
+    />
+  </>;
 
   return <View style={[styles.camera, { backgroundColor: theme.fill }]}>
     {active && <CameraView

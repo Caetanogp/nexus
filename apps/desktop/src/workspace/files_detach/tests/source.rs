@@ -199,7 +199,7 @@ fn newly_accepted_account_cannot_admit_a_stale_reader_and_runner(cx: &mut TestAp
             source.scope
         );
         assert!(
-            workspace.files_fixture_runs.is_some(),
+            workspace.returns.files_runs.is_some(),
             "stale original Runs is also still present"
         );
         assert!(
@@ -218,7 +218,7 @@ fn attached_files_without_runner_reads_real_bytes_but_detach_refuses(cx: &mut Te
     let (workspace, cx) = fixture(cx, &probe);
     let files = workspace.update_in(cx, |workspace, window, cx| {
         install_source(workspace, &source.source(), &rpc);
-        workspace.files_fixture_runs = None;
+        workspace.returns.files_runs = None;
         select(workspace, THREAD, window, cx);
         assert!(workspace.runs(THREAD).is_none());
         workspace

@@ -45,39 +45,13 @@ pub(super) struct SectionRenaming {
     pub _subscription: Subscription,
 }
 
-impl Sidebar {
-    /// Fold section `id` (`folded`) or unfold it, as `fold_project` does a project: its rows fold over
-    /// `motion::UI_LONG`. Its head's click, a drag resting on it (`session_drag_edge.rs`) and the edge cue
-    /// (`sidebar_edge_cue.rs`) fold it here.
-    pub(super) fn fold_section(&mut self, id: &str, folded: bool, cx: &mut Context<Sidebar>) {
-        // The next action on the sidebar clears a refused write's line.
-        cx.emit(SidebarEvent::ClearProjectErrors);
-        let changed = if folded {
-            self.folded_sections.insert(id.to_string())
-        } else {
-            self.folded_sections.remove(id)
-        };
-        if !changed {
-            return;
-        }
-        if folded {
-            self.section_show_all.remove(id);
-        }
-        let open = !folded;
-        self.section_fold_motion
-            .entry(id.to_string())
-            .or_insert_with(|| Transition::settled(if open { 0. } else { 1. }))
-            .retarget(if open { 1. } else { 0. }, motion::UI_LONG);
-        cx.notify();
-    }
-}
-
 impl Workspace {
-    /// New section, from a project's menu or a session's Move to section page: a head over the projects with its name
-    /// to type (board M2). From a session's menu, the session goes in it.
+    /// New section, from a project's or a section's menu or a session's Move to section page: a head over the projects
+    /// with its name to type (board M2). From a session's menu, the session goes in it.
     pub(super) fn new_section(&mut self, moving: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
         self.overlay.close_project_menu();
         self.overlay.close_session_menu();
+        self.overlay.close_section_menu();
         self.finish_section_rename(false, cx);
         let id = self
             .groups
@@ -87,7 +61,23 @@ impl Workspace {
         if let Some(session) = moving {
             self.move_to_section(&session, Some(id.clone()), cx);
         }
+        // Its head can be out of the list's sight: the list was scrolled down to the menu it came from.
+        self.sidebar
+            .edit(cx, |sidebar, cx| sidebar.reveal(&section_key(&id), cx));
         self.begin_section_rename(&id, true, window, cx);
+    }
+
+    /// New section from section `above`'s menu: the new one goes just under it, not under all the others.
+    pub(super) fn new_section_below(&mut self, above: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.new_section(None, window, cx);
+        // `new_section` adds it at the bottom (`Groups::add_section`).
+        let Some(id) = self.groups.groups.sections().last().map(|section| section.id.clone()) else {
+            return;
+        };
+        if self.groups.groups.move_section_below(&id, above) {
+            self.save_groups();
+            cx.notify();
+        }
     }
 
     /// Edit section `id`'s name in its head: Enter or a click away saves it, Esc keeps the old one.
@@ -156,7 +146,7 @@ impl Workspace {
             project: session.project_id.clone(),
             from: self.listed_place(session),
             pinned: session.pinned,
-            linked: session.parent.is_some(),
+            linked: super::session_tree::listed_parent(session).is_some(),
             with: Vec::new(),
         };
         let target = match to {
@@ -215,6 +205,8 @@ impl Workspace {
             .add_section(&tr("New section"), crate::code::now_ms());
         self.save_groups();
         self.groups.section_pending = Some(id.clone());
+        self.sidebar
+            .edit(cx, |sidebar, cx| sidebar.reveal(&section_key(&id), cx));
         self.begin_section_rename(&id, true, window, cx);
     }
 
@@ -352,6 +344,14 @@ impl Workspace {
         }
     }
 
+    /// The person moved `session` to another list (a drop, or Move to section) before its runner said it was made: the
+    /// start that holds it for a section lets it go, so `file_section_start` does not file it back there.
+    pub(super) fn release_section_start(&mut self, session: &str) {
+        self.groups
+            .section_starts
+            .retain(|draft, start| draft != session && start.claimed.as_deref() != Some(session));
+    }
+
     /// Move up or Move down in a section's menu: one place among the sections.
     pub(super) fn move_section(&mut self, id: &str, up: bool, cx: &mut Context<Self>) {
         self.overlay.close_section_menu();
@@ -375,7 +375,9 @@ impl Workspace {
             sidebar.section_fold_motion.remove(id);
             sidebar.section_show_all.remove(id);
             sidebar.section_hover_motion.remove(id);
-            sidebar.folded_sections.remove(id)
+            let folded = sidebar.folded_sections.remove(id);
+            sidebar.save_folds();
+            folded
         });
         let text = tr("Deleted {name}").replace("{name}", &removed.section.name);
         Some(self.show_notice(
@@ -398,6 +400,7 @@ impl Workspace {
             let id = removed.section.id.clone();
             self.sidebar.edit(cx, move |sidebar, cx| {
                 sidebar.folded_sections.insert(id);
+                sidebar.save_folds();
                 cx.notify();
             });
         }
@@ -407,7 +410,7 @@ impl Workspace {
     }
 
     /// A section's menu, drawn as the session menu is (no icons, groups cut by a line) and anchored under the head's
-    /// right edge as a project's menu is (board H3): Rename, Move up, Move down, then Delete section.
+    /// right edge as a project's menu is (board H3): New section, then Rename, Move up, Move down, then Delete section.
     fn render_section_menu(&self, section: &Section, palette: Palette, cx: &mut Context<Self>) -> impl IntoElement {
         let id = section.id.clone();
         let sections = self.groups.groups.sections();
@@ -449,6 +452,14 @@ impl Workspace {
                 this.begin_section_rename(&id, false, window, cx);
             }
         }));
+        // New section comes first, over a line, as in a project's menu (board M4). It goes just under this one.
+        let new_section = item("new-section", tr("New section")).on_click(cx.listener({
+            let id = id.clone();
+            move |this, _, window, cx| {
+                cx.stop_propagation();
+                this.new_section_below(&id, window, cx);
+            }
+        }));
         let up = step("move-up", tr("Move up"), first, true);
         let down = step("move-down", tr("Move down"), last, false);
         let delete = item("delete", tr("Delete section"))
@@ -474,6 +485,8 @@ impl Workspace {
                                 this.overlay.close_section_menu();
                                 cx.notify();
                             }))
+                            .child(new_section)
+                            .child(menu_divider(palette))
                             .child(rename)
                             .child(up)
                             .child(down)
@@ -502,9 +515,8 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
         let mut chats = Some(chats);
-        let chats_failed = self.chat_sessions.error().is_some()
-            && self.chat_sessions.list().is_empty()
-            && self.account_gateway().is_some();
+        let sessions = self.chat_sessions.state(cx);
+        let chats_failed = sessions.error().is_some() && sessions.list().is_empty() && self.account_gateway().is_some();
         filed
             .into_iter()
             .filter_map(|filed| {
@@ -552,6 +564,25 @@ impl Workspace {
         let expanded = sb.section_show_all.contains(&section.id);
         let (shown, hidden) = self.shown_in_list(&full_tree, filtering || expanded, cx);
         let tree = keep_shown(&full_tree, &shown);
+        // A parent's caret folds its subsessions (`session_tree::drawn`); a search folds nothing. A parent still
+        // folding keeps them in sight until its motion ends.
+        let folds = if filtering {
+            std::collections::HashSet::new()
+        } else {
+            sb.parents_out_of_sight()
+        };
+        let (tree, summaries) = super::session_tree::drawn(&tree, &folds);
+        let unfolded = |id: &str| if filtering { 1. } else { sb.parent_unfolded(id) };
+        let at: Vec<(&str, usize)> = tree
+            .iter()
+            .map(|(session, depth)| (session.id.as_str(), *depth))
+            .collect();
+        let openness = super::session_tree::openness(&at, unfolded);
+        let folding = !filtering && sb.parents_moving();
+        if folding {
+            window.request_animation_frame();
+        }
+        let reduced = cx.reduce_motion();
         let gliding = sb.hold.moving(&key, moment);
         // A search folds nothing, as in a project.
         let folded = !filtering && sb.folded_sections.contains(&section.id);
@@ -571,24 +602,20 @@ impl Workspace {
         let listed: Option<Rc<[String]>> =
             (!filtering).then(|| active.iter().map(|session| session.id.clone()).collect());
         let place = Place::Section(section.id.clone());
-        let rows = super::sidebar_marks::in_place_while(expansion.moving() || gliding, || {
-            let crews = super::session_tree::in_crew(&tree);
-            let at: Vec<(&str, usize)> = tree
-                .iter()
-                .map(|(session, depth)| (session.id.as_str(), *depth))
-                .collect();
+        let rows = super::sidebar_marks::in_place_while(expansion.moving() || gliding || folding, || {
             let families = super::session_tree::families(&at);
             let pinned: std::collections::HashMap<&str, bool> = active
                 .iter()
                 .map(|session| (session.id.as_str(), session.pinned))
                 .collect();
-            let rows: Vec<(AnyElement, usize)> = tree
+            let rows: Vec<(AnyElement, usize, super::session_tree::Nested)> = tree
                 .iter()
-                .zip(crews)
                 .zip(&families)
+                .zip(&summaries)
                 .filter(|_| expansion.visible())
-                .map(|(((session, depth), crew), (top, last))| {
-                    let row = self.render_session_row_at(sb, session, *depth, crew, None, now_ms, palette, window, cx);
+                .map(|(((session, depth), (top, last)), family)| {
+                    let row =
+                        self.render_session_row_at(sb, session, *depth, *family, None, now_ms, palette, window, cx);
                     let open = super::sidebar_filter::Open::Code(session.id.clone());
                     let row = self.filter_cursor_mark(sb, row, &open, palette);
                     // A section's row is a drop target as a project's is (`session_drop.rs`): it takes any session.
@@ -603,7 +630,15 @@ impl Workspace {
                     });
                     let row = self.drag_row(sb, row, session, place.clone(), *depth, slot, palette, cx);
                     let row = sb.hold.draw(&key, &session.id, row, moment, window);
-                    (row, *depth)
+                    let nested = super::session_tree::Nested {
+                        height: sb.row_exits.height(
+                            [(session.id.as_str(), super::session_tree::row_height(session))],
+                            std::time::Instant::now(),
+                            reduced,
+                        ),
+                        unfolded: unfolded(&session.id),
+                    };
+                    (row, *depth, nested)
                 })
                 .collect();
             super::session_tree::nest(rows, palette)
@@ -617,10 +652,8 @@ impl Workspace {
         // The chats that didn't read say so, with the retry, where Recents said it.
         let chats_failed = (section.id == DEFAULT_SECTION && self.account_gateway().is_some())
             .then(|| {
-                self.chat_sessions
-                    .error()
-                    .cloned()
-                    .filter(|_| self.chat_sessions.list().is_empty())
+                let sessions = self.chat_sessions.state(cx);
+                sessions.error().cloned().filter(|_| sessions.list().is_empty())
             })
             .flatten()
             .map(|error| {
@@ -648,6 +681,7 @@ impl Workspace {
             show_more_link(format!("section-show-more-{id}"), palette)
                 .on_click(sb.on(move |sb, _, _, cx| {
                     sb.section_show_all.insert(id.clone());
+                    sb.save_folds();
                     cx.notify();
                 }))
                 .child(div().underline().child(super::sessions_list::show_more_label(hidden)))
@@ -677,9 +711,11 @@ impl Workspace {
         });
         // The rows fold from their real height, as a project's (`render_projects`): only the rows the limit shows
         // count, with "Show N more" under them, or the empty line.
+        // A row under a folding parent counts as far as it shows (`session_tree::openness`).
         let rows_height = sb.row_exits.height(
             tree.iter()
-                .map(|(session, _)| (session.id.as_str(), super::session_tree::row_height(session))),
+                .zip(&openness)
+                .map(|((session, _), open)| (session.id.as_str(), super::session_tree::row_height(session) * open)),
             std::time::Instant::now(),
             cx.reduce_motion(),
         ) - sb.hold.shortfall(&key, moment);
@@ -701,9 +737,32 @@ impl Workspace {
                     .opacity(value)
             },
         );
+        // Search shows a partial list; renaming keeps the input free of drag handlers.
+        let slot = (!filtering && self.org_scope.project_ui.section_renaming.is_none()).then(|| {
+            super::project_drag::ProjectSlot {
+                key: key.clone(),
+                pinned: false,
+                listed: self
+                    .groups
+                    .groups
+                    .sections()
+                    .iter()
+                    .map(|section| section_key(&section.id))
+                    .collect(),
+            }
+        });
+        let head = if let Some(slot) = &slot {
+            self.project_drag_source(head, slot, &section.name, palette, cx)
+        } else {
+            head
+        };
         let body = v_flex().child(head).child(sessions).into_any_element();
         let lit = self.drop_lit(sb, body, &place, section.id.clone(), palette, cx);
-        div().mt(px(HEAD_GAP)).child(lit).into_any_element()
+        let block = div().mt(px(HEAD_GAP)).child(lit).into_any_element();
+        match slot {
+            Some(slot) => self.project_drop_target(sb, block, slot, palette, cx),
+            None => block,
+        }
     }
 
     /// A section's head: its name, as Pinned's head (canon `head()`), or the field that names it while it is renamed
@@ -856,6 +915,11 @@ impl Workspace {
                 head.child(super::sidebar::status_mark(&mark, state, palette))
             })
             .child(actions)
+            // A section just made scrolls the list to its head (sidebar crate, `reveal.rs`).
+            .children(
+                sb.reveal
+                    .marker(|key| key == section_key(&section.id), &sb.filter.scroll),
+            )
             .when(menu_open, |head| {
                 head.child(self.render_section_menu(section, palette, cx))
             });
@@ -881,7 +945,9 @@ impl Workspace {
     ) -> (Vec<AnyElement>, usize) {
         // Stable: chats keep their own order among equal times.
         chats.sort_by_key(|chat| std::cmp::Reverse(chat.at_ms.unwrap_or(i64::MIN)));
-        let open = |chat: &crate::model::SessionSummary| matches!(self.view, View::Chat) && self.open_chat.is(&chat.id);
+        let open = |chat: &crate::model::SessionSummary| {
+            matches!(self.view, View::Chat) && self.open_chat.head(cx).is(&chat.id)
+        };
         let keep: Vec<bool> = chats.iter().map(|chat| open(chat)).collect();
         let (shown, hidden) = super::sessions_list::limited(&keep, all);
         let rows = chats

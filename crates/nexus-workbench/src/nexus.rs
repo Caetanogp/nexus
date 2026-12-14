@@ -461,13 +461,15 @@ impl Protocol for Driver {
             }]
         };
         match say {
+            Say::LinkedSteer { seq, .. } => vec![Out::LinkedSteer { seq, taken: false }],
             Say::Steer { text, images, person } if self.running => {
+                let queued = crate::driver::QueuedTurn::steer(person, &text);
                 self.waiting.push((text, images));
-                vec![Out::TurnQueued { person }]
+                vec![Out::TurnQueued(queued)]
             }
             Say::User { text, images } if self.running => {
                 self.waiting.push((text, images));
-                vec![Out::TurnQueued { person: true }]
+                vec![Out::TurnQueued(crate::driver::QueuedTurn::Person)]
             }
             Say::User { text, images } | Say::Steer { text, images, .. } => self.prompt(text, images),
             Say::Interrupt { request } => {
@@ -766,7 +768,7 @@ mod tests {
                 text: "two".into(),
                 images: Vec::new()
             }),
-            [Out::TurnQueued { person: true }]
+            [Out::TurnQueued(crate::driver::QueuedTurn::Person)]
         );
         let end = nexus.read(r#"{"type":"done","turn":1,"cost_usd":0.001,"stopped":false}"#);
         assert_eq!(reply(&end)[0]["text"], "two");
@@ -785,10 +787,13 @@ mod tests {
             images: Vec::new(),
             person,
         };
-        assert_eq!(nexus.say(steer("a notice", false)), [Out::TurnQueued { person: false }]);
+        assert_eq!(
+            nexus.say(steer("a notice", false)),
+            [Out::TurnQueued(crate::driver::QueuedTurn::Notice("a notice".into()))]
+        );
         assert_eq!(
             nexus.say(steer("the person's", true)),
-            [Out::TurnQueued { person: true }]
+            [Out::TurnQueued(crate::driver::QueuedTurn::Person)]
         );
     }
 

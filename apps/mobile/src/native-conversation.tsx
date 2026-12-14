@@ -20,6 +20,8 @@ import { nameOf, useModels } from "@/models";
 import { font, text, useTheme } from "@/theme";
 import { NativeSessionHeader } from "@/native-session-header";
 import { useComputerSession, useOptionalComputerState } from "@/computers";
+import { linkStateText } from "@/computer-status";
+import { useComputerLinkState } from "@/use-computer-links";
 import { SettingsChip } from "@/remote-settings-ui";
 import { handoffPrompt } from "@/session-handoff";
 import { SessionSettingsSheet, type SessionSettingsPage } from "@/session-settings-sheet";
@@ -29,6 +31,10 @@ import { Icon } from "@/icon";
 import { haptic } from "@/haptics";
 import { LAST_SESSION_PLACE, type SessionPlace } from "@/session-place";
 import { terminalCommands } from "@/read-only-workbench";
+import { hiddenBy } from "@/hidden-authors";
+import { HiddenNotice } from "@/hidden-notice";
+import { sessionReportTarget, threadHideTarget, threadKeys, type SessionAuthor } from "@/team-sessions";
+import { useHiddenAuthors } from "@/use-hidden-authors";
 
 /** How close to the end still counts as at the end: new events then scroll into view. */
 const FOLLOW_SLACK = 80;
@@ -71,15 +77,21 @@ export function NativeConversation({ threadId }: { threadId: string }) {
       last.save({ id: threadId, source: "synced" });
     }
   }, [last, loaded, threadId, view.deleted, view.missing]);
-  const [viewer, setViewer] = useState<{ core: typeof core; personId: string }>();
+  const [viewer, setViewer] = useState<{ core: typeof core; personId: string; organization?: string }>();
   useEffect(() => {
     const request = new AbortController();
-    void core.me(request.signal).then(({ user }) => {
-      if (!request.signal.aborted && user) setViewer({ core, personId: user.id });
+    void core.me(request.signal).then(({ user, tenant }) => {
+      if (!request.signal.aborted && user) setViewer({ core, personId: user.id, organization: tenant.kind === "personal" ? undefined : tenant.name });
     }, () => undefined);
     return () => request.abort();
   }, [core]);
   const ownThread = viewer?.core === core && viewer.personId === view.thread?.personId;
+  // Known to be a teammate's: Report and Hide show only then, never while the viewer is still unknown.
+  const viewerId = viewer?.core === core ? viewer.personId : undefined;
+  const teammate = !!viewerId && !!view.thread && view.thread.personId !== viewerId ? view.thread : undefined;
+  const author = useMember(core, teammate?.personId);
+  const { hidden } = useHiddenAuthors();
+  const hiddenEntry = teammate ? hiddenBy(hidden, threadKeys(teammate, author)) : undefined;
 
 
   const timeline = useMemo(() => syncedTimeline(view.events), [view.events]);
@@ -92,6 +104,9 @@ export function NativeConversation({ threadId }: { threadId: string }) {
   const unread = unreadCounts(view.events);
   const computerId = title?.origin?.kind === "computer" ? title.origin.computerId : "";
   const remote = useComputerSession(computerId, threadId);
+  // The computer's device link: asleep, or why it can't be reached, said where the composer's status goes.
+  const link = useComputerLinkState(computerId || undefined);
+  const linkNote = link && (link.kind === "asleep" || link.kind === "error") ? linkStateText(link, title?.origin?.kind === "computer" ? title.origin.name : "this computer") : undefined;
   const settingsState = useOptionalComputerState(remote.session);
   useEffect(() => { remote.session?.observeModel(view.thread?.model); }, [remote.session, view.thread?.model]);
   const described = useRef<object | undefined>(undefined);
@@ -134,13 +149,16 @@ export function NativeConversation({ threadId }: { threadId: string }) {
   const state = !view.thread ? null : running && view.live === "live" ? "Live" : running && view.live === "reconnecting" ? "Reconnecting…" : view.thread.status ? STATUS_WORDS[view.thread.status] : null;
   const origin = originLabel(title?.origin ?? { kind: "unknown" });
   const agentLine = [agentName(view.thread?.agent ?? null), view.thread?.model ? model(view.thread.model) : null].filter(Boolean).join(" · ") || null;
-  const header = <NativeSessionHeader title={title?.title || "Session"} origin={origin} agent={agentLine} status={state} cost={costText(view.thread?.totals.costUsd)}
+  // A hidden person's session shows none of its words, its title included.
+  const shownTitle = (!hiddenEntry && title?.title) || "Session";
+  const header = <NativeSessionHeader title={shownTitle} origin={origin} agent={agentLine} status={state} cost={costText(view.thread?.totals.costUsd)}
     onSidebar={() => navigation.dispatch(DrawerActions.openDrawer())} onDetails={() => setDetails("summary")} />;
   const startedAt = turnStartedAt(view.events);
   const settings = <SessionSettingsSheet page={details} onPage={setDetails} onClose={() => setDetails(null)} session={remote.session} state={settingsState} error={remote.error}
-    title={title?.title || "Session"} origin={origin} project={title?.projectName} agent={agentName(view.thread?.agent ?? null)}
+    title={shownTitle} origin={origin} project={hiddenEntry ? undefined : title?.projectName} agent={agentName(view.thread?.agent ?? null)}
     transcriptView={transcriptView} onTranscriptView={pickTranscriptView}
-    workbench={!!computerId && view.keyHeld === true} terminal={terminal} running={running} handoff={handoff} />;
+    workbench={!!computerId && view.keyHeld === true} terminal={terminal} running={running} handoff={handoff}
+    report={teammate ? { target: sessionReportTarget(teammate, title?.title, author, viewer?.organization), hide: threadHideTarget(teammate, viewerId, author) } : undefined} />;
   const selectedModel = settingsState.settings?.models.find((m) => m.id === settingsState.settings?.model)?.name ?? settingsState.settings?.model ?? view.thread?.model ?? "Model";
   const payer = settingsState.settings?.payer;
   const payerText = payer?.kind === "plan" ? "Plan" : payer?.kind === "apiKey" ? "API key" : payer?.kind === "gateway" ? "Nexus" : "Who pays";
@@ -160,6 +178,7 @@ export function NativeConversation({ threadId }: { threadId: string }) {
   if (view.missing) return gate(<Blank title="This session isn't here" body="It was deleted, or it belongs to another organization." />);
   if (view.error && !view.thread) return gate(<Blank title="Couldn't load this session" body={view.error} tone="danger" action={{ label: "Retry", onPress: view.retry }} />);
   if (!view.thread) return gate(<Loading alone rows={5} />);
+  if (hiddenEntry) return gate(<HiddenNotice entry={hiddenEntry} />);
 
   // An unconfirmed approver is why no event opens: the composer says so, so these notes do not guess another reason.
   const notes = unconfirmed !== undefined ? [] : [
@@ -212,11 +231,26 @@ export function NativeConversation({ threadId }: { threadId: string }) {
         ListEmptyComponent={<Text style={[styles.note, { color: theme.tertiary }]}>Nothing to show yet. It appears here as the session runs.</Text>}
         keyboardShouldPersistTaps="handled"
       />
-      {ready ? <CodeControls key={threadId} core={core} threadId={threadId} computerId={computerId || undefined} reader={ready.reader} events={timeline.events} running={running}
+      {ready ? <CodeControls key={threadId} core={core} threadId={threadId} computerId={computerId || undefined} linkNote={linkNote} reader={ready.reader} events={timeline.events} running={running}
         unlocked={view.keyHeld === true} checkingKey={view.keyHeld === undefined} unconfirmed={unconfirmed} bottom={insets.bottom} settings={composerSettings} startedAt={startedAt} /> : null}
       {settings}
     </ScreenKeyboardAvoidingView>
   );
+}
+
+/** A teammate as the organization's member list names them; `undefined` until read, or when the list is refused. */
+function useMember(core: ReturnType<typeof useCore>, personId: string | undefined): SessionAuthor | undefined {
+  const [found, setFound] = useState<{ core: typeof core; member: SessionAuthor }>();
+  useEffect(() => {
+    if (!personId) return;
+    let live = true;
+    core.members().then(({ members }) => {
+      const member = members.find((m) => m.userId === personId);
+      if (live && member) setFound({ core, member });
+    }, () => undefined);
+    return () => { live = false; };
+  }, [core, personId]);
+  return found?.core === core && found.member.userId === personId ? found.member : undefined;
 }
 
 /** What an unpaired, pending, expired or revoked phone does next. */

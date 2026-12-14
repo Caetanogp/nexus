@@ -1,8 +1,8 @@
 //! First-run onboarding: after sign-in, three optional steps about this computer, then
 //! the app. Its saved state and its rules are `crate::onboarding`.
 //!
-//! - Look: theme, text size, transparency (its presets and Fine-tune), conversation width, reduce motion and open at
-//!   login, beside a live screen of the app. The theme, the text size, the transparency and the motion apply to the
+//! - Look: theme, text size, transparency (its presets and Fine-tune), conversation width, reduce motion, agent logos
+//!   and open at login, beside a live screen of the app. The theme, the text size, the transparency and the motion apply to the
 //!   whole window at once; the width shows on the screen.
 //! - Plan: Settings › Agents and plans, embedded, so linking a Claude, ChatGPT or Google AI plan runs the same sign-in.
 //! - Project: the projects on this computer, or a new folder.
@@ -236,6 +236,11 @@ impl Workspace {
     fn onboarding_next(&mut self, skipped: bool, window: &mut Window, cx: &mut Context<Self>) {
         let Some(flow) = &self.onboarding.flow else { return };
         let (step, revisit) = (flow.step, flow.revisit);
+        // Project's primary button names the project its rows show as picked ("Open <name>"), so that project opens.
+        // "Start without a project" opens none, even after a click on a row.
+        let open = (step == Step::Project && !skipped)
+            .then(|| self.project_pick())
+            .flatten();
         let mut state = self.onboarding.state.take().unwrap_or_else(State::start);
         let next = if revisit {
             state.revisited(step, skipped);
@@ -247,7 +252,7 @@ impl Workspace {
         self.onboarding.state = Some(state);
         match next {
             Some(next) => self.go_to(next, window, cx),
-            None => self.finish_onboarding(window, cx),
+            None => self.finish_onboarding(open, window, cx),
         }
     }
 
@@ -259,14 +264,14 @@ impl Workspace {
         state.later(step);
         crate::onboarding::save(&state);
         self.onboarding.state = Some(state);
-        self.finish_onboarding(window, cx);
+        self.finish_onboarding(None, window, cx);
     }
 
-    /// The flow ends: the app arrives as after a sign-in, in the picked project when there is one.
-    fn finish_onboarding(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(flow) = self.onboarding.flow.take() else {
+    /// The flow ends: the app arrives as after a sign-in, on a new session in `open` when Project opened one.
+    fn finish_onboarding(&mut self, open: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+        if self.onboarding.flow.take().is_none() {
             return;
-        };
+        }
         self.onboarding.note = None;
         if self.sidebar.open {
             // The sidebar's own open animation (`render_sidebar`, `render_sidebar_card`), from no width to its width.
@@ -275,7 +280,7 @@ impl Workspace {
         }
         self.onboarding.runs += 1;
         self.onboarding.landing = Some(self.onboarding.runs);
-        if let Some(project) = flow.pick {
+        if let Some(project) = open {
             self.open_new_code_in(project, window, cx);
         }
         cx.notify();
@@ -528,6 +533,12 @@ impl Workspace {
                     .map(SharedString::from);
                 cx.notify();
             }));
+        let logos = crate::paths::agent_logos();
+        let logos_switch =
+            switch("onboarding-agent-logos", logos, palette).on_click(cx.listener(move |this, _, _, cx| {
+                this.onboarding.note = crate::paths::save_agent_logos(!logos).err().map(SharedString::from);
+                cx.notify();
+            }));
         let login = crate::prefs::launch_at_login(cx);
         let login_switch = switch("onboarding-login", login, palette).on_click(cx.listener(move |this, _, _, cx| {
             this.onboarding.note = crate::prefs::set_launch_at_login(cx, !login)
@@ -585,6 +596,12 @@ impl Workspace {
                     "Loops stop, and changes show at once"
                 },
                 motion_switch.into_any_element(),
+                palette,
+            ))
+            .child(row_top(
+                "Agent logos",
+                "Show which agent runs each session, as Claude's or Codex's mark",
+                logos_switch.into_any_element(),
                 palette,
             ))
             .child(row_top(
@@ -1266,6 +1283,14 @@ mod layout_tests;
 #[cfg(test)]
 #[path = "onboarding_sidebar_tests.rs"]
 mod sidebar_tests;
+
+#[cfg(test)]
+#[path = "onboarding_project_tests.rs"]
+mod project_tests;
+
+#[cfg(test)]
+#[path = "onboarding_first_run_tests.rs"]
+mod first_run_tests;
 
 #[cfg(test)]
 mod corner_tests {

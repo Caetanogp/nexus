@@ -1,0 +1,52 @@
+# The desktop app's voice feature: a hands-free call with Nexus in the Assistant and in Code sessions
+# (`apps/desktop/ARCHITECTURE.md`, step 4). Uses only the base crates. Every dependency at the app's versions.
+[package]
+name = "nexus-desktop-voice"
+description = "Nexus Desktop's voice mode: the call, its microphone and voices, the pane and the end-of-call card."
+version = "0.1.0"
+edition = "2024"
+rust-version.workspace = true
+publish = false
+license = "MIT"
+
+[features]
+# `fakes`, for the app's tests. `cfg(test)` is set only for this crate's own tests.
+test-support = []
+
+[dependencies]
+gpui-kit = { version = "=0.9.0", features = ["tree-sitter-languages"] }
+nexus-client = { path = "../nexus-client", features = ["mcp"] }
+nexus-workbench = { path = "../nexus-workbench", features = ["opencode"] }
+nexus-desktop-core = { path = "../nexus-desktop-core" }
+nexus-desktop-ui = { path = "../nexus-desktop-ui" }
+nexus-desktop-services = { path = "../nexus-desktop-services" }
+nexus-desktop-models = { path = "../nexus-desktop-models" }
+serde_json = { version = "=1.0.157", features = ["preserve_order"] }
+serde = { version = "1", features = ["derive"] }
+tokio = { version = "=1.53.3", features = ["rt-multi-thread", "sync", "time", "process", "io-util", "macros"] }
+futures = "=0.3.34"
+chrono = { version = "=0.4.45", default-features = false, features = ["clock", "std"] }
+# The Gateway's voice streams over a WebSocket (`gateway_voice.rs`).
+tokio-tungstenite = { version = "0.28", default-features = false, features = ["connect", "rustls-tls-native-roots"] }
+base64 = "=0.22.1"
+log = { version = "=0.4.35", features = ["std"] }
+regex = "=1.13.1"
+# An answer's Markdown read as sentences to say (`spoken.rs`): the parser GPUI Kit's Markdown view already uses.
+markdown = "=1.0.0"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6.3"
+# `NSSpeechSynthesizer`: the system's voice (`speaker.rs`).
+objc2-app-kit = { version = "0.3.2", features = ["NSApplication", "NSResponder", "NSRunningApplication", "NSSound", "NSSpeechSynthesizer", "NSWorkspace"] }
+objc2-foundation = "0.3.2"
+# The microphone with echo cancellation (`voice_io.rs`): the voice-processing I/O audio unit. The versions and
+# features cpal's CoreAudio backend already uses.
+objc2-audio-toolbox = { version = "0.3.2", default-features = false, features = ["std", "bitflags", "objc2-core-audio-types", "AUComponent", "AudioComponent", "AudioOutputUnit", "AudioUnitProperties"] }
+objc2-core-audio-types = { version = "0.3.2", default-features = false, features = ["std", "bitflags", "CoreAudioBaseTypes"] }
+
+[dev-dependencies]
+# GPUI's test platform (`TestAppContext`) for the pane's tests.
+gpui-pre = { version = "=0.3.11", features = ["test-support"] }
+nexus-desktop-ui = { path = "../nexus-desktop-ui", features = ["test-support"] }
+nexus-desktop-services = { path = "../nexus-desktop-services", features = ["test-support"] }
+nexus-desktop-models = { path = "../nexus-desktop-models", features = ["test-support"] }

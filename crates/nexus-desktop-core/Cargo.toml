@@ -6,7 +6,7 @@ name = "nexus-desktop-core"
 description = "Nexus for desktop's core: settings, managed policy, keychain secrets and the device key, shared by every desktop shell."
 version = "0.1.0"
 edition = "2024"
-rust-version = "1.94"
+rust-version.workspace = true
 publish = false
 license = "MIT"
 
@@ -15,13 +15,15 @@ license = "MIT"
 rusqlite = { version = "=0.41.1", features = ["bundled"] }
 # The managed config (`config`) and the device key's crypto (`e2e`).
 nexus-client = { path = "../nexus-client" }
+# The `nexus` CLI's config variable, for the agents' own config (src/agent_cli_config.rs).
+nexus-credentials.workspace = true
 nexus-local-agents = { path = "../nexus-local-agents" }
 # Settings' orchestration limits and worktree cleanup rules.
 nexus-workbench = { path = "../nexus-workbench" }
 nexus-providers = { path = "../nexus-providers" }
 # Settings' check of an SSH destination before a server is added (`ssh::valid_destination`).
 nexus-remote = { path = "../nexus-remote" }
-serde = { version = "=1.0.229", features = ["derive"] }
+serde = { version = "=1.0.230", features = ["derive"] }
 serde_json = { version = "=1.0.157", features = ["preserve_order"] }
 base64 = "=0.22.1"
 # The token in the OS credential store: Keychain (macOS), Credential Manager (Windows), Secret Service (Linux).
@@ -30,7 +32,7 @@ keyring = "=4.2.0"
 zeroize = "=1.9.1"
 # The OS's config folder (src/settings.rs `config_dir`).
 dirs = "=7.0.0"
-# The agent API's base URL and the links a reply carries (src/agent.rs).
+# The agent API's base URL and the links a reply carries (nexus-desktop-models' src/agent.rs).
 url = "=2.5.9"
 # The organization's notifications loop (src/path_notices.rs): its waits, its lock and its wake-up.
 tokio = { version = "=1.53.3", features = ["macros", "sync", "time"] }
@@ -54,14 +56,16 @@ zbus = "=5.19.0"
 # Group Policy on Windows (src/policy.rs): HKLM\Software\Policies\Nexus.
 [target.'cfg(windows)'.dependencies]
 winreg = "=0.56.0"
+# The sealed vault's DPAPI (src/dpapi.rs), with the agent sandbox on.
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security_Cryptography"] }
 
 [dev-dependencies]
-nexus-credentials.workspace = true
 # src/path_notices.rs's and src/signals.rs's tests run against a fake Gateway on a local port.
 tokio = { version = "=1.53.3", features = ["io-util", "macros", "net", "rt-multi-thread", "sync", "time"] }
 
 [lints.rust]
-# Denied, not forbidden: src/policy.rs's macOS reader calls CFPreferences (two FFI calls), allowed in that module alone.
+# Denied, not forbidden: src/policy.rs's macOS reader calls CFPreferences (two FFI calls), and src/dpapi.rs calls DPAPI
+# on Windows; allowed in those modules alone.
 unsafe_code = "deny"
 
 [lints.clippy]

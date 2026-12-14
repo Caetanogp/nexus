@@ -39,19 +39,40 @@ pub enum Message {
     Control(Control),
     #[serde(rename = "error")]
     Error(ErrorMessage),
+    /// The highest numbered message processed (LINK.md, Reliability).
+    #[serde(rename = "ack")]
+    Ack { n: u64 },
+    /// Sent right before an intentional close, with why ([`Bye`]).
+    #[serde(rename = "bye")]
+    Bye { reason: String },
     #[serde(other)]
     Unknown,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+/// The feature that resumes a link session after a drop (LINK.md, Reliability).
+pub const RESUME: &str = "resume";
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Auth {
     pub device: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub computer: Option<String>,
     pub sig: String,
+    /// The features this side offers: [`RESUME`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub features: Vec<String>,
+    /// The phone's session to resume, and the highest number it processed from the computer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resume: Option<Resume>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Resume {
+    pub session: String,
+    pub n: u64,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Hello {
     pub name: String,
@@ -59,6 +80,89 @@ pub struct Hello {
     pub capabilities: Vec<String>,
     pub direct: Vec<String>,
     pub server_time: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub features: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resumed: Option<bool>,
+    /// With `resumed: true`: the highest number the computer processed from the phone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub n: Option<u64>,
+    /// The direct listener over TLS (LINK.md 10.9): present only while `direct` is non-empty.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub direct_tls: Option<DirectTls>,
+}
+
+/// `hello.directTls`: the pin of the direct listener's certificate, and `direct`'s URLs with the scheme `wss`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DirectTls {
+    /// `base64url(SHA-256(certificate DER))`, no padding.
+    pub cert: String,
+    pub urls: Vec<String>,
+}
+
+impl DirectTls {
+    /// The TLS twin of `direct`: the same addresses, port and order, with `wss`. None when `direct` is empty.
+    pub fn beside(cert: &str, direct: &[String]) -> Option<DirectTls> {
+        let urls: Vec<String> = direct
+            .iter()
+            .filter_map(|url| url.strip_prefix("ws://"))
+            .map(|rest| format!("wss://{rest}"))
+            .collect();
+        (!urls.is_empty()).then(|| DirectTls {
+            cert: cert.into(),
+            urls,
+        })
+    }
+}
+
+/// Why a side closes the link on purpose: the `reason` of a `bye`, and the WebSocket close code that stands for it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Bye {
+    /// Not a `bye` reason: a protocol error (a gap in the numbering, a message that does not open).
+    Protocol,
+    Replaced,
+    Revoked,
+    RemoteControlOff,
+    Policy,
+    ComputerSleeping,
+    ShuttingDown,
+    SignedOut,
+}
+
+impl Bye {
+    pub fn reason(self) -> &'static str {
+        match self {
+            Bye::Protocol => "protocol",
+            Bye::Replaced => "replaced",
+            Bye::Revoked => "revoked",
+            Bye::RemoteControlOff => "remote_control_off",
+            Bye::Policy => "policy",
+            Bye::ComputerSleeping => "computer_sleeping",
+            Bye::ShuttingDown => "shutting_down",
+            Bye::SignedOut => "signed_out",
+        }
+    }
+
+    /// The close code: 4000 protocol, 4001 replaced, 4002 revoked, 4003 remote_control_off, 4004 policy,
+    /// 4005 computer_sleeping, 4006 shutting_down. Signed out closes as revoked: the link's access ended.
+    pub fn code(self) -> u16 {
+        match self {
+            Bye::Protocol => 4000,
+            Bye::Replaced => 4001,
+            Bye::Revoked | Bye::SignedOut => 4002,
+            Bye::RemoteControlOff => 4003,
+            Bye::Policy => 4004,
+            Bye::ComputerSleeping => 4005,
+            Bye::ShuttingDown => 4006,
+        }
+    }
+
+    /// Whether a `bye` goes before the close. A protocol error has none.
+    pub fn says_bye(self) -> bool {
+        self != Bye::Protocol
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -134,6 +238,21 @@ impl Message {
         serde_json::from_slice(json)
     }
 
+    /// Whether this message carries a number `n` on a resumable link: all but `auth`, `hello`, `ping`, `pong`, `ack` and
+    /// `bye`.
+    pub fn numbered(&self) -> bool {
+        !matches!(
+            self,
+            Message::Auth(_)
+                | Message::Hello(_)
+                | Message::Ping { .. }
+                | Message::Pong { .. }
+                | Message::Ack { .. }
+                | Message::Bye { .. }
+                | Message::Unknown
+        )
+    }
+
     pub fn error(id: Option<String>, code: &str, message: Option<&str>) -> Message {
         Message::Error(ErrorMessage {
             id,
@@ -188,9 +307,51 @@ mod tests {
             capabilities: vec!["start".into()],
             direct: vec![],
             server_time: "2026-12-04T10:00:00.000Z".into(),
+            ..Hello::default()
         }))
         .expect("json");
         assert_eq!(hello["serverTime"], "2026-12-04T10:00:00.000Z");
+        assert!(hello.get("directTls").is_none(), "no direct path, no directTls");
+        let direct = vec![
+            "ws://192.168.1.20:49200/v1/link".to_string(),
+            "ws://[fd00::5]:49200/v1/link".to_string(),
+            "ws://[fe80::5%25en0]:49200/v1/link".to_string(),
+        ];
+        let pin = "q83vEjRWeJCrze8SNFZ4kKvN7xI0VniQq83vEjRWeJA";
+        let hello = serde_json::to_value(Message::Hello(Hello {
+            name: "Mac".into(),
+            generation: 3,
+            capabilities: vec![],
+            direct_tls: DirectTls::beside(pin, &direct),
+            direct,
+            server_time: "2026-12-04T10:00:00.000Z".into(),
+            ..Hello::default()
+        }))
+        .expect("json");
+        assert_eq!(
+            hello,
+            json!({
+                "type": "hello",
+                "name": "Mac",
+                "generation": 3,
+                "capabilities": [],
+                "direct": [
+                    "ws://192.168.1.20:49200/v1/link",
+                    "ws://[fd00::5]:49200/v1/link",
+                    "ws://[fe80::5%25en0]:49200/v1/link"
+                ],
+                "serverTime": "2026-12-04T10:00:00.000Z",
+                "directTls": {
+                    "cert": pin,
+                    "urls": [
+                        "wss://192.168.1.20:49200/v1/link",
+                        "wss://[fd00::5]:49200/v1/link",
+                        "wss://[fe80::5%25en0]:49200/v1/link"
+                    ]
+                }
+            })
+        );
+        assert_eq!(DirectTls::beside(pin, &[]), None);
         let thread = serde_json::to_value(Message::Thread(Thread {
             thread_id: "t".into(),
             summary: serde_json::from_value(json!({"title":"A","lastSeq":3})).expect("map"),

@@ -1,0 +1,322 @@
+{
+  "paths": {
+    "/v1/sessions": {
+      "post": {
+        "operationId": "createSession",
+        "x-nexus-refusal-codes": {
+          "400": [
+            "agent_model_mismatch",
+            "agent_retired",
+            "ambiguous_local_device",
+            "cloud_refused",
+            "credential_conflict",
+            "device_needs_local",
+            "device_unavailable",
+            "idempotency_key_required",
+            "incomplete_identity_headers",
+            "invalid_agent",
+            "invalid_device",
+            "invalid_effort",
+            "invalid_idempotency_key",
+            "invalid_location",
+            "invalid_model",
+            "invalid_operator_grant",
+            "invalid_payer",
+            "invalid_permission_mode",
+            "invalid_project",
+            "invalid_prompt",
+            "invalid_repo",
+            "invalid_request",
+            "invalid_started_by",
+            "mixed_identity_headers",
+            "model_coming_soon",
+            "model_required",
+            "nul_in_string",
+            "operator_header_refused",
+            "payer_mismatch",
+            "payer_unsupported",
+            "project_id_unsupported",
+            "repo_and_project",
+            "start_options_need_cloud",
+            "unknown_model",
+            "unsupported_cloud_model"
+          ],
+          "401": [
+            "client_revoked",
+            "invalid_credential",
+            "invalid_proxy_signature",
+            "invalid_ui_signature",
+            "missing_credential",
+            "proxy_signature_required",
+            "ui_signature_required"
+          ],
+          "402": [
+            "budget_exceeded",
+            "payment_past_due"
+          ],
+          "403": [
+            "agent_session_token",
+            "agents_secret_refused",
+            "assistant_proof_refused",
+            "client_scope",
+            "cloud_not_enabled",
+            "connection_expired",
+            "connection_required",
+            "connector_disabled",
+            "connector_not_offered",
+            "forbidden",
+            "gateway_access_denied",
+            "identity_unknown",
+            "machine_token_scope",
+            "module_key",
+            "not_a_member",
+            "not_in_team",
+            "operator_grant_invalid",
+            "operator_scope",
+            "person_only",
+            "personal_connectors_blocked",
+            "role_required"
+          ],
+          "404": [
+            "not_found",
+            "project_not_found",
+            "unknown_team"
+          ],
+          "408": [
+            "request_timeout"
+          ],
+          "409": [
+            "cloud_feature_unsupported",
+            "cloud_refused",
+            "conflict",
+            "depth_limit",
+            "fan_out_limit",
+            "github_connection_required",
+            "idempotency_in_progress",
+            "idempotency_interrupted",
+            "idempotency_response_not_stored",
+            "local_host_asleep",
+            "machine_gone",
+            "no_local_computer",
+            "no_runner_provider",
+            "project_archived",
+            "project_has_no_repos",
+            "repo_setup_unavailable",
+            "runner_egress_unsupported",
+            "snapshot_data_expired",
+            "tree_spend_cap"
+          ],
+          "413": [
+            "request_too_large"
+          ],
+          "422": [
+            "cloud_refused",
+            "idempotency_key_reused"
+          ],
+          "426": [
+            "cli_too_old",
+            "desktop_revoked"
+          ],
+          "428": [
+            "idempotency_key_required"
+          ],
+          "429": [
+            "client_concurrency_limit",
+            "cloud_busy",
+            "cloud_daily_starts",
+            "cloud_machine_limit",
+            "cloud_trial_busy",
+            "cloud_trial_limit",
+            "concurrency_limit",
+            "rate_limited"
+          ],
+          "4XX": [
+            "browser_not_ready",
+            "desktop_not_ready",
+            "idempotency_in_progress",
+            "invalid_port",
+            "invalid_ssh_key",
+            "machine_not_running",
+            "port_reserved",
+            "sandbox_direct_failed",
+            "sandbox_not_ready",
+            "sandbox_restoring",
+            "sandbox_securing",
+            "sandbox_starting",
+            "ssh_host_key_unavailable"
+          ],
+          "502": [
+            "cloud_provider_error",
+            "upstream_error"
+          ],
+          "503": [
+            "cloud_stopped",
+            "cloud_unavailable",
+            "database_busy",
+            "draining",
+            "operator_log_unavailable",
+            "overloaded",
+            "request_body_budget_full"
+          ],
+          "504": [
+            "timeout"
+          ],
+          "5XX": [
+            "browser_not_ready",
+            "desktop_not_ready",
+            "idempotency_in_progress",
+            "invalid_port",
+            "invalid_ssh_key",
+            "machine_not_running",
+            "port_reserved",
+            "sandbox_direct_failed",
+            "sandbox_not_ready",
+            "sandbox_restoring",
+            "sandbox_securing",
+            "sandbox_starting",
+            "ssh_host_key_unavailable"
+          ]
+        }
+      }
+    },
+    "/v1/cloud/machines": {
+      "post": {
+        "operationId": "createCloudMachine",
+        "x-nexus-refusal-codes": {
+          "400": [
+            "cloud_refused",
+            "credential_conflict",
+            "incomplete_identity_headers",
+            "invalid_idempotency_key",
+            "invalid_operator_grant",
+            "invalid_request",
+            "invalid_session_id",
+            "mixed_identity_headers",
+            "nul_in_string",
+            "operator_header_refused"
+          ],
+          "401": [
+            "client_revoked",
+            "invalid_credential",
+            "invalid_proxy_signature",
+            "invalid_ui_signature",
+            "missing_credential",
+            "proxy_signature_required",
+            "ui_signature_required"
+          ],
+          "402": [
+            "budget_exceeded",
+            "payment_past_due"
+          ],
+          "403": [
+            "agent_session_token",
+            "agents_secret_refused",
+            "assistant_proof_refused",
+            "client_scope",
+            "cloud_not_enabled",
+            "forbidden",
+            "gateway_access_denied",
+            "identity_unknown",
+            "machine_token_scope",
+            "module_key",
+            "not_a_member",
+            "not_in_team",
+            "operator_grant_invalid",
+            "operator_scope",
+            "person_only",
+            "role_required"
+          ],
+          "404": [
+            "not_found",
+            "unknown_team"
+          ],
+          "408": [
+            "request_timeout"
+          ],
+          "409": [
+            "cloud_feature_unsupported",
+            "cloud_refused",
+            "conflict",
+            "idempotency_in_progress",
+            "idempotency_interrupted",
+            "idempotency_response_not_stored",
+            "machine_gone",
+            "no_runner_provider",
+            "runner_egress_unsupported",
+            "snapshot_data_expired"
+          ],
+          "413": [
+            "request_too_large"
+          ],
+          "422": [
+            "cloud_refused",
+            "idempotency_key_reused"
+          ],
+          "426": [
+            "cli_too_old",
+            "desktop_revoked"
+          ],
+          "428": [
+            "idempotency_key_required"
+          ],
+          "429": [
+            "client_concurrency_limit",
+            "cloud_busy",
+            "cloud_daily_starts",
+            "cloud_machine_limit",
+            "cloud_trial_busy",
+            "cloud_trial_limit",
+            "concurrency_limit",
+            "rate_limited"
+          ],
+          "4XX": [
+            "browser_not_ready",
+            "desktop_not_ready",
+            "idempotency_in_progress",
+            "invalid_port",
+            "invalid_ssh_key",
+            "machine_not_running",
+            "port_reserved",
+            "sandbox_direct_failed",
+            "sandbox_not_ready",
+            "sandbox_restoring",
+            "sandbox_securing",
+            "sandbox_starting",
+            "ssh_host_key_unavailable"
+          ],
+          "502": [
+            "cloud_provider_error",
+            "upstream_error"
+          ],
+          "503": [
+            "cloud_stopped",
+            "cloud_unavailable",
+            "database_busy",
+            "draining",
+            "operator_log_unavailable",
+            "overloaded",
+            "request_body_budget_full"
+          ],
+          "504": [
+            "timeout"
+          ],
+          "5XX": [
+            "browser_not_ready",
+            "desktop_not_ready",
+            "idempotency_in_progress",
+            "invalid_port",
+            "invalid_ssh_key",
+            "machine_not_running",
+            "port_reserved",
+            "sandbox_direct_failed",
+            "sandbox_not_ready",
+            "sandbox_restoring",
+            "sandbox_securing",
+            "sandbox_starting",
+            "ssh_host_key_unavailable"
+          ]
+        }
+      }
+    }
+  }
+}

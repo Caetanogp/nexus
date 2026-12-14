@@ -155,4 +155,77 @@ describe("web links", () => {
     }
     expect(webLinkKind("https://ui.acme.dev/pricing")).toBe("other");
   });
+
+  it("opens a signed file URL in-app and keeps its query intact", async () => {
+    const { openWeb } = await import("./web-links");
+    const { openBrowserAsync } = await import("expo-web-browser");
+    const url = "https://storage.nexus.inc/files/report.pdf?signature=signed";
+    expect(await openWeb(url, { inApp: true })).toBe(true);
+    expect(openBrowserAsync).toHaveBeenLastCalledWith(url);
+  });
+
+  it("counts each bare Nexus domain as Nexus's", () => {
+    for (const host of ["nexus.inc", "nexus.xyz", "NEXUS.XYZ."]) expect(nexusHost(host), host).toBe(true);
+    expect(webLinkKind("https://nexus.xyz/support")).toBe("nexus");
+    expect(nexusHost("notnexus.xyz")).toBe(false);
+    expect(webLinkKind("https://nexus.xyz.example.com/pricing")).toBe("other");
+  });
+
+  it("never opens a purchase page on a bare Nexus domain", async () => {
+    const { openWeb } = await import("./web-links");
+    const { openBrowserAsync } = await import("expo-web-browser");
+    const { Linking } = await import("react-native");
+    vi.mocked(openBrowserAsync).mockClear();
+    vi.mocked(Linking.openURL).mockClear();
+    for (const url of ["https://nexus.xyz/pricing", "https://nexus.xyz/app/acme/settings/billing", "https://nexus.inc/pricing"]) {
+      expect(webLinkKind(url), url).toBe("purchase");
+      expect(await openWeb(url), url).toBe(false);
+      expect(await openWeb(url, { inApp: true }), url).toBe(false);
+    }
+    expect(openBrowserAsync).not.toHaveBeenCalled();
+    expect(Linking.openURL).not.toHaveBeenCalled();
+  });
+
+  it("opens a Nexus UI link in Safari, marked via=ios, even when asked to open it in-app", async () => {
+    const { openWeb } = await import("./web-links");
+    const { openBrowserAsync } = await import("expo-web-browser");
+    const { Linking, Platform } = await import("react-native");
+    vi.mocked(openBrowserAsync).mockClear();
+    vi.mocked(Linking.openURL).mockClear();
+    Platform.OS = "ios";
+    try {
+      for (const url of ["https://nexus.inc/app/acme/sessions/s_1", "https://nexus.xyz/support", "https://dev.nexus.inc/app/acme/agent"]) {
+        expect(await openWeb(url, { inApp: true }), url).toBe(true);
+        expect(Linking.openURL).toHaveBeenLastCalledWith(`${url}?via=ios`);
+      }
+      expect(await openWeb("https://ui.acme.dev/support", { inApp: true, ui: "https://ui.acme.dev" })).toBe(true);
+      expect(Linking.openURL).toHaveBeenLastCalledWith("https://ui.acme.dev/support?via=ios");
+    } finally {
+      Platform.OS = "android";
+    }
+    expect(openBrowserAsync).not.toHaveBeenCalled();
+  });
+
+  it("opens a signed link in-app, unmarked, on another site or a Nexus service host", async () => {
+    const { openWeb } = await import("./web-links");
+    const { openBrowserAsync } = await import("expo-web-browser");
+    const { Linking, Platform } = await import("react-native");
+    vi.mocked(openBrowserAsync).mockClear();
+    vi.mocked(Linking.openURL).mockClear();
+    Platform.OS = "ios";
+    try {
+      for (const url of [
+        "https://desktop.boat.test/stream.html?hostId=h1#token=tok",
+        "https://bucket.storage.test/files/report.pdf?X-Amz-Signature=signed",
+        "https://stream.nexus.inc/desktop?token=x%2Fy#view",
+        "https://files.nexus.xyz/report.pdf?signature=signed",
+      ]) {
+        expect(await openWeb(url, { inApp: true }), url).toBe(true);
+        expect(openBrowserAsync).toHaveBeenLastCalledWith(url);
+      }
+    } finally {
+      Platform.OS = "android";
+    }
+    expect(Linking.openURL).not.toHaveBeenCalled();
+  });
 });

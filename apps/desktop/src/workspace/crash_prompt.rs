@@ -165,7 +165,7 @@ impl Workspace {
                 .await;
             let Some((seen, os_version)) = found else { return };
             let _ = this.update_in(cx, |this, window, cx| {
-                if crate::paths::error_reports() {
+                if crate::setup::setting_locks::error_reports(cx) {
                     this.send_crash_unasked(seen, os_version, window, cx);
                 } else {
                     let prompt = this.prompts.crash_prompt.clone();
@@ -244,7 +244,7 @@ impl Render for CrashPrompt {
         let Some(open) = self.open.as_ref() else {
             return div().into_any_element();
         };
-        let always = crate::paths::error_reports();
+        let always = crate::setup::setting_locks::error_reports(cx);
         let button = |id: &'static str, label: &'static str, primary: bool| {
             div()
                 .id(id)
@@ -384,8 +384,12 @@ impl Render for CrashPrompt {
                             .child("Always send crash reports to the team, with my name and email, without asking"),
                     )
                     .on_click(cx.listener(|_, _, _, cx| {
-                        // A failed save is logged; the checkbox shows the saved value.
-                        let _ = crate::paths::save_error_reports(!crate::paths::error_reports());
+                        // A failed save, or the organization's lock, leaves the value as it is; the checkbox shows
+                        // the effective one.
+                        let on = crate::setup::setting_locks::error_reports(cx);
+                        if let Err(error) = crate::setup::setting_locks::save_error_reports(!on, cx) {
+                            log::info!("crash reports not changed: {error}");
+                        }
                         cx.notify();
                     })),
             )

@@ -1,0 +1,15 @@
+# Signed out, the app opens on the sign-in screen with its sign-in methods.
+# Run: maestro test -e APP_ID=<application id> apps/mobile/.maestro
+appId: ${APP_ID}
+---
+# action: app.launch-signed-out
+- launchApp:
+    clearState: true
+# A debug build loads its JavaScript from Metro: the first bundle can take minutes.
+- extendedWaitUntil:
+    visible: "Sign in to Nexus"
+    timeout: 300000
+
+# action: auth.see-sign-in-methods
+- assertVisible: "Continue with Google"
+- assertVisible: "Sign in with email"

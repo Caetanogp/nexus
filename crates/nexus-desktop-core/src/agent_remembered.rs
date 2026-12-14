@@ -169,7 +169,7 @@ mod tests {
             }]
         );
         assert!(remembered_notes(&notice("memory", "forgotten", note.clone())).is_empty());
-        assert!(remembered_notes(&notice("errands", "remembered", note)).is_empty());
+        assert!(remembered_notes(&notice("watches", "remembered", note)).is_empty());
         assert!(remembered_notes(&notice("memory", "remembered", json!({ "id": "", "text": "x" }))).is_empty());
         // An older server leaves the note out: the notice keeps its own text.
         let older =

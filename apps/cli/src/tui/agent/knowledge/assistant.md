@@ -23,7 +23,7 @@ nexus agent chat                                       # one conversation, in a 
 - Nexus UI and Nexus for desktop show it as the Assistant pane, where the agent API is set up.
 - In Nexus UI the pane reads like a text thread. Its ⋯ menu starts a new conversation and opens the other views.
 - In Nexus UI a hover or a long-press on a message adds a reaction, which the browser keeps. The ⋯ menu mutes sounds.
-- The Assistant thread shows the step that runs, up to three quick replies under a question, and each errand's card.
+- The Assistant thread shows the step that runs and up to three quick replies under a question.
 - A question can need an account the person has not connected. The answer then names the connector and its link.
 - In the Assistant pane, that answer ends with a Connect card, which opens the connector in Nexus UI.
 - ⌘I, or a click on the pane's Nexus header, opens its contact card. Its rows link to the Assistant's views.
@@ -33,13 +33,12 @@ nexus agent chat                                       # one conversation, in a 
 - Voice mode needs Gateway's speech-to-text service. Without it, voice mode is off.
 - Dictation is free. Nexus's own voice for the answers costs about 4.5 cents a minute, from the free start or the balance.
 - When the balance or a budget does not cover it, Nexus answers with the device's voice. Nothing else stops.
-- An errand is a job the person handed it. The `errands` topic covers errands, the Errands view and projects.
 - Do not answer for it, and do not claim its memory. Ask it with the command when the person wants its answer.
 
 ## On the phone
 
-- Nexus for iPhone and Android has the Assistant as the drawer's first row: the brief, quick replies and errand cards.
-- The ⋯ button in its bar opens the menu: History, New conversation, Errands, Projects and Assistant settings.
+- Nexus for iPhone and Android has the Assistant as the drawer's first row: the brief and quick replies.
+- The ⋯ button in its bar opens the menu: History, New conversation and Nexus settings.
 - Account › Assistant opens Memory, Discover, Privacy and Passwords.
 - Memory lists the memory files. Tap a fact to see its source, edit it or delete it.
 - On the phone, the person can ask "Text Ana that I'm running late" or "Invite Ana to Nexus".

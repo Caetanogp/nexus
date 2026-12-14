@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { computerIssue, computerState, issueText, issueWords, onlineText, removals, REMOVE_AND_REVOKE, REMOVE_FROM_LIST, removeFromListText, STATE_DETAIL, STATE_WORDS } from "./computer-status";
+import { computerIssue, computerState, issueText, issueWords, linkStateText, linkStateWords, onlineText, removals, REMOVE_AND_REVOKE, REMOVE_FROM_LIST, removeFromListText, STATE_DETAIL, STATE_WORDS } from "./computer-status";
 
 describe("what the phone says about each computer", () => {
   it("names a verified computer's state: online, offline, or Remote control off", () => {
@@ -48,5 +48,18 @@ describe("what the phone says about each computer", () => {
     expect(issueText({ reason: "untrusted" })).toContain("Connect them again");
     expect(issueText({ reason: "invalid" })).toContain("Couldn't verify");
     expect(issueWords({ reason: "unconfirmed" })).toBe("Not trusted yet");
+  });
+});
+
+describe("what the phone says about a computer's device link", () => {
+  it("names each state in a few words, and in a sentence that says what happens next", () => {
+    expect(linkStateWords({ kind: "direct" })).toBe("Online · same network");
+    expect(linkStateWords({ kind: "relay" })).toBe("Online");
+    expect(linkStateWords({ kind: "asleep" })).toBe("Asleep");
+    expect(linkStateText({ kind: "asleep" }, "Studio")).toBe("Asleep — Nexus will reconnect when it wakes.");
+    expect(linkStateText({ kind: "error", reason: "revoked" }, "Studio")).toMatch(/^This phone was removed from the computer/);
+    expect(linkStateText({ kind: "error", reason: "taken_over" }, "Studio")).toMatch(/^Another Nexus took over this computer/);
+    expect(linkStateText({ kind: "error", reason: "remote_control_off" }, "Studio")).toBe("Turn on Remote control on Studio.");
+    expect(linkStateText({ kind: "offline" }, "Studio")).toBe("Studio is offline. Open Nexus on it to use it from here.");
   });
 });

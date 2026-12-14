@@ -125,33 +125,29 @@ describe("the sounds", () => {
 describe("the menu", () => {
   const where = (groups: ReturnType<typeof menuRows>) => groups.map((rows) => rows.map((row) => row.action ?? row.href));
 
-  it("lists the thread's actions, the Assistant's pages, then its settings", () => {
-    expect(where(menuRows({ history: true, conversation: true, errands: true }))).toEqual([
-      ["history", "new"],
-      ["/errands", "/assistant-projects"],
-      ["/assistant-settings"],
-    ]);
+  it("lists the thread's actions, then its settings", () => {
+    expect(where(menuRows({ history: true, conversation: true }))).toEqual([["history", "new"], ["/assistant-settings"]]);
   });
 
-  it("leaves out History without shared conversations, New on an empty thread, and the pages without errands", () => {
-    expect(where(menuRows({ history: false, conversation: false, errands: false }))).toEqual([["/assistant-settings"]]);
-    expect(where(menuRows({ history: false, conversation: true, errands: false }))).toEqual([["new"], ["/assistant-settings"]]);
+  it("leaves out History without shared conversations, and New on an empty thread", () => {
+    expect(where(menuRows({ history: false, conversation: false }))).toEqual([["/assistant-settings"]]);
+    expect(where(menuRows({ history: false, conversation: true }))).toEqual([["new"], ["/assistant-settings"]]);
   });
 
   it("runs the thread's actions, and opens a page's row", () => {
-    const [[history, fresh], [errands]] = menuRows({ history: true, conversation: true, errands: true });
+    const [[history, fresh], [settings]] = menuRows({ history: true, conversation: true });
     const onAction = vi.fn();
     const open = vi.fn();
     pickRow(fresh, onAction, open);
     pickRow(history, onAction, open);
-    pickRow(errands, onAction, open);
+    pickRow(settings, onAction, open);
     expect(onAction.mock.calls).toEqual([["new"], ["history"]]);
-    expect(open.mock.calls).toEqual([["/errands"]]);
+    expect(open.mock.calls).toEqual([["/assistant-settings"]]);
   });
 
   it("dims History and New conversation while an answer runs, never a page", () => {
-    const [[history, fresh], [errands], [settings]] = menuRows({ history: true, conversation: true, errands: true });
-    expect([history, fresh, errands, settings].map((row) => rowDisabled(row, true))).toEqual([true, true, false, false]);
+    const [[history, fresh], [settings]] = menuRows({ history: true, conversation: true });
+    expect([history, fresh, settings].map((row) => rowDisabled(row, true))).toEqual([true, true, false]);
     expect([history, fresh].map((row) => rowDisabled(row, false))).toEqual([false, false]);
   });
 });

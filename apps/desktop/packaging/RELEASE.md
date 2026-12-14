@@ -3,6 +3,8 @@
 This page is for the people who release Nexus for desktop. It says how to cut a beta or a stable release, how to
 rehearse one, and what the release needs. The workflow is `.github/workflows/release.yml`.
 
+To release without reading the design, follow [RELEASE-YOURSELF.md](RELEASE-YOURSELF.md), step by step.
+
 Every release is a "Run workflow" on `release.yml`, from `main`. A tag pushed by hand starts nothing: the environments
 take only the branch `main`, so a run on a tag or another branch could read no secret.
 
@@ -12,12 +14,33 @@ take only the branch `main`, so a run on a tag or another branch could read no s
 | stable | `v<x.y.z>` | `desktop/stable/` | the stable key (`updater-keys-stable.txt`, `STABLE_UPDATER_PRIVATE_KEY`) |
 | rehearsal | none | none: it publishes nothing | what `release` holds, or a throwaway key |
 
-A stable or internal install never moves to the beta by itself. It does not read the beta feed, and it refuses a beta
-version. To try the beta, install a beta by hand from this repository's releases. The beta's GitHub release says so too.
+To join the beta, a person picks Beta in Settings › App and gets the newer of beta and stable. To leave, they pick
+Stable there, and the app keeps its beta until a stable release is newer.
 
-Internal and beta installs also read the stable feed and take the newer release, so no one stays behind stable. Each
-feed's files are checked with that feed's keys: a build carries its own channel's keys in `NEXUS_UPDATER_PUBKEY` and
-the stable keys in `NEXUS_UPDATER_STABLE_PUBKEY`. No path installs an older version.
+A stable install never moves to the beta by itself. Nexus staff choose like everyone else. A version
+without the choice refuses a beta version. On such a version, install a beta by hand from this repository's releases.
+The beta's GitHub release says so too.
+
+Beta installs also read the stable feed and take the newer release, so no one stays behind stable. Each feed's files
+are checked with that feed's keys. A build carries its own channel's keys in `NEXUS_UPDATER_PUBKEY`, the stable keys
+in `NEXUS_UPDATER_STABLE_PUBKEY` and the beta keys in `NEXUS_UPDATER_BETA_PUBKEY`. No path installs an older version.
+
+## What a release builds
+
+Each release holds one package per platform, and each package has its own key in `latest.json`:
+
+| Package | File | Feed key (`platforms`) | Download kind (`downloads`) |
+| --- | --- | --- | --- |
+| macOS, Apple silicon | `nexus-desktop-<version>-macos-arm64.dmg` | `darwin-aarch64-dmg` | `macos-arm64-dmg` |
+| macOS, Intel | `nexus-desktop-<version>-macos-x86_64.dmg` | `darwin-x86_64-dmg` | `macos-x86_64-dmg` |
+| Windows | `nexus-desktop-<version>-windows-x86_64.exe` | `windows-x86_64-exe` | `windows-x86_64-nsis` |
+| Linux | `nexus-desktop-<version>-linux-x86_64.tar.xz` | `linux-x86_64-tarball` | `linux-x86_64-tarball` |
+
+Both Mac builds run on the same Apple silicon runner. The Intel build cross-compiles to `x86_64-apple-darwin` with
+CEF's Intel distribution, and starts once under Rosetta as a smoke test. The `release` job signs, notarizes and packages
+each disk image with `package.sh` (`CARGO_BUILD_TARGET` picks the arch). Each Mac downloads only its own arch: a
+universal app would carry CEF twice. `feed.py` refuses a release without every package, and the Homebrew cask gives
+each arch its own `url` and `sha256` (`on_arm`, `on_intel`).
 
 ## Cut a beta
 
@@ -47,8 +70,9 @@ published.
 3. As for a beta, nothing waits for an approval. The `publish` job publishes
    `desktop/stable/<version>/`, the GitHub release, and then moves `desktop/stable/latest.json`, which installed stable
    builds, the one-line installers and the AUR package read.
-4. Raise `version` in `apps/desktop/Cargo.toml` on `main` to the next patch, in a pull request. Until it merges, an
-   internal build sorts below the stable that just shipped.
+4. Raise `version` in `apps/desktop/Cargo.toml` on `main` to the next patch, in a pull request. Until it merges, a
+   beta sorts below the stable that just shipped. The `plan` job refuses a beta request whose version does not sort
+   above `desktop/stable/latest.json` (`above_stable.py`), and says to raise `version`.
 
 If users do not update after a release, `STUCK-UPDATES.md` says how to find out why and how to reach them.
 
@@ -65,34 +89,11 @@ access to this repository. [ON-DEMAND-RELEASE.md](ON-DEMAND-RELEASE.md) has the 
 
 | Channel | What a request does |
 | --- | --- |
-| `internal` | Builds `<version>-internal.<run number>` and publishes `desktop/internal/`, for Nexus staff. No tag, no GitHub release. Off until the repository variable `DESKTOP_INTERNAL_RELEASES` is `true`. |
 | `rehearsal` | Builds `0.0.0-test.<run number>` and signs it in `release`. It publishes nothing and keeps the `rehearsal` artifact. See "Rehearse". |
 | `beta`, `stable` | Builds `<version>-beta.<next N>` or the app's version, as the tag would. The `release` job signs in `release`, with no approval. Then the `publish` job creates the tag and publishes. |
 
 `sha` is a commit on `main` whose `desktop` run on `main` is green. Leave it empty for the newest such commit.
 `dry_run` runs the `plan` job alone: its summary says the commit, the version and the channel, and nothing is built.
-
-The internal build also runs each day at 08:00 in São Paulo. It builds only when `main` has a green commit newer than
-the last internal build.
-
-One internal build runs at a time, and a second one waits. GitHub keeps one waiting run per group: if a third internal
-build starts while one waits, the waiting one is cancelled. Ask for it again; nothing of it was published.
-
-An internal build signs in `release`, with the Apple secrets, `BRAND_ASSETS_KEY` and the stable updater key, as a
-stable release does. A stable install of a Nexus employee reads the internal feed, so internal builds sign with the
-stable key. The `release` job hands the signed files to the `publish` job as a workflow artifact kept one day. The
-repository is public, so anyone signed in to GitHub can download it: an internal build's files hold no secret.
-
-The `publish` job uploads an internal build from the environment `release-internal`. It has no reviewer and takes
-the branch `main` only. It holds no secret, only these variables:
-
-| Name | Kind | What it is |
-| --- | --- | --- |
-| `DOWNLOADS_BUCKET` | variable | The bucket that `downloads.nexus.inc` serves `desktop/internal/` from. |
-| `GCP_WORKLOAD_IDENTITY_PROVIDER` | variable | The identity provider that trusts this repository's `main` in `release-internal`. |
-| `GCP_INTERNAL_SERVICE_ACCOUNT` | variable | The account that writes `desktop/internal/` only. |
-
-An internal build posts no Slack notice, because `release-internal` holds no Slack token.
 
 ## Move a feed back
 
@@ -146,9 +147,12 @@ no approval.
 | `APPLE_API_KEY_P8` | secret | The key itself: the text of its `.p8` file. |
 | `UPDATER_PRIVATE_KEY` | secret | The active updater key's secret half: the minisign key file, in base64. |
 | `UPDATER_KEY_PASSWORD` | secret | The password of that key. Leave it out for a key without one. |
-| `STABLE_UPDATER_PRIVATE_KEY` | secret | Stable and internal. The stable key's secret half: the earlier release's `TAURI_SIGNING_PRIVATE_KEY`, as it is (already the base64 of a minisign key file). |
-| `STABLE_UPDATER_KEY_PASSWORD` | secret | Stable and internal. The earlier release's `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`. |
+| `STABLE_UPDATER_PRIVATE_KEY` | secret | Stable only. The stable key's secret half: the earlier release's `TAURI_SIGNING_PRIVATE_KEY`, as it is (already the base64 of a minisign key file). |
+| `STABLE_UPDATER_KEY_PASSWORD` | secret | Stable only. The earlier release's `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`. |
 | `BRAND_ASSETS_KEY` | secret | A read-only deploy key of the private `nexus-xyz/nexus-brand`, which holds Nexus's app icons. A publishing run copies its `desktop/` into `apps/desktop/assets/icons/` before it packages, and stops without it; a rehearsal packages the neutral stand-ins in `assets/held/`. |
+| `RELEASE_ENGINE_APP_ID` | secret | Optional, stable only. The GitHub App that may push to `nexus-xyz/homebrew-tap`. With its key, a stable release moves the tap's `nexus-desktop` cask (`homebrew/update-tap.sh`). |
+| `RELEASE_ENGINE_APP_PRIVATE_KEY` | secret | Optional, stable only. That App's private key. |
+| `AUR_SSH_PRIVATE_KEY` | secret | Optional, stable only. The SSH key of the AUR account that maintains `nexus-desktop-bin`. With it, a stable release moves that AUR package (`linux/README.md`). |
 | `DOWNLOADS_BUCKET` | variable | The bucket behind `downloads.nexus.inc`. |
 | `GCP_WORKLOAD_IDENTITY_PROVIDER` | variable | The identity provider that trusts this repository's `release.yml` on `main` in `release`. |
 | `GCP_SERVICE_ACCOUNT` | variable | The account that writes `desktop-oss/` in the bucket. |
@@ -157,7 +161,8 @@ no approval.
 | `RELEASE_SLACK_CHANNEL_ID` | variable | Optional. The Slack channel of the release notice. |
 
 A publishing run stops before it signs anything when one of its signing secrets is missing. It stops before the tag
-and the first upload when one of its publisher's variables is missing.
+and the first upload when one of its publisher's variables is missing. The three optional package secrets never stop it: without them,
+the release skips Homebrew or the AUR with a notice, after the feed has moved.
 
 Each beta or stable publishing run and move back posts one Slack notice, from the last step of its job: the version,
 the channel, who asked, who approved if anyone did, whether the feed moved, and the run. Without `RELEASE_SLACK_TOKEN`

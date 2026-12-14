@@ -147,10 +147,38 @@ fn open_conversation_shows_a_sub_agent_as_the_session_not_the_list(cx: &mut Test
         assert!(matches!(&workspace.view, View::Code(view) if view.focus.as_deref() == Some("child")));
         workspace.back_to_agents(window, cx);
         assert!(
-            workspace.sync_agent_focus(),
-            "back to the conversation shows the whole session"
+            matches!(&workspace.view, View::Code(view) if view.focus.is_none()),
+            "back to the conversation shows the whole session, with no frame drawn"
         );
-        assert!(matches!(&workspace.view, View::Code(view) if view.focus.is_none()));
+        assert!(!workspace.sync_agent_focus(), "nothing was left for a frame to do");
+    });
+}
+
+/// A sub-agent's view opened before its row is in the transcript: the transcript landing shows only that agent, with
+/// no frame drawn in between.
+#[gpui_kit::test]
+fn the_transcript_landing_focuses_an_agent_opened_early(cx: &mut TestAppContext) {
+    let (workspace, cx) = fixture(cx);
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.open_agent_detail("child".into(), cx);
+        workspace.open_agent_conversation(window, cx);
+        assert!(workspace.agent_view_open());
+        assert!(
+            matches!(&workspace.view, View::Code(view) if view.focus.is_none()),
+            "its row is not in yet"
+        );
+        if let View::Code(view) = &mut workspace.view {
+            view.agents.insert(
+                "child".into(),
+                crate::workspace::code_view::AgentAt {
+                    row: 0,
+                    end: 1,
+                    running: false,
+                },
+            );
+        }
+        workspace.land_code_transcript(None, false, cx);
+        assert!(matches!(&workspace.view, View::Code(view) if view.focus.as_deref() == Some("child")));
     });
 }
 

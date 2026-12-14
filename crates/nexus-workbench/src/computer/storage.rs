@@ -86,6 +86,19 @@ impl Store {
             generation,
         })
     }
+    /// Gives this computer a new id and keeps its name. Gateway binds an id to the runner device that first published
+    /// it, so after this device's key changed (signed in again, keychain reset) the old id is refused for good.
+    pub(crate) fn computer_new_id(&self) -> Result<String> {
+        let id = uuid::Uuid::new_v4().to_string();
+        self.db
+            .execute(
+                "insert into computer_identity(id,computer_id,name) values(1,?1,?2)
+                 on conflict(id) do update set computer_id=excluded.computer_id",
+                params![id, default_name()],
+            )
+            .map_err(sql)?;
+        Ok(id)
+    }
     pub(crate) fn computer_outgoing(
         &self,
         scope: &str,
@@ -370,5 +383,31 @@ fn default_name() -> String {
         "My computer".into()
     } else {
         name
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::store::Store;
+
+    #[test]
+    fn a_new_id_keeps_the_name_and_sticks() {
+        let store = Store::in_memory().expect("a store");
+        let first = store.computer_info("s", "u").expect("info");
+        store.computer_name("Studio").expect("name");
+        let id = store.computer_new_id().expect("new id");
+        assert_ne!(id, first.computer_id);
+        let after = store.computer_info("s", "u").expect("info");
+        assert_eq!(
+            (after.computer_id.as_str(), after.name.as_str()),
+            (id.as_str(), "Studio")
+        );
+    }
+
+    #[test]
+    fn a_new_id_before_any_id_creates_one() {
+        let store = Store::in_memory().expect("a store");
+        let id = store.computer_new_id().expect("new id");
+        assert_eq!(store.computer_info("s", "u").expect("info").computer_id, id);
     }
 }

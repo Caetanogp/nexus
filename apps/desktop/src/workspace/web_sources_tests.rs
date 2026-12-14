@@ -30,7 +30,7 @@ fn answered(sources: Vec<WebSource>, cx: &mut TestAppContext) -> (Entity<Workspa
         answer.web_sources = sources;
         workspace
             .open_chat
-            .set_entries(vec![Entry::user(1, "Was ETH solved?".into()), answer]);
+            .set_entries(vec![Entry::user(1, "Was ETH solved?".into()), answer], cx);
         cx.notify();
     });
     cx.update(|_, cx| cx.set_reduce_motion(true));
@@ -50,7 +50,7 @@ fn click_chip(cx: &mut VisualTestContext) {
 }
 
 fn open(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> bool {
-    workspace.read_with(cx, |workspace, _| workspace.open_chat.entries()[1].sources_open)
+    workspace.read_with(cx, |workspace, cx| workspace.open_chat.entries(cx)[1].sources_open)
 }
 
 fn three() -> Vec<WebSource> {

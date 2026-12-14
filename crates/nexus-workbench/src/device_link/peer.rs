@@ -1,13 +1,14 @@
 //! One linked phone on the link host: its messages, routed to this computer's handlers or to the attached run that owns
-//! the thread. Every send waits for room on the link: a reply, a `command.state` or a watch's backlog is never dropped.
+//! the thread. Every send waits for room in the phone's session: a reply, a `command.state` or a watch's backlog is never
+//! dropped, and while the link is down the session holds the sender until the phone resumes or the session ends.
 
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 
-use nexus_link::channel::Opened;
-use nexus_link::message::{CommandState, Hello, Message};
-use tokio::sync::mpsc;
+use nexus_link::channel::Accepted;
+use nexus_link::message::{Bye, CommandState, Message};
+use nexus_link::session::{App, Outbox};
 use tokio::task::AbortHandle;
 
 use super::host::Host;
@@ -18,22 +19,41 @@ const LOOK: Duration = Duration::from_secs(5);
 /// seen" kept.
 const RECHECK_LOOKS: u32 = 12;
 
-/// A watch's way to the phone on a link: it waits for room in the link's bounded outbox, at most [`super::SEND_WAIT`].
-pub(super) fn link_send(outbox: mpsc::Sender<Message>) -> super::watch::Send {
+/// A watch's way to the phone: it waits for room in the session, at most [`super::SEND_WAIT`].
+pub(super) fn link_send(outbox: Outbox) -> super::watch::Send {
     Arc::new(move |message| {
         let outbox = outbox.clone();
-        Box::pin(async move { outbox.send_timeout(message, super::SEND_WAIT).await.is_ok() })
+        Box::pin(async move {
+            tokio::time::timeout(super::SEND_WAIT, outbox.send(message))
+                .await
+                .unwrap_or(false)
+        })
     })
 }
 
 impl Host {
-    pub(super) async fn serve_peer(self: Arc<Self>, opened: Opened) {
-        let Opened {
+    /// Serves one verified link. A link that resumes a kept session joins it, and that session's own task goes on
+    /// serving it: its watches and pending commands survive the drop.
+    pub(super) async fn serve_peer(self: Arc<Self>, accepted: Accepted) {
+        let Some(state) = self.state() else {
+            return accepted.link.close(Bye::SignedOut).await;
+        };
+        if !state.enabled {
+            let reason = if state.switch {
+                Bye::Policy
+            } else {
+                Bye::RemoteControlOff
+            };
+            return accepted.link.close(reason).await;
+        }
+        let hello = self.hello(&state);
+        let Some(App {
             device,
             mut inbox,
             outbox,
-        } = opened;
-        let Some(state) = self.state().filter(|state| state.enabled) else {
+            ..
+        }) = self.sessions.attach(accepted, hello)
+        else {
             return;
         };
         let peer = self.next_peer();
@@ -42,6 +62,7 @@ impl Host {
             .unwrap_or_else(|p| p.into_inner())
             .insert(peer, outbox.clone());
         state.backend.link_peers(true);
+        self.show();
         let wb = self.computer.workbench().clone();
         let identity = state.backend.identity().clone();
         let seen = |wb: &crate::Workbench| {
@@ -50,17 +71,6 @@ impl Host {
             }
         };
         seen(&wb);
-        let direct = self.urls.borrow().clone();
-        let hello = Message::Hello(Hello {
-            name: state.info.name.clone(),
-            generation: state.info.generation,
-            capabilities: self.computer.capabilities(),
-            direct,
-            server_time: nexus_link::auth::rfc3339(state.backend.control_now()),
-        });
-        if outbox.send(hello).await.is_err() {
-            return self.forget(peer);
-        }
         let mut watches: HashMap<String, AbortHandle> = HashMap::new();
         let mut look = tokio::time::interval_at(tokio::time::Instant::now() + LOOK, LOOK);
         let mut looks: u32 = 0;
@@ -71,7 +81,7 @@ impl Host {
                     None => break,
                 },
                 _ = look.tick() => {
-                    // The host let this phone go: another account, Remote control off, or a link stuck too long.
+                    // The host let this phone go: another account, Remote control off, or a session stuck too long.
                     if !self.peers.lock().unwrap_or_else(|p| p.into_inner()).contains_key(&peer) {
                         break;
                     }
@@ -81,6 +91,7 @@ impl Host {
                         if self.phone_key(&device, None).await.is_none() {
                             // Revoked, no longer granted, or the directory could not be read for too long: the link
                             // ends.
+                            outbox.close(Bye::Revoked);
                             break;
                         }
                     }
@@ -98,13 +109,15 @@ impl Host {
 
     fn forget(&self, peer: u64) {
         self.hub.gone(peer);
-        let mut peers = self.peers.lock().unwrap_or_else(|p| p.into_inner());
-        peers.remove(&peer);
-        if peers.is_empty()
-            && let Some(state) = self.state()
-        {
+        let empty = {
+            let mut peers = self.peers.lock().unwrap_or_else(|p| p.into_inner());
+            peers.remove(&peer);
+            peers.is_empty()
+        };
+        if empty && let Some(state) = self.state() {
             state.backend.link_peers(false);
         }
+        self.show();
     }
 
     /// Answers one message from the phone on link `peer`. A thread this computer does not answer itself
@@ -115,7 +128,7 @@ impl Host {
         device: &str,
         state: &super::host::State,
         message: Message,
-        outbox: &mpsc::Sender<Message>,
+        outbox: &Outbox,
         watches: &mut HashMap<String, AbortHandle>,
     ) {
         let wb = self.computer.workbench().clone();
@@ -125,7 +138,7 @@ impl Host {
                 let (host, outbox, device) = (self.clone(), outbox.clone(), device.to_string());
                 tokio::spawn(async move {
                     let reply = host.computer.request(&device, request).await;
-                    let _ = outbox.send(Message::Reply { id, reply }).await;
+                    outbox.send(Message::Reply { id, reply }).await;
                 });
             }
             Message::Command(command) => {
@@ -136,7 +149,7 @@ impl Host {
                         .forward(&thread, peer, device, Message::Command(command.clone()))
                         .await
                     {
-                        let _ = outbox
+                        outbox
                             .send(Message::CommandState(CommandState {
                                 id: command.id,
                                 state: "rejected".into(),
@@ -148,10 +161,10 @@ impl Host {
                 }
                 let (backend, device) = (state.backend.clone(), device.to_string());
                 let performer = self.computer.performer();
-                let outbox = outbox.clone();
+                let session = outbox.clone();
                 let states = super::in_order(move |message| {
-                    let outbox = outbox.clone();
-                    async move { outbox.send(message).await.is_ok() }
+                    let session = session.clone();
+                    async move { session.send(message).await }
                 });
                 tokio::spawn(async move {
                     let id = command.id.clone();
@@ -175,7 +188,7 @@ impl Host {
                     if !self.hub.forward(&thread, peer, device, Message::Watch(watch)).await {
                         let error =
                             Message::watch_error(&thread, "unknown_thread", "This computer has no such session.");
-                        let _ = outbox.send(error).await;
+                        outbox.send(error).await;
                     }
                     return;
                 };

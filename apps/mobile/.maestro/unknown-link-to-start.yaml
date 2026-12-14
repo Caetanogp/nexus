@@ -1,0 +1,17 @@
+# A link to no screen opens the app's start, not Expo Router's route list. Signed out, the start is sign-in.
+appId: ${APP_ID}
+---
+# action: app.launch-signed-out
+- launchApp:
+    clearState: true
+- extendedWaitUntil:
+    visible: "Sign in to Nexus"
+    timeout: 300000
+
+# action: nav.open-unknown-link
+- openLink: nexus://no-such-screen
+- extendedWaitUntil:
+    visible: "Sign in to Nexus"
+    timeout: 30000
+- assertNotVisible: "Unmatched Route"
+- assertNotVisible: "Sitemap"

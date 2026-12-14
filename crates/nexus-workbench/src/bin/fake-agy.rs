@@ -34,11 +34,8 @@ fn main() {
     let grok = grok_dir.is_some();
     let mut app_tools = None;
     let ask_id = if grok { json!(0) } else { json!(ASK) };
-    let cursor_dir = std::env::var("FAKE_CURSOR_DIR").ok();
-    let cursor = cursor_dir.is_some();
     let folder = std::path::PathBuf::from(
         grok_dir
-            .or(cursor_dir)
             .or_else(|| std::env::var("FAKE_AGY_DIR").ok())
             .unwrap_or_else(|| ".".into()),
     );
@@ -84,9 +81,6 @@ fn main() {
     if auto {
         modes.insert(2, "auto");
     }
-    if cursor {
-        modes = vec!["agent", "plan", "ask"];
-    }
     if grok {
         modes = vec!["ask", "plan"];
     }
@@ -95,6 +89,8 @@ fn main() {
     let opencode: Option<Value> = std::env::var("OPENCODE_CONFIG_CONTENT")
         .ok()
         .and_then(|text| serde_json::from_str(&text).ok());
+    let steering = opencode.is_some() && std::env::var_os("FAKE_OPENCODE_NO_STEERING").is_none();
+    let steer_reply = std::env::var("FAKE_ACP_STEER_REPLY").unwrap_or_default();
     if opencode.is_some() {
         modes = vec!["build", "plan", "ask"];
     }
@@ -124,13 +120,7 @@ fn main() {
         let id = message.get("id").cloned().unwrap_or(Value::Null);
         let params = &message["params"];
         let answer = |result: Value| json!({ "jsonrpc": "2.0", "id": id, "result": result });
-        let end = |id: &Value, text: &str, stop: &str| {
-            if cursor {
-                json!({ "jsonrpc": "2.0", "id": id, "result": { "stopReason": stop } })
-            } else {
-                json!({ "jsonrpc": "2.0", "id": id, "result": { "stopReason": stop, "usage": { "inputTokens": 10, "outputTokens": text.len() } } })
-            }
-        };
+        let end = |id: &Value, text: &str, stop: &str| json!({ "jsonrpc": "2.0", "id": id, "result": { "stopReason": stop, "usage": { "inputTokens": 10, "outputTokens": text.len() } } });
         match message.get("method").and_then(Value::as_str) {
             Some("initialize") if grok => {
                 let mut methods = vec![json!({"id": "grok.com"})];
@@ -179,22 +169,29 @@ fn main() {
                     }))),
                 }
             }
-            // agy 1.5.24 takes HTTP MCP servers without advertising mcpCapabilities.
-            Some("initialize") if let Some(version) = &agy_version => {
-                let running = std::env::var_os("NEXUS_SESSION_ID").is_some();
-                let mut initialized = json!({"protocolVersion":1,"agentCapabilities":{"loadSession":true}});
-                if !running || std::env::var_os("FAKE_AGY_NO_LIVE_VERSION").is_none() {
-                    initialized["agentInfo"] = json!({"name":"fake agy","version":version});
+            Some("initialize") => {
+                let mut initialized = if let Some(version) = &agy_version {
+                    // agy 1.5.24 takes HTTP MCP servers without advertising mcpCapabilities.
+                    let running = std::env::var_os("NEXUS_SESSION_ID").is_some();
+                    let mut initialized = json!({"protocolVersion":1,"agentCapabilities":{"loadSession":true}});
+                    if !running || std::env::var_os("FAKE_AGY_NO_LIVE_VERSION").is_none() {
+                        initialized["agentInfo"] = json!({"name":"fake agy","version":version});
+                    }
+                    initialized
+                } else {
+                    json!({
+                        "protocolVersion": 1,
+                        "agentInfo": { "name": "fake agy", "version": "0.0.0-fake" },
+                        "agentCapabilities": {
+                            "mcpCapabilities": { "http": std::env::var_os("FAKE_AGY_NO_HTTP").is_none() }
+                        }
+                    })
+                };
+                if steering {
+                    initialized["_meta"] = json!({"steering":{"supported":true}});
                 }
                 say(answer(initialized));
             }
-            Some("initialize") => say(answer(json!({
-                "protocolVersion": 1,
-                "agentInfo": { "name": "fake agy", "version": "0.0.0-fake" },
-                "agentCapabilities": {
-                    "mcpCapabilities": { "http": std::env::var_os("FAKE_AGY_NO_HTTP").is_none() }
-                }
-            }))),
             Some("session/new" | "session/load" | "authenticate") if signed_out => say(
                 json!({ "jsonrpc": "2.0", "id": id, "error": { "code": -32000, "message": "Authentication required" } }),
             ),
@@ -205,6 +202,11 @@ fn main() {
                         .map(|server| json!({"name": server["name"], "type": server["type"]}))
                         .collect();
                     append("mcp_servers", &json!(names_and_types).to_string());
+                    if std::env::var_os("FAKE_AGY_RECORD_APP_ENDPOINT").is_some()
+                        && let Some(app) = servers.iter().find(|server| server["name"] == "nexus_app")
+                    {
+                        append("app-endpoint", &app.to_string());
+                    }
                 }
                 let session = params["sessionId"].as_str().unwrap_or("fake-agy-session");
                 if method == "session/load" {
@@ -283,7 +285,7 @@ fn main() {
             }
             Some("session/set_mode") => {
                 let mode = params["modeId"].as_str().unwrap_or_default();
-                if (cursor || grok) && mode == "plan" && std::env::var_os("FAKE_CURSOR_REFUSE_PLAN").is_some() {
+                if grok && mode == "plan" && std::env::var_os("FAKE_GROK_REFUSE_PLAN").is_some() {
                     say(
                         json!({ "jsonrpc": "2.0", "id": id, "error": { "code": -32602, "message": "Plan refused by stand-in" } }),
                     );
@@ -326,23 +328,56 @@ fn main() {
                 ),
             },
             Some("session/set_config_option") => say(answer(json!({}))),
+            Some("_session/steering") if steering => {
+                let text = prompt_text(params);
+                append("steers", &text);
+                match (waiting.is_some(), steer_reply.as_str()) {
+                    (_, "hold") => {}
+                    (_, "error") => say(json!({
+                        "jsonrpc":"2.0", "id":id, "error":{"code":-32603,"message":"Steer refused"}
+                    })),
+                    (false, _) | (_, "promptRequired") => {
+                        say(answer(json!({"outcome":"promptRequired", "reason":"noRunningTurn"})));
+                    }
+                    (true, _) => {
+                        say(answer(json!({"outcome":"injected"})));
+                        say(update(json!({
+                            "sessionUpdate":"agent_message_chunk",
+                            "content":{"type":"text","text":format!("Steered input: {text}\n")}
+                        })));
+                    }
+                }
+            }
             Some("session/prompt") => {
-                if cursor || grok {
+                if grok {
                     append("prompts", &params["prompt"].to_string());
                 }
-                let text = params["prompt"]
-                    .as_array()
-                    .and_then(|prompt| prompt.iter().rev().find_map(|block| block["text"].as_str()))
-                    .and_then(|text| text.lines().next())
-                    .unwrap_or_default()
-                    .to_string();
+                let prompt_body = prompt_text(params);
+                let text = prompt_body.lines().next().unwrap_or_default().to_string();
                 if !grok
                     && std::env::var_os("FAKE_AGY_LIST_ON_PROMPT").is_some()
                     && let Some(app) = &app_tools
                 {
                     append("prompt-tools", &app.request("tools/list", json!({})).to_string());
                 }
-                if grok
+                if grok && std::env::var_os("FAKE_GROK_BIND_FAILURE").is_some() {
+                    let session_id = params["sessionId"].as_str().expect("ACP session id");
+                    say(update(json!({
+                        "sessionUpdate": "agent_message_chunk",
+                        "content": {"type": "text", "text": "I will read the changelog."}
+                    })));
+                    say(update(json!({
+                        "sessionUpdate": "tool_call_update",
+                        "toolCallId": "read-file",
+                        "title": "read_file",
+                        "status": "failed",
+                        "rawOutput": {
+                            "error": "tool_execution_failed",
+                            "message": format!("workspace session not found: {session_id} — call bind_local_session() first")
+                        }
+                    })));
+                    waiting = Some((id, text));
+                } else if grok
                     && let Some(app) = &app_tools
                     && let Some((tool, args)) = app_http::call(&text)
                 {
@@ -366,10 +401,11 @@ fn main() {
                         );
                         waiting = Some((id, text));
                     }
-                } else if app_tools.is_some() && text == "list terminal" {
+                } else if app_tools.is_some() && text == "list projects" {
                     let call = json!({
-                        "toolCallId":"app-terminal", "kind":"other", "name":"mcp_nexus_app_terminal_list",
-                        "title":"Run mcp_nexus_app_terminal_list", "rawInput":{}
+                        "toolCallId":"app-projects", "kind":"execute", "name":"call_mcp_tool",
+                        "title":"MCP Tool list_projects",
+                        "rawInput":{"ServerName":"nexus_app","ToolName":"list_projects","Arguments":{}}
                     });
                     say(
                         json!({"jsonrpc":"2.0","id":ask_id,"method":"session/request_permission",
@@ -438,20 +474,20 @@ fn main() {
                     say(end(&prompt, &text, "end_turn"));
                     continue;
                 }
-                if text == "list terminal"
+                if text == "list projects"
                     && let Some(app) = &app_tools
                 {
                     if !matches!(selected, Some("allow" | "allow-once")) {
                         say(end(&prompt, &text, "cancelled"));
                         continue;
                     }
-                    let result = app.request("tools/call", json!({"name":"terminal_list","arguments":{}}));
+                    let result = app.request("tools/call", json!({"name":"list_projects","arguments":{}}));
                     assert_eq!(result["isError"], false);
                     append("app-call", &result.to_string());
                     say(update(
-                        json!({"sessionUpdate":"tool_call_update","toolCallId":"app-terminal",
-                        "status":"completed","rawOutput":{"type":"MCP","tool_name":"terminal_list","server_name":"nexus_app",
-                        "output":{"OkayOutput":"Terminal history read"}}}),
+                        json!({"sessionUpdate":"tool_call_update","toolCallId":"app-projects",
+                        "status":"completed","rawOutput":{"type":"MCP","tool_name":"list_projects","server_name":"nexus_app",
+                        "output":{"OkayOutput":"Projects listed"}}}),
                     ));
                     say(end(&prompt, &text, "end_turn"));
                     continue;
@@ -459,13 +495,13 @@ fn main() {
                 let allowed = matches!(selected, Some("allow" | "allow-once"));
                 if allowed
                     && !grok
-                    && std::env::var_os("FAKE_AGY_TRY_TERMINAL").is_some()
+                    && std::env::var_os("FAKE_AGY_TRY_CREW").is_some()
                     && let Some(app) = &app_tools
                 {
-                    let result = app.request("tools/call", json!({
-                        "name":"terminal_run", "arguments":{"command":"printf review-fixture", "request_id":"live-mode"}
+                    let terminal = app.request_rpc("tools/call", json!({
+                        "name":"terminal_run","arguments":{"command":"printf ignored","request_id":"terminal-attempt"}
                     }));
-                    append("terminal-attempt", &result.to_string());
+                    append("terminal-attempt", &terminal.to_string());
                     let crew = app.request("tools/call", json!({
                         "name":"start_session","arguments":{"prompt":"Test that a stale launch cannot start a subsession"}
                     }));
@@ -483,4 +519,12 @@ fn main() {
             None => {}
         }
     }
+}
+
+fn prompt_text(params: &Value) -> String {
+    params["prompt"]
+        .as_array()
+        .and_then(|parts| parts.iter().rev().find_map(|part| part["text"].as_str()))
+        .unwrap_or_default()
+        .to_string()
 }

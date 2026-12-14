@@ -15,7 +15,7 @@ import { cloudHref } from "@/cloud-sessions";
 import { useCloud } from "@/cloud-store";
 import { ChatMenu } from "@/chat-menu";
 import { keepProjectStart } from "@/connection-intent";
-import { assistantPlace, drawerPlaces, errandHref, mobilePlaceVisibility, opensInDrawer, type DrawerPlace } from "@/drawer-places";
+import { assistantPlace, drawerPlaces, mobilePlaceVisibility, opensInDrawer, type DrawerPlace } from "@/drawer-places";
 import { DrawerMenuRow } from "@/drawer-shell-menu";
 import { DrawerSessions } from "@/drawer-sessions";
 import { initials } from "@/greeting";
@@ -54,8 +54,7 @@ const AFTER_CONTEXT_MENU_MS = Platform.OS === "ios" ? 400 : 0;
  * (your profile, organizations and Sign out live there), and New session.
  * The list scrolls under the head and the foot. All of it loads each time it opens, so a session just had is in the list.
  *
- * A chat has no project. An errand's row
- * has its own menu (`assistant-nav-row.tsx`).
+ * A chat has no project.
  * VoiceOver reads the rows in the board's order (P94·E), each with its age, and offers the menu's actions in the rotor.
  */
 export function Sidebar({ navigation }: { navigation: DrawerContentComponentProps["navigation"] }) {
@@ -227,8 +226,6 @@ export function Sidebar({ navigation }: { navigation: DrawerContentComponentProp
             hiddenForMembers={assistantVisibility === "owner"}
             selected={pathname === assistant.href}
             onPress={() => go(assistant.href, true)}
-            current={pathname.startsWith("/errand/") ? decodeURIComponent(pathname.slice("/errand/".length)) : undefined}
-            onErrand={(id) => go(errandHref(id), true)}
           />
         ) : null}
         {/* The places, one row each: New session waits at the foot and Search in the head. */}
@@ -342,7 +339,7 @@ export function Sidebar({ navigation }: { navigation: DrawerContentComponentProp
           accessibilityViewIsModal
         >
           <SearchPanel
-            recentSessions={history.sessions} recentTitles={history.titles} recentError={history.error}
+            recentSessions={history.sessions} recentTitles={history.titles} recentError={history.error} cloudRows={cloud.rows}
             onClose={() => {
               Keyboard.dismiss();
               setPanel(null);

@@ -10,85 +10,17 @@ use gpui_kit::*;
 use nexus_workbench::driver::label;
 use nexus_workbench::event::SessionAgent;
 
-use super::harness::{install_command, readiness};
+use super::harness::readiness;
 use super::model_menu::maker_mark;
 use super::new_code::agent_maker;
 use super::{Workspace, menu_item_hover};
 use crate::palette::Palette;
+pub(super) use nexus_desktop_new_session::missing_agents::{
+    MissingRow, MissingView, Runs, fold_label, install_label, matched_model, missing_rows, runs_label, terminal_command,
+};
 
 /// How dim an agent that can't run is, beside the models that can.
 const DIM: f32 = 0.55;
-
-/// One row under the models, after the model rows in the cursor's order.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum MissingRow {
-    /// The fold over every agent that can't run here, with how many.
-    Fold(usize),
-    Agent(SessionAgent),
-}
-
-impl MissingRow {
-    /// The row's key for `sync_model_rows`, which keeps the cursor on it while rows come and go.
-    pub(super) fn key(self) -> String {
-        match self {
-            MissingRow::Fold(_) => "missing:fold".into(),
-            MissingRow::Agent(agent) => format!("missing:{}", agent.as_str()),
-        }
-    }
-}
-
-/// The rows under the models: none when every agent runs. A search lists the agents whose name matches, with no
-/// fold. Otherwise the fold comes first, and each agent follows it while it is open.
-pub(super) fn missing_rows(missing: &[SessionAgent], open: bool, query: &str) -> Vec<MissingRow> {
-    let query = query.trim().to_lowercase();
-    if !query.is_empty() {
-        return missing
-            .iter()
-            .filter(|agent| label(**agent).to_lowercase().contains(&query))
-            .map(|agent| MissingRow::Agent(*agent))
-            .collect();
-    }
-    if missing.is_empty() {
-        return Vec::new();
-    }
-    let mut rows = vec![MissingRow::Fold(missing.len())];
-    if open {
-        rows.extend(missing.iter().map(|agent| MissingRow::Agent(*agent)));
-    }
-    rows
-}
-
-/// The fold's words. Closed, it counts the agents; open, it is their heading. `place` is a server's name.
-pub(super) fn fold_label(count: usize, open: bool, place: Option<&str>) -> String {
-    let place = place.map_or_else(|| "here".to_string(), |place| format!("on {place}"));
-    match (open, count) {
-        (true, _) => format!("Not set up {place}"),
-        (false, 1) => format!("1 agent not set up {place}"),
-        (false, count) => format!("{count} agents not set up {place}"),
-    }
-}
-
-/// The right pane's main button: an installed agent that can't run sessions updates; a missing one installs.
-pub(super) fn install_label(installed: bool, place: Option<&str>) -> String {
-    let verb = if installed { "Update" } else { "Install" };
-    match place {
-        Some(place) => format!("{verb} on {place}"),
-        None => format!("{verb} in Terminal"),
-    }
-}
-
-/// The command the side pane's Terminal runs. `server` is where the session starts (its id and ssh target) and
-/// `terminal_on` the server the Terminal's shells run on: a Terminal already on that server runs the command bare,
-/// and one on this computer reaches the server over ssh.
-pub(super) fn terminal_command(
-    agent: SessionAgent,
-    gateway: &str,
-    server: Option<(&str, &str)>,
-    terminal_on: Option<&str>,
-) -> String {
-    let ssh = server.filter(|(id, _)| terminal_on != Some(*id)).map(|(_, ssh)| ssh);
-    install_command(agent, gateway, ssh)
-}
 
 impl Workspace {
     /// The server a new session starts on, when it is not this computer.
@@ -117,7 +49,23 @@ impl Workspace {
             return Vec::new();
         }
         let open = self.code_form.missing_open || self.launch_rows(cx).is_empty();
-        missing_rows(&self.missing_agents(), open, &self.composer.state(cx).picker.query)
+        missing_rows(
+            &self.missing_agents(),
+            open,
+            &self.composer.state(cx).picker.query,
+            &self.missing_runs(),
+        )
+    }
+
+    /// The models the agents that can't run here would run once they do. OpenCode's are Gateway's usable models, and
+    /// only while the person is signed in: that is the subscription OpenCode reaches them through.
+    fn missing_runs(&self) -> Runs {
+        let opencode = if matches!(self.auth, super::Auth::SignedIn) {
+            super::opencode_rows::gateway_models(&self.models)
+        } else {
+            Vec::new()
+        };
+        Runs { opencode }
     }
 
     /// The row under the models at the cursor, when the cursor is past the model rows.
@@ -159,112 +107,128 @@ impl Workspace {
         self.run_in_side_terminal(&command, Some(&name), window, cx);
     }
 
-    /// The rows under the models in the panel's list, then the way to Settings › Coding agents. `first` is the
-    /// cursor's index of the first row.
-    pub(super) fn render_missing_rows(
+    /// What the panel's list draws under its models: the place the agents would run in, whether the fold is open, and
+    /// the models each agent would run. Read once for the whole list.
+    pub(super) fn missing_view(&self, cx: &App) -> MissingView {
+        MissingView {
+            place: self.missing_server().map(|server| server.name.to_string()),
+            open: self.code_form.missing_open || self.launch_rows(cx).is_empty(),
+            runs: self.missing_runs(),
+        }
+    }
+
+    /// One row under the models, at the cursor place `ix`.
+    pub(super) fn render_missing_row(
         &self,
-        rows: &[MissingRow],
-        first: usize,
+        view: &MissingView,
+        row: MissingRow,
+        ix: usize,
         palette: Palette,
         cx: &mut Context<Self>,
-    ) -> Vec<AnyElement> {
-        let place = self.missing_server().map(|server| server.name.to_string());
-        let open = self.code_form.missing_open || self.launch_rows(cx).is_empty();
-        let mut out = Vec::with_capacity(rows.len() + 1);
-        for (offset, row) in rows.iter().copied().enumerate() {
-            let ix = first + offset;
-            let frame = h_flex()
-                .id(("missing-row", ix))
-                .flex_none()
-                .h(px(28.))
-                .px(px(8.))
-                .gap(px(8.))
-                .rounded(px(7.))
-                .cursor_pointer()
-                .text_size(px(13.))
-                .when(ix == self.composer.state(cx).picker.cursor, |item| {
-                    item.bg(palette.menu_hover)
-                })
-                .on_mouse_move(cx.listener(move |this, _, _, cx| {
-                    if this.composer.state(cx).picker.cursor != ix {
-                        this.composer.edit(cx, |composer, _| composer.picker.cursor = ix);
-                        cx.notify();
-                    }
-                }))
-                .on_click(cx.listener(move |this, _, window, cx| this.pick_missing_row(row, window, cx)));
-            let element =
-                match row {
-                    MissingRow::Fold(count) => {
-                        let marks = (!open).then(|| {
-                            h_flex().flex_none().gap(px(2.)).opacity(DIM).children(
-                                self.missing_agents()
-                                    .into_iter()
-                                    .take(3)
-                                    .map(|agent| maker_mark(agent_maker(agent), 12., palette)),
-                            )
-                        });
-                        frame
-                            .text_color(palette.muted)
-                            .child(
-                                Icon::new(if open {
-                                    Lucide::ChevronDown
-                                } else {
-                                    Lucide::ChevronRight
-                                })
-                                .size(px(13.))
-                                .text_color(palette.icon),
-                            )
-                            .child(div().flex_1().min_w(px(0.)).truncate().child(fold_label(
-                                count,
-                                open,
-                                place.as_deref(),
-                            )))
-                            .children(marks)
-                    }
-                    MissingRow::Agent(agent) => {
-                        let installed = self
-                            .launch_harness_info(agent)
-                            .is_some_and(|info| info.problem.is_some());
-                        frame
-                            .child(
-                                div()
-                                    .flex_none()
-                                    .opacity(DIM)
-                                    .child(maker_mark(agent_maker(agent), 13., palette)),
-                            )
-                            .child(div().flex_1().min_w(px(0.)).truncate().opacity(DIM).child(label(agent)))
-                            .child(
-                                h_flex()
-                                    .flex_none()
-                                    .gap(px(5.))
-                                    .text_size(px(11.5))
-                                    .text_color(palette.faint)
-                                    .when(installed, |trail| trail.child(warning_dot(palette)))
-                                    .child(if installed { "Fix" } else { "Install" }),
-                            )
-                    }
-                };
-            out.push(element.into_any_element());
-        }
-        if self.composer.state(cx).picker.query.trim().is_empty() {
-            out.push(
-                div()
-                    .id("missing-agents-settings")
-                    .mx(px(2.))
-                    .px(px(8.))
-                    .py(px(6.))
-                    .text_size(px(12.))
+    ) -> AnyElement {
+        let MissingView { place, open, runs } = view;
+        let open = *open;
+        let frame = h_flex()
+            .id(("missing-row", ix))
+            .flex_none()
+            .h(px(28.))
+            .px(px(8.))
+            .gap(px(8.))
+            .rounded(px(7.))
+            .cursor_pointer()
+            .text_size(px(13.))
+            .when(ix == self.composer.state(cx).picker.cursor, |item| {
+                item.bg(palette.menu_hover)
+            })
+            .on_mouse_move(cx.listener(move |this, _, _, cx| {
+                if this.composer.state(cx).picker.cursor != ix {
+                    this.composer.edit(cx, |composer, _| composer.picker.cursor = ix);
+                    cx.notify();
+                }
+            }))
+            .on_click(cx.listener(move |this, _, window, cx| this.pick_missing_row(row, window, cx)));
+        let element = match row {
+            MissingRow::Fold(count) => {
+                let marks = (!open).then(|| {
+                    h_flex().flex_none().gap(px(2.)).opacity(DIM).children(
+                        self.missing_agents()
+                            .into_iter()
+                            .take(3)
+                            .map(|agent| maker_mark(agent_maker(agent), 12., palette)),
+                    )
+                });
+                frame
                     .text_color(palette.muted)
-                    .cursor_pointer()
-                    .hover(|style| style.text_color(palette.foreground))
-                    .child("Coding agents settings")
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.open_settings(super::SettingsSection::Page(crate::pages::PageId::Agents), window, cx);
-                    }))
-                    .into_any_element(),
-            );
-        }
-        out
+                    .child(
+                        Icon::new(if open {
+                            Lucide::ChevronDown
+                        } else {
+                            Lucide::ChevronRight
+                        })
+                        .size(px(13.))
+                        .text_color(palette.icon),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(0.))
+                            .truncate()
+                            .child(fold_label(count, open, place.as_deref())),
+                    )
+                    .children(marks)
+            }
+            MissingRow::Agent(agent) => {
+                let installed = self
+                    .launch_harness_info(agent)
+                    .is_some_and(|info| info.problem.is_some());
+                let model = matched_model(agent, &self.composer.state(cx).picker.query, runs);
+                frame
+                    .child(
+                        div()
+                            .flex_none()
+                            .opacity(DIM)
+                            .child(maker_mark(agent_maker(agent), 13., palette)),
+                    )
+                    .child(div().flex_1().min_w(px(0.)).truncate().opacity(DIM).child(label(agent)))
+                    .when_some(model, |item, model| {
+                        item.child(
+                            div()
+                                .flex_none()
+                                .text_size(px(11.5))
+                                .text_color(palette.faint)
+                                .child(runs_label(model)),
+                        )
+                    })
+                    .child(
+                        h_flex()
+                            .flex_none()
+                            .gap(px(5.))
+                            .text_size(px(11.5))
+                            .text_color(palette.faint)
+                            .when(installed, |trail| trail.child(warning_dot(palette)))
+                            .child(if installed { "Fix" } else { "Install" }),
+                    )
+            }
+        };
+        element.into_any_element()
+    }
+
+    /// The way to Settings › Coding agents, after the rows under the models.
+    pub(super) fn render_missing_settings(&self, palette: Palette, cx: &mut Context<Self>) -> AnyElement {
+        div()
+            .id("missing-agents-settings")
+            .mx(px(2.))
+            .px(px(8.))
+            .py(px(6.))
+            .text_size(px(12.))
+            .text_color(palette.muted)
+            .cursor_pointer()
+            .hover(|style| style.text_color(palette.foreground))
+            .child("Coding agents settings")
+            .on_click(cx.listener(|this, _, window, cx| {
+                this.open_settings(super::SettingsSection::Page(crate::pages::PageId::Agents), window, cx);
+            }))
+            .into_any_element()
     }
 
     /// The right pane for a row under the models: the fold explains itself; an agent says why it can't run, shows

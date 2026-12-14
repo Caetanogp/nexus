@@ -77,6 +77,18 @@ impl Store {
         Ok(())
     }
 
+    /// The thread this computer runs Gateway session `session` as, when it is a local child here.
+    pub(crate) fn thread_of_local_child(&self, session: &str) -> Result<Option<String>> {
+        self.db
+            .query_row(
+                "select thread_id from local_children where session_id = ?1",
+                [session],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(sql)
+    }
+
     /// The Gateway session thread `thread` runs as, when it is a local child.
     pub(crate) fn local_child_session(&self, thread: &str) -> Result<Option<String>> {
         self.db

@@ -2,6 +2,7 @@
 
 use std::io::IsTerminal as _;
 
+use nexus_cli::client_notices::{ask_gateway, client_notices, notices_cache_path, notices_opted_out};
 use nexus_cli::config::{DEFAULT_URL, default_config_path, load_config};
 use nexus_cli::notice::{notice_suppressed, published_version, update_cache_path, update_notice};
 use nexus_cli::style::{now_ms, should_color};
@@ -79,6 +80,30 @@ fn main() {
                     notice
                 }
             );
+        }
+        // Then the notices Nexus staff sent: at most two, each once (a critical one daily until dismissed).
+        if !notices_opted_out(&get)
+            && argv.iter().find(|arg| !arg.starts_with('-')).map(String::as_str) != Some("notices")
+        {
+            let saved = load_config(&config_path, &get);
+            let core = if saved.url.is_empty() {
+                DEFAULT_URL.to_string()
+            } else {
+                saved.url.clone()
+            };
+            let key = saved.api_key.clone().filter(|key| !key.is_empty());
+            let shown = client_notices(
+                &notices_cache_path(&config_path),
+                &core,
+                key.is_some(),
+                now_ms(),
+                &|etag| ask_gateway(&core, key.as_deref(), etag),
+            );
+            for notice in shown {
+                for line in notice.lines {
+                    eprintln!("{}", if color { format!("\x1b[2m{line}\x1b[22m") } else { line });
+                }
+            }
         }
     }
     std::process::exit(code);

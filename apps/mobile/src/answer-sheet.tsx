@@ -4,10 +4,10 @@ import { useEffect, useMemo, useState } from "react";
 import { Alert, Platform, ScrollView, Share, StyleSheet, Text, View, useWindowDimensions } from "react-native";
 import { answerText } from "@/answer-text";
 import { useAnswerSpeech } from "@/answer-speech";
-import { useCore } from "@/auth";
 import { TextInput } from "@/controls";
 import { haptic } from "@/haptics";
-import { REASONS, WHAT_IS_SENT, reportBody, reportFailure } from "@/report";
+import { WHAT_IS_SENT, reportBody, type SharedAnswerContext } from "@/report";
+import { ReportChoices, useReportSender } from "@/report-sheet";
 import { device } from "@/reporting";
 import { Sheet, SheetRow } from "@/sheet";
 import { font, text, useTheme } from "@/theme";
@@ -19,42 +19,35 @@ export type AnswerMenuTarget = Pick<ChatSessionMessage, "id" | "content" | "mode
  * says what goes with it, and sends it to Nexus's team (`report.ts`). One sheet changes its content step by step: iOS
  * drops a modal presented while another is closing. A failed send stays in the sheet with its reason, to try again.
  */
-export function AnswerSheet({ answer, onClose, onCopied, onReported, onQuote }: {
+export function AnswerSheet({ answer, shared, onClose, onCopied, onReported, onQuote }: {
   answer: AnswerMenuTarget | null;
+  /** The shared chat the answer is in, so a report names it and who shared it (`report.ts`). */
+  shared?: SharedAnswerContext;
   onClose: () => void;
   onCopied: () => void;
   onReported: () => void;
   onQuote?: (sourceId: string, passage: string, ask: boolean) => void;
 }) {
   const theme = useTheme();
-  const core = useCore();
   const [step, setStep] = useState<"menu" | "select" | "report" | "quote">("menu");
   const plainText = useMemo(() => answerText(answer?.content ?? ""), [answer?.content]);
   const { height } = useWindowDimensions();
   const speech = useAnswerSpeech();
   const [passage, setPassage] = useState("");
-  const [busy, setBusy] = useState(false);
-  const [problem, setProblem] = useState<string>();
+  const { busy, problem, send: sendReport, reset } = useReportSender();
   // Each answer opens on its menu.
   useEffect(() => {
     if (!answer) return;
     setStep("menu");
-    setBusy(false);
-    setProblem(undefined);
-  }, [answer]);
+    reset();
+  }, [answer, reset]);
 
   const send = (reason: AnswerReportReason) => {
-    if (!answer || busy) return;
-    setBusy(true);
-    setProblem(undefined);
-    core
-      .sendFeedback(reportBody(answer, reason, device))
-      .then(() => {
-        onClose();
-        onReported();
-      })
-      .catch((error: unknown) => setProblem(reportFailure(error)))
-      .finally(() => setBusy(false));
+    if (!answer) return;
+    sendReport(reportBody(answer, reason, device, shared), () => {
+      onClose();
+      onReported();
+    });
   };
 
   const copy = (content: string) => {
@@ -138,20 +131,7 @@ export function AnswerSheet({ answer, onClose, onCopied, onReported, onQuote }: 
         </View>
       ) : null}
       {answer && step === "report" ? (
-        <>
-          <View style={styles.body}>
-            <Text style={[styles.title, { color: theme.foreground }]} accessibilityRole="header">
-              Report this answer
-            </Text>
-            <Text style={[styles.text, { color: problem ? theme.danger : theme.muted }]} accessibilityLiveRegion="polite">
-              {busy ? "Sending…" : (problem ?? `Why are you reporting it? ${WHAT_IS_SENT}`)}
-            </Text>
-          </View>
-          {REASONS.map((reason) => (
-            <SheetRow key={reason.id} label={reason.label} tone={busy ? "muted" : "normal"} onPress={() => send(reason.id)} />
-          ))}
-          <SheetRow label="Cancel" tone="muted" onPress={onClose} />
-        </>
+        <ReportChoices heading="Report this answer" what={WHAT_IS_SENT} busy={busy} problem={problem} onPick={send} onCancel={onClose} />
       ) : null}
     </Sheet>
   );

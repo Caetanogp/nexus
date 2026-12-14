@@ -1,14 +1,19 @@
-//! The project page (design `pag_tDBaexRkQGdx`, board P-PAGE): one page in the main area with the project's name, its
-//! repositories, three tabs (Members, Setup, Secrets) and a close button. Esc or the X closes it, and the session that
-//! was open shows again. Each tab loads when first opened (`models/project_parts.rs`) and keeps what it read until
-//! the account changes; the writes wait for the Gateway (`models/project_part_writes.rs`).
+//! Project settings (design `pag_8x0WthVvlrT8`, after `pag_tDBaexRkQGdx`'s P-PAGE): one page in the main area with the
+//! project's name, its repositories, six tabs (General, Members, Setup, Secrets, Instructions, and This computer apart
+//! on the right) and a close button. Esc or the X closes it, and the session that was open shows again. Each tab
+//! loads when first opened (`models/project_parts.rs`) and keeps what it read until the account changes; the writes
+//! wait for the Gateway (`models/project_part_writes.rs`). General and the organization's tabs change only for a
+//! project admin; This computer is the person's own (`project_settings_here.rs`), so the window answers it.
 //!
 //! Local mode shows the same page with every write off and the unavailable line: Members lists the organization's
 //! people and teams, read-only; Setup and Secrets show only the reason. It reads no project route.
 //!
 //! The page holds only what it shows (its tab, menus, dialog and fields); the parts are the projects model's.
 
+mod computer;
 mod dialogs;
+mod general;
+mod instructions;
 mod members;
 mod secrets;
 mod setup;
@@ -17,26 +22,36 @@ mod view;
 use gpui_kit::component::input::{InputEvent, InputState, TextareaState};
 use gpui_kit::*;
 
+use super::gateway_project_delete::GatewayDelete;
+use super::project_settings_here::Here;
 use crate::models::project_create::{Candidate, MemberPick, MemberRole};
 use crate::models::project_parts::Which;
 use crate::models::project_parts_parse::{MemberRow, secret_name_ok};
-use crate::models::project_store::{Kind, ProjectSummary, Role};
+use crate::models::project_repo_base::{shown_base, typed_base};
+use crate::models::project_store::{Kind, ProjectSummary, RepoRef, Role};
 use crate::models::projects_mode::ProjectsMode;
 
 /// A tab of the page.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Tab {
+    General,
     Members,
     Setup,
     Secrets,
+    Instructions,
+    /// This computer's settings for the project.
+    Computer,
 }
 
 impl Tab {
+    /// The project part the tab reads: General and This computer read the list's project, and Members for General's
+    /// count.
     fn which(self) -> Which {
         match self {
-            Tab::Members => Which::Members,
-            Tab::Setup => Which::Setup,
+            Tab::Members | Tab::General => Which::Members,
+            Tab::Setup | Tab::Computer => Which::Setup,
             Tab::Secrets => Which::Secrets,
+            Tab::Instructions => Which::Instructions,
         }
     }
 }
@@ -72,6 +87,8 @@ pub(super) enum Menu {
     Role(String),
     /// A secret row's ⋯ menu, by name.
     Secret(String),
+    /// General's Add repository list.
+    AddRepo,
 }
 
 /// A dialog open over the page.
@@ -89,6 +106,13 @@ pub(super) enum Dialog {
         row: MemberRow,
         name: String,
     },
+    /// A repository's base branch: the branch a cloud machine clones it at.
+    Base {
+        repo: RepoRef,
+        branch: Entity<InputState>,
+    },
+    /// Take a repository out of the project.
+    RemoveRepo(RepoRef),
 }
 
 /// Add people's picker: its search, the picks and their role.
@@ -113,6 +137,14 @@ pub(super) struct ProjectPage {
     pub dialog: Option<Dialog>,
     /// Setup's script, being edited.
     pub editor: Option<Entity<TextareaState>>,
+    /// The project's instructions, being edited.
+    pub instructions_editor: Option<Entity<TextareaState>>,
+    /// General's name field.
+    pub name_field: Entity<InputState>,
+    /// The name General last sent, and when the project first showed it saved: its Saved mark counts from there.
+    pub(super) name_sent: Option<(String, Option<std::time::Instant>)>,
+    /// The window: This computer's settings and the project's delete are its.
+    pub(super) host: WeakEntity<super::Workspace>,
     /// What the main area showed when the page opened: another view closes it.
     pub(super) under: u64,
     /// When the open dialog opened: its fade counts from here.
@@ -140,13 +172,29 @@ impl ProjectPage {
         person: Option<String>,
         mode: Entity<ProjectsMode>,
         under: u64,
+        host: WeakEntity<super::Workspace>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
         let restore = window.focused(cx);
         let focus = cx.focus_handle();
         focus.focus(window, cx);
-        let subscriptions = vec![cx.observe(&mode, |_, _, cx| cx.notify())];
+        let name_field = cx.new(|cx| InputState::new(window, cx));
+        let mut subscriptions = vec![
+            cx.observe(&mode, |_, _, cx| cx.notify()),
+            cx.subscribe(&name_field, |this, _, event: &InputEvent, cx| match event {
+                InputEvent::PressEnter { .. } | InputEvent::Blur => this.save_name(cx),
+                _ => {}
+            }),
+        ];
+        // This computer's settings change in the window: the page draws them again.
+        if let Some(workspace) = host.upgrade() {
+            subscriptions.push(cx.observe(&workspace, |this, _, cx| {
+                if this.tab == Tab::Computer {
+                    cx.notify();
+                }
+            }));
+        }
         let mut page = Self {
             row,
             target,
@@ -158,12 +206,19 @@ impl ProjectPage {
             picker: None,
             dialog: None,
             editor: None,
+            instructions_editor: None,
+            name_field,
+            name_sent: None,
+            host,
             under,
             dialog_opened: cx.background_executor().now(),
             focus,
             restore,
             _subscriptions: subscriptions,
         };
+        let name = page.name(cx);
+        page.name_field
+            .update(cx, |field, cx| field.set_value(name, window, cx));
         page.open_tab(tab, cx);
         page
     }
@@ -222,6 +277,7 @@ impl ProjectPage {
         self.menu = None;
         self.picker = None;
         let personal = self.personal(cx);
+        let admin = self.admin(cx);
         let id = self.gateway_id().map(str::to_string);
         self.mode.update(cx, |mode, cx| {
             // Names for members and for who changed a secret or a version; Local mode lists them.
@@ -229,19 +285,138 @@ impl ProjectPage {
             let Some(id) = id else {
                 return;
             };
-            let read = mode.page(&id).is_some_and(|page| match tab {
-                Tab::Members => page.members.value.is_some(),
-                Tab::Secrets => page.secrets.value.is_some(),
-                Tab::Setup => page.setup.value.is_some(),
+            let read = mode.page(&id).is_some_and(|page| match tab.which() {
+                Which::Members => page.members.value.is_some(),
+                Which::Secrets => page.secrets.value.is_some(),
+                Which::Setup => page.setup.value.is_some(),
+                Which::Instructions => page.instructions.value.is_some(),
             });
             // A personal project has no member rows to read.
-            if !read && !(tab == Tab::Members && personal) {
+            if !read && !(tab.which() == Which::Members && personal) {
                 mode.load_part(&id, tab.which(), cx);
             }
             if tab == Tab::Secrets {
                 mode.load_org_secrets(cx);
             }
+            // Add repository lists the organization's linked repositories.
+            if tab == Tab::General && admin {
+                mode.read_linked(cx);
+            }
         });
+        if tab == Tab::Computer {
+            // Later: the page may open on This computer while the window is still making it.
+            let (row, gateway, host) = (
+                self.row.clone(),
+                self.gateway_id().map(str::to_string),
+                self.host.clone(),
+            );
+            cx.spawn(async move |_, cx| {
+                let _ = host.update(cx, |workspace, cx| Here::read(workspace, &row, gateway.as_deref(), cx));
+            })
+            .detach();
+        }
+        cx.notify();
+    }
+
+    // General.
+
+    /// Save the name field: on the Gateway for a Gateway project, else this computer's project. Blank or unchanged
+    /// keeps the name.
+    pub fn save_name(&mut self, cx: &mut Context<Self>) {
+        let to = self.name_field.read(cx).value().trim().to_string();
+        if to.is_empty() || to == self.name(cx) {
+            return;
+        }
+        let row = self.row.clone();
+        match self.gateway_id().map(str::to_string) {
+            Some(id) => {
+                if !self.admin(cx) || !self.mode.read(cx).writes_on() {
+                    return;
+                }
+                let _ = self.host.update(cx, |workspace, cx| {
+                    workspace.rename_gateway_project(&id, to.clone(), cx)
+                });
+            }
+            None => {
+                let _ = self
+                    .host
+                    .update(cx, |workspace, cx| workspace.rename_code_project(&[row], &to, cx));
+                if let Target::Local { name, .. } = &mut self.target {
+                    *name = to.clone();
+                }
+            }
+        }
+        self.name_sent = Some((to, None));
+        cx.notify();
+    }
+
+    /// Whether the Saved mark shows by the name: the project took the name sent, until the mark's time is up.
+    pub fn name_saved(&mut self, cx: &App) -> Option<f32> {
+        let now = std::time::Instant::now();
+        let saved = match &self.target {
+            Target::Local { name, .. } => Some(name.clone()),
+            Target::Gateway { .. } => self.project(cx).map(|project| project.name),
+        };
+        let (sent, since) = self.name_sent.as_mut()?;
+        if saved.as_deref() != Some(sent.as_str()) {
+            return None;
+        }
+        let since = *since.get_or_insert(now);
+        general::saved_opacity(now.duration_since(since))
+    }
+
+    /// Put linked repository `repo` in the project.
+    pub fn add_repo(&mut self, repo: crate::models::project_create::LinkedRepo, cx: &mut Context<Self>) {
+        self.menu = None;
+        let Some(id) = self.gateway_id().map(str::to_string) else {
+            return;
+        };
+        let project = self.name(cx);
+        self.mode.update(cx, |mode, cx| mode.add_repo(&id, &project, &repo, cx));
+    }
+
+    /// Take `repo` out of the project, after the confirm.
+    pub fn remove_repo(&mut self, repo: RepoRef, cx: &mut Context<Self>) {
+        self.dialog = None;
+        let Some(id) = self.gateway_id().map(str::to_string) else {
+            return;
+        };
+        let project = self.name(cx);
+        self.mode
+            .update(cx, |mode, cx| mode.remove_repo(&id, &project, &repo, cx));
+    }
+
+    /// Delete project…: the window asks and deletes (`gateway_project_delete.rs`).
+    pub fn delete_project(&mut self, cx: &mut Context<Self>) {
+        if let Some(id) = self.gateway_id().map(str::to_string) {
+            let _ = self
+                .host
+                .update(cx, |workspace, cx| GatewayDelete::ask(workspace, &id, cx));
+        }
+    }
+
+    // This computer.
+
+    /// This computer's settings for the project, from the window.
+    pub(super) fn here(&self, cx: &App) -> Option<Here> {
+        let workspace = self.host.upgrade()?;
+        Some(Here::of(workspace.read(cx), &self.row, self.gateway_id(), cx))
+    }
+
+    /// Ask the window to change one of This computer's settings.
+    pub(super) fn here_do(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        change: impl FnOnce(&mut super::Workspace, &str, Option<&str>, &mut Window, &mut Context<super::Workspace>)
+        + 'static,
+    ) {
+        let (row, gateway) = (self.row.clone(), self.gateway_id().map(str::to_string));
+        if let Some(workspace) = self.host.upgrade() {
+            workspace.update(cx, |workspace, cx| {
+                change(workspace, &row, gateway.as_deref(), window, cx)
+            });
+        }
         cx.notify();
     }
 
@@ -258,7 +433,7 @@ impl ProjectPage {
         if self.menu.take().is_some() || self.picker.take().is_some() {
         } else if self.dialog.is_some() {
             self.close_dialog(cx);
-        } else if self.editor.take().is_some() {
+        } else if self.editor.take().is_some() || self.instructions_editor.take().is_some() {
         } else {
             self.close(window, cx);
             return;
@@ -414,9 +589,48 @@ impl ProjectPage {
     pub fn close_dialog(&mut self, cx: &mut Context<Self>) {
         self.dialog = None;
         if let Some(id) = self.gateway_id().map(str::to_string) {
-            self.mode.update(cx, |mode, _| mode.clear_secret_save(&id));
+            self.mode.update(cx, |mode, _| {
+                mode.clear_secret_save(&id);
+                mode.clear_base_save(&id);
+            });
         }
         cx.notify();
+    }
+
+    // Repositories.
+
+    /// The base branch dialog for `repo`, its field holding the base it shows now.
+    pub fn open_base(&mut self, repo: RepoRef, window: &mut Window, cx: &mut Context<Self>) {
+        let saved = self
+            .gateway_id()
+            .and_then(|id| self.mode.read(cx).page(id))
+            .map(|page| page.writes.bases.clone())
+            .unwrap_or_default();
+        let current = shown_base(&repo, &saved).unwrap_or_default();
+        let branch = cx.new(|cx| InputState::new(window, cx).placeholder("The default branch"));
+        branch.update(cx, |state, cx| {
+            state.set_value(current, window, cx);
+            state.focus(window, cx);
+        });
+        self.watch_field(&branch, cx);
+        if let Some(id) = self.gateway_id().map(str::to_string) {
+            self.mode.update(cx, |mode, _| mode.clear_base_save(&id));
+        }
+        self.open_dialog(Dialog::Base { repo, branch }, cx);
+    }
+
+    /// Save the dialog's base: the typed branch, or the default branch for an empty field.
+    pub fn save_base(&mut self, cx: &mut Context<Self>) {
+        let (Some(Dialog::Base { repo, branch }), Some(id)) = (&self.dialog, self.gateway_id().map(str::to_string))
+        else {
+            return;
+        };
+        let Ok(base) = typed_base(&branch.read(cx).value()) else {
+            return;
+        };
+        let (repo, project) = (repo.clone(), self.name(cx));
+        self.mode
+            .update(cx, |mode, cx| mode.set_repo_base(&id, &project, &repo, base, cx));
     }
 
     /// The secret dialog's name and value, when Save may send them.

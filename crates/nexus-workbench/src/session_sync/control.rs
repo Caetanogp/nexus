@@ -9,7 +9,7 @@ use serde_json::{Map, Value};
 use futures::future::BoxFuture;
 
 use super::control_loop::Performer;
-use super::remote;
+use super::{FailureKind, remote};
 use crate::event::{Decision, WbEvent};
 use crate::{Result, Workbench};
 
@@ -178,6 +178,9 @@ pub struct Settings {
     /// The person's other trusted devices whose commands this computer opens, as its last directory read named them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub controllers: Vec<Controller>,
+    /// Where this computer's device link host stands (LINK.md, Reliability). None for a store in memory.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub link: Option<crate::device_link::LinkState>,
 }
 
 /// One of the person's other trusted devices that can send this computer commands.
@@ -358,6 +361,7 @@ impl Workbench {
             presence,
             pairing,
             controllers,
+            link: self.link_dir().map(|_| self.link_state()),
         })
     }
 
@@ -569,8 +573,14 @@ impl Workbench {
             if !self.sync_current(backend.as_ref()) {
                 return;
             }
-            if remote(backend.control_lease(&target.sync_id, on)).await.is_err() {
-                continue;
+            match remote(backend.control_lease(&target.sync_id, on)).await {
+                Ok(()) => {}
+                // Deleted on another device: a lease for it is refused every time, so none is sent again.
+                Err(FailureKind::ThreadGone) => {
+                    let _ = self.store().control_gone(&target);
+                    continue;
+                }
+                Err(_) => continue,
             }
             let _ = self.store().control_leased(&target);
             renew = false;

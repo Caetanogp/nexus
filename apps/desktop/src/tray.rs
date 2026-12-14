@@ -13,7 +13,7 @@
 //! download.
 //! A left click on the item opens or closes the panel. Linux trays report no clicks, so there the
 //! menu's Ask Nexus opens it. Only those two open the panel: New Chat starts a chat in the app window focused last, and
-//! Settings… opens its Settings › This computer (`workspace/shell.rs`).
+//! Settings… opens its Settings › This computer (`workspace/dispatch.rs`).
 //!
 //! On Linux the item is a StatusNotifierItem through libappindicator. Its menu is a GTK 3 menu, so
 //! GTK runs on a thread of its own, beside GPUI's loop, and that thread owns the item. On macOS and Windows the item is
@@ -249,9 +249,9 @@ fn menu(state: &MenuState) -> Menu {
 // macOS tints the black template mark to suit the menu bar. Windows and Linux draw the app icon with its graphite tile,
 // which shows on a light or a dark bar (`assets/icons`).
 #[cfg(target_os = "macos")]
-const ICON: &[u8] = crate::assets::held!("icons/tray.png");
+const ICON: &[u8] = nexus_desktop_ui::held!("icons/tray.png");
 #[cfg(not(target_os = "macos"))]
-const ICON: &[u8] = crate::assets::held!("icons/32x32.png");
+const ICON: &[u8] = nexus_desktop_ui::held!("icons/32x32.png");
 
 fn icon() -> Result<Icon, String> {
     let image = image::load_from_memory_with_format(ICON, image::ImageFormat::Png)

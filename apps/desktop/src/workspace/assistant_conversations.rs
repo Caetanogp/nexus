@@ -17,9 +17,8 @@ use gpui_kit::*;
 use nexus_desktop_core::agent_conversations::{self as list, Outcome, Summary};
 
 use super::code_dock::menu_box;
-// ⇧⌘J: over the thread it starts a new conversation, elsewhere a new errand (`Workspace::on_new_errand`).
 use super::overlay::{Overlay, OverlaySlot as _};
-use super::sidebar::NEW_ERRAND_HINT;
+use super::sidebar::NEW_CONVERSATION_HINT;
 use super::{Workspace, bar_button, glyph};
 use crate::agent::Call;
 use crate::pages::assistant_views::Gather;
@@ -407,7 +406,7 @@ impl Workspace {
                 bar_button("assistant-plus", Lucide::Plus, palette)
                     .when(!can_switch, |button| button.opacity(0.4).cursor_default())
                     .tooltip(|window, cx| {
-                        Tooltip::new(format!("New conversation ({NEW_ERRAND_HINT})")).build(window, cx)
+                        Tooltip::new(format!("New conversation ({NEW_CONVERSATION_HINT})")).build(window, cx)
                     })
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.new_assistant_conversation(window, cx);

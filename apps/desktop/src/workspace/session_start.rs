@@ -5,30 +5,12 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 use nexus_workbench::session_choice::{ChoiceKey, Preference, StartChoice, shortcut};
 
-use super::code_dock::{MODES, agent_name, answer_button, card, card_head};
+use super::code_dock::{agent_name, answer_button, card, card_head};
 use super::{View, Workspace};
+use crate::agents::modes::MODES;
 use crate::palette::Palette;
 
-pub(super) struct StartCard {
-    request: Option<String>,
-    focus: FocusHandle,
-    sending: bool,
-    details: bool,
-    options: bool,
-    problem: Option<SharedString>,
-}
-impl StartCard {
-    pub fn new(cx: &mut App) -> Self {
-        Self {
-            request: None,
-            focus: cx.focus_handle(),
-            sending: false,
-            details: false,
-            options: false,
-            problem: None,
-        }
-    }
-}
+pub(super) use nexus_desktop_code_view::start_card::StartCard;
 impl Workspace {
     pub(super) fn follow_session_start(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let request = self
@@ -51,6 +33,62 @@ impl Workspace {
         } else if restore_focus {
             self.focus_composer(window, cx);
         }
+    }
+
+    /// Follows the open session's oldest app action request (`action_card.rs`): a new one takes the focus, unless a
+    /// session-start card holds it.
+    pub(super) fn follow_action_request(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (request, start_first) = self
+            .code_session()
+            .map(|s| {
+                (
+                    s.action_requests.first().map(|r| r.id.clone()),
+                    !s.start_choices.is_empty(),
+                )
+            })
+            .unwrap_or_default();
+        let View::Code(view) = &mut self.view else { return };
+        if view.action_card.follow(request, !start_first, window, cx) {
+            self.focus_composer(window, cx);
+        }
+    }
+
+    /// The person's answer on the app action card: Approve runs the action, Decline refuses it.
+    pub(super) fn answer_action_request(&mut self, approve: bool, cx: &mut Context<Self>) {
+        let Some(session) = self.code_session() else { return };
+        let Some(request) = session.action_requests.first() else {
+            return;
+        };
+        let id = session.id.clone();
+        let request = request.id.clone();
+        let Some(runs) = self.runs(&id) else { return };
+        let View::Code(view) = &mut self.view else { return };
+        if !view.action_card.send() {
+            return;
+        }
+        let read = runs.call(
+            "wb_app_action_answer",
+            serde_json::json!({ "threadId": id, "requestId": request, "approve": approve }),
+        );
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let result = read
+                .await
+                .unwrap_or_else(|_| Err("The answer to the request was lost.".into()));
+            let _ = this.update(cx, |this, cx| {
+                // The request is gone once answered, even when its action failed: say why at the foot.
+                if let Err(problem) = result {
+                    this.show_notice(problem, None, nexus_desktop_core::notice::NOTICE, cx);
+                }
+                if let View::Code(view) = &mut this.view
+                    && view.id == id
+                {
+                    view.action_card.sent(&request);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     fn answer_session_start(&mut self, choice: &'static str, remember: bool, cx: &mut Context<Self>) {
@@ -153,11 +191,7 @@ impl Workspace {
                 choice.payer().map(|payer| format!(" on {payer}")).unwrap_or_default(),
                 choice.model.as_deref().unwrap_or("Default model")
             )))
-            .child(
-                div()
-                    .text_color(palette.muted)
-                    .child(format!("New worktree in {}", choice.workspace)),
-            )
+            .child(div().text_color(palette.muted).child(choice.place()))
             .child(
                 answer_button("start-details", "Task details", false, !sending, palette).on_click(cx.listener(
                     |this, _, _, cx| {

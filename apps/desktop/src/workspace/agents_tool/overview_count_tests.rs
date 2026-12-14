@@ -1,5 +1,6 @@
 //! Headless: while the Workbench is closed, the overview's Overview row keeps its live count inside the row,
 //! with the row's padding to its right. At the names' width the count ran into the row's edge, against its hover fill.
+//! It also leaves its corner to a Code session's find bar.
 use super::*;
 use crate::workspace::{code_view::CodeView, machine_source::MachineSource};
 use core::prelude::v1::test;
@@ -68,5 +69,29 @@ fn the_overview_keeps_its_count_inside_the_row(cx: &mut TestAppContext) {
     assert!(
         row.contains(&count.origin) && gap >= 10. - 0.5,
         "the count keeps the row's 10 px padding to its right: row {row:?}, count {count:?}"
+    );
+}
+
+/// A Code session's find bar takes the overview's corner: while it is open, the overview is gone, so its rows do not
+/// draw over the bar.
+#[gpui_kit::test]
+fn the_overview_leaves_the_corner_to_a_code_sessions_find_bar(cx: &mut TestAppContext) {
+    let (workspace, cx) = closed_workbench_with_a_live_subagent(cx);
+    assert!(
+        cx.debug_bounds("workbench-overview-agents").is_some(),
+        "the overview shows"
+    );
+
+    workspace.update(cx, |workspace, cx| {
+        let View::Code(view) = &mut workspace.view else {
+            panic!("a Code session")
+        };
+        view.find.open = true;
+        cx.notify();
+    });
+    cx.run_until_parked();
+    assert!(
+        cx.debug_bounds("workbench-overview-agents").is_none(),
+        "the overview is drawn under the find bar"
     );
 }

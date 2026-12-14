@@ -45,6 +45,12 @@ pub fn artifact_frame(id: &str) -> String {
     format!("{ARTIFACTS}/{}/frame", enc(id))
 }
 
+/// `POST`: copy the shared page one artifact (or a public link's token) shows into a page of your own, with a new chat
+/// on the copy.
+pub fn artifact_remix(id: &str) -> String {
+    format!("{ARTIFACTS}/{}/remix", enc(id))
+}
+
 /// `GET`: who one artifact is shared with. `POST`: change it. The id is form-encoded.
 pub fn artifact_access_form(id: &str) -> String {
     format!("{ARTIFACTS}/{}/access", form(id))
@@ -76,6 +82,11 @@ pub fn page_frame(id: &str, version: impl Display) -> String {
 /// `GET`: one version of one page, as source text. `version` is a number or `latest`.
 pub fn page_source(id: &str, version: impl Display) -> String {
     format!("/v1/pages/{}/versions/{version}/source", enc(id))
+}
+
+/// `GET`: one version of one page as a file: `png`, `svg`, `pdf`, `pptx`, `html` or `zip`.
+pub fn page_export(id: &str, format: &str, version: impl Display) -> String {
+    format!("/v1/pages/{}/export?format={}&version={version}", enc(id), enc(format))
 }
 
 /// `POST`: ask a question of the boards on one page.

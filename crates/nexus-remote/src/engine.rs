@@ -371,6 +371,28 @@ impl Engine {
         }
     }
 
+    /// `nexus sessions send` run by session `from`'s agent, with its run's grant `token`: the message goes to
+    /// `thread_id`'s inbox as that session's (`Api::send_as_session`). Its `messageId` and `status`. A service too old
+    /// to know the call refuses it: the message never falls back to the person's path.
+    pub async fn send_as_session(&self, from: &str, token: &str, thread_id: &str, text: &str) -> Result<Value, String> {
+        match &self.service {
+            Some(remote) => {
+                let args = json!({ "from": from, "token": token, "threadId": thread_id, "text": text });
+                Self::relay(remote, "wb_send_as_session", args).await
+            }
+            None => {
+                self.api
+                    .send_as_session(nexus_workbench::api::SendAsSessionArgs {
+                        from: from.into(),
+                        token: token.into(),
+                        thread_id: thread_id.into(),
+                        text: text.into(),
+                    })
+                    .await
+            }
+        }
+    }
+
     pub async fn attachment_chunk(&self, chunk: Chunk) -> Result<Progress, String> {
         match &self.service {
             Some(remote) => Self::relay(remote, "wb_attachment_chunk", Self::args(chunk)).await,
@@ -479,13 +501,19 @@ impl Engine {
     }
 
     /// Opens a pull request from the session's branch with `title` and `body`.
-    pub async fn pull_request(&self, thread_id: &str, title: &str, body: &str) -> Result<ThreadSummary, String> {
+    pub async fn pull_request(
+        &self,
+        thread_id: &str,
+        title: &str,
+        body: &str,
+        footer: Option<&nexus_workbench::attribution::PrFooter>,
+    ) -> Result<ThreadSummary, String> {
         match &self.service {
             Some(remote) => {
-                let args = json!({ "threadId": thread_id, "title": title, "body": body });
+                let args = json!({ "threadId": thread_id, "title": title, "body": body, "footer": footer });
                 Self::relay(remote, "wb_pull_request", args).await
             }
-            None => self.api.pull_request(thread_id, title, body).await,
+            None => self.api.pull_request(thread_id, title, body, footer).await,
         }
     }
 
@@ -583,6 +611,32 @@ impl Engine {
         match &self.service {
             Some(remote) => Self::relay(remote, "wb_thread_update", Self::args(args)).await,
             None => self.api.thread_update(args).await,
+        }
+    }
+
+    /// Records a voice call's end-of-call card in the session's log (`wb_voice_call`).
+    pub async fn voice_call(&self, thread_id: String, call: nexus_workbench::event::VoiceCall) -> Result<(), String> {
+        match &self.service {
+            Some(remote) => {
+                Self::relay::<Value>(remote, "wb_voice_call", json!({ "threadId": thread_id, "call": call }))
+                    .await
+                    .map(drop)
+            }
+            None => self.api.voice_call(thread_id, call).await.map(drop),
+        }
+    }
+
+    /// Records a purchase's receipt in the session's log (`wb_receipt`).
+    pub async fn receipt(&self, thread_id: String, receipt: nexus_workbench::event::Receipt) -> Result<(), String> {
+        match &self.service {
+            Some(remote) => Self::relay::<Value>(
+                remote,
+                "wb_receipt",
+                json!({ "threadId": thread_id, "receipt": receipt }),
+            )
+            .await
+            .map(drop),
+            None => self.api.receipt(thread_id, receipt).await.map(drop),
         }
     }
 

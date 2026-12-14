@@ -19,11 +19,11 @@
 //!   Settings keep only when each was saved, a hint or the GitHub login, and the sign-in they belong to. A
 //!   sign-out or another sign-in forgets them, hints included ([`Inner::claim`]), so its machines, Settings and
 //!   repository list never get them. Each is saved, read and written onto a machine for one sign-in, under its check.
-//! - **One machine per session**. [`Cloud::create`] asks Gateway for the machine of a new session
-//!   (`t_<request id>`, its title) and saves it at once, then in the background waits for it (through Gateway's queue
-//!   when Nexus has no room yet) and starts the relay (`nexus_remote::machine::Remote`) over [`MachineLink`]. Each
-//!   connect wakes it only when someone acted ([`Cloud::wake`], a message sent there; never a read): a machine
-//!   Gateway put to sleep is found asleep, and its relay is held (`Remote::hold`), not retried. When Gateway brings
+//! - **One machine per session**. A cloud start goes through Gateway's sessions (`POST /v1/sessions`): Gateway makes
+//!   the session's machine (`cs_<hash>`, its title), and this saves it and starts the relay
+//!   (`nexus_remote::machine::Remote`) over [`MachineLink`]. Each connect wakes it only when someone acted
+//!   ([`Cloud::wake`], a message sent there; never a read): a machine Gateway put to sleep is found asleep, and its
+//!   relay is held (`Remote::hold`), not retried. When Gateway brings
 //!   one back by itself (a restart on a bigger size), its relay resumes. `cloud:progress` reports each step, `cloud:state` the
 //!   provider's state (asked every 30 seconds and after every action).
 //! - **Setup on every connect** ([`crate::link::provision`]): the Claude token in `agent.env` (a device with
@@ -112,6 +112,8 @@ pub const GITHUB_NOT_CONNECTED: &str = "Connect GitHub in Settings › Cloud to 
 
 /// How long after a machine is ready its host has to come online at Gateway before the app reaches it over SSH.
 pub const HOST_ONLINE_WAIT: Duration = Duration::from_secs(30);
+/// Why nothing creates a machine on its own: Gateway makes one for a session only.
+pub(crate) const MACHINE_ONLY_FOR_A_SESSION: &str = "Gateway makes a machine only for a session.";
 const SIGN_IN: &str = "Sign in to Nexus to use your cloud machine.";
 /// An answer or a step for a sign-in the person left.
 const CHANGED: &str = "The Nexus sign-in changed, so this cloud machine is closed here.";
@@ -206,6 +208,9 @@ pub struct CloudInfo {
     /// The repository its session clones, when this device started it ([`CloudSetting::repo`]).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub repo: Option<String>,
+    /// The session on its machine (`t_…`), once this device's start learned it ([`CloudSetting::thread_id`]).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub thread_id: Option<String>,
 }
 
 impl From<&CloudSetting> for CloudInfo {
@@ -221,6 +226,7 @@ impl From<&CloudSetting> for CloudInfo {
             queued_until: setting.queued_until,
             stop_reason: setting.stop_reason.clone(),
             repo: setting.repo.clone(),
+            thread_id: setting.thread_id.clone(),
         }
     }
 }
@@ -774,9 +780,46 @@ echo "user=$(gh api user -q .login 2>/dev/null)"
 echo "token=$(gh auth token --hostname github.com 2>/dev/null)"
 "#;
 
+/// [`GH_LOGIN`] with [`crate::link::GIT_CREDENTIAL_FLAG`] on: `gh` keeps the sign-in in a folder of its own in the
+/// machine's memory (`$XDG_RUNTIME_DIR`, else `/dev/shm`), never on its disk, and the folder goes when the sign-in
+/// fails or is stopped. [`GH_TAKE_TOKEN`] reads it once, for the app's keychain, and removes it. The machine's own
+/// `gh` and git are left as they are: the next connect sets the machine up (`crate::link::Provision`).
+const GH_LOGIN_IN_MEMORY: &str = r#"export GH_NO_UPDATE_NOTIFIER=1 BROWSER=true
+d="${XDG_RUNTIME_DIR:-}"; { [ -n "$d" ] && [ -d "$d" ] && [ -w "$d" ]; } || d=/dev/shm
+export GH_CONFIG_DIR="$d/nexus-gh-sign-in"
+rm -rf "$GH_CONFIG_DIR"
+(umask 077 && mkdir -p "$GH_CONFIG_DIR") || { echo "X No folder in memory for the GitHub sign-in."; exit 1; }
+trap 'rm -rf "$GH_CONFIG_DIR"; exit 1' HUP INT TERM
+gh auth login --hostname github.com --git-protocol https --web 2>&1
+s=$?
+[ "$s" -eq 0 ] || rm -rf "$GH_CONFIG_DIR"
+exit "$s"
+"#;
+
+/// After [`GH_LOGIN_IN_MEMORY`]: who it is and the token, for the app's keychain; then the folder goes.
+const GH_TAKE_TOKEN: &str = r#"export GH_NO_UPDATE_NOTIFIER=1 GH_PROMPT_DISABLED=1
+d="${XDG_RUNTIME_DIR:-}"; { [ -n "$d" ] && [ -d "$d" ] && [ -w "$d" ]; } || d=/dev/shm
+export GH_CONFIG_DIR="$d/nexus-gh-sign-in"
+echo "user=$(gh api user -q .login 2>/dev/null)"
+echo "token=$(gh auth token --hostname github.com 2>/dev/null)"
+rm -rf "$GH_CONFIG_DIR"
+"#;
+
+/// The scripts of GitHub's device sign-in on a machine: the sign-in, then what reads its result.
+fn gh_sign_in_scripts(git_credential: bool) -> (&'static str, &'static str) {
+    if git_credential {
+        (GH_LOGIN_IN_MEMORY, GH_TAKE_TOKEN)
+    } else {
+        (GH_LOGIN, GH_SETUP_GIT)
+    }
+}
+
 /// The repositories the machine's `gh` can see, the person's and their organizations', two pages of the most
 /// recently pushed.
 const GH_REPOS: &str = r#"export GH_NO_UPDATE_NOTIFIER=1 GH_PROMPT_DISABLED=1
+if [ -f "${NEXUS_HOST_DIR:-$HOME/.nexus/host}/gh-credential" ]; then
+  export PATH="$HOME/.local/bin:$PATH"
+fi
 for page in 1 2; do
   gh api "user/repos?affiliation=owner,collaborator,organization_member&sort=pushed&per_page=100&page=$page" \
     --jq '.[] | [.full_name, .html_url, (.private | tostring), (.pushed_at // "")] | @tsv' || exit 1
@@ -965,6 +1008,24 @@ impl Cloud {
         self.inner.view(machine)
     }
 
+    /// Keeps session `thread`, the session on cloud machine `machine`, with the machine's setting
+    /// ([`CloudSetting::thread_id`]): Gateway names it in its sessions, not in its machine list, and the app finds the
+    /// machine by it while the machine sleeps and its threads are not read. `cloud:state` says the machine changed.
+    pub fn remember_thread(&self, machine: &str, thread: &str) {
+        let inner = &self.inner;
+        let thread = thread.trim();
+        if thread.is_empty() {
+            return;
+        }
+        let after = inner.update_cloud(machine, |cloud| cloud.thread_id = Some(thread.to_string()));
+        if let Some(cloud) = after {
+            inner.env.emit(
+                "cloud:state",
+                json!({ "machine": machine, "cloud": CloudInfo::from(&cloud) }),
+            );
+        }
+    }
+
     // ---- The person's machines, from Gateway ----
 
     /// Asks Gateway for the person's machines now, and makes this device's list match: see [`Inner::sync`].
@@ -1054,53 +1115,6 @@ impl Cloud {
 
     // ---- The lifecycle ----
 
-    /// Asks Gateway for the machine of new session `session_id` (`t_<request id>`), saves it and returns it at once; it
-    /// starts in the background (`cloud:progress`). Asked again for the same session, Gateway answers the same machine.
-    pub async fn create(&self, session_id: &str, title: &str) -> Result<MachineView, CloudError> {
-        self.create_for(session_id, title, None).await
-    }
-
-    /// The same, for a session that clones `repo`: Gateway may start its machine from a saved copy of it.
-    /// A refusal keeps Gateway's code, so the app can say why.
-    pub async fn create_for(
-        &self,
-        session_id: &str,
-        title: &str,
-        repo: Option<&str>,
-    ) -> Result<MachineView, CloudError> {
-        let inner = &self.inner;
-        let owner = inner.owner().map_err(CloudError::Other)?;
-        let session_id = session_id.trim();
-        if !session_id.starts_with("t_") || !gateway::valid_id(session_id) {
-            return Err(CloudError::Other(format!("{session_id:?} is not a session id.")));
-        }
-        // A sync waits, so it never forgets the machine between Gateway's answer and the save.
-        let _sync = inner.sync_lock.lock().await;
-        // Asked after the wait: a sign-in that changed meanwhile asks Gateway for nothing.
-        let gateway = inner.provider(owner).map_err(CloudError::Other)?;
-        // The person's own GitHub sign-in for the machines: Gateway gives the saved copy only to a person GitHub lets
-        // read the repository, and asks GitHub that with it. Without one, the machine clones as before.
-        let github = repo
-            .and_then(|_| inner.secrets(owner).ok())
-            .and_then(|secrets| secrets.github);
-        let made = gateway
-            .create_machine(session_id, title, repo, github.as_deref())
-            .await
-            .inspect_err(|error| inner.refused(owner, error))?;
-        // An answer for a sign-in the person left saves nothing.
-        inner
-            .while_owner(owner, || {
-                inner.set_unavailable(None);
-                let machine = inner.add(&made, repo).map_err(CloudError::Other)?;
-                let live = inner.live_of(&machine.id);
-                if !live.creating() && live.remote().is_none() {
-                    inner.spawn_bring_up(owner, &machine.id, &live);
-                }
-                Ok(inner.view(machine))
-            })
-            .ok_or_else(|| CloudError::Other(CHANGED.into()))?
-    }
-
     /// Picks up a failed create or wake where it stopped.
     pub fn retry(&self, id: &str) -> Result<(), String> {
         let inner = &self.inner;
@@ -1184,12 +1198,17 @@ impl Cloud {
     }
 
     /// Deletes it through Gateway and forgets it here (the other devices forget it on their next sync). Unless `force`, first lists the worktrees on it holding commits
-    /// that are on no remote, and deletes nothing when there are any.
+    /// that are on no remote, and deletes nothing when there are any. A machine that never ran (queued, or still being
+    /// made) holds no work, so it is not woken to be checked.
     pub async fn delete(&self, id: &str, force: bool) -> Result<Vec<String>, String> {
         let inner = &self.inner;
         let owner = inner.owner()?;
         let machine = inner.cloud_setting(id)?;
-        if !force && !matches!(machine.state, CloudState::Gone | CloudState::Failed) {
+        let unchecked = matches!(
+            machine.state,
+            CloudState::Gone | CloudState::Failed | CloudState::Queued | CloudState::Creating
+        );
+        if !force && !unchecked {
             let unpushed = self
                 .unpushed(owner, id)
                 .await
@@ -1414,7 +1433,8 @@ impl Cloud {
         let owner = self.inner.owner()?;
         let target = self.awake_as(owner, id).await?;
         let live = self.inner.live_get(id).ok_or_else(|| CHANGED.to_string())?;
-        let mut command = target.command(GH_LOGIN, &[])?;
+        let (login, after) = gh_sign_in_scripts(crate::link::git_credential_on());
+        let mut command = target.command(login, &[])?;
         command
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -1481,7 +1501,7 @@ impl Cloud {
                 emit(json!({ "machine": machine, "state": "failed", "error": error }));
                 return;
             }
-            let setup = target.run(GH_SETUP_GIT, &[], None, Duration::from_secs(60)).await;
+            let setup = target.run(after, &[], None, Duration::from_secs(60)).await;
             let fields = setup.ok().map(|o| parse(&o.stdout)).unwrap_or_default();
             let user = fields.get("user").cloned().filter(|u| !u.is_empty());
             // The token comes back to this computer's keychain, so every new machine gets it.
@@ -1824,7 +1844,9 @@ impl Inner {
     /// account while `owner` is the sign-in.
     fn refused(&self, owner: Owner, error: &CloudError) {
         match error {
-            CloudError::Unauthorized(_) => self.revoke(owner, Unavailable::SignedOut),
+            CloudError::Unauthorized(_) | CloudError::Api { status: 401, .. } => {
+                self.revoke(owner, Unavailable::SignedOut);
+            }
             _ => {
                 self.while_owner(owner, || self.note_unavailable(error));
             }
@@ -2073,6 +2095,8 @@ impl Inner {
                 session_id: machine.session_id.clone(),
                 title: machine.title.clone(),
                 repo: repo.clone(),
+                // Gateway's machine list names no thread: a start that learns one keeps it (`Cloud::remember_thread`).
+                thread_id: None,
                 queued_until: machine.queued_until.filter(|_| state == CloudState::Queued),
                 stop_reason: machine.stop_reason.clone(),
                 sleeping_since: machine.sleeping_since.filter(|_| state == CloudState::Sleeping),
@@ -2440,6 +2464,7 @@ impl Inner {
             git_name: git("user.name").await,
             git_email: git("user.email").await,
             github_token: secrets.github,
+            git_credential: crate::link::git_credential_on(),
             claude_md: Some(AGENT_INSTRUCTIONS.into()),
         })
     }
@@ -2731,6 +2756,14 @@ impl Inner {
                 None,
             );
         }
+        if fields.get("ghCredential").map(String::as_str) == Some("failed") {
+            self.progress(
+                id,
+                CloudStep::Setup,
+                Some("GitHub CLI could not use the machine credential"),
+                None,
+            );
+        }
         if fields.get("playwright").map(String::as_str) == Some("failed") {
             self.progress(
                 id,
@@ -2901,24 +2934,14 @@ impl Owned {
         self.gateway()?.list().await
     }
 
-    async fn create_machine(
-        &self,
-        session_id: &str,
-        title: &str,
-        repo: Option<&str>,
-        github: Option<&str>,
-    ) -> Result<GatewayMachine, CloudError> {
-        self.gateway()?.create_machine(session_id, title, repo, github).await
-    }
-
     async fn machine(&self, id: &str) -> Result<GatewayMachine, CloudError> {
         self.gateway()?.machine(id).await
     }
 }
 
 impl Provider for Owned {
-    fn create(&self, spec: crate::Spec) -> BoxFuture<'_, crate::Result<String>> {
-        Box::pin(async move { self.gateway()?.create(spec).await })
+    fn create(&self, _spec: crate::Spec) -> BoxFuture<'_, crate::Result<String>> {
+        Box::pin(async { Err(CloudError::Other(MACHINE_ONLY_FOR_A_SESSION.into())) })
     }
 
     fn get<'a>(&'a self, id: &'a str) -> BoxFuture<'a, crate::Result<Machine>> {

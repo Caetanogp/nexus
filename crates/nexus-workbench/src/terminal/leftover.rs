@@ -7,11 +7,11 @@
 //!
 //! A command is named only when the agent wrote it, still controls it, and did not say it outlives the turn: a
 //! watched command (`watch`) already wakes the agent when it exits, and `keep_running` marks one the person needs,
-//! such as a dev server they asked for. Each command is named at most once, so a reminder can never start a loop of
-//! turns.
+//! such as a dev server they asked for. A sub-agent's command is skipped while the sub-agent runs. A later notice can
+//! name the command and its sub-agent after the sub-agent ends. Each command is named at most once.
 
 use super::{Terminals, watch::notice_name};
-use crate::Workbench;
+use crate::{Live, Workbench, agents::TaskBook, event::TaskStatus};
 
 #[cfg(test)]
 #[path = "leftover_tests.rs"]
@@ -20,17 +20,27 @@ mod tests;
 /// How many commands the notice names. The rest are counted.
 const NAMED: usize = 5;
 
+/// Who started a named command, when it was a sub-agent.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Subagent {
+    /// The task book has this sub-agent's title.
+    Named(String),
+    /// The command has a parent the task book does not know.
+    Unknown,
+}
+
 /// One command the agent left running: its id and the name it may see.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Leftover {
     pub(crate) id: String,
     pub(crate) name: String,
+    subagent: Option<Subagent>,
 }
 
 impl Terminals {
     /// Session `thread`'s commands the agent left running that no reminder named yet, oldest first. Each one
     /// returned is marked, so it is never returned again.
-    pub(crate) fn take_leftovers(&self, scope: &str, thread: &str) -> Vec<Leftover> {
+    pub(crate) fn take_leftovers(&self, scope: &str, thread: &str, book: &TaskBook) -> Vec<Leftover> {
         let registry = self.0.lock().unwrap_or_else(|p| p.into_inner());
         let mut leftovers: Vec<(i64, Leftover)> = registry
             .entries
@@ -49,6 +59,21 @@ impl Terminals {
                 if !left {
                     return None;
                 }
+                let subagent = match info.parent_agent_id.as_deref() {
+                    None => None,
+                    Some(parent) => match book.subagent(parent) {
+                        Some((TaskStatus::Running, _)) => return None,
+                        Some((TaskStatus::Completed | TaskStatus::Failed | TaskStatus::Stopped, title)) => {
+                            let title = notice_name(title);
+                            Some(Subagent::Named(if title.is_empty() {
+                                notice_name(parent)
+                            } else {
+                                title
+                            }))
+                        }
+                        None => Some(Subagent::Unknown),
+                    },
+                };
                 state.reminded = true;
                 let info = &state.info;
                 Some((
@@ -56,6 +81,7 @@ impl Terminals {
                     Leftover {
                         id: info.id.clone(),
                         name: notice_name(&info.name),
+                        subagent,
                     },
                 ))
             })
@@ -70,18 +96,27 @@ pub(crate) fn format_notice(leftovers: &[Leftover]) -> String {
     let mut named: Vec<String> = leftovers
         .iter()
         .take(NAMED)
-        .map(|leftover| match leftover.name.as_str() {
-            "" => leftover.id.clone(),
-            name => format!("\"{name}\" ({})", leftover.id),
+        .map(|leftover| {
+            let command = match leftover.name.as_str() {
+                "" => leftover.id.clone(),
+                name => format!("\"{name}\" ({})", leftover.id),
+            };
+            match &leftover.subagent {
+                None => command,
+                Some(Subagent::Unknown) => format!("{command}, started by a sub-agent"),
+                Some(Subagent::Named(subagent)) => format!("{command}, started by sub-agent \"{subagent}\""),
+            }
         })
         .collect();
     if leftovers.len() > NAMED {
         named.push(format!("{} more", leftovers.len() - NAMED));
     }
-    let (these, it) = if leftovers.len() == 1 {
-        ("This command you started is", "it if you no longer need it")
-    } else {
-        ("These commands you started are", "each one you no longer need")
+    let attributed = leftovers.iter().any(|leftover| leftover.subagent.is_some());
+    let (these, it) = match (leftovers.len() == 1, attributed) {
+        (true, false) => ("This command you started is", "it if you no longer need it"),
+        (false, false) => ("These commands you started are", "each one you no longer need"),
+        (true, true) => ("This command is", "it if you no longer need it"),
+        (false, true) => ("These commands are", "each one you no longer need"),
     };
     format!(
         "{these} still running after your turn ended: {}. Stop {it} with terminal_stop. \
@@ -93,8 +128,14 @@ pub(crate) fn format_notice(leftovers: &[Leftover]) -> String {
 impl Workbench {
     /// The session's turn ended and no other turn follows: tell its agent of the commands it left running, once each.
     /// Not after the person stopped the turn or it failed: then the person decides, not a notice.
-    pub(crate) fn remind_leftover_commands(&self, thread_id: &str) {
-        let leftovers = self.inner.terminals.take_leftovers(&self.config().scope, thread_id);
+    pub(crate) fn remind_leftover_commands(&self, thread_id: &str, live: &Live) {
+        if live.state().steered_notices.holds() {
+            return;
+        }
+        let leftovers = self
+            .inner
+            .terminals
+            .take_leftovers(&live.scope, thread_id, &live.state().book);
         if leftovers.is_empty() {
             return;
         }

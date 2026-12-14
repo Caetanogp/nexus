@@ -18,7 +18,7 @@ The odd-behavior skill shows its fix as one Nexus design page. Start from `board
 
 The canvas injects no design-system CSS. Inline the tokens in the page's own `:root`, as the template does.
 
-- Copy values from `apps/desktop/src/ui/palette.rs`, `frost.rs`, `ui/tokens.rs` and `motion.rs` at the time you design.
+- Copy values from `crates/nexus-desktop-ui/src/palette.rs`, `frost.rs`, `tokens.rs` and `motion.rs` at the time you design.
   The template's values are a snapshot, so check them against the code first.
 - Call the `nexus` MCP `getDesignSystem` tool too. When the organization's design system differs from the app's code,
   draw with the app's code and name the gap in the proposal.

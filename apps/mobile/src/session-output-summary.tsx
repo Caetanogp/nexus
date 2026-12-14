@@ -8,6 +8,7 @@ import { pressedFill, ripple } from "@/press";
 import {
   ASK_FOR_PULL,
   ASK_TO_FIX,
+  changedFileWords,
   checksWords,
   hasOutput,
   noPullWords,
@@ -18,7 +19,7 @@ import {
   type PullRequest,
   type SessionOutput,
 } from "@/session-output";
-import { PreviewProblem } from "@/session-preview";
+import { CloudLinkProblem } from "@/session-preview";
 import { font, mono, text, useTheme, type Theme } from "@/theme";
 import { openWeb, webLinkKind } from "@/web-links";
 
@@ -26,13 +27,14 @@ import { openWeb, webLinkKind } from "@/web-links";
  * A finished or paused session's Summary (DESIGN.md "Sessions on the phone", Summary): it answers "did it do the right
  * thing?" without code. It shows only the parts that exist, in this order: what changed in plain words; See it, the
  * preview card with Open preview and the screenshots as a strip, newest first (tap for full screen, swipe between them);
- * the pull request row, which opens GitHub; and one quiet line that sends code review to the desktop or the web. One more
- * line says how many screenshots or events were too large to show, under See it when screenshots were. There is no diff. It draws nothing while the agent works, or when the session produced nothing.
+ * the changed files, which open Changes when available; the pull request row, which opens GitHub; and one quiet line that
+ * sends code review to the desktop or the web. One more line says how many screenshots or events were too large to show,
+ * under See it when screenshots were. The cloud desktop stays available while the agent works.
  *
  * `useSessionOutput` gives `output`, `atRest` and `openPreview`. `onAsk` fills the composer with Ask to fix's or Ask for
  * a pull request's words; it never sends.
  */
-export function SessionOutputSummary({ output, atRest, openPreview, onAsk, onReview, now }: {
+export function SessionOutputSummary({ output, atRest, openPreview, onAsk, onReview, onChanges, now, files, desktop }: {
   output: SessionOutput;
   atRest: boolean;
   /** A link the phone can open for the preview; absent when the session's machine forwards no port. */
@@ -40,19 +42,24 @@ export function SessionOutputSummary({ output, atRest, openPreview, onAsk, onRev
   onAsk?: (text: string) => void;
   /** Opens the session on the desktop or the web. */
   onReview?: () => void;
+  onChanges?: () => void;
   now?: number;
+  files?: React.ReactNode;
+  desktop?: React.ReactNode;
 }) {
   const theme = useTheme();
   const [viewing, setViewing] = useState<number | null>(null);
-  if (!atRest || !hasOutput(output)) return null;
+  const showOutput = atRest && hasOutput(output);
+  if (!showOutput && !(atRest && files) && !desktop) return null;
   const { summary, preview, screenshots, pr, changedFiles, tooLarge } = output;
+  const showMedia = showOutput && (preview || screenshots.length || tooLarge.screenshots);
   const viewed = screenshots.map((shot) => ({ key: shot.id, uri: shot.uri, name: shot.caption, detail: "Screenshot" }));
   // One line: under See it when screenshots were left out, else above the foot.
   const leftOut = tooLargeWords(tooLarge);
   const leftOutLine = leftOut ? <Text style={[styles.small, { color: theme.muted }]}>{leftOut}</Text> : null;
   return (
-    <View style={styles.summary} accessibilityLabel="What this session produced">
-      {summary ? (
+    <View style={styles.summary} accessibilityLabel={showOutput ? "What this session produced" : undefined}>
+      {showOutput && summary ? (
         <Part title="What changed" theme={theme}>
           <Text style={[styles.body, { color: theme.foreground }]} selectable>
             {summary.text}
@@ -60,10 +67,11 @@ export function SessionOutputSummary({ output, atRest, openPreview, onAsk, onRev
           {summary.at !== null ? <Text style={[styles.small, { color: theme.tertiary }]}>{updatedWords(summary.at, now)}</Text> : null}
         </Part>
       ) : null}
-      {preview || screenshots.length || tooLarge.screenshots ? (
+      {showMedia || desktop ? (
         <Part title="See it" theme={theme}>
-          {preview ? <PreviewCard preview={preview} open={openPreview} thumbnail={screenshots[0]?.uri} theme={theme} /> : null}
-          {screenshots.length ? (
+          {showMedia && preview ? <PreviewCard preview={preview} open={openPreview} thumbnail={screenshots[0]?.uri} theme={theme} /> : null}
+          {desktop}
+          {showMedia && screenshots.length ? (
             <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.strip} accessibilityLabel={`${screenshots.length} ${screenshots.length === 1 ? "screenshot" : "screenshots"}`}>
               {screenshots.map((shot, index) => (
                 <Pressable
@@ -84,29 +92,42 @@ export function SessionOutputSummary({ output, atRest, openPreview, onAsk, onRev
               ))}
             </ScrollView>
           ) : null}
-          {tooLarge.screenshots ? leftOutLine : null}
-          <ImageViewer images={viewed} index={viewing} onIndex={setViewing} onClose={() => setViewing(null)} />
+          {showMedia && tooLarge.screenshots ? leftOutLine : null}
+          {showMedia ? <ImageViewer images={viewed} index={viewing} onIndex={setViewing} onClose={() => setViewing(null)} /> : null}
         </Part>
       ) : null}
-      {pr ? (
+      {showOutput && onChanges && changedFiles ? (
+        <Pressable
+          onPress={onChanges}
+          android_ripple={ripple(theme)}
+          style={({ pressed }) => [styles.pull, pressed && pressedFill(theme)]}
+          accessibilityRole="button"
+          accessibilityHint="Opens Changes"
+        >
+          <Text style={[styles.body, styles.grow, { color: theme.foreground }]}>{changedFileWords(changedFiles)}</Text>
+          <Icon name="chevron" size={16} color={theme.tertiary} />
+        </Pressable>
+      ) : null}
+      {showOutput && pr ? (
         <Part title="Pull request" theme={theme}>
           <PullRow pr={pr} theme={theme} />
           {pr.checks?.state === "failing" && onAsk ? <Button label="Ask to fix" theme={theme} onPress={() => onAsk(ASK_TO_FIX)} /> : null}
         </Part>
-      ) : changedFiles ? (
+      ) : showOutput && changedFiles ? (
         <Part title="Pull request" theme={theme}>
-          <Text style={[styles.body, { color: theme.muted }]}>{noPullWords(changedFiles)}</Text>
+          <Text style={[styles.body, { color: theme.muted }]}>{onChanges ? "No pull request yet" : noPullWords(changedFiles)}</Text>
           {onAsk ? <Button label="Ask for a pull request" theme={theme} onPress={() => onAsk(ASK_FOR_PULL)} /> : null}
         </Part>
       ) : null}
-      {tooLarge.screenshots ? null : leftOutLine}
-      {onReview ? (
+      {showOutput && !tooLarge.screenshots ? leftOutLine : null}
+      {atRest ? files : null}
+      {showOutput && (onReview ? (
         <Pressable onPress={onReview} accessibilityRole="link" hitSlop={8} style={styles.foot}>
           <Text style={[styles.small, { color: theme.tertiary }]}>Review the code on the desktop or the web</Text>
         </Pressable>
-      ) : (
+      ) : !onChanges || !changedFiles ? (
         <Text style={[styles.small, styles.foot, { color: theme.tertiary }]}>Review the code on the desktop or the web</Text>
-      )}
+      ) : null)}
     </View>
   );
 }
@@ -173,7 +194,7 @@ function PreviewCard({ preview, open, thumbnail, theme }: { preview: Preview; op
 }
 
 function previewProblem(error: unknown): string {
-  if (error instanceof PreviewProblem) return error.message;
+  if (error instanceof CloudLinkProblem) return error.message;
   if (error instanceof CoreError && error.code === "cloud_trial_no_links") return "The cloud trial can't open previews.";
   if (error instanceof CoreError && error.status === 503) return "The machine is still starting. Try again in a moment.";
   return "The preview didn't open. Try again.";

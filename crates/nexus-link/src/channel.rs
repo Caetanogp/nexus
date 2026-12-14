@@ -1,6 +1,6 @@
 //! One link over one WebSocket: the handshake, the `auth` exchange, then messages both ways until either side closes.
-//! Each binary frame is one Noise message; a text frame ends the link. Either side pings after 15 s without hearing
-//! anything, and 45 s of silence ends the link. It also ends after 24 hours or 2^32 messages each way, so the phone dials
+//! Each binary frame is one Noise message; a text frame ends the link. Either side pings when it sent nothing for 10 s,
+//! and 30 s of silence ends the link. It also ends after 24 hours or 2^32 messages each way, so the phone dials
 //! again under new keys.
 
 use std::sync::Arc;
@@ -17,15 +17,16 @@ use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
 
 use crate::auth::{self, Binding, Side};
 use crate::frame::{self, Joiner};
-use crate::message::{Auth, Message};
+use crate::message::{Auth, Message, Resume};
 use crate::noise::{Handshake, Role, Transport};
+use serde_json::Value;
 
 /// How long a peer has from the WebSocket's open until both identities are verified.
 pub const AUTH_DEADLINE: Duration = Duration::from_secs(10);
-/// A link that heard nothing this long pings.
-pub const IDLE: Duration = Duration::from_secs(15);
+/// A link that sent nothing this long pings (LINK.md, Reliability).
+pub const IDLE: Duration = Duration::from_secs(10);
 /// A link that heard nothing this long is dead.
-pub const SILENCE: Duration = Duration::from_secs(45);
+pub const SILENCE: Duration = Duration::from_secs(30);
 /// A link lasts at most this long under one pair of keys.
 pub const MAX_LIFE: Duration = Duration::from_secs(24 * 60 * 60);
 /// Messages each way under one pair of keys.
@@ -75,12 +76,46 @@ pub enum Failure {
     Timeout,
 }
 
-/// An open link: the verified peer device, the messages it sends, and a way to send it messages. Dropping
-/// [`Opened::outbox`] closes the link; [`Opened::inbox`] ends when the link does.
-pub struct Opened {
+/// What a link carries out: one JSON document, or a close with its code (LINK.md, Reliability).
+#[derive(Debug, Clone, PartialEq)]
+pub enum Out {
+    Doc(Value),
+    Close { code: u16, reason: String },
+}
+
+/// A verified link's documents, both ways. Pings and pongs stay inside the link; everything else comes up as JSON, so
+/// the session layer ([`crate::session`]) reads each document's number. [`Link::inbox`] ends when the link does;
+/// dropping [`Link::outbox`] closes it.
+pub struct Link {
+    pub inbox: mpsc::Receiver<Value>,
+    pub outbox: mpsc::Sender<Out>,
+}
+
+impl Link {
+    /// Closes the link on purpose before any session runs on it: `bye{reason}`, then the close code.
+    pub async fn close(self, reason: crate::message::Bye) {
+        if reason.says_bye()
+            && let Ok(bye) = serde_json::to_value(Message::Bye {
+                reason: reason.reason().into(),
+            })
+        {
+            let _ = self.outbox.send(Out::Doc(bye)).await;
+        }
+        let _ = self
+            .outbox
+            .send(Out::Close {
+                code: reason.code(),
+                reason: reason.reason().into(),
+            })
+            .await;
+    }
+}
+
+/// A verified link and the peer's `auth`: its device, features and resume request.
+pub struct Accepted {
     pub device: String,
-    pub inbox: mpsc::Receiver<Message>,
-    pub outbox: mpsc::Sender<Message>,
+    pub auth: Auth,
+    pub link: Link,
 }
 
 async fn next_binary<S: Socket>(socket: &mut S) -> Result<Vec<u8>, Failure> {
@@ -103,7 +138,7 @@ async fn close<S: Socket>(socket: &mut S, code: CloseCode, reason: &str) {
         .await;
 }
 
-fn seal(transport: &mut Transport, message: &Message) -> Option<Vec<Vec<u8>>> {
+fn seal<T: serde::Serialize>(transport: &mut Transport, message: &T) -> Option<Vec<Vec<u8>>> {
     let json = serde_json::to_vec(message).ok()?;
     frame::split(&json)
         .ok()?
@@ -112,7 +147,7 @@ fn seal(transport: &mut Transport, message: &Message) -> Option<Vec<Vec<u8>>> {
         .collect()
 }
 
-async fn send_message<S: Socket>(socket: &mut S, transport: &mut Transport, message: &Message) -> bool {
+async fn send_message<S: Socket, T: serde::Serialize>(socket: &mut S, transport: &mut Transport, message: &T) -> bool {
     let Some(frames) = seal(transport, message) else {
         return false;
     };
@@ -145,7 +180,7 @@ pub async fn accept<S: Socket>(
     mut socket: S,
     responder: &Responder,
     verifier: &dyn Verifier,
-) -> Result<Opened, Failure> {
+) -> Result<Accepted, Failure> {
     let opened = tokio::time::timeout(AUTH_DEADLINE, async {
         let mut handshake = Handshake::new(Role::Responder, &responder.binding.prologue()).limit(MAX_MESSAGES);
         let first = next_binary(&mut socket).await?;
@@ -159,9 +194,9 @@ pub async fn accept<S: Socket>(
         let hash = transport.hash();
         // The phone proves who it is first: a peer that does not gets nothing from this computer, not even who it is.
         let mut joiner = Joiner::with_limit(AUTH_MAX);
-        let device = match read_message(&mut socket, &mut transport, &mut joiner).await? {
+        let theirs = match read_message(&mut socket, &mut transport, &mut joiner).await? {
             Message::Auth(theirs) if theirs.computer.is_none() => match verifier.phone(&theirs.device).await {
-                Some(key) if auth::verify(&key, &auth::auth_message(Side::Phone, &hash), &theirs.sig) => theirs.device,
+                Some(key) if auth::verify(&key, &auth::auth_message(Side::Phone, &hash), &theirs.sig) => theirs,
                 _ => return Err(Failure::Auth),
             },
             _ => return Err(Failure::Auth),
@@ -170,14 +205,17 @@ pub async fn accept<S: Socket>(
             device: responder.device.clone(),
             computer: Some(responder.binding.computer_id.clone()),
             sig: auth::b64(&(responder.sign)(&auth::auth_message(Side::Computer, &hash))),
+            // The computer offers its features in `hello`.
+            features: Vec::new(),
+            resume: None,
         });
         if !send_message(&mut socket, &mut transport, &mine).await {
             return Err(Failure::Closed);
         }
-        Ok((device, transport))
+        Ok((theirs, transport))
     })
     .await;
-    let (device, transport) = match opened {
+    let (theirs, transport) = match opened {
         Ok(Ok(opened)) => opened,
         Ok(Err(failure)) => {
             close(&mut socket, CloseCode::Policy, "auth_failed").await;
@@ -188,18 +226,24 @@ pub async fn accept<S: Socket>(
             return Err(Failure::Timeout);
         }
     };
-    Ok(run(socket, transport, device))
+    Ok(Accepted {
+        device: theirs.device.clone(),
+        auth: theirs,
+        link: run(socket, transport),
+    })
 }
 
 /// The phone's side, for tests and a future controller: dials nothing, takes an open socket. `expect` is the
-/// computer's runner device and its signing key.
+/// computer's runner device and its signing key. `features` and `resume` go in the phone's `auth`.
 pub async fn connect<S: Socket>(
     mut socket: S,
     binding: &Binding,
     device: &str,
     sign: &Signer,
     expect: (&str, [u8; 32]),
-) -> Result<Opened, Failure> {
+    features: Vec<String>,
+    resume: Option<Resume>,
+) -> Result<Accepted, Failure> {
     let opened = tokio::time::timeout(AUTH_DEADLINE, async {
         let mut handshake = Handshake::new(Role::Initiator, &binding.prologue()).limit(MAX_MESSAGES);
         let first = handshake.write_message(&[]).map_err(|_| Failure::Handshake)?;
@@ -215,6 +259,8 @@ pub async fn connect<S: Socket>(
             device: device.to_string(),
             computer: None,
             sig: auth::b64(&sign(&auth::auth_message(Side::Phone, &hash))),
+            features,
+            resume,
         });
         if !send_message(&mut socket, &mut transport, &mine).await {
             return Err(Failure::Closed);
@@ -226,14 +272,18 @@ pub async fn connect<S: Socket>(
                     && theirs.computer.as_deref() == Some(binding.computer_id.as_str())
                     && auth::verify(&expect.1, &auth::auth_message(Side::Computer, &hash), &theirs.sig) =>
             {
-                Ok((theirs.device, transport))
+                Ok((theirs, transport))
             }
             _ => Err(Failure::Auth),
         }
     })
     .await;
     match opened {
-        Ok(Ok((device, transport))) => Ok(run(socket, transport, device)),
+        Ok(Ok((theirs, transport))) => Ok(Accepted {
+            device: theirs.device.clone(),
+            auth: theirs,
+            link: run(socket, transport),
+        }),
         Ok(Err(failure)) => {
             close(&mut socket, CloseCode::Policy, "auth_failed").await;
             Err(failure)
@@ -250,23 +300,27 @@ fn now_ms() -> i64 {
 }
 
 /// Runs the verified link in its own task. Only now may a message be as large as [`frame::MAX_OBJECT`].
-fn run<S: Socket>(socket: S, transport: Transport, device: String) -> Opened {
-    let (inbound, inbox) = mpsc::channel(64);
-    let (outbox, outbound) = mpsc::channel(64);
+fn run<S: Socket>(socket: S, transport: Transport) -> Link {
+    let (inbound, inbox) = mpsc::channel(256);
+    let (outbox, outbound) = mpsc::channel(256);
     tokio::spawn(pump(socket, transport, Joiner::default(), inbound, outbound));
-    Opened { device, inbox, outbox }
+    Link { inbox, outbox }
+}
+
+fn close_code(code: u16) -> CloseCode {
+    CloseCode::from(code)
 }
 
 async fn pump<S: Socket>(
     mut socket: S,
     mut transport: Transport,
     mut joiner: Joiner,
-    inbound: mpsc::Sender<Message>,
-    mut outbound: mpsc::Receiver<Message>,
+    inbound: mpsc::Sender<Value>,
+    mut outbound: mpsc::Receiver<Out>,
 ) {
     let born = Instant::now();
     let mut heard = Instant::now();
-    let mut pinged = false;
+    let mut sent = Instant::now();
     let ticker = tokio::time::sleep(Duration::from_secs(1));
     tokio::pin!(ticker);
     loop {
@@ -279,48 +333,58 @@ async fn pump<S: Socket>(
                     _ => break,
                 };
                 heard = Instant::now();
-                pinged = false;
                 let Ok(plain) = transport.decrypt(&bytes) else { break };
                 let json = match joiner.push(&plain) {
                     Ok(Some(json)) => json,
                     Ok(None) => continue,
                     Err(_) => break,
                 };
-                match Message::read(&json) {
-                    Ok(Message::Ping { t }) => {
-                        if !send_message(&mut socket, &mut transport, &Message::Pong { t }).await { break; }
+                // A document that is not JSON is a protocol error.
+                let Ok(doc) = serde_json::from_slice::<Value>(&json) else {
+                    close(&mut socket, close_code(4000), "protocol").await;
+                    break;
+                };
+                match doc.get("type").and_then(Value::as_str) {
+                    Some("ping") => {
+                        let pong = serde_json::json!({"type": "pong", "t": doc.get("t").cloned().unwrap_or(Value::Null)});
+                        if !send_message(&mut socket, &mut transport, &pong).await { break; }
+                        sent = Instant::now();
                     }
-                    Ok(Message::Pong { .. } | Message::Unknown | Message::Auth(_)) => {}
-                    Ok(message) => {
-                        if inbound.send(message).await.is_err() { break; }
-                    }
-                    // A known type whose fields do not fit: say so, and go on.
-                    Err(_) => {
-                        let error = Message::error(None, "invalid_message", Some("The message could not be read."));
-                        if !send_message(&mut socket, &mut transport, &error).await { break; }
+                    Some("pong" | "auth") => {}
+                    _ => {
+                        if inbound.send(doc).await.is_err() { break; }
                     }
                 }
             }
-            message = outbound.recv() => {
-                let Some(message) = message else {
-                    close(&mut socket, CloseCode::Normal, "").await;
-                    break;
-                };
-                if !send_message(&mut socket, &mut transport, &message).await { break; }
+            out = outbound.recv() => {
+                match out {
+                    None => {
+                        close(&mut socket, CloseCode::Normal, "").await;
+                        break;
+                    }
+                    Some(Out::Close { code, reason }) => {
+                        close(&mut socket, close_code(code), &reason).await;
+                        break;
+                    }
+                    Some(Out::Doc(doc)) => {
+                        if !send_message(&mut socket, &mut transport, &doc).await { break; }
+                        sent = Instant::now();
+                    }
+                }
             }
             () = &mut ticker => {
                 ticker.as_mut().reset(Instant::now() + Duration::from_secs(1));
-                let (sent, received) = transport.counts();
-                if born.elapsed() >= MAX_LIFE || sent >= MAX_MESSAGES - 2 || received >= MAX_MESSAGES - 2 {
+                let (out, received) = transport.counts();
+                if born.elapsed() >= MAX_LIFE || out >= MAX_MESSAGES - 2 || received >= MAX_MESSAGES - 2 {
                     close(&mut socket, CloseCode::Normal, "rekey").await;
                     break;
                 }
                 if heard.elapsed() >= SILENCE {
                     break;
                 }
-                if heard.elapsed() >= IDLE && !pinged {
-                    pinged = true;
+                if sent.elapsed() >= IDLE {
                     if !send_message(&mut socket, &mut transport, &Message::Ping { t: now_ms() }).await { break; }
+                    sent = Instant::now();
                 }
             }
         }

@@ -622,11 +622,12 @@ fn project_field(
 /// A dialog's footer button: filled when primary, greyed when off. New project's dialog uses it too.
 pub(in crate::workspace) fn project_button(
     id: &'static str,
-    label: &'static str,
+    label: impl Into<SharedString>,
     primary: bool,
     enabled: bool,
     palette: Palette,
 ) -> Stateful<Div> {
+    let label: SharedString = label.into();
     div()
         .id(id)
         .debug_selector(move || id.into())

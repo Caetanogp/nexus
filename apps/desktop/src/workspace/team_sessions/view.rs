@@ -49,6 +49,8 @@ fn event_text(event: &Opened) -> Option<(&'static str, String)> {
             WbEvent::Text { text, .. } => Some(("Assistant", text.clone())),
             WbEvent::Thinking { text, .. } => Some(("Thinking", text.clone())),
             WbEvent::Notice { text } => Some(("Notice", text.clone())),
+            // A viewer sees the owner's mode change, in the words the owner's picker used.
+            WbEvent::ModeChanged { agent, mode, .. } => Some(("Notice", crate::code::mode_marker(*agent, *mode))),
             WbEvent::Error { text, .. } => Some(("Error", text.clone())),
             WbEvent::Task { description, .. } => Some(("Task", description.clone())),
             WbEvent::QueueEdit { text, .. } => Some(("Message edited", text.clone())),

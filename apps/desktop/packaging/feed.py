@@ -4,9 +4,8 @@
     feed.py --dir <packages> --version 0.12.0-beta.1 --channel beta \
         --base https://downloads.nexus.inc/desktop-oss/beta/0.12.0-beta.1 --commit <sha> --date <RFC 3339>
 
-The channel is `beta` (`<x.y.z>-beta.<N>`, or a rehearsal's `0.0.0-test.<N>`), `stable` (`<x.y.z>`) or `internal`
-(`<x.y.z>-internal.<N>`), and the base must be that channel's folder for this version: `desktop-oss/beta/<version>`,
-`desktop/stable/<version>` or `desktop/internal/<version>`.
+The channel is `beta` (`<x.y.z>-beta.<N>`, or a rehearsal's `0.0.0-test.<N>`) or `stable` (`<x.y.z>`), and the base
+must be that channel's folder for this version: `desktop-oss/beta/<version>` or `desktop/stable/<version>`.
 
 The folder holds each package and host, with its signature beside it as `<file>.sig`: the base64 of a minisign
 signature file, the format the app's updater reads (crates/nexus-desktop-updates, `verify`).
@@ -34,6 +33,7 @@ PACKAGES = [
     ("macos-arm64-dmg", "darwin-aarch64-dmg", "macos-arm64.dmg"),
     ("windows-x86_64-nsis", "windows-x86_64-exe", "windows-x86_64.exe"),
     ("linux-x86_64-tarball", "linux-x86_64-tarball", "linux-x86_64.tar.xz"),
+    ("macos-x86_64-dmg", "darwin-x86_64-dmg", "macos-x86_64.dmg"),
 ]
 HOST_ARCHES = ["x86_64", "aarch64"]
 VERSION = re.compile(r"^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$")
@@ -41,7 +41,6 @@ VERSION = re.compile(r"^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$")
 CHANNELS = {
     "beta": (re.compile(r"^[0-9]+\.[0-9]+\.[0-9]+-(beta|test)\.[0-9]+$"), "desktop-oss/beta"),
     "stable": (re.compile(r"^[0-9]+\.[0-9]+\.[0-9]+$"), "desktop/stable"),
-    "internal": (re.compile(r"^[0-9]+\.[0-9]+\.[0-9]+-internal\.[0-9]+$"), "desktop/internal"),
 }
 
 

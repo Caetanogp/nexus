@@ -19,6 +19,12 @@ describe("an Assistant refusal's words", () => {
     expect(refusalWords(policy)).toBe(policy);
   });
 
+  it("names a missing provider key in the phone's words, though Gateway's words mention credit", () => {
+    const detail =
+      "no OpenAI key for this organization: the Gateway API and coding agents run on the organization's own key, never on Nexus credit, which pays only for Nexus features (chat, Review); an owner or admin adds one with `nexus keys add openai <key>`";
+    expect(refusalWords(detail)).toBe("No OpenAI key for this organization. An owner or admin adds one under Settings → API keys.");
+  });
+
   it("says no way to pay in its own words", () => {
     expect(PAYMENT_REFUSAL).not.toMatch(/\b(?:buy|add a card|pick a plan|pay it|upgrade)\b/i);
   });

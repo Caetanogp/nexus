@@ -221,6 +221,12 @@ impl A11y {
         self.active_this_frame
     }
 
+    /// Nexus: marks a11y as requested, as the platform's activation callback does. Returns whether it was off
+    /// before. Does nothing when accessibility is forcibly disabled.
+    pub(crate) fn force_active(&self) -> bool {
+        self.is_enabled() && !self.active_flag.swap(true, Ordering::SeqCst)
+    }
+
     pub(crate) fn set_focusable(&mut self, node_id: NodeId, focus_id: FocusId) {
         self.focus_ids.insert(node_id, focus_id);
     }

@@ -14,12 +14,12 @@ The architecture check fails when `Workspace` grows.
 
 - **A settings or account page.** Add a file in `apps/desktop/src/pages/`, a `PageId` variant and a `mod` line in `apps/desktop/src/pages/mod.rs`.
   A page reads Gateway through its context, so it touches no shared file. Copy a small page, such as `apps/desktop/src/pages/audit.rs`.
-- **A side pane tool.** Add it in `apps/desktop/src/side/`, next to the browser, terminals, files and changes.
-- **Feature state.** Follow "My feature needs state" in [apps/desktop/AGENTS.md](../../apps/desktop/AGENTS.md).
+- **A side pane tool.** Add it in `crates/nexus-desktop-side/src/`, next to the browser, terminals, files and changes.
+- **Feature state.** Follow "My feature needs state" in the [desktop code guide](../../apps/desktop/docs/code-guide.md#my-feature-needs-state).
   State that changes often becomes its own `Entity` with typed events. `NoticeHost` (`apps/desktop/src/workspace/notice_host.rs`) is the example.
 - **Logic with no UI.** Sorting, labels, parsing and defaults go in a plain function with unit tests, not in `render`.
 - **A widget or a token.** Put it in `apps/desktop/src/ui/`. That folder never calls Gateway.
-- **A new `NEXUS_*` setting.** Add an accessor in `apps/desktop/src/services/config.rs` and call it.
+- **A new `NEXUS_*` setting.** Add an accessor in `crates/nexus-desktop-services/src/config.rs` and call it.
 
 ### A CLI command
 
@@ -33,9 +33,9 @@ The architecture check fails when `Workspace` grows.
 - Name the path once in `crates/nexus-client/src/`, in the module for its area.
   `crates/nexus-client/src/notifications.rs` shows the pattern: a constant or a function per route.
 - Test the path in a sibling `*_tests.rs`, as `crates/nexus-client/src/notifications_tests.rs` does.
-- In the desktop app, call it through `apps/desktop/src/gateway.rs` and the `Backend` trait, or from a page's context.
+- In the desktop app, call it through `crates/nexus-desktop-gateway/src/lib.rs` and the `Backend` trait, or from a page's context.
   Never write a `"/v1/` literal in the app.
-- The HTTP contract is in [docs/openapi/](../openapi/). Check the route there first.
+- Check the route in the [Gateway's HTTP contract](https://api.nexus.inc/v1/openapi.json) first.
 
 ### A kit change
 
@@ -53,13 +53,13 @@ The architecture check fails when `Workspace` grows.
 
 ## How state moves in the desktop app
 
-1. A view calls a method on the `Backend` (`apps/desktop/src/backend.rs`). The call returns at once.
-2. `apps/desktop/src/gateway.rs` runs the request through `nexus-client` on its own tokio runtime.
+1. A view calls a method on the `Backend` (`crates/nexus-desktop-gateway/src/backend.rs`). The call returns at once.
+2. `crates/nexus-desktop-gateway/src/lib.rs` runs the request through `nexus-client` on its own tokio runtime.
 3. The answer comes back as a `gateway::Event` on a channel. GPUI runs its own executor, so the two meet only there.
 4. The owner of that state updates it and notifies the smallest view that changed.
 
 Code sessions follow the same shape.
-`apps/desktop/src/code_run.rs` drives `nexus-workbench`, and its reports come back as `CodeEvent`s on a channel.
+`crates/nexus-desktop-sessions/src/code_run.rs` drives `nexus-workbench`, and its reports come back as `CodeEvent`s on a channel.
 Tests can put a fake behind `Backend`, so a view's test needs no network.
 
 The rules: one state has one owner, one-of-many state is an enum, and scoped state resets by replacing its owner.
@@ -68,13 +68,13 @@ The rules: one state has one owner, one-of-many state is an enum, and scoped sta
 ## Rules that keep frames cheap
 
 GPUI draws every frame on one thread. Work in `render` freezes the window.
-The full list is "Render rules" in [apps/desktop/AGENTS.md](../../apps/desktop/AGENTS.md). In short:
+The full list is "Render rules" in the [desktop code guide](../../apps/desktop/docs/code-guide.md#render-rules). In short:
 
 - `render` only builds elements. It never spawns, fetches, parses or syncs state.
 - Compute when data changes, keep the result and read it in `render`.
 - Use `uniform_list` or `list` for a list that can pass about 50 rows.
 - Give fast-changing state, such as a streamed answer or a timer, its own small view.
-- Cap a looping animation at 30 fps. The `motion::` helpers do this, and `apps/desktop/src/motion/loops_capped.rs` tests it.
+- Cap a looping animation at 30 fps. The `motion::` helpers do this, and `crates/nexus-desktop-ui/src/motion/loops_capped.rs` tests it.
 - Nothing moves while the app is idle. Poll only while the result is on screen.
 
 `apps/desktop/scripts/architecture_check.py` blocks growth of the counts that cause these problems.
@@ -118,13 +118,13 @@ Every fix lands with a test that fails before the change.
 
 | Variable | Effect | Where it is read |
 | --- | --- | --- |
-| `NEXUS_LOG` | The desktop log level, such as `debug` or `warn,nexus_desktop_gpui=debug`. Logs go to stderr. Unset, the app reads `RUST_LOG`. | `apps/desktop/src/services/logging.rs` |
-| `NEXUS_UI_WATCHDOG=1` | Logs UI-thread stalls to `ui-stalls.log` in the app's data folder. Debug builds do it always. | `apps/desktop/src/services/watchdog.rs` |
-| `NEXUS_URL` | The Gateway to use. The desktop app reads it at launch. The CLI uses it when no config file is saved. | `apps/desktop/src/services/config.rs`, `crates/nexus-client/src/config.rs` |
+| `NEXUS_LOG` | The desktop log level, such as `debug` or `warn,nexus_desktop_gpui=debug`. Logs go to stderr. Unset, the app reads `RUST_LOG`. | `crates/nexus-desktop-services/src/logging.rs` |
+| `NEXUS_UI_WATCHDOG=1` | Logs UI-thread stalls to `ui-stalls.log` in the app's data folder. Debug builds do it always. | `crates/nexus-desktop-services/src/watchdog.rs` |
+| `NEXUS_URL` | The Gateway to use. The desktop app reads it at launch. The CLI uses it when no config file is saved. | `crates/nexus-desktop-services/src/config.rs`, `crates/nexus-client/src/config.rs` |
 | `NEXUS_CONFIG` | Another path for the config file of `nexus-client`. The default is `~/.nexus/factory/config.json`. | `crates/nexus-client/src/config.rs` |
 | `CEF_PATH` | Where the build downloads CEF. The default is `target/cef`. Set `$HOME/.cache/nexus-cef` to share one copy. | `.cargo/config.toml`, `apps/desktop/build.rs` |
 | `NEXUS_BUILD_SHA` | The sha in the version string. Set `local` to stop a rebuild on each commit. | `build/version.rs` |
-| `NEXUS_WEB_TRACE=1` | Frame traces from the web host process. | `apps/desktop/src/services/config.rs` |
+| `NEXUS_WEB_TRACE=1` | Frame traces from the web host process. | `crates/nexus-desktop-services/src/config.rs` |
 
 Point the app at a local Gateway like this:
 

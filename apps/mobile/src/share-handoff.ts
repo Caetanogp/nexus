@@ -3,8 +3,11 @@ import type { Destination } from "./share-inbox";
 /** A photo of an import, copied into the app's caches for the composer to prepare. */
 export type HandedImage = { uri: string; name: string; mimeType?: string };
 
-/** An import on its way to a composer: its words, its photos, and what the extension left out. */
-export type Handoff = { to: Destination; org: string; text: string; images: HandedImage[]; skipped?: string };
+/**
+ * An import on its way to a composer: its words, its photos, and what the extension left out. `camera`: the composer
+ * opens the camera, for Analyze Photo (`use-system-actions.ts`).
+ */
+export type Handoff = { to: Destination; org: string; text: string; images: HandedImage[]; skipped?: string; camera?: boolean };
 
 /**
  * The review hands an import to a composer in memory, never through URL parameters (as `connection-intent.ts` does

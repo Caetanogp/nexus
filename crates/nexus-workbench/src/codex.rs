@@ -88,15 +88,26 @@ enum Asked {
     /// `thread/revert`, after a revert in the app: the first turn waits for it.
     Revert,
     Turn,
-    /// A message for the turn under way (`turn/steer`), and whether it is the person's (`Say::Steer`): if Codex
-    /// refuses it, it runs as the next turn.
-    Steer(Value, bool),
+    Steer(Steer),
     /// A request about one task (`Say::TaskStop`), by our request id: its answer is an `Out::Answered`.
     Task(String),
     Compact(String),
     AccountUpdated(u64),
     /// An interrupt, or a denial's reason: nothing waits for its answer.
     Other,
+}
+
+enum Steer {
+    FollowUp { input: Value, person: bool },
+    Linked { input: Value, seq: i64 },
+}
+
+impl Steer {
+    fn input(&self) -> &Value {
+        match self {
+            Self::FollowUp { input, .. } | Self::Linked { input, .. } => input,
+        }
+    }
 }
 
 /// Settings changed while the agent runs: the next `turn/start` carries them.
@@ -133,7 +144,7 @@ pub struct Driver {
     queue: VecDeque<Value>,
     turn: Turn,
     /// Messages for the turn under way, waiting for Codex to name it, each with whether it is the person's.
-    steers: Vec<(Value, bool)>,
+    steers: Vec<Steer>,
     /// The `turn/completed`s that came while the turn was starting: one ends the turn only if Codex then names that
     /// turn. All are held, so a late end of an earlier turn cannot push out the new turn's own.
     early_ends: Vec<Value>,
@@ -593,9 +604,20 @@ impl Driver {
         )
     }
 
-    fn steer(&mut self, turn: &str, input: Value, person: bool) -> Out {
-        let params = json!({"threadId": self.thread, "expectedTurnId": turn, "input": input});
-        self.request(Asked::Steer(input, person), "turn/steer", params)
+    fn steer(&mut self, turn: &str, steer: Steer) -> Out {
+        let params = json!({"threadId": self.thread, "expectedTurnId": turn, "input": steer.input()});
+        self.request(Asked::Steer(steer), "turn/steer", params)
+    }
+
+    fn defer_steers(&mut self) -> Vec<Out> {
+        let mut out = Vec::new();
+        for steer in self.steers.drain(..) {
+            match steer {
+                Steer::FollowUp { input, .. } => self.queue.push_back(input),
+                Steer::Linked { seq, .. } => out.push(Out::LinkedSteer { seq, taken: false }),
+            }
+        }
+        out
     }
 
     /// [`Driver::named`], then the turn's end if that came first ([`Driver::completed`]).
@@ -618,11 +640,11 @@ impl Driver {
         let mut out = vec![Out::Cursor(id.into())];
         if interrupt {
             // Interrupted before it was named: what was meant for it runs as the next turn.
-            self.queue.extend(self.steers.drain(..).map(|(input, _)| input));
+            out.extend(self.defer_steers());
             out.push(self.interrupt(id.into()));
         } else {
             let steers = std::mem::take(&mut self.steers);
-            out.extend(steers.into_iter().map(|(input, person)| self.steer(id, input, person)));
+            out.extend(steers.into_iter().map(|steer| self.steer(id, steer)));
         }
         out
     }
@@ -805,14 +827,14 @@ impl Driver {
             }
             (Asked::Turn, Some(error)) => {
                 self.turn = Turn::Idle;
-                self.queue.extend(self.steers.drain(..).map(|(input, _)| input));
-                let mut out = vec![Out::Result {
+                let mut out = self.defer_steers();
+                out.push(Out::Result {
                     total_cost_usd: None,
                     duration_ms: 0,
                     error: Some(error),
                     interrupted: false,
                     context_window: self.context_window,
-                }];
+                });
                 out.extend(self.next_turn());
                 out
             }
@@ -821,12 +843,25 @@ impl Driver {
                 None => vec![],
             },
             // The turn ended first, or can't be steered: the message is not lost, it runs next.
-            (Asked::Steer(input, person), Some(_)) => {
+            (Asked::Steer(Steer::FollowUp { input, person }), Some(_)) => {
+                let queued = crate::driver::QueuedTurn::steer(
+                    person,
+                    input
+                        .as_array()
+                        .and_then(|parts| parts.last())
+                        .and_then(|part| part.get("text"))
+                        .and_then(Value::as_str)
+                        .unwrap_or_default(),
+                );
                 self.queue.push_back(input);
-                let mut out = vec![Out::TurnQueued { person }];
+                let mut out = vec![Out::TurnQueued(queued)];
                 out.extend(self.next_turn());
                 out
             }
+            (Asked::Steer(Steer::Linked { seq, .. }), error) => vec![Out::LinkedSteer {
+                seq,
+                taken: error.is_none(),
+            }],
             // An interrupt that finds no turn ("no active turn to interrupt") has nothing left to do.
             _ => vec![],
         }
@@ -846,7 +881,7 @@ impl Driver {
         }
         self.turn = Turn::Idle;
         // Ended before Codex named it: what was meant for it runs next.
-        self.queue.extend(self.steers.drain(..).map(|(input, _)| input));
+        let mut out = self.defer_steers();
         let status = text(turn.get("status"));
         let error = (status == "failed").then(|| {
             turn.pointer("/error/message")
@@ -854,7 +889,6 @@ impl Driver {
                 .unwrap_or("Codex could not finish the turn.")
                 .to_string()
         });
-        let mut out = vec![];
         if error.is_some() && usage_limit(turn.pointer("/error/codexErrorInfo")) {
             out.push(Out::RateLimit {
                 session: None,
@@ -1450,15 +1484,32 @@ impl Protocol for Driver {
                     }],
                 }
             }
+            Say::LinkedSteer { seq, text } => {
+                let steer = Steer::Linked {
+                    input: input(&text, &[]),
+                    seq,
+                };
+                match &self.turn {
+                    Turn::Running { id } => {
+                        let id = id.clone();
+                        vec![self.steer(&id, steer)]
+                    }
+                    Turn::Starting { .. } => {
+                        self.steers.push(steer);
+                        vec![]
+                    }
+                    Turn::Idle => vec![Out::LinkedSteer { seq, taken: false }],
+                }
+            }
             Say::Steer { text, images, person } => {
                 let steer = input(&text, &images);
                 match &self.turn {
                     Turn::Running { id } => {
                         let id = id.clone();
-                        vec![self.steer(&id, steer, person)]
+                        vec![self.steer(&id, Steer::FollowUp { input: steer, person })]
                     }
                     Turn::Starting { .. } => {
-                        self.steers.push((steer, person));
+                        self.steers.push(Steer::FollowUp { input: steer, person });
                         vec![]
                     }
                     // No turn: one waiting for the thread takes it in; otherwise it starts one.
@@ -2412,12 +2463,22 @@ mod tests {
                 &[json!({"error":{"code":-32600,"message":"no active turn to steer"},"id":id})],
             )
             .into_iter()
-            .filter(|out| matches!(out, Out::TurnQueued { .. }))
+            .filter(|out| matches!(out, Out::TurnQueued(_)))
             .collect::<Vec<_>>()
         };
-        assert_eq!(refused(&mut c, 4), [Out::TurnQueued { person: false }]);
-        assert_eq!(refused(&mut c, 5), [Out::TurnQueued { person: true }]);
-        assert_eq!(refused(&mut c, 6), [Out::TurnQueued { person: false }]);
+        assert_eq!(
+            refused(&mut c, 4),
+            [Out::TurnQueued(crate::driver::QueuedTurn::Notice(
+                "before the name".into()
+            ))]
+        );
+        assert_eq!(refused(&mut c, 5), [Out::TurnQueued(crate::driver::QueuedTurn::Person)]);
+        assert_eq!(
+            refused(&mut c, 6),
+            [Out::TurnQueued(crate::driver::QueuedTurn::Notice(
+                "after the name".into()
+            ))]
+        );
     }
 
     #[test]

@@ -55,17 +55,39 @@ impl Workspace {
         } else {
             self.navigation(&id).offer_filtered(target, ready, revision, false);
         }
-        // Replace the previous timer: the last update in a burst gets its full quiet interval.
+        // Replace the previous timer: the last update in a burst gets its full quiet interval. When it ends, the
+        // offer has waited its quiet interval (`Navigation::take`) and the Workbench may open it.
         {
+            let window = self.window_handle;
             self.side.navigation_wake = Some(cx.spawn(async move |this, cx| {
                 cx.background_executor().timer(Duration::from_millis(125)).await;
-                let _ = this.update(cx, |this, cx| {
-                    this.side.navigation_wake = None;
-                    cx.notify();
+                let woke = window.update(cx, |_, window, cx| {
+                    this.update(cx, |this, cx| {
+                        this.side.navigation_wake = None;
+                        this.sync_workbench_navigation(window, cx);
+                        cx.notify();
+                    })
                 });
+                if let Err(error) = woke.and_then(|woke| woke) {
+                    eprintln!("nexus-desktop-gpui: workbench navigation: {error}");
+                }
             }));
         }
         cx.notify();
+    }
+    /// What the Workbench follows changed: the open session's blocks landed, the shared terminals' registry moved, or a
+    /// browser tab was active. Its navigation reads them again after this update, with the window.
+    pub(in crate::workspace) fn workbench_navigation_changed(&self, cx: &mut Context<Self>) {
+        let this = cx.entity().downgrade();
+        let window = self.window_handle;
+        cx.defer(move |cx| {
+            let synced = window.update(cx, |_, window, cx| {
+                this.update(cx, |this, cx| this.sync_workbench_navigation(window, cx))
+            });
+            if let Err(error) = synced.and_then(|synced| synced) {
+                eprintln!("nexus-desktop-gpui: workbench navigation: {error}");
+            }
+        });
     }
     fn follow_workbench(&mut self, cx: &mut Context<Self>) {
         let Some(id) = self.navigation_id() else { return };
@@ -82,6 +104,7 @@ impl Workspace {
             let state = self.navigation(session);
             state.native.insert(tab.into(), state.revision);
             state.scanned = None;
+            self.workbench_navigation_changed(cx);
             cx.notify();
         }
     }
@@ -182,7 +205,13 @@ impl Workspace {
         self.show_workbench_target(Target::Terminal(execution), false, window, cx);
     }
 
-    fn show_workbench_target(&mut self, target: Target, automatic: bool, window: &mut Window, cx: &mut Context<Self>) {
+    pub(in crate::workspace) fn show_workbench_target(
+        &mut self,
+        target: Target,
+        automatic: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if automatic && !self.side.open {
             return;
         }
@@ -266,7 +295,13 @@ impl Workspace {
             }
             Target::File(path, line) => {
                 if let Some(files) = &self.side.files {
-                    files.update(cx, |files, cx| files.open_at(path, line, window, cx));
+                    files.update(cx, |files, cx| {
+                        if automatic {
+                            files.follow_at(path, line, window, cx);
+                        } else {
+                            files.open_at(path, line, window, cx);
+                        }
+                    });
                 }
             }
             Target::Page(id) => self.open_code_page(&id, automatic, cx),
@@ -311,6 +346,9 @@ impl Workspace {
     ) -> Option<AnyElement> {
         use crate::side::browser::agent::Answer;
         let browser = self.side.browsers.get(id)?.clone();
+        if let Some(element) = render_purchase(&browser, palette, cx) {
+            return Some(element);
+        }
         let request = browser.read(cx).permission_request()?;
         let allow = browser.clone();
         let decline = browser;
@@ -322,7 +360,7 @@ impl Workspace {
                 .flex_wrap()
                 .text_size(px(12.))
                 .text_color(palette.muted)
-                .child(format!("Agent requests browser access · {}", request.url))
+                .child(format!("Agent wants the browser back · {}", request.url))
                 .child(
                     crate::side::chip("workbench-browser-allow", "Allow", false, palette).on_click(cx.listener(
                         move |_, _, _, cx| {
@@ -443,3 +481,36 @@ impl Workspace {
 #[cfg(test)]
 #[path = "navigation/view_tests.rs"]
 mod view_tests;
+
+/// A purchase waiting in the session's browser, in the conversation: the price and the merchant, with Approve and
+/// Decline. It never offers "always" (`side/browser/agent/checkout.rs`).
+fn render_purchase(
+    browser: &Entity<crate::side::browser::Browser>,
+    palette: Palette,
+    cx: &mut Context<Workspace>,
+) -> Option<AnyElement> {
+    let line = browser.read(cx).purchase_request()?.purchase.prompt("Agent");
+    let approve = browser.clone();
+    let decline = browser.clone();
+    Some(
+        h_flex()
+            .gap(px(6.))
+            .flex_wrap()
+            .text_size(px(12.))
+            .text_color(palette.muted)
+            .child(line)
+            .child(
+                crate::side::chip("workbench-purchase-approve", "Approve", false, palette).on_click(
+                    cx.listener(move |_, _, _, cx| approve.update(cx, |browser, cx| browser.answer_purchase(true, cx))),
+                ),
+            )
+            .child(
+                crate::side::chip("workbench-purchase-decline", "Decline", false, palette).on_click(
+                    cx.listener(move |_, _, _, cx| {
+                        decline.update(cx, |browser, cx| browser.answer_purchase(false, cx))
+                    }),
+                ),
+            )
+            .into_any_element(),
+    )
+}

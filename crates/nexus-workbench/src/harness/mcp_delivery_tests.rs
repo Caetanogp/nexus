@@ -82,8 +82,6 @@ fn lists_each_agents_mcp_delivery() {
             },
         ),
         (Antigravity, Session(antigravity_env), false, AppDelivery::AcpHttp),
-        #[cfg(feature = "cursor")]
-        (Cursor, NotOffered, false, AppDelivery::NotOffered),
         #[cfg(feature = "opencode")]
         (Opencode, Session(values[BUILTIN].clone()), false, AppDelivery::AcpHttp),
         #[cfg(feature = "grok")]

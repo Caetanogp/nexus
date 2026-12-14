@@ -32,6 +32,7 @@ nexus_listOperatorControls
 nexus_listOrgDomains
 nexus_listOrgs
 nexus_listPageComments
+nexus_listPageTrash
 nexus_listPages
 nexus_listPendingTeamMembers
 nexus_listProviderKeys

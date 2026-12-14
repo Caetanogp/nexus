@@ -280,7 +280,7 @@ async fn grok_refuses_competing_auth_signed_out_and_rejected_plan_before_prompt(
         ("oidc-config", "credential"),
         ("FAKE_GROK_KEY", "subscription-only"),
         ("FAKE_AGY_SIGNED_OUT", "grok login"),
-        ("FAKE_CURSOR_REFUSE_PLAN", "Plan refused"),
+        ("FAKE_GROK_REFUSE_PLAN", "Plan refused"),
     ] {
         let s = setup(setting, Default::default());
         if setting == "oidc-config" {

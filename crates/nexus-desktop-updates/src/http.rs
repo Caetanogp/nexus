@@ -1,16 +1,16 @@
 //! A feed over HTTP: read a channel's `latest.json` and download one update file, with deadlines and failure codes.
 //! Nexus GPUI checks its feed with these and verifies the bytes with [`crate::verify`].
 //!
-//! The client is the host's: it must not follow redirects, so a credential never leaves the URL it was meant for.
+//! The client is the host's: it must not follow redirects, so a request never leaves the URL it was meant for.
 //! TLS is reqwest's `rustls-no-provider` with aws-lc-rs installed by [`install_tls`].
 use std::time::Duration;
 
-use reqwest::header::{AUTHORIZATION, HeaderValue};
+use reqwest::header::{HeaderValue, USER_AGENT};
 use semver::Version;
 
 use crate::cache::{Artifact, Cache};
 use crate::manifest::{Manifest, Platform};
-use crate::{App, Failure, Release};
+use crate::{App, Channel, Failure, Release};
 
 /// A manifest check's deadline (README, "Distribution").
 pub const CHECK_DEADLINE: Duration = Duration::from_secs(35);
@@ -49,7 +49,7 @@ fn network(message: &'static str) -> Failure {
     Failure::new("network", message, true)
 }
 
-/// The feed answered `status`. The status is in the message, so Settings tells a refused credential (401, 403) from a
+/// The feed answered `status`. The status is in the message, so Settings tells a refused request (401, 403) from a
 /// missing release (404) or an outage (5xx).
 fn not_found(status: reqwest::StatusCode) -> Failure {
     Failure::new(
@@ -62,23 +62,31 @@ fn not_found(status: reqwest::StatusCode) -> Failure {
     )
 }
 
-fn get(client: &reqwest::Client, url: &str, authorization: Option<&HeaderValue>) -> reqwest::RequestBuilder {
+/// The `User-Agent` of a request to a feed: `nexus-desktop/<version> (<os>-<arch>; <channel>)`, such as
+/// `nexus-desktop/0.12.0-beta.1 (darwin-aarch64; beta)`. It names the installed version, the platform as the feed
+/// names it (`manifest::target`) and the channel of the feed the request goes to, so the feeds' logs show how many
+/// installs check each feed and which versions they run. Nothing else goes in it: no account, device or path.
+pub fn user_agent(installed: &str, platform: &str, channel: Channel) -> String {
+    let channel = match channel {
+        Channel::Stable => "stable",
+        Channel::Beta => "beta",
+    };
+    format!("nexus-desktop/{installed} ({platform}; {channel})")
+}
+
+fn get(client: &reqwest::Client, url: &str, agent: Option<&HeaderValue>) -> reqwest::RequestBuilder {
     let request = client.get(url);
-    match authorization {
-        Some(authorization) => request.header(AUTHORIZATION, authorization.clone()),
+    match agent {
+        Some(agent) => request.header(USER_AGENT, agent.clone()),
         None => request,
     }
 }
 
 /// The channel's manifest at `url`. A 404 until a channel's first publish, a 403, a 5xx or a redirect is
 /// `release_not_found`, not a network error.
-pub async fn manifest(
-    client: &reqwest::Client,
-    url: &str,
-    authorization: Option<&HeaderValue>,
-) -> Result<Manifest, Failure> {
+pub async fn manifest(client: &reqwest::Client, url: &str, agent: Option<&HeaderValue>) -> Result<Manifest, Failure> {
     let read = async {
-        let response = get(client, url, authorization)
+        let response = get(client, url, agent)
             .send()
             .await
             .map_err(|_| network("The update service could not be reached. Check your connection or try again. Nexus will retry automatically."))?;
@@ -101,12 +109,12 @@ pub async fn manifest(
 pub async fn download(
     client: &reqwest::Client,
     url: &str,
-    authorization: Option<&HeaderValue>,
+    agent: Option<&HeaderValue>,
     mut progress: impl FnMut(u64, Option<u64>),
 ) -> Result<Vec<u8>, Failure> {
     let too_large = || Failure::new("update_failed", "The update is too large. Contact support.", false);
     let read = async {
-        let mut response = get(client, url, authorization)
+        let mut response = get(client, url, agent)
             .send()
             .await
             .map_err(|_| network("The update service could not be reached. Check your connection or try again. Nexus will retry automatically."))?;
@@ -162,6 +170,8 @@ pub type Progress = Box<dyn Fn(&str, u64, Option<u64>, bool) + Send + Sync>;
 pub struct Feed {
     pub client: reqwest::Client,
     pub app: App,
+    /// The channel this feed belongs to: it names the feed in the requests' `User-Agent` ([`user_agent`]).
+    pub channel: Channel,
     /// The channel's `latest.json`: `Channel::feed(app)`, or a local server in tests.
     pub endpoint: String,
     /// This computer's platform (`manifest::target`).
@@ -170,8 +180,6 @@ pub struct Feed {
     pub installed: String,
     /// The update keys: the base64 of one or more minisign public key files, separated by whitespace.
     pub pubkey: String,
-    /// The download service's credential for the internal channel (`access::update_channel`).
-    pub authorization: Option<HeaderValue>,
     pub mode: Mode,
     /// Where a completed download is kept across launches.
     pub cache: Option<Cache>,
@@ -179,8 +187,8 @@ pub struct Feed {
 }
 
 impl Feed {
-    /// The folder the manifest is in. An update file must be under it: a manifest cannot send the app, or its
-    /// credential, anywhere else.
+    /// The folder the manifest is in. An update file must be under it: a manifest cannot send the app anywhere
+    /// else.
     fn folder(&self) -> &str {
         self.endpoint.rsplit_once('/').map_or("", |(folder, _)| folder)
     }
@@ -199,12 +207,11 @@ impl Feed {
                 .starts_with(&format!("{}/", feed.path().trim_end_matches('/')))
     }
 
-    /// The credential, only for `url` on the download service's folder for this app.
-    fn credential(&self, url: &str) -> Option<&HeaderValue> {
-        let parsed = reqwest::Url::parse(url).ok()?;
-        self.authorization
-            .as_ref()
-            .filter(|_| crate::access::employee_url_of(self.app, &parsed))
+    /// The `User-Agent` of every request of this feed, a manifest or a file. A value a header cannot carry is left out,
+    /// and the request goes without it.
+    fn agent(&self) -> Option<HeaderValue> {
+        let platform = crate::manifest::target().unwrap_or("unknown");
+        HeaderValue::from_str(&user_agent(&self.installed, platform, self.channel)).ok()
     }
 }
 
@@ -213,7 +220,7 @@ impl crate::Feed for Feed {
     type Prepared = Prepared;
 
     async fn check(&self) -> Result<Option<Release<Platform>>, Failure> {
-        let manifest = manifest(&self.client, &self.endpoint, self.credential(&self.endpoint)).await?;
+        let manifest = manifest(&self.client, &self.endpoint, self.agent().as_ref()).await?;
         let newer = matches!(
             (Version::parse(&manifest.version), Version::parse(&self.installed)),
             (Ok(remote), Ok(installed)) if remote > installed
@@ -259,7 +266,7 @@ impl crate::Feed for Feed {
             return Ok(Prepared::Verified { bytes, url });
         }
         (self.progress)(&release.version, 0, None, false);
-        let bytes = download(&self.client, &url, self.credential(&url), |received, total| {
+        let bytes = download(&self.client, &url, self.agent().as_ref(), |received, total| {
             (self.progress)(&release.version, received, total, false)
         })
         .await?;

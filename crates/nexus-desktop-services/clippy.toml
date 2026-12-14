@@ -1,0 +1,23 @@
+# nexus-desktop-services: the shared crates' rules (`../clippy.toml`) and the desktop app's (`apps/desktop/clippy.toml`),
+# since this code moved out of the app. Clippy reads only the nearest clippy.toml.
+
+[[disallowed-methods]]
+path = "std::process::Command::new"
+reason = "use nexus_workbench::process::command: no console window on Windows"
+
+[[disallowed-methods]]
+path = "tokio::process::Command::new"
+reason = "use nexus_workbench::process::async_command: no console window on Windows"
+
+# The app's: a writing open of the Code sessions' store waits for a running session's write lock (up to 5 s).
+[[disallowed-methods]]
+path = "nexus_workbench::store::Store::open"
+reason = "a writing open waits for a running session's write lock: read with crate::local_store::open_in"
+
+[[disallowed-methods]]
+path = "nexus_workbench::reader::open_in"
+reason = "a writing open waits for a running session's write lock: read with crate::local_store::open_in"
+
+[[disallowed-methods]]
+path = "nexus_workbench::reader::summaries_in"
+reason = "a writing open waits for a running session's write lock: read with crate::local_store::open_in"

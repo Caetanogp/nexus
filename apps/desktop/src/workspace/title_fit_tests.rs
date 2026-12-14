@@ -31,7 +31,7 @@ fn workspace(cx: &mut TestAppContext) -> (Entity<Workspace>, &mut VisualTestCont
         );
         workspace._code_poll = gpui_kit::Task::ready(());
         workspace.auth = Auth::SignedIn;
-        workspace.open_chat.set_title(TITLE.into());
+        workspace.open_chat.edit_head(cx, |head| head.set_title(TITLE.into()));
         let mut open = session("fit");
         open.title = TITLE.into();
         open.branch = Some(BRANCH.into());
@@ -83,6 +83,13 @@ fn the_bar_sheds_in_steps_and_stays_inside_the_window(cx: &mut TestAppContext) {
         at_width(width, cx);
         let step = workspace.read_with(cx, |workspace, _| workspace.code_state.title_fit.step);
         let git = cx.debug_bounds("code-git").expect("the git button is drawn");
+        let machine = cx
+            .debug_bounds("code-machine")
+            .expect("where it runs is drawn, even on this computer");
+        assert!(
+            machine.right() <= git.left(),
+            "{width}px: where it runs sits before the branch: {machine:?}, {git:?}"
+        );
         let title = cx.debug_bounds("code-title").expect("the title is drawn");
         let viewport = cx.update(|window, _| window.viewport_size().width);
         let (row, facts, tags) = workspace.read_with(cx, |workspace, _| {

@@ -25,8 +25,6 @@ fn vendor(agent: SessionAgent) -> &'static str {
         SessionAgent::Antigravity => "google",
         #[cfg(feature = "grok")]
         SessionAgent::Grok => "xai",
-        #[cfg(feature = "cursor")]
-        SessionAgent::Cursor => "cursor",
         #[cfg(feature = "opencode")]
         SessionAgent::Opencode => "opencode",
     }

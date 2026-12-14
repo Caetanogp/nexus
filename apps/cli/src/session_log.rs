@@ -20,6 +20,7 @@ mod readers;
 
 pub use control::Performed;
 
+use nexus_workbench::device_link::LinkState;
 use std::collections::HashMap;
 use std::io::{Read as _, Seek as _, SeekFrom};
 use std::path::{Path, PathBuf};
@@ -194,11 +195,15 @@ pub enum Outcome {
 pub struct Log {
     finish: watch::Sender<Option<Arc<Finish>>>,
     thread: std::thread::JoinHandle<Outcome>,
+    /// The device link host's state as the run ended (LINK.md, Reliability), for its footer.
+    link: Arc<std::sync::Mutex<Option<LinkState>>>,
 }
 
 impl Log {
     pub fn start(start: Start) -> Log {
         let (finish, finished) = watch::channel(None);
+        let link = Arc::new(std::sync::Mutex::new(None));
+        let seen = link.clone();
         let thread = std::thread::spawn(move || {
             let runtime = match tokio::runtime::Builder::new_multi_thread()
                 .worker_threads(2)
@@ -208,17 +213,21 @@ impl Log {
                 Ok(runtime) => runtime,
                 Err(_) => return Outcome::Off("the session log could not start".into()),
             };
-            runtime.block_on(run(start, finished))
+            runtime.block_on(run(start, finished, seen))
         });
-        Log { finish, thread }
+        Log { finish, thread, link }
     }
 
-    /// Reads the rest, ends an open turn, and waits a little for Gateway.
-    pub fn finish(self, finish: Finish) -> Outcome {
+    /// Reads the rest, ends an open turn, and waits a little for Gateway. Also says where the device link host stood
+    /// as the run ended.
+    pub fn finish(self, finish: Finish) -> (Outcome, Option<LinkState>) {
         let _ = self.finish.send(Some(Arc::new(finish)));
-        self.thread
+        let outcome = self
+            .thread
             .join()
-            .unwrap_or_else(|_| Outcome::Off("the session log stopped".into()))
+            .unwrap_or_else(|_| Outcome::Off("the session log stopped".into()));
+        let link = self.link.lock().unwrap_or_else(|p| p.into_inner()).take();
+        (outcome, link)
     }
 }
 
@@ -356,7 +365,11 @@ impl Tail {
     }
 }
 
-async fn run(start: Start, mut finished: watch::Receiver<Option<Arc<Finish>>>) -> Outcome {
+async fn run(
+    start: Start,
+    mut finished: watch::Receiver<Option<Arc<Finish>>>,
+    link_seen: Arc<std::sync::Mutex<Option<LinkState>>>,
+) -> Outcome {
     let Some(agent) = workbench_agent(start.agent) else {
         return Outcome::Off(format!("not available for {} yet", start.agent.entry().identity.name));
     };
@@ -389,8 +402,9 @@ async fn run(start: Start, mut finished: watch::Receiver<Option<Arc<Finish>>>) -
     )
     .await;
     // The device link of the CLI's computer: `nexus devices serve`'s, or this run's when none hosts it.
+    let link_dir = control_records::serve_dir(&start.dir).join(nexus_workbench::device_link::LINK_DIR);
     let link = control::Link {
-        dir: control_records::serve_dir(&start.dir).join(nexus_workbench::device_link::LINK_DIR),
+        dir: link_dir.clone(),
         computer: control_records::serve_store(&start.dir),
     };
     let controlling = tokio::spawn(control::run(workbench.clone(), thread_id, performer, link, stopped));
@@ -423,7 +437,7 @@ async fn run(start: Start, mut finished: watch::Receiver<Option<Arc<Finish>>>) -
                         let reader: Option<Box<dyn Reader>> = match agent {
                             SessionAgent::Claude => Some(Box::new(Claude::new(prices.clone()))),
                             SessionAgent::Codex => Some(Box::new(Codex::new(prices.clone(), start.model.as_deref()))),
-                            SessionAgent::Nexus | SessionAgent::Antigravity | SessionAgent::Cursor => None,
+                            SessionAgent::Nexus | SessionAgent::Antigravity => None,
                             // nexus-workbench's `opencode` and `grok` features add variants; neither keeps a
                             // transcript. This crate leaves `opencode` off (turning it on changes `nexus help` and so
                             // commands.json) and turns `grok` on with its own `grok` feature, but a workspace that also
@@ -468,6 +482,8 @@ async fn run(start: Start, mut finished: watch::Receiver<Option<Arc<Finish>>>) -
             let _ = workbench.cli_append(&tail.thread.id, &out, tail.thread.read_to);
         }
     }
+    // Read before this run's own link host, if it hosts one, stops.
+    *link_seen.lock().unwrap_or_else(|p| p.into_inner()) = Some(nexus_workbench::device_link::read_state(&link_dir));
     let _ = stop.send(true);
     let _ = syncing.await;
     let _ = controlling.await;

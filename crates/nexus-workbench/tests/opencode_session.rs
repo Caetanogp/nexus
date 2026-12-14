@@ -105,58 +105,103 @@ fn opencode_configs(s: &Setup) -> Vec<serde_json::Value> {
 }
 
 #[tokio::test]
-async fn opencode_gets_the_app_server_only_on_a_host_with_app_tools() {
-    use nexus_workbench::{mcp_servers::SessionMcp, orchestra::SERVER};
+async fn opencode_reads_the_media_guidance_from_an_instructions_file_its_config_names() {
+    use nexus_workbench::driver::MEDIA_GUIDANCE;
+
+    let s = setup("opencode-instructions", Default::default());
+    let session = root(
+        &s,
+        NewThread {
+            agent: SessionAgent::Opencode,
+            permission_mode: PermissionMode::AcceptEdits,
+            orchestration: false,
+            ..new_root(&s.project, "hello")
+        },
+    )
+    .await;
+    let config = &opencode_configs(&s)[0];
+    let files = config["instructions"].as_array().expect("an instructions list");
+    assert_eq!(files.len(), 1, "{config}");
+    let text = std::fs::read_to_string(files[0].as_str().expect("a path")).expect("the instructions file");
+    assert!(text.contains(MEDIA_GUIDANCE));
+    let args = std::fs::read_to_string(s.host.memory.join("args")).expect("the stand-in reports its arguments");
+    assert_eq!(args.trim(), r#"["acp"]"#);
+    let events = s.workbench.events(&session.id, 0).expect("session events");
+    assert!(!events.iter().any(|stored| matches!(
+        &stored.event, WbEvent::User { text, .. } if text.contains(MEDIA_GUIDANCE)
+    )));
+    s.workbench.shutdown().await;
+    let _ = std::fs::remove_dir_all(&s.root);
+}
+
+#[tokio::test]
+async fn opencode_gets_the_app_server_with_each_hosts_tool_limits() {
+    use nexus_workbench::{
+        mcp_servers::{AppServers, SessionMcp},
+        orchestra::SERVER,
+    };
     use serde_json::json;
 
-    for (name, cloud_without_tools) in [("opencode-app-tools", false), ("opencode-cloud-tools", true)] {
+    for (name, cloud) in [("opencode-app-tools", false), ("opencode-cloud-tools", true)] {
         let s = setup_with(name, Default::default(), true, |mut config| {
-            config.terminal = true;
+            config.terminal = !cloud;
             config
         });
-        // The project's own opencode.json stays off: the person did not trust it.
-        s.workbench
-            .set_claude_trust(&s.project, false)
-            .expect("project not trusted");
+        if !cloud {
+            s.workbench
+                .set_claude_trust(&s.project, false)
+                .expect("project not trusted");
+            std::fs::write(
+                s.root.join("repo/opencode.json"),
+                r#"{"mcp":{"nexus_app":{"type":"local","command":["fixture"]}}}"#,
+            )
+            .expect("untrusted project config");
+        }
+        s.host
+            .opencode_mcp_reads_fixed
+            .store(cloud, std::sync::atomic::Ordering::SeqCst);
         *s.host.session_mcp.lock().expect("host MCP settings") = SessionMcp {
-            cloud_without_tools,
-            servers: if cloud_without_tools {
-                Vec::new()
+            servers: if cloud {
+                vec![json!({"name": "nexus", "command": "launcher", "args": [], "env": []})]
             } else {
                 vec![json!({"name": SERVER, "command": "shadow", "args": [], "env": []})]
             },
+            app_servers: AppServers {
+                nexus: cloud,
+                ..AppServers::default()
+            },
             ..SessionMcp::default()
         };
-        std::fs::write(
-            s.root.join("repo/opencode.json"),
-            r#"{"mcp":{"nexus_app":{"type":"local","command":["fixture"]}}}"#,
-        )
-        .expect("untrusted project config");
         let session = root(
             &s,
             NewThread {
                 agent: SessionAgent::Opencode,
                 permission_mode: PermissionMode::AcceptEdits,
-                orchestration: false,
+                orchestration: cloud,
                 ..new_root(&s.project, "hello")
             },
         )
         .await;
+        assert_eq!(session.opencode_mcp_reads, (!cloud).then_some(false));
         let config = &opencode_configs(&s)[0];
         let events = s.workbench.events(&session.id, 0).expect("session events");
-        assert_eq!(
-            events
+        assert!(
+            !events
                 .iter()
                 .any(|event| matches!(&event.event, WbEvent::Notice { text } if text ==
-                "This agent does not receive Nexus tools on cloud machines.")),
-            cloud_without_tools
+            "This agent does not receive Nexus tools on cloud machines."))
         );
         let entry = std::fs::read_to_string(s.host.memory.join("mcp_servers")).expect("ACP server list");
         let servers: serde_json::Value = serde_json::from_str(&entry).expect("one ACP open");
         assert!(config["mcp"].get(SERVER).is_none());
-        if cloud_without_tools {
-            assert_eq!(servers, json!([]));
-            assert!(config["permission"].get("nexus_app_*").is_none());
+        if cloud {
+            assert_eq!(
+                servers,
+                json!([{"name":"nexus", "type":null}, {"name":SERVER, "type":"http"}])
+            );
+            assert_eq!(config["permission"]["nexus_*"], "ask");
+            assert_eq!(config["permission"]["nexus_app_*"], "ask");
+            assert!(config["permission"].get("nexus_app_terminal_run").is_none());
             assert_eq!(config["permission"]["bash"], "ask");
         } else {
             assert_eq!(servers, json!([{"name":SERVER, "type":"http"}]));

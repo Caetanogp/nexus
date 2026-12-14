@@ -9,7 +9,7 @@ name = "nexus-cloud"
 description = "Nexus for desktop's cloud machines: a provider client (boat.dev), and the link that wakes a machine and reaches its nexus-host over SSH."
 version = "0.1.0"
 edition = "2024"
-rust-version = "1.94"
+rust-version.workspace = true
 publish = false
 license = "MIT"
 
@@ -35,7 +35,7 @@ nexus-desktop-core = { path = "../nexus-desktop-core" }
 # A sign-in's tag in settings.json (src/desktop `owner_tag`). nexus-remote's pin.
 sha2 = "=0.11.1"
 # Pinned to the desktop app's (and nexus-client's) versions.
-serde = { version = "=1.0.229", features = ["derive"] }
+serde = { version = "=1.0.230", features = ["derive"] }
 serde_json = { version = "=1.0.157", features = ["preserve_order"] }
 tokio = { version = "=1.53.3", features = ["fs", "io-util", "macros", "net", "process", "rt-multi-thread", "sync", "time"] }
 futures = "=0.3.34"

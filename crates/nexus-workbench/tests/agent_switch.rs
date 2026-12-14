@@ -284,6 +284,57 @@ async fn unavailable_agents_and_disallowed_plans_leave_the_original_process_and_
     s.workbench.shutdown().await;
 }
 
+/// A machine whose subscription check fails, as a host's does when Gateway rate-limits it.
+struct FailingCheck(SyntheticMachine, String);
+impl Machine for FailingCheck {
+    fn tool_path(&self) -> String {
+        self.0.tool_path()
+    }
+    fn home(&self) -> Result<PathBuf, String> {
+        self.0.home()
+    }
+    fn agent(&self, agent: SessionAgent) -> AgentInfo {
+        self.0.agent(agent)
+    }
+    fn subscriptions_allowed(&self) -> BoxFuture<'static, bool> {
+        Box::pin(async { false })
+    }
+    fn subscriptions_check(&self) -> BoxFuture<'static, Result<bool, String>> {
+        let error = self.1.clone();
+        Box::pin(async move { Err(error) })
+    }
+}
+
+#[tokio::test]
+async fn a_switch_to_a_plan_says_why_the_subscription_check_failed_and_a_real_no_reads_as_before() {
+    let s = setup("switch-subscription-check", bounded());
+    let source = root(&s, new_root(&s.project, "Hello")).await;
+    let mut choice = target(SessionAgent::Claude, SessionAgent::Codex);
+    choice.via = Via::Subscription;
+    // A machine that does not override the check: the organization's no reads as it always has.
+    let refused = switch(&api(&s, true, false), &source.id, &choice)
+        .await
+        .expect_err("plans off");
+    assert_eq!(refused, "Your organization has subscription plans turned off.");
+    let limited = "Nexus Gateway's rate limit refused the subscription check. Try again shortly.";
+    let failing = Api::new(
+        s.workbench.clone(),
+        Arc::new(FailingCheck(
+            SyntheticMachine {
+                home: s.root.join("home"),
+                installed: true,
+                plans: false,
+            },
+            limited.into(),
+        )),
+    );
+    let error = switch(&failing, &source.id, &choice).await.expect_err("check failed");
+    assert_eq!(error, limited);
+    assert!(s.workbench.is_live(&source.id));
+    assert_eq!(boundaries(&s.workbench.events(&source.id, 0).expect("history")), 0);
+    s.workbench.shutdown().await;
+}
+
 #[tokio::test]
 async fn another_scope_and_a_stale_confirmation_cannot_change_the_session() {
     let s = setup("switch-source-refusal", bounded());

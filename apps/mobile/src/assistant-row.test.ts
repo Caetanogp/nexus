@@ -1,7 +1,7 @@
-import type { AgentConversation, AgentErrand, AgentTurn } from "@nexus/kit";
+import type { AgentConversation, AgentTurn } from "@nexus/kit";
 import { describe, expect, it, vi } from "vitest";
 import { activityOf, markSeen, setStreaming, subscribe } from "./assistant-activity";
-import { errandNeedsYou, rowLabel, rowState, unreadPill, waitsOnYou } from "./assistant-row";
+import { rowLabel, rowState, unreadPill, waitsOnYou } from "./assistant-row";
 
 // The Assistant's row in the drawer (A21·c): unread, thinking, needs you, and how VoiceOver reads it.
 
@@ -9,7 +9,6 @@ const ask = (text: string): AgentTurn => ({ role: "user", text, at: "2026-11-16T
 const reply = (text: string, extra: Partial<AgentTurn> = {}): AgentTurn => ({ role: "assistant", text, at: "2026-11-16T08:00:05Z", ...extra });
 const turns = (...list: AgentTurn[]): AgentConversation => ({ kind: "turns", turns: list });
 const write = { kind: "pending_action" as const, card: "w1", write: { connector: "github", operation: "merge", summary: "Merge #482", effect: "reversible", arguments: {} }, detail: "Asks first", approveUrl: "https://nexus.inc/a/1" };
-const errand = (status: AgentErrand["status"]): AgentErrand => ({ id: "i1", goal: "Dinner Friday", status, steps: 1, at: "2026-11-16T08:00:00Z" });
 
 describe("unread", () => {
   it("counts Nexus's replies the screen has not shown in the kept conversation", () => {
@@ -47,14 +46,6 @@ describe("needs you", () => {
     expect(waitsOnYou(turns(ask("merge it"), reply("Merge?", { messages: [write] }), ask("not now")))).toBe(false);
     expect(waitsOnYou(turns(ask("hi"), reply("Hi")))).toBe(false);
     expect(waitsOnYou(undefined)).toBe(false);
-  });
-
-  it("is an errand that needs the person, from the errands list when it shows", () => {
-    expect(errandNeedsYou({ kind: "list", errands: [errand("running"), errand("needs-you")] })).toBe(true);
-    expect(errandNeedsYou({ kind: "list", errands: [errand("running")] })).toBe(false);
-    expect(errandNeedsYou({ kind: "off" })).toBe(false);
-    expect(errandNeedsYou(undefined)).toBe(false);
-    expect(rowState({ errands: { kind: "list", errands: [errand("needs-you")] } }).needsYou).toBe(true);
   });
 });
 

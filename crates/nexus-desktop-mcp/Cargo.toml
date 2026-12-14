@@ -6,7 +6,7 @@ name = "nexus-desktop-mcp"
 description = "Nexus for desktop's agent tools: the MCP server list, the built-in server's routing, request_secret and outside access."
 version = "0.1.0"
 edition = "2024"
-rust-version = "1.94"
+rust-version.workspace = true
 publish = false
 license = "MIT"
 
@@ -20,7 +20,7 @@ nexus-agent-memory = { path = "../nexus-agent-memory" }
 nexus-workbench = { path = "../nexus-workbench", features = ["memory-mcp"] }
 # Outside access's tools on the app's workbench or its background service (`engine::Engine`).
 nexus-remote = { path = "../nexus-remote" }
-serde = { version = "=1.0.229", features = ["derive"] }
+serde = { version = "=1.0.230", features = ["derive"] }
 serde_json = { version = "=1.0.157", features = ["preserve_order"] }
 tokio = { version = "=1.53.3", features = ["sync", "time"] }
 # request_secret's request ids and file names.

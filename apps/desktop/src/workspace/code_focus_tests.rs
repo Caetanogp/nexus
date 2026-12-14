@@ -2,7 +2,7 @@
 //! there, and what the composer's pill says.
 use super::place_in_focus;
 use crate::code::{AgentRow, Block};
-use crate::workspace::code_find::focused_text;
+use crate::workspace::code_find::{Part, focused_parts, focused_text};
 use crate::workspace::composer::{ActivityKind, agent_activity};
 use nexus_workbench::crew_fold::AgentStatus;
 
@@ -24,6 +24,16 @@ fn find_reads_only_what_an_agents_view_shows() {
     assert_eq!(focused_text(&lead_message, Some(0)), Some("Also check #158"));
     assert_eq!(focused_text(&inside(&["a"], text()), Some(0)), Some("step"));
     assert_eq!(focused_text(&text(), None), None, "the lead's own text does not show");
+    // Find reads every part that shows there; the lead's messages to it read as prompts.
+    assert_eq!(
+        focused_parts(&lead_message, Some(0)).into_vec(),
+        [(Part::Prompt, "Also check #158")]
+    );
+    assert_eq!(
+        focused_parts(&inside(&["a"], Block::Thinking("why".into(), None)), Some(0)).into_vec(),
+        [(Part::Thinking, "why")]
+    );
+    assert!(focused_parts(&text(), None).is_empty());
 }
 
 #[test]

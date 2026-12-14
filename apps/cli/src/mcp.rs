@@ -44,8 +44,16 @@ fn gateway(
 pub fn serve(cmd: &Cmd) -> Result<i32> {
     let key = cmd.config.api_key.clone();
     let url = cmd.config.url.clone();
+    // On a cloud machine whose host asks for it, the host redacts each body first, as for the built-in server.
+    let redaction = crate::host_redaction::host_dir(cmd.config);
+    let redacted = |body: Option<Value>| match (&redaction, body) {
+        (Some(dir), Some(body)) => crate::host_redaction::redact(dir, body)
+            .map(Some)
+            .map_err(|error| nexus_client::Error::from(nexus_client::Transport::Other(error.into()))),
+        (_, body) => Ok(body),
+    };
     let plain = |api_key: Option<String>, method: Method, path: &str, body: Option<Value>| {
-        gateway(&url, api_key, Vec::new(), 30).call(method, path, body)
+        gateway(&url, api_key, Vec::new(), 30).call(method, path, redacted(body)?)
     };
     let host = cmd.ctx.hostname.clone().unwrap_or_else(|| "this machine".into());
     // On a cloud machine, its own Nexus token makes the session's link, so Gateway ties the link's connector
@@ -59,7 +67,7 @@ pub fn serve(cmd: &Cmd) -> Result<i32> {
     let unfenced = |method: Method, path: &str, headers: Vec<(String, String)>, body: Option<Value>| {
         // The tool's own headers ride on the call, not on the link's own request.
         let with_headers = |api_key: Option<String>, method: Method, path: &str, body: Option<Value>| {
-            gateway(&url, api_key, headers.clone(), 120).call(method, path, body)
+            gateway(&url, api_key, headers.clone(), 120).call(method, path, redacted(body)?)
         };
         session.call(&plain, &with_headers, method, path, body)
     };

@@ -5,6 +5,9 @@
 //!
 //! Under those, the notice Nexus posts for desktop users (`services/server_notice.rs`): it shows while the window has
 //! no notice of its own, with Download and Dismiss. Dismiss hides it until it changes or the app restarts.
+//!
+//! Between the two, the notices Nexus staff send through the Gateway (`services/client_notices.rs`): the most severe
+//! one that is not dismissed, with its title, its message, Open when its link is allowed, and Dismiss, which is for good.
 
 use crate::workspace::glass::FloatingGround;
 use std::time::Duration;
@@ -23,6 +26,11 @@ use crate::palette::Palette;
 pub enum NoticeDo {
     /// Undo: bring these sessions back from the archive (`restoreSessions`).
     Restore(Vec<String>),
+    /// Undo: put back what session `thread_id`'s agent changed through an app action (`archive.rs`).
+    UndoAppAction {
+        thread_id: String,
+        token: String,
+    },
     /// Restore only the command receipts deleted by this notice's batch.
     RestoreCommands(Entity<crate::side::shared_terminals::SharedTerminals>, Vec<String>),
     /// Undo: put back what the dropped sessions changed (`session_drop_undo.rs`).
@@ -68,6 +76,9 @@ pub(super) struct NoticeHost {
     /// The server notice that Dismiss hid. A changed notice shows again.
     server_dismissed: Option<nexus_desktop_updates::notice::Shown>,
     _server_watch: Option<Task<()>>,
+    /// The Gateway's notices, dismissed ones marked (`services/client_notices.rs`).
+    client: Vec<crate::services::client_notices::ClientNotice>,
+    _client_watch: Option<Task<()>>,
 }
 
 impl EventEmitter<NoticeEvent> for NoticeHost {}
@@ -85,6 +96,7 @@ impl NoticeHost {
             // The panel's window is the chat alone: Settings there has the update.
             if !panel {
                 host.follow_server_notice(cx);
+                host.follow_client_notices(cx);
             }
             host
         });
@@ -112,6 +124,111 @@ impl NoticeHost {
                 }
             }
         }));
+    }
+
+    /// Show the Gateway's notices as they change.
+    fn follow_client_notices(&mut self, cx: &mut Context<Self>) {
+        let mut changes = crate::services::client_notices::subscribe();
+        let now = changes.borrow_and_update().clone();
+        self.set_client(now, cx);
+        self._client_watch = Some(cx.spawn(async move |this, cx| {
+            while changes.changed().await.is_ok() {
+                let notices = changes.borrow_and_update().clone();
+                if this.update(cx, |this, cx| this.set_client(notices, cx)).is_err() {
+                    break;
+                }
+            }
+        }));
+    }
+
+    pub(super) fn set_client(
+        &mut self,
+        notices: Vec<crate::services::client_notices::ClientNotice>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.client != notices {
+            self.client = notices;
+            cx.notify();
+        }
+    }
+
+    /// The Gateway notice to draw: while no notice of this window's is on screen or leaving.
+    fn client_on_screen(&self) -> Option<&crate::services::client_notices::ClientNotice> {
+        let busy = self.list.current().is_some() || self.motion.visible();
+        crate::services::client_notices::choose(&self.client, busy)
+    }
+
+    /// Dismiss the Gateway notice for good. It leaves every window at once, when the reader answers.
+    fn dismiss_client(&mut self, id: &str, cx: &mut Context<Self>) {
+        for notice in self.client.iter_mut().filter(|notice| notice.id == id) {
+            notice.dismissed = true;
+        }
+        crate::services::client_notices::dismiss(id);
+        cx.notify();
+    }
+
+    /// The Gateway notice, at the foot of the window: its title and message, Open and Dismiss.
+    fn client_card(&self, palette: Palette, cx: &mut Context<Self>) -> Option<AnyElement> {
+        use crate::services::client_notices::Severity;
+        let shown = self.client_on_screen()?.clone();
+        let id = shown.id.clone();
+        let loud = shown.severity != Severity::Info;
+        let card = h_flex()
+            .id("wb-client-notice")
+            .occlude()
+            .max_w(px(560.))
+            .gap(px(12.))
+            .py(px(8.))
+            .px(px(12.))
+            .rounded(px(12.))
+            .floating_ground(12.0, palette.pop, true, &palette)
+            .border_1()
+            .border_color(palette.border)
+            .shadow(palette.pop_shadow(palette.border))
+            .text_size(px(13.))
+            .text_color(if loud { palette.foreground } else { palette.muted })
+            .child(
+                h_flex()
+                    .min_w(px(0.))
+                    .gap(px(8.))
+                    .child(div().flex_none().size(px(5.)).rounded_full().bg(if loud {
+                        palette.warning
+                    } else {
+                        palette.faint
+                    }))
+                    .child(
+                        div()
+                            .min_w(px(0.))
+                            .child(
+                                div()
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .child(SharedString::from(shown.title.clone())),
+                            )
+                            .child(SharedString::from(shown.message.clone())),
+                    ),
+            )
+            .children(shown.url.clone().map(|url| {
+                ui::button("wb-client-notice-open", "Open", palette)
+                    .on_click(move |_, _, cx| crate::external_link::open(&url, cx))
+            }))
+            .child(
+                ui::button("wb-client-notice-dismiss", "Dismiss", palette)
+                    .on_click(cx.listener(move |this, _, _, cx| this.dismiss_client(&id, cx))),
+            );
+        Some(
+            deferred(
+                h_flex()
+                    .absolute()
+                    .left_0()
+                    .right_0()
+                    .bottom(px(16.))
+                    .px(px(16.))
+                    .justify_center()
+                    .child(card),
+            )
+            .with_priority(2)
+            .into_any_element(),
+        )
     }
 
     /// Nexus's notice for this build, or none.
@@ -350,6 +467,7 @@ impl Render for NoticeHost {
         // The workspace sets the window's colours before its children draw (`pages::Theme`).
         let palette = crate::pages::palette(cx);
         self.card(palette, cx)
+            .or_else(|| self.client_card(palette, cx))
             .or_else(|| self.server_card(palette, cx))
             .unwrap_or_else(|| div().into_any_element())
     }
@@ -434,6 +552,7 @@ impl Workspace {
     pub(super) fn run_notice_action(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
         match self.notices.update(cx, |notices, cx| notices.take_action(id, cx)) {
             Some(NoticeDo::Restore(ids)) => self.restore_sessions(ids, cx),
+            Some(NoticeDo::UndoAppAction { thread_id, token }) => self.undo_app_action(&thread_id, token, cx),
             Some(NoticeDo::RestoreCommands(source, ids)) => {
                 source.update(cx, |source, cx| source.undo_delete(ids, cx));
             }
@@ -522,6 +641,45 @@ mod tests {
                         "offerDiscardUncommitted": false,
                     })
                 )]
+            );
+        });
+    }
+
+    #[gpui_kit::test]
+    fn an_agent_s_change_names_its_session_and_undo_sends_the_token_back(cx: &mut TestAppContext) {
+        let (workspace, cx) = workspace(cx);
+        let requests = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        workspace.update_in(cx, |workspace, window, cx| {
+            let sent = requests.clone();
+            let runs = super::super::runs::Runs::deferred(
+                "test-machine",
+                std::sync::Arc::new(move |command, args| {
+                    sent.lock().unwrap().push((command, args));
+                    let (send, receive) = futures::channel::oneshot::channel();
+                    let _ = send.send(Ok(serde_json::Value::Null));
+                    receive
+                }),
+            );
+            workspace.code_state.run_fixtures.insert("lead".into(), runs);
+            workspace.on_code_events(
+                vec![crate::code_run::CodeEvent::AppAction(
+                    nexus_workbench::app_actions::Notice {
+                        thread_id: "lead".into(),
+                        action: "session.archive".into(),
+                        text: "“Clean up” archived 2 sessions.".into(),
+                        undo: Some("u_1".into()),
+                    },
+                )],
+                window,
+                cx,
+            );
+            let notice = workspace.notices.read(cx).current().unwrap().clone();
+            assert_eq!(notice.text, "“Clean up” archived 2 sessions.");
+            assert_eq!(notice.action.as_ref().unwrap().0, "Undo");
+            workspace.run_notice_action(notice.id, window, cx);
+            assert_eq!(
+                *requests.lock().unwrap(),
+                vec![("wb_app_action_undo", serde_json::json!({ "token": "u_1" }))]
             );
         });
     }
@@ -634,6 +792,63 @@ mod tests {
             // A withdrawn or broken file clears it.
             notices.set_server(None, cx);
             assert!(notices.server.is_none());
+        });
+    }
+
+    #[gpui_kit::test]
+    fn the_gateway_notice_shows_under_the_windows_own_and_over_the_bucket_notice(cx: &mut TestAppContext) {
+        use crate::services::client_notices::{ClientNotice, Severity};
+        let (workspace, cx) = workspace(cx);
+        let notices = workspace.read_with(cx, |workspace, _| workspace.notices.clone());
+        notices.update(cx, |notices, cx| {
+            let palette = Palette::for_choice(crate::palette::ThemeChoice::Dark, WindowAppearance::Dark);
+            let notice = |id: &str, severity, dismissed| ClientNotice {
+                id: id.into(),
+                severity,
+                title: "Update now".into(),
+                message: "This version fixes a bug.".into(),
+                url: Some("https://nexus.inc/download".into()),
+                dismissed,
+            };
+            assert!(notices.client_card(palette, cx).is_none(), "no notice is sent");
+            notices.set_client(
+                vec![
+                    notice("ntc_a", Severity::Info, false),
+                    notice("ntc_b", Severity::Critical, false),
+                ],
+                cx,
+            );
+            assert_eq!(
+                notices.client_on_screen().map(|notice| notice.id.as_str()),
+                Some("ntc_b")
+            );
+            assert!(notices.client_card(palette, cx).is_some());
+            // The bucket notice gives way to it.
+            notices.set_server(
+                Some(nexus_desktop_updates::notice::Shown {
+                    text: "Nexus 0.11.5 is out.".into(),
+                    url: "https://nexus.inc/download".into(),
+                    required: false,
+                }),
+                cx,
+            );
+            assert!(notices.card(palette, cx).is_none());
+            assert!(notices.client_card(palette, cx).is_some());
+            // The window's own notice goes first.
+            notices.show("Archived “Fix the build”", None, cx);
+            assert!(notices.client_on_screen().is_none());
+            let id = notices.current().unwrap().id;
+            assert!(notices.dismiss(Some(id), cx));
+            // Dismiss takes it away at once and the next one shows.
+            notices.motion = Default::default();
+            notices.dismiss_client("ntc_b", cx);
+            assert_eq!(
+                notices.client_on_screen().map(|notice| notice.id.as_str()),
+                Some("ntc_a")
+            );
+            notices.dismiss_client("ntc_a", cx);
+            assert!(notices.client_on_screen().is_none());
+            assert!(notices.client_card(palette, cx).is_none());
         });
     }
 

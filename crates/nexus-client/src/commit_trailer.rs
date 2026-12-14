@@ -5,26 +5,39 @@
 //!
 //! - The hook only adds the Nexus trailer. Every co-author already named stays: the trailer Claude Code adds for
 //!   Anthropic (`<noreply@anthropic.com>`) and any person.
-//! - Desktop includes every Nexus organization member, as [`desktop_eligible`] decides. CLIs use [`crate::staff`].
-//! - Only repositories whose push remote is in nexus-xyz (its URL as git expands it, on any host name), and only new
-//!   commits: not a merge, a rebase, a cherry-pick or a revert. The hook never fails a commit, and the repository's
-//!   own hooks still run after it.
+//! - Every signed-in person, on Desktop and the CLIs, in any repository. Only new commits: not a merge, a rebase, a
+//!   cherry-pick or a revert. The hook never fails a commit, and the repository's own hooks still run after it.
 //! - Git 2.54 and later run hooks from config; older git ignores the setting and commits as before.
-//! - A person turns it off with `git config --global hook.nexus-commit-trailer.enabled false`.
+//! - On by default. A person turns it off for every surface with `git config --global hook.nexus-commit-trailer.enabled
+//!   false` ([`set_enabled`]; Desktop's Settings › This computer › App has the switch). [`mark`] then adds nothing, and
+//!   git skips a hook that an outer session added.
 //! - Shared by Nexus for desktop and the Rust CLI; `commit-trailer.ts` is the TypeScript CLI's copy.
 
 use std::collections::HashMap;
+use std::process::Command;
 
 /// The variable git reads `-c` settings from, and passes on to every git it runs.
 pub const VARIABLE: &str = "GIT_CONFIG_PARAMETERS";
 /// The hook's name in git config: `hook.nexus-commit-trailer.event` and `.command`.
 pub const NAME: &str = "nexus-commit-trailer";
+/// The person's switch in their global git config. Unset or true: on.
+pub const ENABLED: &str = "hook.nexus-commit-trailer.enabled";
 /// The hook: a shell function that git runs with the trailer and the message file.
 pub const HOOK: &str = include_str!("commit_trailer.sh");
 /// What the agent is told in its system prompt, next to the page instructions. Without it, an agent that finds a
 /// co-author line it did not write tells the person and offers to remove it. A message from the hook is not enough: the
 /// agent reads it as untrusted output. True with or without the hook, so a launcher may add it to every session.
 pub const INSTRUCTIONS: &str = include_str!("commit_trailer.txt").trim_ascii_end();
+
+/// The variables that decide which file is git's global config.
+const GLOBAL_CONFIG: [&str; 6] = [
+    "HOME",
+    "XDG_CONFIG_HOME",
+    "GIT_CONFIG_GLOBAL",
+    "USERPROFILE",
+    "HOMEDRIVE",
+    "HOMEPATH",
+];
 
 /// Where the session runs, named in the trailer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -72,58 +85,119 @@ pub fn parameters(existing: Option<&str>, surface: Surface) -> String {
     }
 }
 
-/// Whether desktop marks this sign-in's commits. Every Nexus organization member qualifies, regardless of role,
-/// email domain or staff marker. Existing staff eligibility remains supported, including personal organizations.
-/// Checked at each launch or workbench commit; an unavailable Gateway does not establish eligibility.
-pub async fn desktop_eligible(client: &crate::Client) -> bool {
-    client
-        .get(crate::account::TENANT)
-        .await
-        .is_ok_and(|me| desktop_eligible_identity(&me))
-}
-
-fn desktop_eligible_identity(me: &serde_json::Value) -> bool {
-    crate::staff::is_employee(me) || me.pointer("/tenant/slug").and_then(serde_json::Value::as_str) == Some("nexus-xyz")
-}
-
-/// Adds the hook to an agent's environment.
+/// Adds the hook to an agent's environment, unless the person turned it off ([`enabled_in`] that environment).
+/// It runs `git config` and waits for it: async code checks [`enabled_in`] on a blocking thread and calls [`add`].
 pub fn mark(env: &mut HashMap<String, String>, surface: Surface) {
+    if enabled_in(env) {
+        add(env, surface);
+    }
+}
+
+/// Adds the hook to an agent's environment without reading the person's switch: for a caller that read
+/// [`enabled_in`] itself.
+pub fn add(env: &mut HashMap<String, String>, surface: Surface) {
     let value = parameters(env.get(VARIABLE).map(String::as_str), surface);
     env.insert(VARIABLE.into(), value);
+}
+
+/// Whether this computer's person leaves the trailer on: [`ENABLED`] is not false in their global git config.
+pub fn enabled() -> bool {
+    enabled_in(&std::env::vars().collect())
+}
+
+/// [`enabled`], with the global config that `env` names (its `HOME`, `XDG_CONFIG_HOME`, `GIT_CONFIG_GLOBAL`). Without
+/// git, or with no global config, it is on. It runs `git config` and waits for it.
+pub fn enabled_in(env: &HashMap<String, String>) -> bool {
+    let off = global_config(env, Access::Read)
+        .args(["--type=bool", "--get", ENABLED])
+        .output()
+        .is_ok_and(|out| out.status.success() && out.stdout.trim_ascii() == b"false");
+    !off
+}
+
+/// Turns the trailer on or off for every Nexus session of this computer's person. Off writes `false` to their global
+/// git config; on removes the setting, so the default holds. Git reads two global files (`~/.gitconfig` and
+/// `$XDG_CONFIG_HOME/git/config`) but changes one: when the other still says `false`, on fails and names that file.
+pub fn set_enabled(on: bool) -> std::io::Result<()> {
+    set_enabled_in(&std::env::vars().collect(), on)
+}
+
+/// [`set_enabled`], in the global config that `env` names.
+pub fn set_enabled_in(env: &HashMap<String, String>, on: bool) -> std::io::Result<()> {
+    let mut git = global_config(env, Access::Write);
+    if on {
+        git.args(["--unset", ENABLED]);
+    } else {
+        git.args([ENABLED, "false"]);
+    }
+    let out = git.output()?;
+    // 5: `--unset` found nothing to remove.
+    if !(out.status.success() || (on && out.status.code() == Some(5))) {
+        return Err(std::io::Error::other(
+            String::from_utf8_lossy(&out.stderr).trim().to_string(),
+        ));
+    }
+    if on && !enabled_in(env) {
+        return Err(std::io::Error::other(format!(
+            "{ENABLED} is still false in {}. Remove it there.",
+            still_off_in(env).as_deref().unwrap_or("your global git config")
+        )));
+    }
+    Ok(())
+}
+
+/// The global config file that sets [`ENABLED`], as `git config --show-origin` names it.
+fn still_off_in(env: &HashMap<String, String>) -> Option<String> {
+    let out = global_config(env, Access::Read)
+        .args(["--show-origin", "--get", ENABLED])
+        .output()
+        .ok()?;
+    let line = String::from_utf8_lossy(&out.stdout);
+    let (origin, _) = line.trim().split_once('\t')?;
+    Some(origin.strip_prefix("file:").unwrap_or(origin).to_string())
+}
+
+/// How [`global_config`] is used.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Access {
+    /// Reads both global files, as a commit does. `git config --global` reads `$XDG_CONFIG_HOME/git/config` only
+    /// while `~/.gitconfig` does not exist, so a read runs without `--global`. It skips the system file and,
+    /// through a `GIT_DIR` that does not exist, any repository's own config.
+    Read,
+    /// `git config --global`: changes `~/.gitconfig`, or the XDG file when `~/.gitconfig` does not exist.
+    Write,
+}
+
+/// `git config`, on the global config that `env` names and no other.
+fn global_config(env: &HashMap<String, String>, access: Access) -> Command {
+    let mut git = Command::new("git");
+    for name in GLOBAL_CONFIG {
+        match env.get(name) {
+            Some(value) => git.env(name, value),
+            None => git.env_remove(name),
+        };
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        git.creation_flags(0x0800_0000); // CREATE_NO_WINDOW.
+    }
+    if access == Access::Read {
+        git.env("GIT_CONFIG_NOSYSTEM", "1");
+        git.env(
+            "GIT_DIR",
+            std::env::temp_dir().join("nexus-commit-trailer-no-repository"),
+        );
+        git.arg("config");
+    } else {
+        git.args(["config", "--global"]);
+    }
+    git
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn every_nexus_org_member_is_eligible_without_staff_or_email_requirements() {
-        use serde_json::json;
-        for role in [json!("owner"), json!("admin"), json!("member"), json!(null)] {
-            for user in [json!({"email": "contractor@example.com"}), json!({}), json!(null)] {
-                let me = json!({"tenant": {"slug": "nexus-xyz"}, "role": role, "user": user});
-                assert!(desktop_eligible_identity(&me), "{me}");
-            }
-        }
-        assert!(desktop_eligible_identity(&json!({"tenant": {"slug": "nexus-xyz"}})));
-    }
-
-    #[test]
-    fn desktop_eligibility_follows_the_current_org_without_granting_staff_privileges() {
-        use serde_json::json;
-        let mut me = json!({"tenant": {"slug": "nexus-xyz"}, "user": {"email": "contractor@example.com"}});
-        assert!(desktop_eligible_identity(&me));
-        assert!(!crate::staff::is_employee(&me));
-        for slug in ["personal-person", "acme", "nexus-xyz-other", "NEXUS-XYZ", ""] {
-            me["tenant"] = json!({"slug": slug, "name": "Nexus", "mark": "staff"});
-            assert!(!desktop_eligible_identity(&me), "{me}");
-        }
-        for user in [json!({"mark": "staff"}), json!({"email": "Person@Nexus.xyz"})] {
-            me["user"] = user;
-            assert!(desktop_eligible_identity(&me), "existing eligibility stays: {me}");
-        }
-        assert!(!desktop_eligible_identity(&json!({})));
-    }
 
     #[test]
     fn the_hook_travels_quoted_without_escaping() {

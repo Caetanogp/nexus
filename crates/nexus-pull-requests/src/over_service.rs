@@ -70,6 +70,22 @@ impl OverService {
         self.relay("wb_link_pull_request", json!({ "threadId": thread_id, "url": url }))
     }
 
+    /// The session's agent attached pull requests: the service's store saves them.
+    pub fn attach_pull_requests(&self, thread_id: &str, urls: &[String]) -> Changed {
+        self.relay(
+            "wb_attach_pull_requests",
+            json!({ "threadId": thread_id, "urls": urls }),
+        )
+    }
+
+    /// The session's agent detached pull requests: the service's store drops them.
+    pub fn detach_pull_requests(&self, thread_id: &str, urls: &[String]) -> Changed {
+        self.relay(
+            "wb_detach_pull_requests",
+            json!({ "threadId": thread_id, "urls": urls }),
+        )
+    }
+
     pub fn queue(&self, thread_id: &str, text: &str) -> Changed {
         self.relay("wb_send", json!({ "threadId": thread_id, "text": text, "images": [] }))
     }

@@ -65,9 +65,23 @@ fn restore(reads: Vec<(AttachmentRef, Result<Value, String>)>) -> (Draft, Load) 
 
 /// Capture every query's account before yielding. Only the original entry may receive its bytes.
 fn start(entry: &mut Entry, queries: Vec<Query>, cx: &mut Context<Workspace>) {
+    let (id, references) = begin(entry);
+    load(id, references, queries, cx);
+}
+
+/// Mark `entry` loading; gives back its id and the attachments to read.
+fn begin(entry: &mut Entry) -> (usize, Vec<nexus_desktop_core::chat_rewind::AttachmentRef>) {
     entry.attachment_load = Load::Loading;
-    let id = entry.id;
-    let references = entry.stored.attachments.clone();
+    (entry.id, entry.stored.attachments.clone())
+}
+
+/// Read `references` for entry `id` and put what they hold on it.
+fn load(
+    id: usize,
+    references: Vec<nexus_desktop_core::chat_rewind::AttachmentRef>,
+    queries: Vec<Query>,
+    cx: &mut Context<Workspace>,
+) {
     let generations: Vec<_> = queries.iter().filter_map(|query| query.generation.clone()).collect();
     cx.spawn(async move |this, cx| {
         let answers = futures::future::join_all(queries).await;
@@ -83,7 +97,7 @@ fn start(entry: &mut Entry, queries: Vec<Query>, cx: &mut Context<Workspace>) {
             }
             // Entries have fresh ids after each open, including warm-cache refreshes. A live chat keeps its ids
             // while detached, so its files can still finish loading away from the screen.
-            if let Some(entry) = this.chat_entry_mut(id) {
+            let landed = this.edit_chat_entry(id, cx, |entry, _| {
                 // A referenced artifact's source came as a data file: its chip already shows it.
                 let mut draft = draft;
                 let sources: Vec<_> = entry
@@ -97,7 +111,9 @@ fn start(entry: &mut Entry, queries: Vec<Query>, cx: &mut Context<Workspace>) {
                 draft.files.extend(artifacts.cloned());
                 entry.attachments = draft;
                 entry.attachment_load = load;
-                let loaded = entry.attachment_load.ready().then(|| entry.attachments.clone());
+                entry.attachment_load.ready().then(|| entry.attachments.clone())
+            });
+            if let Some(loaded) = landed {
                 // An editor opened on the message while they loaded takes them as its chips now.
                 if let Some(loaded) = loaded {
                     this.chat_edit_loaded(id, loaded);
@@ -117,7 +133,9 @@ impl Workspace {
         if entry.role != Role::User || entry.stored.attachments.is_empty() {
             return;
         }
-        let Some(session) = self.open_chat.id() else { return };
+        let Some(session) = self.open_chat.head(cx).id() else {
+            return;
+        };
         let queries = entry
             .stored
             .attachments
@@ -131,22 +149,26 @@ impl Workspace {
         let Some(account_gateway) = self.account_gateway() else {
             return;
         };
-        let Some(session) = self.open_chat.id().map(String::from) else {
+        let Some(session) = self.open_chat.head(cx).id().map(String::from) else {
             return;
         };
-        let Some(entry) = self.open_chat.entries_mut().iter_mut().find(|entry| entry.id == id) else {
+        let started = self.open_chat.edit_entries(cx, |entries, _| {
+            let entry = entries.iter_mut().find(|entry| entry.id == id)?;
+            if !matches!(entry.attachment_load, Load::Failed(_)) {
+                return None;
+            }
+            let queries: Vec<_> = entry
+                .stored
+                .attachments
+                .iter()
+                .map(|reference| account_gateway.query(nexus_client::chat::attachment(&session, &reference.id)))
+                .collect();
+            Some((begin(entry), queries))
+        });
+        let Some(((id, references), queries)) = started else {
             return;
         };
-        if !matches!(entry.attachment_load, Load::Failed(_)) {
-            return;
-        }
-        let queries = entry
-            .stored
-            .attachments
-            .iter()
-            .map(|reference| account_gateway.query(nexus_client::chat::attachment(&session, &reference.id)))
-            .collect();
-        start(entry, queries, cx);
+        load(id, references, queries, cx);
         cx.notify();
     }
 

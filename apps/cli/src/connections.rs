@@ -310,8 +310,12 @@ pub fn connect_command(args: &[String], cmd: &Cmd) -> Result<i32> {
         return Ok(0);
     }
     fields.insert("scope".to_string(), json!(scope));
+    // The form's credentials are the point of the call: the host's redaction ([`crate::host_redaction`]) does not
+    // apply to it.
     let response = cmd
         .core
+        .clone()
+        .with_host_redaction(None)
         .post(&format!("/v1/connections/{}", enc(name)), Value::Object(fields))?;
     if cmd.json {
         return Ok(cmd.print(&json!({ "connections": response.get("connections") })));

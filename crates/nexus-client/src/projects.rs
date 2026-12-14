@@ -31,6 +31,12 @@ pub fn member(id: &str, kind: &str, member: &str) -> String {
     format!("{}/members/{kind}/{}", one(id), enc(member))
 }
 
+/// `GET`: project `id`'s instructions for every agent in it (`{"text", "sha256", "version", "updatedAt"}`). `PUT`
+/// (`{"text": ...}`): a project admin replaces them; empty clears them. A Gateway with the feature off answers 404.
+pub fn instructions(id: &str) -> String {
+    format!("{}/instructions", one(id))
+}
+
 /// `GET`: project `id`'s member rows (`{"data": [{subjectKind, subjectId, role, ...}]}`).
 pub fn members(id: &str) -> String {
     format!("{}/members", one(id))

@@ -276,7 +276,7 @@ pub(super) fn media_neighbor(paths: &[String], shown: &str, forward: bool) -> Op
 
 /// Ask where to save `name`, in Downloads under its own name, then write the image's `bytes` or copy the file `from`
 /// there off the UI thread.
-fn download(name: String, bytes: Option<Arc<Vec<u8>>>, from: Option<PathBuf>, cx: &mut App) {
+pub(super) fn download(name: String, bytes: Option<Arc<Vec<u8>>>, from: Option<PathBuf>, cx: &mut App) {
     let picked = cx.prompt_for_new_path(&crate::attachments::downloads_dir(), Some(&name));
     cx.spawn(async move |cx| {
         let path = match picked.await {

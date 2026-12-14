@@ -21,6 +21,7 @@ use super::project_page::{PageEvent, ProjectPage, Tab, Target};
 use super::projects_mode::{Cloud, CloudLink};
 use super::{View, Workspace, inbox_view, team_presence};
 use crate::gateway::Account;
+use crate::models::bots::{Bots, BotsGateway};
 use crate::models::gateway_projects::ProjectsGateway;
 use crate::models::projects_mode::{self, ProjectsEvent, ProjectsMode};
 use gpui_kit::*;
@@ -128,16 +129,24 @@ pub(super) struct OrgWindow {
     /// The window's own state for the organization's projects: a name being edited in its row, and the project page
     /// over the main area (`project_ui.rs`).
     pub(super) project_ui: super::project_ui::ProjectUi,
+    /// The organization's bots (`models/bots.rs`), only while `NEXUS_UI_BOTS` is on. It follows each account read and
+    /// `Left` itself (`follow_org`, `sync_bots`), so `leave_org` does not list it.
+    pub(super) bots: Option<Entity<Bots>>,
 }
 
 impl OrgWindow {
     /// No organization yet. Both models are the window's own, made before the window subscribes to them.
-    pub(super) fn new(entity: Entity<OrgScope>, projects_mode: Entity<ProjectsMode>) -> Self {
+    pub(super) fn new(
+        entity: Entity<OrgScope>,
+        projects_mode: Entity<ProjectsMode>,
+        bots: Option<Entity<Bots>>,
+    ) -> Self {
         Self {
             entity,
             team_presence: Default::default(),
             projects_mode,
             project_ui: Default::default(),
+            bots,
         }
     }
 
@@ -175,7 +184,7 @@ impl Workspace {
     /// foot of the window is its own view: this takes it away first.
     pub(super) fn leave_org(&mut self, cx: &mut Context<Self>) {
         self.dismiss_delete_notice(cx);
-        self.cancel_live_chats();
+        self.cancel_live_chats(cx);
         self.chat_share = None;
         self.forget_org_pays(cx);
         // Auto's preview and its pending answer were the old sign-in's.
@@ -188,13 +197,13 @@ impl Workspace {
         crate::pages::subscriptions::leave_org();
         self.settings.clear_account();
         self.onboarding.forget_plans();
-        self.chat_sessions = Default::default();
+        self.chat_sessions.edit(cx, |sessions| *sessions = Default::default());
         self.chat_open.kept.clear();
         // The runner reads the next organization's when its scope changes (`CodeRunner::set_scope`).
         crate::live_fields::forget();
         self.projects.clear();
-        self.archived_code.clear();
-        self.archived_projects.clear();
+        self.code_list.archived.clear();
+        self.code_list.archived_projects.clear();
         self.inbox_state = inbox_view::InboxState::new();
         self.org_scope.team_presence = Default::default();
         // A rename or a project page still open names the old organization's project.
@@ -202,12 +211,13 @@ impl Workspace {
         self.chat_skills = Default::default();
         self.library.lists = None;
         // An artifact or a chat still opening answers for the old organization, and is dropped: nothing waits on it.
-        self.library_opening = None;
+        self.library.opening = None;
         // The reader and the sessions that opened pages belong to the old organization too.
         self.library.reader = None;
         self.library.origins.clear();
-        self.page_opening = None;
-        self.page_opening_auto = false;
+        self.page_open.stop();
+        // Each scope's parked artifact, and what is still asked for, are the old organization's.
+        self.side.artifacts.clear();
         self.models_page.providers = None;
     }
 
@@ -215,17 +225,59 @@ impl Workspace {
     /// own models. Resets of the window's own fields stay in `leave_org`, in order, before the next account arrives.
     pub(super) fn follow_org(scope: &Entity<OrgScope>, cx: &mut Context<Self>) -> [Subscription; 2] {
         [
-            cx.observe(scope, |_, _, cx| cx.notify()),
+            // Another account or organization changes the team presence's scope (`team_presence.rs`), and the chat's
+            // skills are its own (`chat_skills.rs`).
+            cx.observe(scope, |this, _, cx| {
+                this.team_presence_changed(cx);
+                this.read_chat_skills(cx);
+                this.sync_bots(cx);
+                cx.notify();
+            }),
             cx.subscribe(scope, |this, _, event, cx| match event {
                 // A search still on its way answers for the old organization.
                 OrgScopeEvent::Left { .. } => {
                     if let Some(open) = this.overlay.palette() {
                         open.entity.update(cx, |palette, cx| palette.org_changed(cx));
                     }
+                    if let Some(bots) = this.org_scope.bots.clone() {
+                        bots.update(cx, |bots, cx| bots.leave(cx));
+                    }
                 }
                 OrgScopeEvent::Changed { .. } => {}
             }),
         ]
+    }
+
+    /// The bots model follows the account: it enters the organization when bots show for this sign-in
+    /// (`bots_rows::shown`), and leaves it when they do not. Without the model (`NEXUS_UI_BOTS` off) this does nothing.
+    /// Entering the organization it already shows only takes the new gateway.
+    pub(super) fn sync_bots(&mut self, cx: &mut Context<Self>) {
+        let Some(bots) = self.org_scope.bots.clone() else {
+            return;
+        };
+        let account = self.org_scope.account(cx);
+        let org = account
+            .filter(|account| {
+                crate::models::bots_rows::shown(true, crate::services::config::bots_override(), account.bots_served)
+            })
+            .map(|account| account.org.clone());
+        match (org, self.account_gateway()) {
+            (Some(org), Some(gateway)) => {
+                let gateway = Rc::new(gateway) as Rc<dyn BotsGateway>;
+                bots.update(cx, |bots, cx| bots.enter(org, gateway, cx));
+            }
+            _ if bots.read(cx).org().is_some() => bots.update(cx, |bots, cx| bots.leave(cx)),
+            _ => {}
+        }
+    }
+
+    /// Whether the window shows bots now: the model exists (`NEXUS_UI_BOTS`) and entered an organization, which it does
+    /// only where bots are on for the sign-in ([`Workspace::sync_bots`]).
+    pub(super) fn bots_shown(&self, cx: &App) -> bool {
+        self.org_scope
+            .bots
+            .as_ref()
+            .is_some_and(|bots| bots.read(cx).org().is_some())
     }
 
     /// The window's account is `org`'s now (its first account, or a switch): new sessions start on the agent accounts
@@ -285,11 +337,15 @@ impl Workspace {
                 ProjectsEvent::Listed => {
                     this.link_project_folders(cx);
                     this.read_linked_for_offer(cx);
+                    super::gateway_project_delete::GatewayDelete::say_left(this, cx);
                 }
+                ProjectsEvent::Deleted(id) => super::gateway_project_delete::GatewayDelete::deleted(this, id, cx),
                 // New project's dialog and Import's sheet were the last account's, or Gateway mode's.
                 ProjectsEvent::Reset => {
                     this.groups.new_project = None;
                     this.groups.import_sheet = None;
+                    this.groups.clone_here = None;
+                    this.groups.gateway_delete = None;
                 }
                 ProjectsEvent::Made(id) => {
                     if this.groups.new_project.take().is_some() {
@@ -381,7 +437,12 @@ impl Workspace {
     /// The account was read: projects on or off for its organization (`models/projects_mode.rs`). Another account or
     /// organization draws its saved mode and list at once, then probes once.
     pub(super) fn projects_account_read(&mut self, account: &Account, cx: &mut Context<Self>) {
-        let scope = projects_mode::scope(self.gateway.url(), account);
+        let scope = projects_mode::scope(
+            self.gateway.url(),
+            account.person_id.as_deref(),
+            account.user_id.as_deref(),
+            &account.org,
+        );
         // This sign-in's account, for an offline start whose account read fails (`projects_signed_in`).
         if let (Some(scope), Some(marker)) = (scope.as_deref(), self.gateway.marker())
             && let Err(error) = projects_mode::remember(self.gateway.url(), &marker, scope)
@@ -535,9 +596,10 @@ impl Workspace {
         // From the projects model, not the window's account field, which moves between shapes of `Workspace`.
         let person = self.org_scope.projects_mode.read(cx).person();
         let mode = self.org_scope.projects_mode.clone();
-        let under = self.view_key();
+        let under = self.view_key(cx);
         let row = row.to_string();
-        let page = cx.new(|cx| ProjectPage::new(row, target, tab, org, person, mode, under, window, cx));
+        let host = cx.entity().downgrade();
+        let page = cx.new(|cx| ProjectPage::new(row, target, tab, org, person, mode, under, host, window, cx));
         let subscription = cx.subscribe_in(&page, window, |this, _, event: &PageEvent, window, cx| match event {
             PageEvent::Closed => this.close_project_page(cx),
             PageEvent::Session { row, prompt } => {
@@ -561,17 +623,17 @@ impl Workspace {
 
     /// The open project page as the main area, unless it went stale (`ProjectUi::shown`).
     pub(super) fn render_project_page(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let (under, cloud) = (self.view_key(), self.project_cloud(cx));
+        let (under, cloud) = (self.view_key(cx), self.project_cloud(cx));
         self.org_scope.project_ui.shown(under, cloud, cx)
     }
 
     /// What the main area shows, as a number: the view and, for a session, which one.
-    fn view_key(&self) -> u64 {
+    fn view_key(&self, cx: &App) -> u64 {
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
         std::mem::discriminant(&self.view).hash(&mut hasher);
         match &self.view {
             View::Code(view) => view.id.hash(&mut hasher),
-            View::Chat => self.open_chat.id().hash(&mut hasher),
+            View::Chat => self.open_chat.head(cx).id().hash(&mut hasher),
             View::Settings(section) => format!("{section:?}").hash(&mut hasher),
             View::Page(page) => format!("{page:?}").hash(&mut hasher),
             _ => {}

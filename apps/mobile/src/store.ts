@@ -1,5 +1,6 @@
 import DefaultStorage, { SQLiteStorage } from "expo-sqlite/kv-store";
 import { DEVELOPMENT_GATEWAY } from "./development";
+import { keptOnSignOut } from "./hidden-store";
 
 export const Storage = DEVELOPMENT_GATEWAY ? new SQLiteStorage("nexus-local-code.sqlite") : DefaultStorage;
 
@@ -10,10 +11,10 @@ export const Storage = DEVELOPMENT_GATEWAY ? new SQLiteStorage("nexus-local-code
  * `consent:ai-providers:v2`, the AI providers the person agreed to send messages and attachments to (`ai-consent.ts`; Settings
  * withdraws it); `consent:error-reports`, `false` when the person turned off error and crash reports, and
  * `diag:pending`, the reports not sent yet (`error-reports.ts`); `recent:orgs`, the organizations you were in last
- * (`use-switch-org.ts`); `device-trust:<scope>`, the devices this phone verified and the revocations it saw, and `device-trust-pin:<owner>`, whether it follows Gateway's own device trust (`device-trust.ts`). Reads are
+ * (`use-switch-org.ts`); `hidden:authors:<user>`, the authors whose shared content the person hid, per account (`hidden-store.ts`); `device-trust:<scope>`, the devices this phone verified and the revocations it saw, and `device-trust-pin:<owner>`, whether it follows Gateway's own device trust (`device-trust.ts`). Reads are
  * synchronous, for a screen's first frame;
  * writes are not, so typing never waits on them.
- * The caches go on an organization switch and everything but the device's `pref:` keys on sign-out (`forgetCaches`, `forgetAll`). `useStored` (auth.tsx) is one value of the signed-in organization.
+ * The caches go on an organization switch and everything but the device's `pref:` keys, its trust memory and the hidden lists on sign-out (`forgetCaches`, `forgetAll`). `useStored` (auth.tsx) is one value of the signed-in organization.
  */
 export function load<T>(key: string): T | undefined {
   try {
@@ -46,12 +47,15 @@ export function forgetCaches() {
 }
 
 /**
- * Everything but the device's own preferences (`pref:`, such as the appearance), which aren't the person's data, and
- * its device key's trust memory (`device-trust:`, `device-trust.ts`), which goes with that key.
+ * Everything but the device's own preferences (`pref:`, such as the appearance), which aren't the person's data, its
+ * device key's trust memory (`device-trust:`, `device-trust.ts`), which goes with that key, and each account's hidden
+ * list (`hidden:authors:<user>`, `hidden-store.ts`), so a hide lasts past a sign-out (App Review 1.2).
  */
 export function forgetAll() {
   try {
-    for (const key of Storage.getAllKeysSync()) if (!key.startsWith("pref:") && !key.startsWith("device-trust:")) Storage.removeItemSync(key);
+    for (const key of Storage.getAllKeysSync()) {
+      if (!key.startsWith("pref:") && !key.startsWith("device-trust:") && !keptOnSignOut(key)) Storage.removeItemSync(key);
+    }
   } catch {
     // Nothing kept here is a secret: the token is in the Keychain, removed separately.
   }

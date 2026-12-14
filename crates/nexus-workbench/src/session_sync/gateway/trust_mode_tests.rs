@@ -89,8 +89,11 @@ impl Fixture {
         }
     }
 
+    /// Gateway lists `devices` from now on, and the runner's shared read of the list goes stale, as
+    /// `DIRECTORY_FRESH` passing does.
     fn list(&self, devices: Value) {
         *self.listing.devices.lock().expect("devices") = devices;
+        self.backend.directory_changed();
     }
 }
 

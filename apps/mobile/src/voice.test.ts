@@ -6,16 +6,20 @@ import {
   DENIED,
   hearing,
   HOLD_MS,
+  REFUSED,
   levelOf,
+  SPEAKING_AUDIO,
   spokenReply,
   UNANSWERED,
   voiceForTone,
   voiceOn,
   WORD_LEVEL,
   YIELD_MS,
+  type SpeakEvents,
   type VoiceReply,
   type VoiceState,
 } from "./voice";
+import { ASK_FAILED } from "./voice-spoken";
 
 // Voice mode in the Assistant (A18, A17): the engine on fake speech modules, what Nexus says, and the voice a tone picks.
 
@@ -25,8 +29,9 @@ function harness(options: { allow?: boolean | Promise<boolean>; permit?: boolean
   const states: VoiceState[] = [];
   const shown = { heard: "", said: "", problem: undefined as string | undefined, level: 0, connects: [] as string[] };
   const timers: { ms: number; run: () => void }[] = [];
-  let spoken: { word(): void; done(): void; piece?(said: string): void } | undefined;
+  let spoken: SpeakEvents | undefined;
   let answer: (reply: VoiceReply) => void = () => undefined;
+  let stream: (delta: string) => void = () => undefined;
   const asked: string[] = [];
   const mode = createVoiceMode(
     {
@@ -41,13 +46,16 @@ function harness(options: { allow?: boolean | Promise<boolean>; permit?: boolean
           calls.push(`speak:${text}`);
           spoken = events;
         },
+        more: (text) => calls.push(`more:${text}`),
+        close: () => calls.push("close"),
         stop: () => calls.push("hush"),
       },
       onDevice: true,
       allow: async () => options.allow ?? true,
       connect: options.connect,
-      ask: (words) => {
+      ask: (words, text) => {
         asked.push(words);
+        stream = text;
         return options.reply ? Promise.resolve(options.reply) : new Promise((resolve) => (answer = resolve));
       },
       later: (ms, run) => {
@@ -66,7 +74,18 @@ function harness(options: { allow?: boolean | Promise<boolean>; permit?: boolean
     },
   );
   const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
-  return { mode, calls, states, shown, timers, asked, settle, answer: (reply: VoiceReply) => answer(reply), speech: () => spoken! };
+  return {
+    mode,
+    calls,
+    states,
+    shown,
+    timers,
+    asked,
+    settle,
+    answer: (reply: VoiceReply) => answer(reply),
+    stream: (delta: string) => stream(delta),
+    speech: () => spoken!,
+  };
 }
 
 describe("asking to connect an account (A6·e)", () => {
@@ -80,6 +99,8 @@ describe("asking to connect an account (A6·e)", () => {
     h.mode.heard.end();
     h.answer(spokenReply([{ kind: "answer", text: "Linear is not connected.", model: "m", costUsd: 0, connect: [linear] }]));
     await h.settle();
+    expect(h.calls.at(-2)).toBe("speak:To do that, I need to connect Linear. Can I? Say yes, or tap Connect.");
+    h.speech().words(20);
     expect(h.shown.said).toBe("To do that, I need to connect Linear. Can I? Say yes, or tap Connect.");
     expect(h.shown.connects).toEqual(["linear"]);
     h.speech().done();
@@ -89,7 +110,7 @@ describe("asking to connect an account (A6·e)", () => {
     await h.settle();
     expect(opened).toEqual(["linear"]);
     expect(h.shown.connects).toEqual([]);
-    expect(h.shown.said).toBe("Opening Linear. Sign in there, then ask me again.");
+    expect(h.calls.at(-2)).toBe("speak:Opening Linear. Sign in there, then ask me again.");
     expect(h.asked).toEqual(["what's on my plate in Linear"]);
   });
 });
@@ -108,21 +129,41 @@ describe("a turn: listen, ask, speak", () => {
     h.mode.heard.end();
     expect(h.asked).toEqual(["find a gift for Ana"]);
     expect(h.states.at(-1)).toBe("thinking");
-    h.answer({ say: "On it. New errand: Gift for Ana.", needsYou: false });
+    h.answer({ answer: "On it. New errand: Gift for Ana.", needsYou: false });
     await h.settle();
     expect(h.states.at(-1)).toBe("speaking");
-    expect(h.shown.said).toBe("On it. New errand: Gift for Ana.");
-    expect(h.calls.at(-1)).toBe("speak:On it. New errand: Gift for Ana.");
-    h.speech().word();
+    expect(h.calls.slice(-2)).toEqual(["speak:On it. New errand: Gift for Ana.", "close"]);
+    expect(h.shown.said, "no word shows before the voice says it").toBe("");
+    h.speech().words(1);
     expect(h.shown.level).toBe(WORD_LEVEL);
-    // A voice in pieces moves the caption with it.
-    h.speech().piece?.("On it.");
+    // The caption follows the words the voice has begun.
+    h.speech().words(2);
     expect(h.shown.said).toBe("On it.");
+    h.speech().words(7);
+    expect(h.shown.said).toBe("On it. New errand: Gift for Ana.");
     h.speech().done();
     expect(h.states.at(-1)).toBe("ready");
     expect(h.shown.level).toBe(0);
-    h.speech().piece?.("late");
-    expect(h.shown.said, "a piece after the answer ended changes nothing").toBe("On it.");
+    h.speech().words(1);
+    expect(h.shown.said, "a word after the answer ended changes nothing").toBe("On it. New errand: Gift for Ana.");
+  });
+
+  it("never listens while it speaks or after, until a press: the microphone cannot hear its own answer", async () => {
+    const h = harness({ reply: { answer: "Your next meeting is at three.", needsYou: false } });
+    await h.mode.press();
+    h.mode.heard.result("when is my next meeting");
+    h.mode.heard.end();
+    await h.settle();
+    expect(h.states.at(-1)).toBe("speaking");
+    // The recognizer's late events from the closed turn are not a new question.
+    h.mode.heard.result("your next meeting is at three");
+    h.mode.heard.end();
+    h.speech().done();
+    await h.settle();
+    expect(h.states.at(-1)).toBe("ready");
+    expect(h.asked).toEqual(["when is my next meeting"]);
+    expect(h.calls.filter((call) => call.startsWith("start:"))).toEqual(["start:device"]);
+    expect(h.timers, "no timer starts listening on its own").toEqual([]);
   });
 
   it("a tap stops listening; a hold stops when let go", async () => {
@@ -140,7 +181,7 @@ describe("a turn: listen, ask, speak", () => {
   });
 
   it("talking over Nexus stops it at once, settles for 600 ms, then listens", async () => {
-    const h = harness({ reply: { say: "The Uber is about $64, so", needsYou: false } });
+    const h = harness({ reply: { answer: "The Uber is about $64, so", needsYou: false } });
     await h.mode.press();
     h.mode.heard.result("book the Uber");
     h.mode.heard.end();
@@ -159,7 +200,7 @@ describe("a turn: listen, ask, speak", () => {
   });
 
   it("does not start listening after an interrupted hold is released", async () => {
-    const h = harness({ reply: { say: "Here is the answer.", needsYou: false } });
+    const h = harness({ reply: { answer: "Here is the answer.", needsYou: false } });
     await h.mode.press();
     h.mode.heard.result("hello");
     h.mode.heard.end();
@@ -202,20 +243,20 @@ describe("a turn: listen, ask, speak", () => {
   });
 
   it("muting keeps the answer playing and blocks the microphone", async () => {
-    const h = harness({ reply: { say: "Here is the answer.", needsYou: false } });
+    const h = harness({ reply: { answer: "Here is the answer.", needsYou: false } });
     await h.mode.press();
     h.mode.heard.result("hello");
     h.mode.heard.end();
     await h.settle();
     h.mode.mute(true);
     await h.mode.press();
-    expect(h.calls).toEqual(["start:device", "speak:Here is the answer."]);
+    expect(h.calls).toEqual(["start:device", "speak:Here is the answer.", "close"]);
     h.speech().done();
     expect(h.states.at(-1)).toBe("ready");
   });
 
   it("a write the agent asks for ends on Needs you", async () => {
-    const h = harness({ reply: { say: "Send the dinner text. That needs your approval in Nexus UI.", needsYou: true } });
+    const h = harness({ reply: { answer: "", extra: "Send the dinner text. That needs your approval in Nexus UI.", needsYou: true } });
     await h.mode.press();
     h.mode.heard.result("tell them about Friday");
     h.mode.heard.end();
@@ -230,7 +271,7 @@ describe("a turn: listen, ask, speak", () => {
     h.mode.heard.result("what's happening with dinner");
     h.mode.heard.end();
     h.mode.end();
-    h.answer({ say: "Booked.", needsYou: false });
+    h.answer({ answer: "Booked.", needsYou: false });
     await h.settle();
     expect(h.calls.some((call) => call.startsWith("speak:"))).toBe(false);
     expect(h.states.at(-1)).toBe("ready");
@@ -241,6 +282,72 @@ describe("a turn: listen, ask, speak", () => {
     await listening.mode.press();
     listening.mode.end();
     expect(listening.calls).toEqual(["start:device", "abort"]);
+  });
+});
+
+describe("an answer said as it streams", () => {
+  /** A harness that heard `words` and waits on the ask. */
+  async function asking(words = "where are we eating") {
+    const h = harness();
+    await h.mode.press();
+    h.mode.heard.result(words);
+    h.mode.heard.end();
+    return h;
+  }
+
+  it("says the first sentence as soon as it is written, the next as they come, and the rest at the end", async () => {
+    const h = await asking();
+    h.stream("**Booked.** Nopa");
+    expect(h.states.at(-1)).toBe("speaking");
+    expect(h.calls.at(-1), "sentence 1 goes at once, without its Markdown").toBe("speak:Booked.");
+    h.stream(", Friday at 7");
+    expect(h.calls.at(-1), "a number's stop is not a sentence's end").toBe("speak:Booked.");
+    h.stream(":30. See [the menu](https://x.example/menu).\n");
+    expect(h.calls.at(-1)).toBe("more:Nopa, Friday at 7:30. See the menu.");
+    h.stream("Want me to text Ana");
+    h.answer({ answer: "Booked. Nopa, Friday at 7:30. See the menu. Want me to text Ana", needsYou: false });
+    await h.settle();
+    // The reply's text streamed already: only what was left is said, once.
+    expect(h.calls.slice(-2)).toEqual(["more:Want me to text Ana.", "close"]);
+    h.speech().words(3);
+    expect(h.shown.said).toBe("Booked. Nopa, Friday");
+    h.speech().done();
+    expect(h.states.at(-1)).toBe("ready");
+  });
+
+  it("says a code block as where it is", async () => {
+    const h = await asking();
+    h.stream("Run this:\n```sh\nnpm ci\n");
+    expect(h.calls.at(-1)).toBe("speak:Run this:");
+    h.stream("```\nDone.");
+    expect(h.calls.at(-1)).toBe("more:The code is in the thread.");
+  });
+
+  it("talking over Nexus stops it and drops the rest; the answer still streaming is not said", async () => {
+    const h = await asking();
+    h.stream("One thing first. Then");
+    await h.mode.press();
+    expect(h.calls.at(-1)).toBe("hush");
+    expect(h.states.at(-1)).toBe("interrupted");
+    h.stream(" the second thing. And a third.");
+    h.answer({ answer: "One thing first. Then the second thing. And a third.", needsYou: false });
+    await h.settle();
+    expect(h.calls.at(-1), "nothing more goes to the voice").toBe("hush");
+    expect(h.states.at(-1)).toBe("interrupted");
+  });
+
+  it("a refusal after streamed words says REFUSED last and shows the next step, ending in Needs you", async () => {
+    const h = await asking();
+    h.stream("Let me check. ");
+    const next = "No Anthropic key for this organization. An owner or admin adds one under Settings → API keys.";
+    h.answer({ answer: "Let me check.", extra: REFUSED, needsYou: true, next });
+    await h.settle();
+    expect(h.calls.slice(-3)).toEqual(["speak:Let me check.", `more:${REFUSED}`, "close"]);
+    expect(h.shown.problem).toBe(next);
+    h.speech().words(3);
+    expect(h.shown.said).toBe("Let me check.");
+    h.speech().done();
+    expect(h.states.at(-1)).toBe("needs-you");
   });
 });
 
@@ -277,23 +384,33 @@ describe("when it cannot hear", () => {
     expect(h.states).toEqual([]);
   });
 
-  it("an ask that fails says so", async () => {
+  it("an ask that fails says one short line, shown as the problem and never as the caption", async () => {
     const h = harness({ reply: UNANSWERED });
     await h.mode.press();
     h.mode.heard.result("hello");
     h.mode.heard.end();
     await h.settle();
-    expect(h.states.at(-1)).toBe("cant-hear");
-    expect(h.shown.problem).toMatch(/did not answer/);
+    expect(h.shown.problem).toBe(ASK_FAILED);
+    expect(h.calls.slice(-2)).toEqual([`speak:${ASK_FAILED}`, "close"]);
+    h.speech().words(9);
+    expect(h.shown.said).toBe("");
+    h.speech().done();
+    expect(h.states.at(-1)).toBe("ready");
+    // The next press clears the line.
+    await h.mode.press();
+    expect(h.shown.problem).toBeUndefined();
   });
 });
 
 describe("what Nexus says for a reply", () => {
   const answer = (text: string): AgentMessage => ({ kind: "answer", text, model: "m", costUsd: 0 });
   it("says the answer's words, not its Markdown", () => {
-    expect(spokenReply([answer("**Booked:** Nopa, Friday at 7:30.")])).toEqual({ say: "Booked: Nopa, Friday at 7:30.", needsYou: false });
+    expect(spokenReply([answer("**Booked:** Nopa, Friday at 7:30.")])).toEqual({ answer: "Booked: Nopa, Friday at 7:30.", needsYou: false });
+    expect(spokenReply([answer("Run `npm ci`, then:\n\n```sh\nnpm test\n```\n\nSee [the guide](https://x.example).")]).answer).toBe(
+      "Run npm ci, then: The code is in the thread. See the guide.",
+    );
   });
-  it("says a write needs approval in Nexus UI, and a refusal's reason", () => {
+  it("says a write needs approval in Nexus UI", () => {
     const write: AgentMessage = {
       kind: "pending_action",
       card: "c",
@@ -301,9 +418,41 @@ describe("what Nexus says for a reply", () => {
       approveUrl: "https://nexus.inc/a",
       detail: "d",
     };
-    expect(spokenReply([write])).toEqual({ say: "Post the dinner text in #family. That needs your approval in Nexus UI.", needsYou: true });
-    expect(spokenReply([{ kind: "refused", rule: "r", detail: "Your budget is used up." }])).toEqual({ say: "Your budget is used up.", needsYou: false });
+    expect(spokenReply([write])).toEqual({ answer: "", extra: "Post the dinner text in #family. That needs your approval in Nexus UI.", needsYou: true });
     expect(spokenReply([])).toBe(UNANSWERED);
+  });
+  it("never reads a refusal out: it says it needs you, and the reason shows on screen", () => {
+    const refusal: AgentMessage = { kind: "refused", rule: "r", detail: "Your budget is used up." };
+    expect(spokenReply([refusal])).toEqual({ answer: "", extra: REFUSED, needsYou: true, next: "Your budget is used up." });
+  });
+  it("puts a missing provider key in the phone's words, not Gateway's words for the CLI", () => {
+    const detail =
+      "no Anthropic key for this organization: the Gateway API and coding agents run on the organization's own key, never on Nexus credit, which pays only for Nexus features (chat, Wiki, Review); an owner or admin adds one with `nexus keys add anthropic <key>`";
+    const reply = spokenReply([{ kind: "refused", rule: "other", detail }]);
+    expect(reply).toEqual({ answer: "", extra: REFUSED, needsYou: true, next: "No Anthropic key for this organization. An owner or admin adds one under Settings → API keys." });
+  });
+  it("shows a refusal's short detail and never Gateway's raw message", () => {
+    const gateway = "provider_key_required: run `nexus keys add anthropic <key>`";
+    const reply = spokenReply([{ kind: "refused", rule: "other", code: "provider_key_required", detail: "This organization needs its own Anthropic key.", gateway }]);
+    expect(reply).toEqual({ answer: "", extra: REFUSED, needsYou: true, next: "This organization needs its own Anthropic key." });
+    expect(JSON.stringify(reply)).not.toContain("nexus keys");
+  });
+});
+
+describe("a refused turn", () => {
+  it("says one short line, shows the next step, and ends in needs-you", async () => {
+    const h = harness({ reply: spokenReply([{ kind: "refused", rule: "other", detail: "no Anthropic key for this organization: …" }]) });
+    await h.mode.press();
+    h.mode.heard.result("what can you tell me about yourself");
+    h.mode.heard.end();
+    await h.settle();
+    expect(h.calls.slice(-2)).toEqual([`speak:${REFUSED}`, "close"]);
+    // The caption shows the line as the voice says it.
+    h.speech().words(20);
+    expect(h.shown.said).toBe(REFUSED);
+    expect(h.shown.problem).toMatch(/^No Anthropic key for this organization\. .*Settings → API keys\.$/);
+    h.speech().done();
+    expect(h.states.at(-1)).toBe("needs-you");
   });
 });
 
@@ -336,6 +485,10 @@ describe("the voice", () => {
 
   it("says where the voice goes: the phone itself, or the platform's recognizer", () => {
     expect([hearing(true, "ios"), hearing(false, "ios"), hearing(false, "android")]).toEqual(["device", "apple", "android"]);
+  });
+
+  it("speaks on iOS through the silent switch, with the microphone off", () => {
+    expect(SPEAKING_AUDIO).toEqual({ playsInSilentMode: true, allowsRecording: false, interruptionMode: "doNotMix" });
   });
 
   it("reads the microphone's volume as a level", () => {

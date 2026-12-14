@@ -77,3 +77,69 @@ fn plans_drop_what_does_not_read() {
     assert!(read::<Plans>(&json!({ "plans": "pro" })).plans.is_empty());
     assert!(read::<Plans>(&Value::Null).plans.is_empty());
 }
+
+#[test]
+fn plan_and_seat_paths_name_each_route_once() {
+    assert_eq!(PLAN, "/v1/billing/plan");
+    assert_eq!(PLAN_CHANGE, "/v1/billing/plan/change");
+    assert_eq!(SEATS, "/v1/billing/seats");
+    assert_eq!(TRIAL_CHOICE, "/v1/billing/trial/choice");
+    assert_eq!(ADDITIONAL_PAYMENT_METHOD, "/v1/billing/payment-method/additional");
+    assert_eq!(PROMOTE_ADDITIONAL, "/v1/billing/payment-method/additional/promote");
+    assert_eq!(ORG_SEATS, "/v1/orgs/seats");
+    assert_eq!(org_seat("u_1"), "/v1/orgs/seats/u_1");
+    assert_eq!(org_seat("a/b c"), "/v1/orgs/seats/a%2Fb%20c");
+}
+
+#[test]
+fn the_catalogue_reads_prices_and_seats() {
+    let plans: Plans = read(&json!({ "audience": "company", "plans": [{
+        "plan": "teams_plus", "name": "Nexus Teams Plus", "perSeat": true, "minSeats": 3, "includedHours": 40,
+        "intervals": [
+            { "interval": "month", "amountUsd": "25.00", "includedUsd": "20.000000", "error": null },
+            { "interval": "year", "amountUsd": null, "includedUsd": "20.000000", "error": "stripe_error" }
+        ]
+    }]}));
+    assert_eq!(plans.audience.as_deref(), Some("company"));
+    let plan = &plans.plans[0];
+    assert_eq!(
+        (plan.per_seat, plan.min_seats, plan.included_hours),
+        (true, Some(3), Some(40))
+    );
+    assert_eq!(plan.intervals[0].amount_usd.as_deref(), Some("25.00"));
+    assert_eq!(plan.intervals[1].amount_usd, None);
+    assert_eq!(plan.intervals[1].included_usd.as_deref(), Some("20.000000"));
+}
+
+#[test]
+fn a_change_seats_and_a_trial_choice_read_leniently() {
+    let change: PlanChange =
+        read(&json!({ "when": "now", "at": "2026-12-07T00:00:00Z", "amountDueUsd": "6.45", "dryRun": true }));
+    assert_eq!(change.when.as_deref(), Some("now"));
+    assert_eq!(change.amount_due_usd.as_deref(), Some("6.45"));
+    assert!(!change.pending && change.url.is_none());
+    let pending: PlanChange = read(&json!({ "when": "now", "amountDueUsd": null, "pending": true }));
+    assert!(pending.pending && pending.amount_due_usd.is_none());
+
+    let seats: Seats = read(
+        &json!({ "limit": 10, "source": "stripe", "assigned": 8, "free": 2, "members": [
+            { "userId": "u1", "email": "a@x.test", "name": "Ana", "role": "owner", "holdsSeat": true },
+            { "userId": "u2", "email": "b@x.test", "name": null, "holdsSeat": false },
+            7
+        ]}),
+    );
+    assert_eq!((seats.limit, seats.assigned, seats.free), (Some(10), 8, Some(2)));
+    assert_eq!(seats.members.len(), 2);
+    assert_eq!(
+        (seats.members[1].name.as_str(), seats.members[1].holds_seat),
+        ("", false)
+    );
+    assert_eq!(read::<Seats>(&json!({ "limit": null })).limit, None);
+
+    let choice: TrialChoice = read(&json!({ "trial": {}, "checkout": { "url": "https://pay" } }));
+    assert_eq!(
+        choice.checkout.and_then(|link| link.url).as_deref(),
+        Some("https://pay")
+    );
+    assert_eq!(read::<TrialChoice>(&json!({ "checkout": null })).checkout, None);
+}

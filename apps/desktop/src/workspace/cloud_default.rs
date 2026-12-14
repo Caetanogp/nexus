@@ -5,8 +5,9 @@
 //! on this computer only when it differs from the default; picking the cloud again clears it.
 //!
 //! The setup status is the projects model's (`ProjectsMode::setup_of`), read again when New session opens in the
-//! project. While the person has not picked, the default follows the status as it arrives. Local mode has no
-//! Gateway projects, so nothing here runs there: no project start, no `/v1/projects` call, no write.
+//! project. While the person has not picked, the default follows the status as it arrives, and the project's row in
+//! Runs on says that new sessions run on this computer until its setup is checked, with the button to its Setup page.
+//! Local mode has no Gateway projects, so nothing here runs there: no project start, no `/v1/projects` call, no write.
 //!
 //! The state is New session's cloud parts ([`CloudUi`]): the project it is in and whether the person picked. What the
 //! default is comes from the projects model and this computer's groups; the window only carries the result out
@@ -79,9 +80,18 @@ pub(super) fn run_default(project: &InProject, mode: &ProjectsMode, groups: &Gro
 /// The one line under the project's row in Runs on while its default is this computer.
 pub(super) fn why_line(why: Why) -> &'static str {
     match why {
-        Why::NotReady => "Its setup isn't checked yet, so new sessions run here",
+        Why::NotReady => "New sessions run on this computer until its setup is checked",
         Why::Offline => "Nexus can't be reached, so new sessions run here",
         Why::Kept => "You set new sessions here to run on this computer",
+    }
+}
+
+/// The button beside [`why_line`]'s line: it opens the project's page on Setup, where the setup is checked. None for a
+/// line with nothing to open: the page does not load offline, and a kept pick is the person's own.
+pub(super) fn why_action(why: Why) -> Option<&'static str> {
+    match why {
+        Why::NotReady => Some("Open Setup"),
+        Why::Offline | Why::Kept => None,
     }
 }
 
@@ -104,11 +114,12 @@ pub(super) fn cloud_repo(key: &str) -> Option<CloudRepo> {
 /// A project start made its session: its machine's sessions show in the project's group from now on. Whether the
 /// groups changed, to save them.
 pub(super) fn place_project_start(groups: &mut Groups, start: &CloudStart) -> bool {
-    let Some(run) = &start.project else {
+    let run = &start.run;
+    let Some(project) = run.project_id() else {
         return false;
     };
     run.machine()
-        .is_some_and(|machine| groups.set_gateway_machine(&machine, &run.id))
+        .is_some_and(|machine| groups.set_gateway_machine(&machine, project))
 }
 
 impl CloudUi {
@@ -159,10 +170,10 @@ impl CloudUi {
 
     /// The project's row in Runs on, as drawn: whether it is checked, and why it is greyed. None outside a Gateway
     /// project.
-    pub(super) fn default_row(&self, mode: &ProjectsMode, groups: &Groups) -> Option<(bool, Option<&'static str>)> {
+    pub(super) fn default_row(&self, mode: &ProjectsMode, groups: &Groups) -> Option<(bool, Option<Why>)> {
         let project = self.project.as_ref()?;
         let blocked = match run_default(project, mode, groups) {
-            RunDefault::Here(why @ (Why::NotReady | Why::Offline)) => Some(why_line(why)),
+            RunDefault::Here(why @ (Why::NotReady | Why::Offline)) => Some(why),
             _ => None,
         };
         Some((self.default_chip(mode, groups).is_some(), blocked))

@@ -143,6 +143,11 @@ fn stop_shows_only_for_a_live_controllable_agent() {
     assert_eq!(stop(&node, &cannot, true), Stop::Why("Update Claude Code.".into()));
     node.status = AgentStatus::Done;
     assert_eq!(stop(&node, &can, true), Stop::None);
+    // A subsession has no task: its row stops its session.
+    node.status = AgentStatus::Running;
+    node.task_id = None;
+    node.kind = AgentKind::Linked;
+    assert_eq!(stop(&node, &can, true), Stop::None);
 }
 
 #[test]

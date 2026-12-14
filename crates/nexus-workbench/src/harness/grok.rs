@@ -19,6 +19,9 @@ use crate::mcp_servers::{McpServer, Values, session_servers};
 #[path = "grok_mcp.rs"]
 mod mcp;
 
+#[path = "grok_session_failure.rs"]
+mod session_failure;
+
 #[cfg(all(test, feature = "grok"))]
 #[path = "grok_tests.rs"]
 mod tests;
@@ -62,6 +65,7 @@ fn app_discovery(method: &str, params: &Value) -> Option<AppDiscovery> {
 }
 
 pub(crate) const ACP_PROFILE: Profile = Profile {
+    steering: crate::acp::Steering::None,
     name: Cow::Borrowed("Grok"),
     sign_in: None,
     subscription_auth: Some(AUTH),
@@ -70,7 +74,7 @@ pub(crate) const ACP_PROFILE: Profile = Profile {
     sign_in_help: Cow::Borrowed("Run `grok login` in a terminal"),
     gateway_provider: None,
     app_http: Some(&APP_HTTP),
-    meta: |mode, open, servers| {
+    meta: |mode, open, servers, memory| {
         let tools = servers.session_tools;
         let mut meta = json!({"yoloMode": false});
         // Grok 1.0.100 keeps the session/new rules in its system prompt and reuses them on session/load.
@@ -81,6 +85,7 @@ pub(crate) const ACP_PROFILE: Profile = Profile {
                 let server = crate::orchestra::SERVER;
                 let _ = write!(text, "\n\nPrefer `{server}__terminal_run` for terminal commands.");
             }
+            crate::startup_memory::append(&mut text, memory);
             meta["rules"] = json!(mcp::instructions(text));
         }
         if let Some((key, enabled)) = auto_setting(mode) {
@@ -116,6 +121,7 @@ pub(crate) const ACP_PROFILE: Profile = Profile {
     tool_presentation: None,
     mcp_tool_name: Some(mcp::tool_name),
     mcp_tool_output: Some(|raw, _| mcp::tool_output(raw)),
+    tool_session_failure: Some(session_failure::notice),
     wait_for_tool_kind: true,
     mcp_result_wrapper: None,
     own_turn_quiet: Duration::from_secs(30),
@@ -170,7 +176,7 @@ impl Harness for Grok {
             cursor_starts_turn: false,
             local_only: true,
             deny_reason_as_message: true,
-            steers_mid_turn: false,
+            steers_mid_turn: ACP_PROFILE.steering.supports_steering(),
         }
     }
 

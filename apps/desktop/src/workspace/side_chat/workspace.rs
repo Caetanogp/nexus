@@ -1,5 +1,5 @@
 use super::*;
-use crate::workspace::mic::Field;
+use crate::voice::mic::Field;
 
 impl Workspace {
     pub(in crate::workspace) fn open_side_chat(&self) -> Option<Entity<SideChat>> {
@@ -30,7 +30,7 @@ impl Workspace {
         }
     }
 
-    pub(in crate::workspace) fn waiting_side_chat(&self) -> Option<&super::retention::RetainedChat> {
+    pub(in crate::workspace) fn waiting_side_chat(&self) -> Option<&super::RetainedChat> {
         let View::Code(view) = &self.view else { return None };
         self.side
             .side_chat_for
@@ -52,7 +52,7 @@ impl Workspace {
         for (id, (chat, _)) in &self.side.side_chats {
             let files = files.clone().filter(|_| current == Some(id.as_str()));
             chat.update(cx, |chat, cx| {
-                chat.files = files;
+                chat.set_files(files);
                 chat.gateway_models(&self.models);
                 chat.active(current == Some(id.as_str()), window, cx)
             });
@@ -79,14 +79,14 @@ impl Workspace {
             return;
         };
         if let Some((old, _)) = self.side.side_chats.get(&side.id)
-            && old.read(cx).summary.id == side.id
+            && old.read(cx).summary().id == side.id
         {
             self.side.side_chat_for.insert(parent, side.id.clone());
             self.side.side_chat_visible = true;
             self.side.open = true;
             old.update(cx, |chat, cx| {
                 chat.active(true, window, cx);
-                chat.input.focus_handle(cx).focus(window, cx);
+                chat.input().focus_handle(cx).focus(window, cx);
             });
             cx.notify();
             return;
@@ -103,7 +103,7 @@ impl Workspace {
         self.side.open = true;
         chat.update(cx, |chat, cx| {
             chat.active(true, window, cx);
-            chat.input.update(cx, |i, cx| i.focus(window, cx));
+            chat.input().update(cx, |i, cx| i.focus(window, cx));
         });
         cx.notify();
     }
@@ -119,7 +119,7 @@ impl Workspace {
         let workspace = cx.weak_entity();
         chat.update(cx, |chat, _| {
             chat.authority(guard);
-            chat.bind_workspace(workspace);
+            chat.bind_host(std::rc::Rc::new(host::WindowHost(workspace)));
         });
         let closing = side_id.clone();
         let subscription = cx.subscribe_in(&chat, window, move |this, chat, event: &SideEvent, window, cx| {
@@ -198,7 +198,7 @@ impl Workspace {
         &self,
         chat: EntityId,
         field: Field,
-    ) -> Option<(SharedString, Option<crate::workspace::mic::NoteLink>)> {
+    ) -> Option<(SharedString, Option<crate::voice::mic::NoteLink>)> {
         let note = self
             .mic_note
             .clone()
@@ -245,7 +245,7 @@ impl Workspace {
             handle.cancel();
         }
         if self.dictation.busy() {
-            self.dictation.mic = crate::workspace::mic::Mic::Idle;
+            self.dictation.mic = crate::voice::mic::Mic::Idle;
         }
         self.mic_note = None;
         self.notify_dictating_side(cx);

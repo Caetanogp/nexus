@@ -53,7 +53,7 @@ unicode-width.workspace = true
 # `nexus claude` and `nexus codex` keep a session log and sync it end-to-end encrypted, with the desktop's own log
 # and engine (src/session_log.rs); `nexus devices pair` shows a QR code.
 nexus-agent-memory.workspace = true
-nexus-workbench = { workspace = true, features = ["cursor", "memory-mcp"] }
+nexus-workbench = { workspace = true, features = ["memory-mcp"] }
 # `nexus agy` reads its calls' token counts from agy's conversation file (src/antigravity_usage.rs). nexus-workbench's
 # range and features, so the lock keeps the one rusqlite it already has.
 rusqlite = { version = ">=0.40.2, <0.42", features = ["bundled"] }

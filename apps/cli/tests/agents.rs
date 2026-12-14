@@ -47,6 +47,9 @@ struct Setup {
     auto_route: Option<Value>,
     /// `GET /v1/models` catalog entries when set.
     catalog_models: Option<Vec<Value>>,
+    /// `POST /v1/agents/sessions/{id}/token`'s status and answer; `None`: a Gateway without the route (404).
+    mint: Option<(u16, Value)>,
+    machine_cli_config: bool,
 }
 
 /// The person's skills on the stand-in Gateway (`GET /v1/skills`, `GET /v1/tenants/me`, the exports).
@@ -378,6 +381,15 @@ fn route(method: &str, path: &str, body: &Value, setup: &Setup) -> Response {
             ),
             None => answer(201, json!({ "loads": [] })),
         },
+        ("POST", token) if token.starts_with("/v1/agents/sessions/") && token.ends_with("/token") => {
+            match &setup.mint {
+                Some((status, body)) => answer(*status, body.clone()),
+                None => answer(
+                    404,
+                    json!({ "error": { "message": "no such endpoint", "type": "not_found" } }),
+                ),
+            }
+        }
         ("POST", beat) if beat.starts_with("/v1/agents/sessions/") && beat.ends_with("/heartbeat") => {
             answer(200, json!({ "status": "running" }))
         }
@@ -610,6 +622,7 @@ fn run(argv: &[&str], env: &[(&str, &str)], setup: Setup) -> Run {
 fn run_in(home: &Home, argv: &[&str], env: &[(&str, &str)], setup: Setup) -> Run {
     stand_ins();
     let (signed_out, wrong_key, unreachable) = (setup.signed_out, setup.wrong_key, setup.unreachable);
+    let machine_cli_config = setup.machine_cli_config;
     let (url, seen) = gateway(setup);
     let url = if unreachable {
         "http://127.0.0.1:1".to_string()
@@ -617,7 +630,12 @@ fn run_in(home: &Home, argv: &[&str], env: &[(&str, &str)], setup: Setup) -> Run
         url
     };
     let dir = home.dir.clone();
-    let config_path = dir.join("config.json");
+    let config_path = if machine_cli_config {
+        dir.join(nexus_credentials::machine_key::CLI_CONFIG_PATH)
+    } else {
+        dir.join("config.json")
+    };
+    std::fs::create_dir_all(config_path.parent().expect("config folder")).expect("config folder");
     let config = match (signed_out, wrong_key) {
         (true, _) => json!({ "url": url }),
         (_, true) => json!({ "url": url, "apiKey": "nx_wrong" }),
@@ -840,6 +858,136 @@ fn line<'a>(agent: &'a str, name: &str) -> &'a str {
         .unwrap_or_else(|| panic!("{name} in {agent}"))
 }
 
+/// The session key the stand-in Gateway mints.
+const SESSION_KEY: &str = "nxa_session.mac";
+
+fn minting(status: u16, body: Value) -> Setup {
+    Setup {
+        mint: Some((status, body)),
+        ..Setup::default()
+    }
+}
+
+/// Gateway mints each agent its own session key: Claude Code and Codex run on it on both routes, and the sign-in's
+/// key is nowhere in what they see.
+#[test]
+fn agents_run_on_their_own_session_key_when_gateway_mints_one() {
+    let minted = || {
+        minting(
+            200,
+            json!({ "token": SESSION_KEY, "expiresAt": "2026-12-11T00:00:00.000Z" }),
+        )
+    };
+    let claude = run(&["claude", "--via", "gateway", "-p", "hi"], &[], minted());
+    assert!(
+        claude
+            .asked("POST", "/v1/agents/sessions/ags_claude_nexus/token")
+            .is_some()
+    );
+    let agent = claude.agent.as_deref().expect("claude ran");
+    assert_eq!(line(agent, "ANTHROPIC_AUTH_TOKEN"), SESSION_KEY);
+    assert!(!agent.contains(KEY), "the sign-in's key reached the agent");
+
+    let on_plan = run(&["claude", "--subscription", "-p", "hi"], &[], minted());
+    let agent = on_plan.agent.as_deref().expect("claude ran");
+    assert_eq!(
+        line(agent, "OTEL_EXPORTER_OTLP_LOGS_HEADERS"),
+        format!("Authorization=Bearer {SESSION_KEY}")
+    );
+    assert!(!agent.contains(KEY), "the sign-in's key reached the agent");
+
+    let codex = run(&["codex", "--via", "gateway", "hi"], &[], minted());
+    let agent = codex.agent.as_deref().expect("codex ran");
+    assert_eq!(line(agent, "NEXUS_API_KEY"), SESSION_KEY);
+    assert!(!agent.contains(KEY), "the sign-in's key reached the agent");
+}
+
+/// A Gateway without session keys answers the route 404: the agent runs on the sign-in's key, as before.
+#[test]
+fn a_gateway_without_session_keys_keeps_the_sign_in_key() {
+    let claude = run(&["claude", "--via", "gateway", "-p", "hi"], &[], Setup::default());
+    assert!(
+        claude
+            .asked("POST", "/v1/agents/sessions/ags_claude_nexus/token")
+            .is_some()
+    );
+    assert_eq!(
+        line(claude.agent.as_deref().expect("claude ran"), "ANTHROPIC_AUTH_TOKEN"),
+        KEY
+    );
+}
+
+/// Local launches still warn and keep their key on a 403.
+#[test]
+fn a_local_key_gateway_refuses_to_mint_for_keeps_its_launch() {
+    let claude = run(
+        &["claude", "--via", "gateway", "-p", "hi"],
+        &[],
+        minting(
+            403,
+            json!({ "error": { "message": "a cloud machine's token acts only on its own machine", "type": "permission_error", "code": "machine_token_scope" } }),
+        ),
+    );
+    let agent = claude.agent.as_deref().expect("claude ran");
+    assert_eq!(line(agent, "ANTHROPIC_AUTH_TOKEN"), KEY);
+    assert!(claude.err.contains("machine_token_scope"), "no machine scope warning");
+    assert!(!claude.err.contains(KEY), "the warning named the key");
+}
+
+#[test]
+fn machine_cli_config_stops_on_refusal_and_supports_a_missing_route() {
+    for (status, code, message, starts) in [
+        (403, "machine_token_scope", "outside machine scope", false),
+        (404, "not_found", "the agent session was not found", false),
+        (404, "not_found", "no such endpoint", true),
+    ] {
+        let claude = run(
+            &["claude", "--via", "gateway", "-p", "hi"],
+            &[],
+            Setup {
+                machine_cli_config: true,
+                ..minting(status, json!({ "error": { "message": message, "code": code } }))
+            },
+        );
+        assert_eq!(claude.agent.is_some(), starts, "{message}");
+        if !starts {
+            assert_ne!(claude.code, 0);
+            assert!(claude.err.contains("Start a local session"), "{message}");
+            assert!(
+                claude
+                    .asked("POST", "/v1/agents/sessions/ags_claude_nexus/end")
+                    .is_some()
+            );
+        }
+    }
+}
+
+/// A 5xx or a malformed answer stops the launch and closes the session: the agent never starts on the sign-in's key.
+#[test]
+fn a_failed_mint_stops_the_launch_and_closes_the_session() {
+    for (status, body) in [
+        (
+            500,
+            json!({ "error": { "message": "internal error", "type": "api_error" } }),
+        ),
+        (200, json!({ "token": KEY })),
+    ] {
+        let claude = run(&["claude", "--via", "gateway", "-p", "hi"], &[], minting(status, body));
+        assert!(claude.agent.is_none(), "claude ran after a {status}");
+        assert_ne!(claude.code, 0);
+        assert!(
+            claude.err.contains("session key"),
+            "no session key error after a {status}"
+        );
+        assert!(
+            claude
+                .asked("POST", "/v1/agents/sessions/ags_claude_nexus/end")
+                .is_some(),
+            "the session stayed open after a {status}"
+        );
+    }
+}
+
 #[test]
 fn claude_subscription_runs_on_its_own_login_and_reports_usage_to_the_session() {
     let staff = Setup {
@@ -876,8 +1024,7 @@ fn claude_subscription_runs_on_its_own_login_and_reports_usage_to_the_session() 
     assert!(agent.contains(nexus_client::mcp::CONNECTOR_INSTRUCTIONS));
     assert!(agent.contains("\n\nNexus pages and boards: answer in chat by default."));
     assert_eq!(line(agent, "CLAUDE_CODE_ENABLE_TELEMETRY"), "1");
-    // The git the agent runs reads the commit trailer hook: the person is one of Nexus's own. The agent is
-    // told, so it leaves the trailer alone.
+    // The git the agent runs reads the commit trailer hook. The agent is told, so it leaves the trailer alone.
     assert_eq!(line(agent, "COMMIT_HOOK"), "commit-msg");
     assert!(agent.contains("Nexus co-author: when a commit you make"), "{agent}");
     assert_eq!(
@@ -2046,7 +2193,6 @@ fn nexus_agents_lists_antigravity_with_its_gateway_route_unavailable() {
             "claude",
             "codex",
             "antigravity",
-            "cursor",
             #[cfg(feature = "grok")]
             "grok"
         ]
@@ -2082,46 +2228,6 @@ fn nexus_agents_lists_antigravity_with_its_gateway_route_unavailable() {
         "{}",
         human.out
     );
-}
-
-#[test]
-fn cursor_opens_a_personal_plan_session_and_strips_billing_overrides() {
-    let home = Home::new();
-    let bin = home.path("cursor-agent");
-    let script = r#"#!/bin/sh
-if [ "$1" = status ]; then
-    printf '%s' '{"status":"authenticated"}'
-    exit 0
-fi
-printf '%s\n' "$*" "${CURSOR_API_KEY-unset}" "${CURSOR_AUTH_TOKEN-unset}" "${CURSOR_AUTH_TOKEN_FILE-unset}" "${CURSOR_API_ENDPOINT-unset}" > "$AGENT_REPORT"
-"#;
-    std::fs::write(&bin, script).expect("Cursor stand-in");
-    std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o700)).expect("executable");
-    let env = [
-        ("NEXUS_CURSOR_BIN", bin.to_str().expect("path")),
-        ("CURSOR_API_KEY", "own"),
-        ("CURSOR_AUTH_TOKEN", "own"),
-        ("CURSOR_AUTH_TOKEN_FILE", "own"),
-        ("CURSOR_API_ENDPOINT", "own"),
-    ];
-    let refused = run_in(&home, &["cursor-agent", "--api"], &env, Setup::default());
-    assert_eq!(refused.code, 2, "{}", refused.err);
-    assert!(refused.agent.is_none() && refused.opened().is_none());
-
-    let id = "7c1e2f4a-93b5-4d06-8a1f-2b3c4d5e6f70";
-    let started = run_in(&home, &["cursor-agent", "--resume", id], &env, Setup::default());
-    assert_eq!(started.code, 0, "{}", started.err);
-    assert!(started.err.contains("usage unavailable"), "{}", started.err);
-    let opened = started.opened().expect("Gateway session before launch");
-    assert_eq!(
-        (opened["agent"].as_str(), opened["via"].as_str()),
-        (Some("cursor"), Some("subscription"))
-    );
-    assert_eq!(
-        started.agent.as_deref(),
-        Some(format!("--resume {id}\nunset\nunset\nunset\nunset\n").as_str())
-    );
-    assert_eq!(closed_with(&started)["agentSessionId"], id);
 }
 
 #[test]
@@ -2378,13 +2484,12 @@ fn a_skill_the_account_no_longer_has_goes_with_its_folder_and_nothing_else_does(
     assert!(!home.exists("claude/skills/changelog"));
     assert!(!home.exists(&format!("{}/usr_ada.json", home.state("claude"))));
     assert_eq!(home.read("claude/skills/hand-made/SKILL.md").expect("kept"), b"mine");
-    // Nothing delivered and nothing listed: no question about who the person is for skills (the commit trailer's is
-    // the one), and no line.
+    // Nothing delivered and nothing listed: no question about who the person is, and no line.
     let nothing = run_in(&home, CLAUDE, CLAUDE_HOME, with(Skills::of("usr_ada", &[])));
     let asked = requests(&nothing);
     assert_eq!(
         asked.iter().filter(|r| *r == "GET /v1/tenants/me").count(),
-        1,
+        0,
         "{asked:?}"
     );
     assert!(!nothing.err.contains("Skills:"), "{}", nothing.err);
@@ -2836,16 +2941,31 @@ fn a_lock_whose_launch_has_ended_is_taken_over_at_once() {
 }
 
 #[test]
+fn a_person_who_turned_the_trailer_off_gets_no_hook_and_no_word_of_it() {
+    let home = Home::new();
+    home.write(".gitconfig", b"[hook \"nexus-commit-trailer\"]\n\tenabled = false\n");
+    for argv in [CLAUDE, &["codex", "--subscription", "exec", "hi"][..]] {
+        let run = run_in(&home, argv, &[("HOME", "{home}")], Setup::default());
+        assert_eq!(run.code, 3, "{}", run.err);
+        let agent = run.agent.as_deref().expect("the agent ran");
+        assert_eq!(line(agent, "COMMIT_HOOK"), "", "{argv:?}");
+        assert!(!agent.contains("GIT_CONFIG_PARAMETERS"), "{argv:?}: {agent}");
+        assert!(!agent.contains("Nexus co-author"), "{argv:?}: {agent}");
+    }
+}
+
+#[test]
 fn a_gateway_with_no_skills_and_a_key_with_no_person_start_the_agent_as_before() {
     let none = run(CLAUDE, &[], Setup::default());
     assert_eq!(none.code, 3, "{}", none.err);
     assert!(!none.err.contains("Skills:"), "{}", none.err);
     assert!(none.seen.iter().all(|seen| seen.path != "/v1/skill-loads"));
-    // Only the commit trailer asks who the person is: someone outside Nexus gets no hook.
-    assert_eq!(requests(&none).iter().filter(|r| *r == "GET /v1/tenants/me").count(), 1);
+    // Someone outside Nexus gets the commit trailer hook and its instructions too, and the launch never asks who they
+    // are for it.
+    assert_eq!(requests(&none).iter().filter(|r| *r == "GET /v1/tenants/me").count(), 0);
     let agent = none.agent.as_deref().expect("the agent ran");
-    assert_eq!(line(agent, "COMMIT_HOOK"), "");
-    assert!(!agent.contains("Nexus co-author"), "{agent}");
+    assert_eq!(line(agent, "COMMIT_HOOK"), "commit-msg");
+    assert!(agent.contains("Nexus co-author: when a commit you make"), "{agent}");
     let keyless = run(
         CLAUDE,
         &[],
@@ -4001,12 +4121,13 @@ fn codex_setting(key: &str, value: &str) -> [String; 2] {
     ["-c".to_string(), format!("{key}={}", serde_json::Value::from(value))]
 }
 
-/// The connector, pages and commit-trailer instructions one of Nexus's own people gets.
+/// The connector, media, pages and commit-trailer instructions one of Nexus's own people gets.
 #[cfg(target_os = "linux")]
 fn golden_instructions() -> String {
     format!(
-        "If this session exposes Nexus MCP tools: {} If those tools are absent, use the authenticated CLI: `nexus connectors --json` lists services and operation names. For calls, start `nexus mcp` and send newline-delimited JSON-RPC over stdin: initialize, notifications/initialized, then tools/call with the tool name and arguments. First call describeConnector for the service to inspect its operation schemas. Await each request response; notifications have no response. This uses the saved Nexus sign-in and the same Gateway permissions. Do not read credentials or change global configuration. Attaching Nexus MCP to the client is an optional setup improvement, not a prerequisite for this CLI fallback.\n\n{}\n\n{}",
+        "If this session exposes Nexus MCP tools: {} If those tools are absent, use the authenticated CLI: `nexus connectors --json` lists services and operation names. For calls, start `nexus mcp` and send newline-delimited JSON-RPC over stdin: initialize, notifications/initialized, then tools/call with the tool name and arguments. First call describeConnector for the service to inspect its operation schemas. Await each request response; notifications have no response. This uses the saved Nexus sign-in and the same Gateway permissions. Do not read credentials or change global configuration. Attaching Nexus MCP to the client is an optional setup improvement, not a prerequisite for this CLI fallback.\n\n{}\n\n{}\n\n{}",
         nexus_client::mcp::CONNECTOR_INSTRUCTIONS,
+        nexus_workbench::driver::MEDIA_GUIDANCE,
         nexus_cli::agents::PAGE_INSTRUCTIONS,
         nexus_client::commit_trailer::INSTRUCTIONS
     )

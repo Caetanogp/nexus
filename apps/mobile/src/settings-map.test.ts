@@ -94,6 +94,12 @@ describe("findSettings", () => {
     expect(findSettings("crash", parts, "Acme")).toEqual([expect.objectContaining({ label: "Privacy", where: "You" })]);
   });
 
+  it("finds the hidden people and content page inside Privacy", () => {
+    for (const query of ["hidden", "unhide", "blocked"]) {
+      expect(findSettings(query, parts, "Acme")).toEqual([expect.objectContaining({ label: "Hidden people and content", href: "/hidden-content", where: "You › Privacy" })]);
+    }
+  });
+
   it("finds the organization picker by what people call it", () => {
     expect(findSettings("switch org", parts, "Acme")).toEqual([expect.objectContaining({ label: "Organizations", href: "/accounts" })]);
   });
@@ -115,7 +121,10 @@ describe("every page the map links to", () => {
   it("is a screen of the app", () => {
     const main = new URL("./app/(app)/(main)/", import.meta.url);
     const screens = new Set(readdirSync(main, { recursive: true }).map((file) => `/${String(file).replace(/\.tsx$/, "").replace(/\/index$/, "")}`));
-    const hrefs = SETTINGS.flatMap((p) => p.rows.flatMap((r) => (r.pages ? r.pages : [r]))).map((page) => page.href);
+    const hrefs = SETTINGS.flatMap((p) => p.rows.flatMap((r) => (r.pages ? r.pages : [r])))
+      .flatMap((page) => [page, ...(page.inside ?? [])])
+      .map((page) => page.href);
+    expect(hrefs).toContain("/hidden-content");
     expect(hrefs.filter((href) => !screens.has(href))).toEqual([]);
     expect(screens.has("/settings-group/[key]")).toBe(true);
   });

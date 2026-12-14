@@ -10,7 +10,7 @@ import { provider, providerOf } from "./providers";
 export const CONSENT = "consent:ai-providers:v2";
 
 /** What the consent reads of a model: its host (`provider`, from the Rust gateway), else its maker. */
-type Served = { id: string; provider?: string; owned_by?: string };
+export type Served = { id: string; provider?: string; owned_by?: string };
 
 /** The providers the person agreed to, as `store.ts` keeps them. */
 export interface Agreed {
@@ -48,7 +48,7 @@ export function withdrawable(stored: Stored): Agreed & { withdraw(): boolean } {
   };
 }
 
-const hostOf = (m: Served) => m.provider ?? m.owned_by ?? providerOf(m.id);
+export const hostOf = (m: Served) => m.provider ?? m.owned_by ?? providerOf(m.id);
 
 /**
  * The providers a chat message may reach: the host of each model the person may use (Auto picks among them), and the

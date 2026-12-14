@@ -234,7 +234,7 @@ impl Agents<'_> {
             .filter(|entry| {
                 s(entry, "agent")
                     .and_then(Agent::parse)
-                    .is_none_or(|agent| agent.entry().session.has_cli_launcher())
+                    .is_some_and(|agent| agent.entry().session.has_cli_launcher())
             })
             .map(|entry| {
                 report(
@@ -662,13 +662,13 @@ mod tests {
         // Grok is listed only with nexus-agents' `grok` feature.
         let (launchers, plans) = if Agent::ALL.contains(&Agent::Grok) {
             (
-                "nexus claude, nexus codex, nexus agy, nexus cursor-agent and nexus grok",
-                "Claude, ChatGPT, Google AI, Cursor or Grok",
+                "nexus claude, nexus codex, nexus agy and nexus grok",
+                "Claude, ChatGPT, Google AI or Grok",
             )
         } else {
             (
-                "nexus claude, nexus codex, nexus agy and nexus cursor-agent",
-                "Claude, ChatGPT, Google AI or Cursor",
+                "nexus claude, nexus codex and nexus agy",
+                "Claude, ChatGPT or Google AI",
             )
         };
         assert!(help.contains(&format!("how {launchers} reach their models")), "{help}");

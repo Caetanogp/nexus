@@ -10,7 +10,7 @@ fn a_queue_entry_reads_gateways_session_and_its_inputs() {
     }]))
     .expect("queue");
     let entry = &queued[0];
-    assert_eq!(entry.session.location.as_deref(), Some("local"));
+    assert_eq!(entry.session.location, Some(nexus_client::sessions::Location::Local));
     assert_eq!(entry.session.computer.as_ref().map(|c| c.id.as_str()), Some("c-1"));
     assert_eq!(entry.inputs[1].kind, InputKind::Start);
     assert_eq!(entry.inputs[1].text.as_deref(), Some("Fix it."));

@@ -372,6 +372,16 @@ impl Server {
             };
         }
         match request.call.as_str() {
+            crate::mcp::REDACT_CALL if peer == Peer::Local => Reply {
+                id: request.id,
+                answer: match &self.tools_host {
+                    Some(host) => match host.redact_mcp_body(request.args).await {
+                        Ok(value) => Answer::Ok(value),
+                        Err(error) => Answer::Error(error),
+                    },
+                    None => Answer::Error(crate::secrets::UNAVAILABLE.into()),
+                },
+            },
             "host_status" => Reply {
                 id: request.id,
                 answer: match self.status() {
@@ -447,6 +457,13 @@ impl Server {
                     Err(error) => Answer::Error(error),
                 },
             },
+            nexus_workbench::provision::MEMORY_CALL => Reply {
+                id: request.id,
+                answer: match self.memory_copy(request.args).await {
+                    Ok(report) => Answer::Ok(report),
+                    Err(error) => Answer::Error(error),
+                },
+            },
             "host_folder" => Reply {
                 id: request.id,
                 answer: match self.folder(&request.args) {
@@ -497,11 +514,35 @@ impl Server {
         }
         let provision = serde_json::from_value::<nexus_workbench::provision::HostProvision>(args)
             .map_err(|e| format!("Not a machine setup: {e}."))?;
+        if let Some(secrets) = self.tools_host.as_ref().and_then(|host| host.history_secrets()) {
+            let github = provision.github.as_ref().and_then(|github| github.token.as_deref());
+            secrets.remember(github.map(str::trim));
+        }
         let report = tokio::task::spawn_blocking(move || crate::provision::apply(&places, &provision))
             .await
             .map_err(|e| format!("The machine setup stopped: {e}"))??;
         // The person's credentials are in place now: the repository's `.agents/resume` runs (nothing before the setup is ready).
         self.api.resume_cloud();
+        Ok(report)
+    }
+
+    /// `host_memory`: the read-only copy of the person's notes that the app sends with a new cloud session
+    /// (`nexus_agent_memory::Store::install_copy`). A cloud machine only: the app's own service reads the person's store,
+    /// and a person's own server keeps no copy.
+    async fn memory_copy(&self, args: Value) -> Result<Value, String> {
+        let places = self
+            .provision
+            .as_ref()
+            .filter(|places| places.root.join("cloud.json").exists())
+            .ok_or("Only a cloud machine keeps a copy of your notes.")?;
+        let copy = serde_json::from_value::<nexus_agent_memory::CloudNotes>(args)
+            .map_err(|e| format!("Not a copy of shared notes: {e}."))?;
+        let store = nexus_agent_memory::Store::new(places.root.join(crate::files::MEMORY_COPY));
+        let report = json!({ "notes": copy.notes.len(), "leftOut": copy.left_out });
+        tokio::task::spawn_blocking(move || store.install_copy(&copy))
+            .await
+            .map_err(|e| format!("Keeping the notes stopped: {e}"))?
+            .map_err(|e| format!("Could not keep the notes: {e}"))?;
         Ok(report)
     }
 
@@ -1225,11 +1266,13 @@ mod tests {
                     agent: SessionAgent::Claude,
                     account: Some("a_1".into()),
                     rotate: false,
+                    skip: Vec::new(),
                 },
                 Choice {
                     agent: SessionAgent::Codex,
                     account: None,
                     rotate: true,
+                    skip: Vec::new(),
                 },
             ])
         );

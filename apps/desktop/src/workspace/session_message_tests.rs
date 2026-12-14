@@ -74,6 +74,7 @@ fn fixture_with<'a>(
                 thread_id: "child".into(),
                 title: "Chart builder".into(),
             }),
+            inbox_ids: vec![],
         },
     )]);
     workspace.update(cx, |workspace, cx| {

@@ -10,8 +10,8 @@ use nexus_workbench::event::{SessionAgent, Via};
 
 use super::no_key::NoKey;
 use super::{View, Workspace, glyph};
-use crate::agents::setup as agent_setup;
 use crate::palette::Palette;
+use crate::setup::agent as agent_setup;
 use crate::setup::{self, SetupLine};
 
 #[derive(Clone)]
@@ -93,6 +93,27 @@ impl Item {
 }
 
 impl Workspace {
+    /// The seconds to the next try on the open session's machine (or the new session's), while it waits to try again
+    /// ([`nexus_remote::retry`]).
+    pub(super) fn machine_retry_in(&self) -> Option<(String, u64)> {
+        use nexus_remote::retry::Retry;
+        let machine = self.picker_machine()?;
+        match self.machine_source.retry_state(&machine)? {
+            Retry::Waiting(left) => Some((machine, left)),
+            Retry::Idle | Retry::Retrying | Retry::Connected | Retry::GaveUp => None,
+        }
+    }
+
+    /// On the working tick: true while the machine waits, so "Retrying in N s" counts down. A saved server waits for
+    /// this view rather than dialling by itself, so it is asked to try again once its wait is over.
+    pub(super) fn retry_waiting_machine(&self) -> bool {
+        let Some((machine, _)) = self.machine_retry_in() else {
+            return false;
+        };
+        self.machine_source.retry_if_due(&machine);
+        true
+    }
+
     pub(super) fn start_blocker_items(&self, cx: &App) -> Vec<Item> {
         if !matches!(self.view, View::NewCode) {
             return Vec::new();
@@ -236,9 +257,14 @@ impl Workspace {
                 Blocker::Offline => {
                     let server = server.expect("offline fact requires a server");
                     let view = crate::machine_view::status_view(&server.status);
-                    Item { title: format!("{} is {}", server.name, view.label.to_lowercase()),
+                    // While it waits to try again by itself, the line counts down to the next try.
+                    let (title, retry) = match self.machine_retry_in() {
+                        Some((_, left)) => (super::machine_retry::retry_line(left), "Try now"),
+                        None => (format!("{} is {}", server.name, view.label.to_lowercase()), "Retry"),
+                    };
+                    Item { title,
                         text: "Sessions on this server are paused, not lost. They pick up where they stopped once it is back.".into(),
-                        command: None, actions: vec![("Retry".into(), Fix::Retry(server.id.clone())), ("Run on this computer".into(), Fix::Here)], step: None }
+                        command: None, actions: vec![(retry.into(), Fix::Retry(server.id.clone())), ("Run on this computer".into(), Fix::Here)], step: None }
                 }
                 Blocker::CloudPlan if plan_only => Item { title: format!("{name} doesn't run on Cloud"),
                     text: format!("It runs on your {plan} plan only, and that plan's sign-in stays on this computer."),

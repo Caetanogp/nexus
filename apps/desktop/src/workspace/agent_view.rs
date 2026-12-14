@@ -18,7 +18,7 @@ use gpui_kit::prelude::*;
 use view_model::{Dock, Stop, Target};
 
 /// A quiet action in the view's top bar, as the conversation's head actions.
-fn head_action(id: impl Into<ElementId>, label: &'static str, p: Palette) -> Stateful<Div> {
+pub(super) fn head_action(id: impl Into<ElementId>, label: &'static str, p: Palette) -> Stateful<Div> {
     h_flex()
         .id(id)
         .flex_none()
@@ -209,7 +209,7 @@ impl Workspace {
             .text_size(px(12.5))
             .text_color(p.muted);
         let path = model::path_to(crew, node);
-        for (ix, crumb) in view_model::crumbs(self.open_chat.title(), &path)
+        for (ix, crumb) in view_model::crumbs(self.open_chat.head(cx).title(), &path)
             .into_iter()
             .enumerate()
         {
@@ -339,7 +339,10 @@ impl Workspace {
                 format!("Blocked by policy: {policy}")
             }));
         }
-        if let Stop::Why(reason) = view_model::stop(node, controls, controllable) {
+        // A subsession's Stop is its own, in the head above (`subsession_view.rs`): the crew's controls do not reach it.
+        if let Stop::Why(reason) = view_model::stop(node, controls, controllable)
+            && node.kind != AgentKind::Linked
+        {
             head = head.child(
                 div()
                     .text_color(p.faint)

@@ -31,7 +31,7 @@ fn artifacts_opens_in_its_search_and_the_inbox_takes_the_keys(cx: &mut TestAppCo
         workspace.open(&chat("a"), window, cx);
         workspace.open_library(window, cx);
         assert!(
-            workspace.library_search.read(cx).focus_handle(cx).is_focused(window),
+            workspace.library.search.read(cx).focus_handle(cx).is_focused(window),
             "Artifacts opens in its search"
         );
         workspace.open_inbox(window, cx);

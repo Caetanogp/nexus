@@ -6,13 +6,13 @@ name = "nexus-desktop-record"
 description = "Nexus for desktop's screen recordings for agents, shared by every desktop shell."
 version = "0.1.0"
 edition = "2024"
-rust-version = "1.94"
+rust-version.workspace = true
 publish = false
 license = "MIT"
 
 [dependencies]
 # `capture.json` (src/model.rs).
-serde = { version = "=1.0.229", features = ["derive"] }
+serde = { version = "=1.0.230", features = ["derive"] }
 serde_json = { version = "=1.0.157", features = ["preserve_order"] }
 # The keyframes and the contact sheet as PNG (src/sheet.rs).
 png = "=0.18.1"

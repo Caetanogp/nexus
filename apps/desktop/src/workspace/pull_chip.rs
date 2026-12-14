@@ -41,6 +41,25 @@ pub(in crate::workspace) struct PullsCard {
     picked: Option<String>,
 }
 
+/// What a click on a row of the card's list does.
+#[derive(Debug, PartialEq, Eq)]
+enum RowClick {
+    /// Show that pull request's details in the card.
+    Show,
+    /// Open the pull request the card already shows. `page_url` is None for the chip's own one.
+    Open { page_url: Option<String> },
+}
+
+/// A click on `clicked`, while the card shows `picked` and the chip shows `shown`.
+fn row_click(clicked: &str, picked: &str, shown: &str) -> RowClick {
+    if clicked != picked {
+        return RowClick::Show;
+    }
+    RowClick::Open {
+        page_url: (clicked != shown).then(|| clicked.to_string()),
+    }
+}
+
 /// A quiet button beside the card's main one.
 fn second_button(id: &'static str, label: &'static str, palette: Palette) -> Stateful<Div> {
     div()
@@ -337,17 +356,31 @@ impl Workspace {
                     cx.notify();
                 }
             }));
-        // Several: as stacks, top first, the picked one on a fill.
+        // Several: as stacks, top first, the picked one on a fill. A click shows a row; a click on the one shown
+        // opens it, as its main button does.
         if pulls.len() > 1 {
             let this = cx.entity().downgrade();
             let card_id = id.clone();
-            let pick: Pick = std::rc::Rc::new(move |url, _, cx| {
-                this.update(cx, |this, cx| {
-                    if let Some(TopPanel::Pulls(card)) = this.overlay.code_top_mut()
-                        && card.id == card_id
-                    {
-                        card.picked = Some(url);
+            let picked_url = pull.url.clone();
+            let shown_url = shown.url.clone();
+            let pick: Pick = std::rc::Rc::new(move |url, window, cx| {
+                this.update(cx, |this, cx| match row_click(&url, &picked_url, &shown_url) {
+                    RowClick::Open { page_url } => {
+                        this.overlay.close_code_top();
+                        if crate::pull_page::has_page(&url) {
+                            this.open_pull_at(&card_id, page_url, window, cx);
+                        } else {
+                            crate::external_link::open(&url, cx);
+                        }
                         cx.notify();
+                    }
+                    RowClick::Show => {
+                        if let Some(TopPanel::Pulls(card)) = this.overlay.code_top_mut()
+                            && card.id == card_id
+                        {
+                            card.picked = Some(url);
+                            cx.notify();
+                        }
                     }
                 })
                 .ok();
@@ -530,5 +563,33 @@ impl Workspace {
         });
         details = details.child(actions);
         popover(body.child(details), palette)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{RowClick, row_click};
+
+    const CHIP: &str = "https://github.com/example/repo/pull/3";
+    const OTHER: &str = "https://github.com/example/repo/pull/2";
+
+    #[test]
+    fn a_row_the_card_does_not_show_is_shown() {
+        assert_eq!(row_click(OTHER, CHIP, CHIP), RowClick::Show);
+    }
+
+    #[test]
+    fn the_shown_row_opens_the_chips_pull_request() {
+        assert_eq!(row_click(CHIP, CHIP, CHIP), RowClick::Open { page_url: None });
+    }
+
+    #[test]
+    fn the_shown_row_opens_its_own_pull_request_not_the_chips() {
+        assert_eq!(
+            row_click(OTHER, OTHER, CHIP),
+            RowClick::Open {
+                page_url: Some(OTHER.to_string())
+            }
+        );
     }
 }

@@ -20,7 +20,9 @@ vi.mock("@/auth", () => ({
     return stores.get(name);
   },
 }));
-vi.mock("@/provider-mark", () => ({ ProviderMark: () => null }));
+vi.mock("@/provider-mark", () => ({ ProviderMark: () => createElement("i", { "data-mark": "" }) }));
+const logos = vi.hoisted(() => ({ on: true }));
+vi.mock("@/agent-logos", () => ({ agentMark: (agent: string | null) => (logos.on && agent ? agent : null) }));
 vi.mock("expo-router", () => ({
   useFocusEffect: (effect: () => (() => void) | void) => {
     const focused = useContext(Focused);
@@ -73,7 +75,8 @@ const renderStack = (screen: "list" | "detail") => act(async () => root.render(
 beforeEach(() => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   stores.clear();
-  sessions = [run("mine", "ari@example.test"), run("teammate", "maya@example.test"), run("finished", "lee@example.test", "succeeded")];
+  logos.on = true;
+  sessions =[run("mine", "ari@example.test"), run("teammate", "maya@example.test"), run("finished", "lee@example.test", "succeeded")];
   details = new Map([...sessions, run("older", "jules@example.test", "succeeded")].map((session) => [session.id, session]));
   state.id = "teammate";
   vi.stubGlobal("fetch", vi.fn<typeof fetch>(async (input) => {
@@ -101,6 +104,16 @@ it("identifies who started each running and finished agent", async () => {
   expect(host.querySelector('[aria-label*="Started by maya@example.test"]')).not.toBeNull();
   await act(async () => [...host.querySelectorAll("button")].find((button) => button.textContent === "Done · 1")?.click());
   expect(host.textContent).toContain("Started by lee@example.test");
+});
+
+it("draws each agent's mark unless Agent logos is off, and keeps the name either way", async () => {
+  await render();
+  expect(host.querySelectorAll("[data-mark]")).toHaveLength(2);
+  logos.on = false;
+  await render();
+  expect(host.querySelectorAll("[data-mark]")).toHaveLength(0);
+  expect(host.textContent).toContain("Started by ari@example.test");
+  expect(host.textContent).toContain("claude-opus-5-5");
 });
 
 it("names the owner when opening an agent directly", async () => {

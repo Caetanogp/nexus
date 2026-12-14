@@ -185,6 +185,8 @@ export function useComputers() {
     ...visible,
     refresh,
     gatewayWaits: waits,
+    /** The computer's device link as the screens name it, once this phone opened one (`computer-links.ts`). */
+    link: (computerId: string) => links?.state(computerId),
     /** The person chose, on this phone, to trust Gateway's device list. */
     trustGateway: () => {
       trustGatewayHere();

@@ -84,6 +84,14 @@ describe("referral program state", () => {
     const paused = referralOffer({ ...list, enabled: false }, "https://nexus.test", false);
     expect(`${paused.title} ${paused.body}`).not.toMatch(/reward|credit/i);
   });
+  it("shares /r/<handle> once handle links are on and the person has a handle, and the code link when not or on an older Gateway", () => {
+    expect(referralOffer({...list,handle:"maya"}, "https://nexus.test", true, true).link).toBe("https://nexus.test/r/maya");
+    expect(referralOffer({...list,handle:""}, "https://nexus.test", true, true).link).toBe("https://nexus.test/r/invite");
+    expect(referralOffer(list, "https://nexus.test", true, true).link).toBe("https://nexus.test/r/invite");
+  });
+  it("keeps the code link while handle links are off, even when the Gateway sends a handle", () => {
+    expect(referralOffer({...list,handle:"maya"}, "https://nexus.test").link).toBe("https://nexus.test/r/invite");
+  });
   it("promises no money while Nexus pays no reward", () => {
     for (const quiet of [{...list,rewardsActive:false}, {...list,rewardUsdDecimal:"0.000000"}, {code:"old",rewardProgress:list.rewardProgress}]) {
       const offer = referralOffer(quiet, "https://nexus.test");

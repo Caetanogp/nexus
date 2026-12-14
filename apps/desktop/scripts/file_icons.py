@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Regenerate the file-type icons: `assets/file_icons/` and `src/file_icons/table.rs`.
+"""Regenerate the file-type icons: `assets/file_icons/` and `crates/nexus-desktop-ui/src/file_icons/table.rs`.
 
 The icons and their associations are Material Icon Theme's (MIT), from its npm package's built manifest
 (`dist/material-icons.json`, the VS Code file icon theme). VS Code reaches some icons through a language id (`rust`,
@@ -28,7 +28,7 @@ VSCODE_COMMIT = "89f7e47811dedebb4a69e8ca59416ba9e7fde88c"
 
 ROOT = Path(__file__).resolve().parent.parent
 ASSETS = ROOT / "assets" / "file_icons"
-TABLE = ROOT / "src" / "file_icons" / "table.rs"
+TABLE = ROOT.parent.parent / "crates" / "nexus-desktop-ui" / "src" / "file_icons" / "table.rs"
 LICENSES = ROOT / "licenses" / "third-party"
 
 
@@ -138,7 +138,7 @@ def generate(material: Path, vscode: Path) -> None:
         "pub(super) const ICONS: &[(&str, &[u8])] = &[",
     ]
     for icon in icons:
-        out.append(f'    ("file_icons/{icon}.svg", include_bytes!("../../assets/file_icons/{icon}.svg")),')
+        out.append(f'    ("file_icons/{icon}.svg", include_bytes!("../../../../apps/desktop/assets/file_icons/{icon}.svg")),')
     out += ["];", ""]
 
     def pair(icons: tuple[str, str]) -> str:

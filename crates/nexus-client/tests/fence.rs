@@ -29,6 +29,10 @@ struct Session {
 
 type Shared = Arc<Mutex<Session>>;
 
+/// A cloud machine and the session its route hands back: `cs_` and the machine id's 40 hex tail.
+const MACHINE: &str = "cm_0123456789abcdef0123456789abcdef01234567";
+const MACHINE_SESSION: &str = "cs_0123456789abcdef0123456789abcdef01234567";
+
 fn refuse(status: StatusCode, code: &str, nexus: Value) -> Response {
     (
         status,
@@ -306,27 +310,30 @@ async fn a_restarted_runner_resumes_its_own_session_and_an_ended_session_stops_i
 #[tokio::test]
 async fn a_cloud_machines_runner_takes_its_own_session_and_renews_on_the_machines_route() {
     let (client, shared) = gateway().await;
-    let a = Runner::take_machine(&client, "cm_one", "nexus-host:cm_one")
+    let a = Runner::take_machine(&client, MACHINE, "nexus-host:cm_one")
         .await
         .expect("the machine's session");
-    assert_eq!((a.fence().session(), a.fence().token()), ("cs_one".to_string(), 1));
+    assert_eq!(
+        (a.fence().session(), a.fence().token()),
+        (MACHINE_SESSION.to_string(), 1)
+    );
     a.renew().await.expect("renewed on the machine's route");
     assert_eq!(shared.lock().expect("s").renewals, 1);
     change(&client, &a).await.expect("A writes");
 
     // The host restarted: the same runner gets the session back with the next token, and the old hold is lost.
-    let again = Runner::take_machine(&client, "cm_one", "nexus-host:cm_one")
+    let again = Runner::take_machine(&client, MACHINE, "nexus-host:cm_one")
         .await
         .expect("handed back");
     assert_eq!(again.fence().token(), 2);
     assert_eq!(code(&a.renew().await.expect_err("lost")), Some("lost_runner"));
     // Another runner may not take it while the lease is live.
-    let other = Runner::take_machine(&client, "cm_one", "someone-else")
+    let other = Runner::take_machine(&client, MACHINE, "someone-else")
         .await
         .expect_err("held");
     assert_eq!(conflict_token(&other), Some(2));
     assert_eq!(
         shared.lock().expect("s").written,
-        [("cs_one".to_string(), "1".to_string())]
+        [(MACHINE_SESSION.to_string(), "1".to_string())]
     );
 }

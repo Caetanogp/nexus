@@ -244,6 +244,7 @@ async fn deleted_elsewhere_with_work(f: &Fixture) -> (std::path::PathBuf, std::p
         pull_request: None,
         pull_requests: Vec::new(),
         review: None,
+        changes: None,
     });
     f.wb.store().insert_thread(&record).expect("thread");
     f.wb.register_session_sync(THREAD, Some(&f.backend.identity));

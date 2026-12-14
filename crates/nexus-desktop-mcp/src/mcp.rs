@@ -185,8 +185,8 @@ pub use nexus_workbench::mcp_bridge::gemini_schema;
 /// Adds a `View it:` line with the page's viewer link to a page tool's answer, so the model has a link to give when
 /// the person asks for one. An agent that forwards no tool answer to the app (Antigravity: agy 1.5.15's ACP
 /// `tool_call_update` for an MCP tool has no content) prints it every time: the app finds the page only in the
-/// agent's reply then. `ui`: Nexus UI's base URL. The
-/// `/app?next=/pages/<id>` link opens the page through the person's active organization (`page_links::page_link`).
+/// agent's reply then. `ui`: Nexus UI's base URL, which ends in `/app`. The `<ui>?next=/pages/<id>` link opens the
+/// page through the person's active organization (`page_links::page_link`).
 pub fn with_view_link(message: &Value, answer: &mut Value, ui: &str) {
     if message["method"] != "tools/call" {
         return;
@@ -210,7 +210,8 @@ pub fn with_view_link(message: &Value, answer: &mut Value, ui: &str) {
     let Some(page) = nexus_desktop_core::page_links::page_in_answer(&named, &text) else {
         return;
     };
-    let link = format!("{}/app?next=/pages/{}", ui.trim_end_matches('/'), page.page_id);
+    // `ui` ends in `/app` already (`https://nexus.inc/app`), as the CLI's `View it:` link takes it (`artifacts::ui_link`).
+    let link = format!("{}?next=/pages/{}", ui.trim_end_matches('/'), page.page_id);
     if let Some(content) = result["content"].as_array_mut() {
         content.push(json!({ "type": "text", "text": format!("View it: {link}") }));
     }
@@ -250,15 +251,19 @@ mod tests {
         let call = |name: &str| json!({"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": name}});
         let page = json!({"page": {"id": "pag_abc123", "title": "C2"}, "version": {"n": 1}}).to_string();
         let answer = |text: &str, error: bool| json!({"jsonrpc": "2.0", "id": 3, "result": {"content": [{"type": "text", "text": text}], "isError": error}});
-        let mut created = answer(&page, false);
-        with_view_link(&call("createPage"), &mut created, "https://app.nexus.test/");
-        let line = created["result"]["content"][1]["text"].as_str().unwrap_or_default();
-        assert_eq!(line, "View it: https://app.nexus.test/app?next=/pages/pag_abc123");
-        let link = line.trim_start_matches("View it: ");
-        assert_eq!(
-            nexus_desktop_core::page_links::page_link(link).as_deref(),
-            Some("pag_abc123")
-        );
+        // Nexus UI's base ends in `/app`, as `ui_url` gives it for prod (`https://nexus.inc/app`): the link adds no
+        // second one.
+        for ui in ["https://nexus.inc/app", "https://nexus.inc/app/"] {
+            let mut created = answer(&page, false);
+            with_view_link(&call("createPage"), &mut created, ui);
+            let line = created["result"]["content"][1]["text"].as_str().unwrap_or_default();
+            assert_eq!(line, "View it: https://nexus.inc/app?next=/pages/pag_abc123", "{ui}");
+            let link = line.trim_start_matches("View it: ");
+            assert_eq!(
+                nexus_desktop_core::page_links::page_link(link).as_deref(),
+                Some("pag_abc123")
+            );
+        }
         // A JSON-RPC error answer stays one: no `result` beside its `error`.
         let mut refused = json!({"jsonrpc": "2.0", "id": 3, "error": {"code": -32602, "message": "Unknown tool"}});
         let before = refused.clone();
@@ -427,6 +432,9 @@ mod tests {
                 "listPages",
                 "watch_pull_request",
                 "unwatch_pull_request",
+                "list_pull_requests",
+                "attach_pull_requests",
+                "detach_pull_requests",
                 "request_secret"
             ]
         );

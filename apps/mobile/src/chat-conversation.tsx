@@ -11,12 +11,12 @@ import Reanimated, { interpolate, LayoutAnimationConfig, useAnimatedStyle, useSh
 import { Gesture, GestureDetector } from "react-native-gesture-handler";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { agreeTo, providerName, providersFor } from "@/ai-consent";
-import { answerText } from "@/answer-text";
 import { useArtifacts, useAuth, useCore, useStored } from "@/auth";
 import { isDataFile, resend, type ResentFile } from "@/chat-files";
 import { addSuggestionToDraft, nextStepModel } from "@/chat-next-step";
 import { ChatNextStep } from "@/chat-next-step-card";
 import { fromStored, isImage, keepSent, readImage, toInput, type ComposerImage } from "@/chat-images";
+import { cloudDraftAttachments } from "@/cloud-attachments";
 import { Composer } from "@/conversation-composer";
 import { ComposerPicker, ComposerSend, composerControls, INPUT_PAD } from "@/composer-controls";
 import { ConsentSheet, keptConsent } from "@/consent-sheet";
@@ -36,7 +36,8 @@ import { EXPAND_FROM, LINE, LONG_PASTE, MAX_LINES, insertSlash, insertedRun, lin
 import { ModelSheet } from "@/model-sheet";
 import { clearIncomingShare, incomingChatShares } from "@/incoming-chat-share";
 import { formatQuotedPrompt, readQuotedPrompt } from "@/quoted-prompt";
-import { UNANSWERED } from "@/voice";
+import { UNANSWERED, type VoiceReply } from "@/voice";
+import { spokenText } from "@/voice-spoken";
 import { useVoiceMode, voiceAvailable, VoiceModeView } from "@/voice-mode";
 import { PastedFiles, type Pasted } from "@/pasted-files";
 import { cannotSendQueued, queueFailure, restoreQueue, storeQueue, type Queued, type StoredQueue } from "@/chat-queue";
@@ -76,6 +77,9 @@ import { BAR_HEIGHT, EdgeFade, SidebarButton, TopBar } from "@/top-bar";
 import { font, text, useTheme, type Theme } from "@/theme";
 import { ACCESSIBILITY_FONT_SCALE, CHROME_FONT_SCALE, isAccessibilitySize } from "@/text-size";
 import { usePlan } from "@/use-plan";
+
+/** How long Analyze Photo waits for the new chat's transition before it opens the camera. */
+const CAMERA_DELAY_MS = 500;
 
 /**
  * `previews`: a question's images as attached, until Gateway has them (never kept on the device). `details`: a refusal's
@@ -224,9 +228,21 @@ export default function Session() {
   const [draft, setDraft] = useState(() => takeTransferredDraft(core) ?? kept.load() ?? "");
   const currentDraft = useRef(draft);
   currentDraft.current = draft;
+  // Analyze Photo's wait for the transition. Leaving the chat in that time cancels the camera.
+  const cameraTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  useEffect(() => {
+    if (!screenFocused) clearTimeout(cameraTimer.current);
+  }, [screenFocused]);
+  useEffect(() => () => clearTimeout(cameraTimer.current), []);
   // Shared from another app, into a new chat only: its words go after the unsent draft, which stays, and
-  // its photos into the tray. Nothing is sent until Send.
+  // its photos into the tray. Analyze Photo opens the camera here instead. Nothing is sent until Send.
   useSharedHandoff("chat", !id, (shared) => {
+    if (shared.camera) {
+      // After the screen's transition: iOS drops a camera presented while another screen is still moving.
+      clearTimeout(cameraTimer.current);
+      cameraTimer.current = setTimeout(() => void attached.attach("camera"), CAMERA_DELAY_MS);
+      return;
+    }
     const next = withExisting(currentDraft.current, shared.text);
     currentDraft.current = next;
     setDraft(next);
@@ -242,6 +258,8 @@ export default function Session() {
     selection.current = { start: caret, end: caret };
   });
   const answering = useRef<AbortController | null>(null);
+  // Voice mode's ear on the answer while it streams.
+  const voiceText = useRef<((delta: string) => void) | undefined>(undefined);
   const retrying = useRef(false);
   // The consent question is open, or its providers' names are loading: a second tap meanwhile sends nothing.
   const asking = useRef(false);
@@ -394,7 +412,10 @@ export default function Session() {
           const delta = chunk.choices[0]?.delta.content;
           const tool = chunk.nexus?.tool;
           if (tool || delta) setSearchingWeb(tool?.name === "web_search");
-          if (delta) replaceAnswer((a) => ({ ...a, content: a.content + delta }));
+          if (delta) {
+            replaceAnswer((a) => ({ ...a, content: a.content + delta }));
+            voiceText.current?.(delta);
+          }
         },
         controller.signal,
         queued ? `mobile-queue:${queued.id}` : undefined,
@@ -959,11 +980,23 @@ export default function Session() {
     </LayoutAnimationConfig>
   );
 
-  const voice = useVoiceMode(async (words) => {
-    if (!await consented()) return { problem: "Allow the model provider in order to send." };
-    const reply = await send(words, [], false);
-    const spoken = reply && !failed(reply) ? answerText(reply.content).trim() : "";
-    return spoken ? { say: spoken, needsYou: false } : UNANSWERED;
+  // Voice mode: the words go as a message, and the answer is said as it streams, without its Markdown or code. A turn
+  // said over an answer still streaming waits for it; that answer stays in the chat, unspoken.
+  const latestSend = useRef(send);
+  latestSend.current = send;
+  const voiceTurn = useRef<Promise<unknown>>(Promise.resolve());
+  const voice = useVoiceMode((words, text) => {
+    const turn = voiceTurn.current.then(async (): Promise<VoiceReply> => {
+      if (!await consented()) return { answer: "", needsYou: false, problem: "Allow the model provider in order to send." };
+      voiceText.current = text;
+      const reply = await latestSend.current(words, [], false).finally(() => {
+        if (voiceText.current === text) voiceText.current = undefined;
+      });
+      const spoken = reply && !failed(reply) ? spokenText(reply.content) : "";
+      return spoken ? { answer: spoken, needsYou: false } : UNANSWERED;
+    });
+    voiceTurn.current = turn.catch(() => undefined);
+    return turn;
   });
   const [resumeTyping, setResumeTyping] = useState(false);
   useEffect(() => {
@@ -1163,7 +1196,9 @@ export default function Session() {
             onClose={() => setDismissedReference(draft)} /> : null}
           {slash !== null ? <SlashMenu entries={[...skills, ...COMMANDS]} query={slash} onPick={pickSlash} /> : null}
           <Composer theme={theme} focused={focused} box={lines > 1 || pastes.length > 0}>
-            {!id ? <RunOn canRunOnComputer={!attached.images.length && !pastes.length} draft={draft} onLeaveChat={() => kept.remove()} /> : null}
+            {!id ? <RunOn canRunOnComputer={!attached.images.length && !pastes.length} draft={draft}
+              attachments={() => cloudDraftAttachments(attached.images, pastes)} disabled={attached.preparing || referencePending}
+              onLeaveChat={() => kept.remove()} /> : null}
             <ImageTray images={attached.images} problem={attached.problem} preparing={attached.preparing} onRemove={removeImage} theme={theme} />
             <ComposerQuotes quotes={quotes} onOpen={(quote) => { haptic("tap"); setOpenQuote(quote); }} onRemove={removeQuote} />
             {referencePending && !reference ? (

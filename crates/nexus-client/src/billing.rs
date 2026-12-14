@@ -1,8 +1,8 @@
-//! Gateway's billing routes: the organization's balance and how it pays, its receipts, and the Stripe pages that take
-//! a card or a payment.
+//! Gateway's billing routes: the organization's balance and how it pays, its receipts, the Stripe pages that take
+//! a card or a payment, its plan and its seats.
 //!
 //! Each path is named once here. The caller sends the call with its own transport. The small answers (a Stripe link,
-//! a purchase, a confirmed charge, the plan catalogue) have typed shapes that read leniently, as the desktop's billing
+//! a purchase, a confirmed charge, the plan catalogue, a plan change, the seats) have typed shapes that read leniently, as the desktop's billing
 //! page read the raw JSON: a field that is missing or has the wrong type reads as absent ([`read`]). The full
 //! `GET /v1/billing` answer and its receipts keep their shapes with the app, which reads them into what the page shows.
 
@@ -10,7 +10,7 @@ use serde::Deserialize;
 use serde::de::{DeserializeOwned, Deserializer};
 use serde_json::Value;
 
-use crate::lenient::{lenient, objects};
+use crate::lenient::{lenient, objects, optional_object};
 use crate::url::segment;
 
 /// `GET`: the organization's balance, how it pays and what it costs. Owners only.
@@ -31,12 +31,32 @@ pub const CREDITS: &str = "/v1/billing/credits";
 pub const AUTO_TOPUP: &str = "/v1/billing/auto-topup";
 /// `PUT`: paying after the fact on the card (`enabled`, and `limitUsd` to change the monthly usage limit).
 pub const AFTER_THE_FACT: &str = "/v1/billing/after-the-fact";
+/// `POST`: Stripe Checkout that starts a plan (`plan`, `interval`, and `seats` for a per-seat plan) ([`Link`]).
+pub const PLAN: &str = "/v1/billing/plan";
+/// `POST`: change the plan, interval or seats (`plan`, `interval`, `seats`, `dryRun`) ([`PlanChange`]). Owners.
+pub const PLAN_CHANGE: &str = "/v1/billing/plan/change";
+/// `POST`: the seat count of the per-seat plan (`seats`, `dryRun`) ([`PlanChange`]). Owners.
+pub const SEATS: &str = "/v1/billing/seats";
+/// `POST`: the plan for after the free period (`plan`: `teams_plus`, `teams_pro` or `free`) ([`TrialChoice`]).
+pub const TRIAL_CHOICE: &str = "/v1/billing/trial/choice";
+/// `DELETE`: remove the additional payment method. Owners.
+pub const ADDITIONAL_PAYMENT_METHOD: &str = "/v1/billing/payment-method/additional";
+/// `POST`: the additional payment method becomes the primary, and the primary the additional. Owners.
+pub const PROMOTE_ADDITIONAL: &str = "/v1/billing/payment-method/additional/promote";
+/// `GET`: the organization's seats: the limit, how many are given out, and each member with their seat ([`Seats`]).
+/// Any member reads it.
+pub const ORG_SEATS: &str = "/v1/orgs/seats";
 
 /// `GET`: Stripe's page for one receipt ([`Link`]).
 ///
 /// The id is encoded with only RFC 3986's unreserved characters left as they are, as the billing page always sent it.
 pub fn receipt(id: &str) -> String {
     format!("{RECEIPTS}/{}", segment(id))
+}
+
+/// `PUT` gives the member a seat, `DELETE` takes it back. Owners and admins.
+pub fn org_seat(user_id: &str) -> String {
+    format!("{ORG_SEATS}/{}", segment(user_id))
 }
 
 /// Read an answer into its shape. An answer that is not an object reads as the empty shape.
@@ -74,21 +94,108 @@ pub struct Purchase {
     pub amount_usd: Option<String>,
 }
 
-/// `GET /v1/billing/plans`.
+/// `GET /v1/billing/plans`: the plans this kind of organization can take, cheapest a month first.
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 pub struct Plans {
+    /// `personal` or `company`.
+    #[serde(default, deserialize_with = "lenient")]
+    pub audience: Option<String>,
     #[serde(default, deserialize_with = "objects")]
     pub plans: Vec<Plan>,
 }
 
-/// One plan of [`Plans`]: only what tells whether any is on sale.
+/// One plan of [`Plans`], priced by Stripe.
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Plan {
+    /// The plan's key: `plus`, `pro`, `teams_plus`, `teams_pro`.
     #[serde(default, deserialize_with = "lenient")]
     pub plan: Option<String>,
+    /// Stripe's product name.
+    #[serde(default, deserialize_with = "lenient")]
+    pub name: Option<String>,
+    #[serde(default, deserialize_with = "lenient")]
+    pub per_seat: bool,
+    #[serde(default, deserialize_with = "lenient")]
+    pub min_seats: Option<u32>,
+    /// Cloud hours each month (per seat). Pricing v3 plans have some.
     #[serde(default, deserialize_with = "lenient")]
     pub included_hours: Option<u64>,
+    #[serde(default, deserialize_with = "objects")]
+    pub intervals: Vec<PlanPrice>,
+}
+
+/// One billing interval of a [`Plan`].
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PlanPrice {
+    /// `month` or `year`.
+    #[serde(default, deserialize_with = "lenient")]
+    pub interval: Option<String>,
+    /// The price for the interval (per seat for a per-seat plan); absent when Stripe gave an error.
+    #[serde(default, deserialize_with = "money")]
+    pub amount_usd: Option<String>,
+    /// Included AI usage each month (per seat).
+    #[serde(default, deserialize_with = "money")]
+    pub included_usd: Option<String>,
+}
+
+/// `POST /v1/billing/plan/change` and `POST /v1/billing/seats`: what the change does, or would do with `dryRun`.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PlanChange {
+    /// `now` (prorated, invoiced at once) or `period_end`.
+    #[serde(default, deserialize_with = "lenient")]
+    pub when: Option<String>,
+    /// When it applies (ISO 8601).
+    #[serde(default, deserialize_with = "lenient")]
+    pub at: Option<String>,
+    /// What is invoiced now.
+    #[serde(default, deserialize_with = "money")]
+    pub amount_due_usd: Option<String>,
+    /// The bank's page that completes the payment.
+    #[serde(default, deserialize_with = "lenient")]
+    pub url: Option<String>,
+    /// The payment went through; Stripe's events and the allowance are still on their way.
+    #[serde(default, deserialize_with = "lenient")]
+    pub pending: bool,
+}
+
+/// `POST /v1/billing/trial/choice`: `checkout` is Stripe's page that saves a card, for a paid choice with none on file.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+pub struct TrialChoice {
+    #[serde(default, deserialize_with = "optional_object")]
+    pub checkout: Option<Link>,
+}
+
+/// `GET /v1/orgs/seats`. `limit: None`: no seat limit, so every member holds a seat.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+pub struct Seats {
+    #[serde(default, deserialize_with = "lenient")]
+    pub limit: Option<u32>,
+    /// `stripe` (bought with the plan) or `grant` (set by Nexus).
+    #[serde(default, deserialize_with = "lenient")]
+    pub source: Option<String>,
+    #[serde(default, deserialize_with = "lenient")]
+    pub assigned: u32,
+    #[serde(default, deserialize_with = "lenient")]
+    pub free: Option<u32>,
+    #[serde(default, deserialize_with = "objects")]
+    pub members: Vec<SeatMember>,
+}
+
+/// One member of [`Seats`].
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SeatMember {
+    #[serde(default, deserialize_with = "lenient")]
+    pub user_id: String,
+    #[serde(default, deserialize_with = "lenient")]
+    pub email: String,
+    #[serde(default, deserialize_with = "lenient")]
+    pub name: String,
+    #[serde(default, deserialize_with = "lenient")]
+    pub holds_seat: bool,
 }
 
 // ------------------------------------------------------------------ Billing-only reads

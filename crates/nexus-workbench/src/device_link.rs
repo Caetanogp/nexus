@@ -27,13 +27,16 @@ use crate::Workbench;
 mod host;
 mod peer;
 mod run;
+mod state;
 mod watch;
 
+pub use state::{LinkState, read as read_state, reason_text as link_reason_text};
 #[cfg(all(test, unix))]
 mod routing_tests;
 
-/// How long one message may wait for room on a phone's link before the link counts as stuck.
-const SEND_WAIT: Duration = Duration::from_secs(60);
+/// How long one message may wait for room on a phone's link before the link counts as stuck. Longer than a dropped
+/// session is kept (`nexus_link::session::KEEP`): a send to a session waiting for its phone to resume waits for it.
+const SEND_WAIT: Duration = Duration::from_secs(180);
 
 /// A queue that hands messages to `send` one at a time, in order, each after the last one went out: for the
 /// `command.state`s a synchronous callback reports, which must never be dropped.
@@ -69,6 +72,20 @@ pub fn host_running(store: &std::path::Path) -> bool {
     store
         .parent()
         .is_some_and(|dir| nexus_link::local::held(&dir.join(LINK_DIR)))
+}
+
+/// Tells the link host of the store in `data` (its `link/` folder) that the OS is about to sleep: it says
+/// `bye{computer_sleeping}` to its linked phones (LINK.md, Reliability). False when no host serves there.
+pub async fn will_sleep(data: &std::path::Path) -> bool {
+    #[cfg(unix)]
+    {
+        nexus_link::local::will_sleep(&data.join(LINK_DIR)).await.is_ok()
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = data;
+        false
+    }
 }
 
 impl Workbench {

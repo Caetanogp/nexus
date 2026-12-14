@@ -19,9 +19,18 @@ pub async fn codex_web_search(client: &Client, agent: Agent, route: Route) -> bo
             .is_ok_and(|settings| crate::agents::search_allowed(&settings))
 }
 
-/// Read the organization's subscription policy. A failed or invalid answer is not a policy denial.
+/// Read the organization's subscription policy. A failed or invalid answer is not a policy denial. A read still refused
+/// by Gateway's rate limit after the client's retries says the limit and when to try again.
 pub async fn subscriptions_allowed(client: &Client) -> Result<bool, String> {
     let settings = client.get(crate::team::ORG_SETTINGS).await.map_err(|error| {
+        if let Error::Core(core) = &error
+            && let Some(limited) = core.rate_limited_message()
+        {
+            return format!(
+                "Could not check subscription access with Nexus Gateway at {}: {limited}",
+                client.base()
+            );
+        }
         let status = match &error {
             Error::Core(core) => format!(" (HTTP {})", core.status),
             _ => String::new(),
@@ -128,7 +137,8 @@ pub fn payer_label(view: Option<&Value>) -> String {
         return format!("your {} plan", text(view, "plan").unwrap_or("own"));
     }
     let provider = text(view, "provider");
-    let provider = provider.and_then(provider_label).or(provider).unwrap_or("the provider");
+    // A route that names no provider (OpenCode's: its model picks one) takes any of the organization's own keys.
+    let provider = provider.and_then(provider_label).or(provider).unwrap_or("own provider");
     match text(view, "access") {
         Some("byok") => format!("your organization's {provider} key (BYOK)"),
         Some("nexus") => "Nexus credit".into(),
@@ -448,6 +458,11 @@ mod tests {
         assert_eq!(payer_label(Some(&view(json!("nexus"), true))), "Nexus credit");
         assert_eq!(payer_label(Some(&view(Value::Null, false))), "no Anthropic key yet");
         assert_eq!(payer_label(None), "unknown");
+        let any_key = json!({ "route": "gateway", "access": "byok", "available": true });
+        assert_eq!(
+            payer_label(Some(&any_key)),
+            "your organization's own provider key (BYOK)"
+        );
     }
 
     #[test]

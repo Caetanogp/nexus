@@ -6,6 +6,7 @@ use std::collections::{HashMap, HashSet};
 
 const BOOLEAN_FLAGS: &[&str] = &[
     "new",
+    "block",
     "undo",
     "all",
     "clear",
@@ -54,6 +55,8 @@ const BOOLEAN_FLAGS: &[&str] = &[
     "read-only",
     "no-web",
     "skip-export",
+    "cloud",
+    "wait",
 ];
 
 #[derive(Debug, Clone, Default, PartialEq)]

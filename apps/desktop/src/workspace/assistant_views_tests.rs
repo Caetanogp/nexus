@@ -8,11 +8,9 @@ use crate::agent::{Call, Chunk};
 use crate::gateway::Account;
 use crate::pages::PageId;
 use crate::pages::assistant_views::{
-    ApprovalsPage, Asking, DiscoverPage, ErrandsPage, LineMode, MemoryPage, PrivacyPage, STRIP, Section, VaultPage,
-    VaultPart,
+    ApprovalsPage, Asking, DiscoverPage, LineMode, MemoryPage, PrivacyPage, STRIP, Section, VaultPage, VaultPart,
 };
 use gpui_kit::{AnyView, Context, Entity, Task, TestAppContext, VisualTestContext, Window};
-use nexus_desktop_core::agent_errands::Action;
 use serde_json::{Value, json};
 use std::{cell::RefCell, rc::Rc, sync::Arc};
 
@@ -32,7 +30,7 @@ fn make(window: &mut Window, cx: &mut Context<Workspace>, backend: &BackendProbe
     workspace.auth = Auth::SignedIn;
     workspace.code_scope = Some(format!("{}|org-a", backend.url));
     workspace.side.open = false;
-    workspace.navigation_place_sink = Some(Rc::new(RefCell::new(vec![])));
+    workspace.journal.place_sink = Some(Rc::new(RefCell::new(vec![])));
     let account = Account::from_json(&json!({"tenant":{"id":"org-a","slug":"org-a","name":"Acme","kind":"company"},"user":{"id":"person-a","personId":"person-a","name":"A","email":"a@example.test"},"role":"member","permissions":[]})).expect("account wire fixture");
     workspace.accept_navigation_identity(&account, cx);
     workspace.org_scope.put_account(Some(account), cx);
@@ -93,12 +91,12 @@ pub(super) fn answer(
 pub(super) fn open(workspace: &Entity<Workspace>, id: PageId, cx: &mut VisualTestContext) -> AnyView {
     workspace.update_in(cx, |workspace, window, cx| workspace.open_native(id, window, cx));
     cx.run_until_parked();
-    workspace.update(cx, |workspace, cx| {
+    workspace.update(cx, |workspace, _| {
         assert!(
             matches!(workspace.view, View::Page(open) if open == id),
             "{id:?} is open"
         );
-        assert!(workspace.assistant_strip(id, cx), "the strip is over {id:?}");
+        assert!(workspace.assistant_strip(id), "the strip is over {id:?}");
         workspace.native_page.as_ref().expect("a page").1.clone()
     })
 }
@@ -263,10 +261,10 @@ fn approvals_without_trust_fields_draws_no_list(cx: &mut TestAppContext) {
     });
 }
 
-/// A16: What Nexus knows draws the notes as files by kind, deletes one line of a note by editing the rest, and opens
-/// the errand that taught a line.
+/// A16: What Nexus knows draws the notes as files by kind, and deletes one line of a note by editing the rest. An older
+/// note that names the errand it came from goes by its kind.
 #[gpui_kit::test]
-fn what_nexus_knows_shows_files_edits_a_line_away_and_opens_its_errand(cx: &mut TestAppContext) {
+fn what_nexus_knows_shows_files_and_edits_a_line_away(cx: &mut TestAppContext) {
     let _agents = crate::code_run::fixture_agents(vec![]);
     let backend = BackendProbe::new();
     let (workspace, cx) = fixture(cx, &backend);
@@ -281,10 +279,10 @@ fn what_nexus_knows_shows_files_edits_a_line_away_and_opens_its_errand(cx: &mut 
     answer(&backend, |call| *call == Call::Memory, 200, body, cx);
     page.read_with(cx, |page, _| {
         let paths: Vec<&str> = page.files().iter().map(|file| file.path.as_str()).collect();
-        assert_eq!(paths, ["preferences.md", "errands/summit-labs-sow.md"]);
+        assert_eq!(paths, ["people.md", "preferences.md"]);
     });
     page.update(cx, |page, cx| {
-        page.open_file("errands/summit-labs-sow.md", cx);
+        page.open_file("people.md", cx);
         page.pick((0, 0), LineMode::Where, cx);
     });
     cx.run_until_parked();
@@ -296,106 +294,48 @@ fn what_nexus_knows_shows_files_edits_a_line_away_and_opens_its_errand(cx: &mut 
         "source": { "kind": "told", "errand": { "id": "i7", "goal": "Summit Labs SOW" } } } });
     answer(&backend, |call| *call == edited, 200, note, cx);
     page.read_with(cx, |page, _| {
-        assert_eq!(page.files()[1].lines.len(), 1);
+        assert_eq!(page.files()[0].lines.len(), 1);
         assert_eq!(page.status(), Some("Nexus uses the new note from its next message."));
     });
-
-    // Open the errand: Errands opens on it once its list is read.
-    workspace.update_in(cx, |workspace, window, cx| {
-        workspace.open_assistant(PageId::AgentErrands, Some("i7".into()), window, cx)
-    });
-    cx.run_until_parked();
-    let _errands = workspace
-        .update(cx, |workspace, _| {
-            workspace.native_page.as_ref().expect("a page").1.clone()
-        })
-        .downcast::<ErrandsPage>()
-        .expect("Errands");
-    let list = json!({ "errands": [{ "id": "i7", "goal": "Summit Labs SOW", "status": "running", "steps": 2, "at": "2026-11-04T09:00:00Z" }] });
-    answer(&backend, |call| *call == Call::Errands, 200, list, cx);
-    assert_eq!(calls(&backend).last(), Call::errand("i7").as_ref(), "the errand opens");
 }
 
-fn errand(status: &str, need: Option<&str>, actions: Value) -> Value {
-    json!({
-        "errand": { "id": "i3", "goal": "Dinner Friday", "status": status, "need": need, "steps": 1, "at": "2026-11-17T08:00:00Z" },
-        "constraints": ["Near Divisadero"], "surface": "slack", "createdAt": "2026-11-17T08:00:00Z",
-        "steps": [{ "id": "s1", "text": "Compared 6 places", "urls": ["https://nopa.test"], "at": "2026-11-17T08:10:00Z" }],
-        "actions": actions
-    })
-}
-
-/// A12: Errands lists the errands, opens one, and Confirm sends its action, shows what it did and reads the list again.
+/// With personal memory locked by an admin, Add a note sends nothing and says memory is off and who locked it;
+/// forgetting still goes.
 #[gpui_kit::test]
-fn errands_opens_one_and_confirms_its_draft(cx: &mut TestAppContext) {
+fn locked_personal_memory_saves_nothing_and_says_who_locked_it(cx: &mut TestAppContext) {
     let _agents = crate::code_run::fixture_agents(vec![]);
     let backend = BackendProbe::new();
     let (workspace, cx) = fixture(cx, &backend);
-    let page = open(&workspace, PageId::AgentErrands, cx)
-        .downcast::<ErrandsPage>()
-        .expect("Errands");
-    let list = json!({ "errands": [{ "id": "i3", "goal": "Dinner Friday", "status": "needs-you", "need": "confirm", "at": "2026-11-17T08:00:00Z" }] });
-    answer(&backend, |call| *call == Call::Errands, 200, list.clone(), cx);
-    workspace.update_in(cx, |workspace, window, cx| {
-        workspace.open_assistant(PageId::AgentErrands, Some("i3".into()), window, cx)
+    let page = open(&workspace, PageId::AgentMemory, cx)
+        .downcast::<MemoryPage>()
+        .expect("Memory");
+    let body = json!({ "savedModel": "auto", "controls": true, "learning": { "paused": false }, "notes": [
+        { "id": "n1", "text": "Aisle seats.", "createdAt": "2026-11-03T09:00:00Z", "audience": "dm", "kind": "preferences" }
+    ]});
+    answer(&backend, |call| *call == Call::Memory, 200, body, cx);
+    cx.update(|_, cx| {
+        let settings = json!({ "personalLocks": [
+            { "setting": "personalMemory", "value": false, "lockedBy": { "name": "Ana Souza" } }
+        ]});
+        crate::setup::setting_locks::set(Some(&settings), cx);
     });
+    let before = calls(&backend).len();
+    page.update_in(cx, |page, window, cx| page.add_note("Window seats.", window, cx));
     cx.run_until_parked();
-    let page = {
-        let _old = page;
-        workspace
-            .update(cx, |workspace, _| {
-                workspace.native_page.as_ref().expect("a page").1.clone()
-            })
-            .downcast::<ErrandsPage>()
-            .expect("Errands")
-    };
-    answer(&backend, |call| *call == Call::Errands, 200, list, cx);
-    let read = Call::errand("i3").expect("an errand's read");
-    answer(
-        &backend,
-        |call| *call == read,
-        200,
-        errand("needs-you", Some("confirm"), json!(["confirm", "cancel"])),
-        cx,
-    );
+    assert_eq!(calls(&backend).len(), before, "nothing is saved");
     page.read_with(cx, |page, _| {
-        assert_eq!(page.errand().map(|view| view.actions.len()), Some(2))
+        let status = page.status().expect("says why");
+        assert!(status.starts_with("Memory is off in "), "{status}");
+        assert!(status.ends_with(". Ana Souza locked it."), "{status}");
     });
 
-    page.update_in(cx, |page, window, cx| page.act_on(Action::Confirm, window, cx));
-    let confirm = Call::act("i3", Action::Confirm).expect("an action");
-    assert_eq!(calls(&backend).last(), Some(&confirm));
-    answer(
-        &backend,
-        |call| *call == confirm,
-        200,
-        json!({ "state": "confirmed", "errand": errand("running", None, json!(["done", "cancel"])) }),
-        cx,
+    page.update_in(cx, |page, window, cx| page.delete((0, 0), window, cx));
+    assert_eq!(
+        calls(&backend).last(),
+        Call::forget(Some("n1")).as_ref(),
+        "forgetting still goes"
     );
-    page.read_with(cx, |page, _| {
-        assert_eq!(page.status(), Some("Confirmed. Nexus works on it now."));
-        assert_eq!(
-            page.errand().map(|view| view.actions.clone()),
-            Some(vec![Action::Done, Action::Cancel])
-        );
-    });
-    assert_eq!(calls(&backend).last(), Some(&Call::Errands), "the list moves with it");
-}
-
-/// A12: with errands off at the agent API, the view says so instead of failing.
-#[gpui_kit::test]
-fn errands_off_reads_as_one_line(cx: &mut TestAppContext) {
-    let _agents = crate::code_run::fixture_agents(vec![]);
-    let backend = BackendProbe::new();
-    let (workspace, cx) = fixture(cx, &backend);
-    let _page = open(&workspace, PageId::AgentErrands, cx);
-    answer(
-        &backend,
-        |call| *call == Call::Errands,
-        503,
-        json!({ "error": "errands_off", "detail": "Off." }),
-        cx,
-    );
+    cx.update(|_, cx| crate::setup::setting_locks::set(None, cx));
 }
 
 /// A15: Discover reads the memory and the approvals, draws each section, and Try it hands the line to the chat.
@@ -455,16 +395,14 @@ fn the_strip_and_account_assistant_open_the_views_natively(cx: &mut TestAppConte
     let backend = BackendProbe::new();
     let (workspace, cx) = fixture(cx, &backend);
     for id in STRIP {
-        workspace.update_in(cx, |workspace, window, cx| {
-            workspace.open_assistant(id, None, window, cx)
-        });
+        workspace.update_in(cx, |workspace, window, cx| workspace.open_assistant(id, window, cx));
         cx.run_until_parked();
-        workspace.update(cx, |workspace, cx| {
+        workspace.update(cx, |workspace, _| {
             assert!(matches!(workspace.view, View::Page(open) if open == id), "{id:?}");
             let thread = id == PageId::Agent;
-            assert_eq!(workspace.assistant_strip(id, cx), !thread, "the strip over {id:?}");
+            assert_eq!(workspace.assistant_strip(id), !thread, "the strip over {id:?}");
             assert_eq!(
-                workspace.assistant_titled(id, cx),
+                workspace.assistant_titled(id),
                 thread,
                 "the Assistant's title over {id:?}"
             );
@@ -472,7 +410,7 @@ fn the_strip_and_account_assistant_open_the_views_natively(cx: &mut TestAppConte
     }
     workspace.update_in(cx, |workspace, window, cx| {
         workspace.agent = false;
-        assert!(!workspace.assistant_strip(PageId::AgentMemory, cx));
+        assert!(!workspace.assistant_strip(PageId::AgentMemory));
         workspace.open_native(PageId::AgentApprovals, window, cx);
         assert!(!matches!(workspace.view, View::Page(PageId::AgentApprovals)));
     });
@@ -641,10 +579,7 @@ fn vault_revokes_freezes_approves_and_opens_its_log(cx: &mut TestAppContext) {
         cx,
     );
     page.read_with(cx, |page, _| {
-        assert_eq!(
-            page.status(),
-            Some("United revoked. It stopped one errand that used it.")
-        );
+        assert_eq!(page.status(), Some("United revoked. It stopped one task that used it."));
         assert!(page.view().expect("kept").logins[0].grant.is_none());
     });
 
@@ -897,7 +832,7 @@ fn the_vault_keeps_logins_on_the_device_and_sends_only_an_index(cx: &mut TestApp
     cx.run_until_parked();
     page.update_in(cx, |page, window, cx| {
         page.import_bytes(
-            b"name,url,username,password\nBank,https://bank.example,sam,Pw-Csv-Secret-88\nDelta,https://delta.com,maya@mail.com,x\n".to_vec(),
+            b"name,url,username,password\nBank,https://bank.example,sam-csv-user,Pw-Csv-Secret-88\nDelta,https://delta.com,maya@mail.com,x\n".to_vec(),
             window,
             cx,
         )
@@ -911,7 +846,12 @@ fn the_vault_keeps_logins_on_the_device_and_sends_only_an_index(cx: &mut TestApp
     assert!(kept.iter().all(|login| !login.granted()), "an import allows nothing");
     // The passwords are in the Keychain item and nowhere in a call.
     let everything = format!("{:?}", calls(&backend));
-    for secret in ["Pw-Typed-Secret-77", "Pw-Csv-Secret-88", "maya@mail.com", "sam"] {
+    for secret in [
+        "Pw-Typed-Secret-77",
+        "Pw-Csv-Secret-88",
+        "maya@mail.com",
+        "sam-csv-user",
+    ] {
         assert!(!everything.contains(secret), "{secret} crossed to the network");
     }
     let last = index_bodies(&backend).pop().expect("an index");

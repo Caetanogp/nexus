@@ -11,10 +11,10 @@
 //! person's own computer or server stays whole, so it works offline.
 //!
 //! A cloud machine may start from its organization's saved copy of the repository: Gateway's builder cloned
-//! it the same way (the clone alone, no `.agents/setup`) and left a marker that names it ([`WARM_MARKER`]). A clone of that
+//! it the same way (the clone alone, no setup) and left a marker that names it ([`WARM_MARKER`]). A clone of that
 //! repository then moves the copy into place and fetches only its new commits, with the person's own GitHub sign-in
 //! ([`warm`]). A copy that fails to update is removed, and the clone runs as usual. A usual clone runs no repository code:
-//! [`agents_setup`] exists for a setup a person or organization opted into, and has no caller in a clone.
+//! [`project_setup`] runs a cloud machine's setup script, and has no caller in a clone.
 
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -25,7 +25,10 @@ use std::time::{Duration, Instant};
 
 use serde::Serialize;
 
+use crate::project_env::Secrets;
 use crate::{git, process};
+
+mod project_folder;
 
 /// What a core that clones (`wb_project_clone`) says in its features.
 pub const FEATURE: &str = "project-clone";
@@ -44,25 +47,33 @@ pub(crate) const DEEPEN_LIMIT: Duration = Duration::from_secs(30 * 60);
 /// Gateway's builder writes it; the first clone of that repository takes the copy.
 pub const WARM_MARKER: &str = ".nexus/warm/repo.json";
 
-/// A repository's own setup, run once after its clone on a cloud machine when it is executable.
-pub const AGENTS_SETUP: &str = ".agents/setup";
+/// Where the setup script of a cloud machine's run is written: the project's saved script, or the Nexus default
+/// ([`crate::default_setup::SCRIPT`]). It is inside the primary clone's git folder, not its working tree: git never
+/// lists it as a change, so no commit can take it.
+pub const SAVED_SETUP: &str = ".git/nexus-setup";
 
-/// How long `.agents/setup` may run: the cap on a run on the machine.
-const AGENTS_SETUP_LIMIT: Duration = Duration::from_secs(540);
+/// What a run names the project's saved script by, in its stage and its failure.
+pub const SAVED_SETUP_NAME: &str = "The project's setup script";
+
+/// What a run names the Nexus default script by, when the project has no saved script.
+pub const DEFAULT_SETUP_NAME: &str = "The Nexus default setup script";
+
+/// How long the setup script may run: the cap on a run on the machine.
+const SETUP_LIMIT: Duration = Duration::from_secs(540);
 
 /// A repository's per-person hook, run on every boot and wake of a cloud machine once the person's credentials are in
 /// place, when it is executable. The hook for steps that need the person (a login, a token-backed fetch);
-/// `.agents/setup` never sees their credentials.
+/// the setup script never sees their credentials.
 pub const AGENTS_RESUME: &str = ".agents/resume";
 
 /// How long `.agents/resume` may run. It runs on every wake, so it is short: past this it is stopped and reported.
 pub const AGENTS_RESUME_LIMIT: Duration = Duration::from_secs(10);
 
 /// Under the home folder: what the last `.agents/resume` printed.
-const AGENTS_RESUME_LOG: &str = ".nexus/agents-resume.log";
+pub(crate) const AGENTS_RESUME_LOG: &str = ".nexus/agents-resume.log";
 
-/// Under the home folder: what the last `.agents/setup` printed.
-const AGENTS_SETUP_LOG: &str = ".nexus/agents-setup.log";
+/// Under the home folder: what the last setup script printed.
+pub(crate) const SETUP_LOG: &str = ".nexus/agents-setup.log";
 
 /// The file whose presence makes clones shallow and blobless: a cloud machine's `cloud.json`. Read at each clone,
 /// because Gateway may write it after the host started. None: whole clones.
@@ -116,14 +127,60 @@ fn blobless() -> bool {
 }
 
 /// `git clone`'s own arguments for `url`. `--progress` keeps git talking when its stderr is a pipe, so [`STALL_LIMIT`]
-/// stops only a clone that really stalled. On a cloud machine (`cloud`): one commit of the default branch, no tags.
-fn clone_args(url: &str, cloud: bool) -> Vec<&str> {
+/// stops only a clone that really stalled. On a cloud machine (`cloud`): one commit of the branch, no tags. `branch`
+/// (checked with [`branch_name`]) is checked out instead of the default branch.
+fn clone_args<'a>(url: &'a str, cloud: bool, branch: Option<&'a str>) -> Vec<&'a str> {
     let mut args = vec!["clone", "--progress"];
     if cloud {
         args.extend(["--filter=blob:none", "--depth=1", "--single-branch", "--no-tags"]);
     }
+    if let Some(branch) = branch {
+        args.extend(["--branch", branch]);
+    }
     args.extend(["--", url]);
     args
+}
+
+/// Where a repository's clone stands: its folder's name (None: the repository's own name) and its branch (None: the
+/// default branch). A project's machine gets both from Gateway, per repository.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Checkout {
+    pub folder: Option<String>,
+    pub branch: Option<String>,
+}
+
+impl Checkout {
+    /// Why a folder or branch cannot be handed to git and the file system, if one cannot: Gateway's text is checked
+    /// here, where it reaches them.
+    pub fn problem(&self) -> Option<String> {
+        if let Some(folder) = self.folder.as_deref().filter(|folder| !folder_name(folder)) {
+            return Some(format!("{folder:?} is not a folder name."));
+        }
+        let branch = self.branch.as_deref().filter(|branch| !branch_name(branch))?;
+        Some(format!("{branch:?} is not a branch name."))
+    }
+}
+
+/// A folder in the home: a GitHub name, not hidden.
+fn folder_name(name: &str) -> bool {
+    github_name(name) && !name.starts_with('.')
+}
+
+/// A branch name git takes as one, and never as an option: `git check-ref-format`'s rules, and no leading `-`.
+pub fn branch_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 255
+        && !name.starts_with(['-', '/', '.'])
+        && !name.ends_with(['/', '.'])
+        && !name.ends_with(".lock")
+        && !name.contains("..")
+        && !name.contains("//")
+        && !name.contains("@{")
+        && !name.contains("/.")
+        && name != "@"
+        && !name
+            .chars()
+            .any(|c| c.is_ascii_control() || c.is_whitespace() || matches!(c, '~' | '^' | ':' | '?' | '*' | '[' | '\\'))
 }
 
 /// A GitHub token for one cloud machine's own setup at boot ([`crate::cloud_setup`]): a GitHub App token
@@ -134,10 +191,14 @@ fn clone_args(url: &str, cloud: bool) -> Vec<&str> {
 pub struct GithubAuth(String);
 
 impl GithubAuth {
-    /// None for a token that is not letters, digits and `_` (every GitHub token is).
+    /// None for a token that is not letters, digits, `_`, `-` and `.`. GitHub's newer installation tokens carry `-`
+    /// and `.` (about 390 characters).
     pub fn new(token: &str) -> Option<GithubAuth> {
-        let plain =
-            !token.is_empty() && token.len() <= 512 && token.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+        let plain = !token.is_empty()
+            && token.len() <= 512
+            && token
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'));
         plain.then(|| GithubAuth(token.to_string()))
     }
 
@@ -162,7 +223,7 @@ fn git_command(path: &str, github_https: bool, auth: Option<&GithubAuth>) -> std
 }
 
 /// [`git_command`] that, with `locked`, also ignores every credential helper the repository's or the user's config
-/// names (a saved copy's `.agents/setup` could have planted one), so only `auth` or the GitHub CLI's sign-in is asked.
+/// names (a setup script run in a saved copy could have planted one), so only `auth` or the GitHub CLI's sign-in is asked.
 fn git_command_with(path: &str, github_https: bool, auth: Option<&GithubAuth>, locked: bool) -> std::process::Command {
     let mut command = process::command("git");
     if locked {
@@ -463,12 +524,14 @@ pub fn name_of(url: &str) -> Option<String> {
 }
 
 /// What a clone does: the URLs it tries in order (the next only when the one before was refused for its SSH key), the
-/// folder's name, and whether the GitHub CLI signs git in to github.com over HTTPS.
+/// folder's name, whether the GitHub CLI signs git in to github.com over HTTPS, and the branch to check out (None: the
+/// default branch; checked with [`branch_name`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Plan {
     pub urls: Vec<String>,
     pub name: String,
     pub gh: bool,
+    pub branch: Option<String>,
 }
 
 /// The plan for `source`, with `path` (the agents' `PATH`) to find `gh`. A GitHub `owner/repo` is looked up with the
@@ -486,7 +549,12 @@ pub fn plan(source: &Source, path: &str) -> Result<Plan, String> {
         Source::GitHub { owner, repo } if gh => github(owner, repo, path)?,
         Source::GitHub { owner, repo } => (vec![format!("https://github.com/{owner}/{repo}.git")], repo.clone()),
     };
-    Ok(Plan { urls, name, gh })
+    Ok(Plan {
+        urls,
+        name,
+        gh,
+        branch: None,
+    })
 }
 
 /// `owner/repo` as the GitHub CLI knows it: its URLs (SSH first when that is the person's protocol) and its name.
@@ -604,9 +672,12 @@ pub fn github_key(source: &Source) -> Option<String> {
 /// copy, or it failed to update: it is removed then, and the caller clones as usual. The marker goes either way, so
 /// only the first clone takes the copy. `auth` signs git in instead of the person's GitHub CLI (a machine's own setup).
 /// `chosen` hears the clone's folder before the copy moves there or git touches it, so a caller that saves its state can
-/// remove a copy cut off midway, as it does a clone.
+/// remove a copy cut off midway, as it does a clone. `at` names the folder and the branch: the copy holds the default
+/// branch, so a named branch is fetched and checked out instead.
+#[allow(clippy::too_many_arguments)]
 pub fn warm(
     source: &Source,
+    at: &Checkout,
     parent: &str,
     home: &Path,
     path: &str,
@@ -617,12 +688,13 @@ pub fn warm(
     if !blobless() {
         return None;
     }
-    take_copy(source, parent, home, path, auth, chosen, progress)
+    take_copy(source, at, parent, home, path, auth, chosen, progress)
 }
 
 #[allow(clippy::too_many_arguments)]
 fn take_copy(
     source: &Source,
+    at: &Checkout,
     parent: &str,
     home: &Path,
     path: &str,
@@ -639,7 +711,7 @@ fn take_copy(
     }
     let _ = std::fs::remove_file(&marker);
     progress(Progress::stage(&format!("Starting from a saved copy of {repo}")));
-    match refresh(source, &copy, parent, home, path, auth, chosen) {
+    match refresh(source, at, &copy, parent, home, path, auth, chosen) {
         Ok(dest) => Some(dest),
         Err((dest, error)) => {
             eprintln!("nexus-workbench: the saved copy of {repo} did not update, so it is cloned: {error}");
@@ -650,11 +722,13 @@ fn take_copy(
     }
 }
 
-/// Moves the saved copy at `copy` to the clone's folder, and fetches and checks out `origin`'s default branch at its
-/// newest commit, shallow and blobless as a clone. Its history follows in the background ([`deepen`]). `chosen` hears
-/// the clone's folder first. On an error, where the copy is now.
+/// Moves the saved copy at `copy` to the clone's folder (`at`'s, else the repository's name), and fetches and checks
+/// out `origin`'s default branch, or `at`'s branch, at its newest commit, shallow and blobless as a clone. Its history
+/// follows in the background ([`deepen`]). `chosen` hears the clone's folder first. On an error, where the copy is now.
+#[allow(clippy::too_many_arguments)]
 fn refresh(
     source: &Source,
+    at: &Checkout,
     copy: &Path,
     parent: &str,
     home: &Path,
@@ -663,9 +737,13 @@ fn refresh(
     chosen: &dyn Fn(&Path),
 ) -> Result<PathBuf, (PathBuf, String)> {
     let failed = |at: &Path, error: String| (at.to_path_buf(), error);
-    let name = match source {
-        Source::GitHub { repo, .. } => Some(repo.clone()),
-        Source::Url(url) => name_of(url),
+    if let Some(problem) = at.problem() {
+        return Err(failed(copy, problem));
+    }
+    let name = match (&at.folder, source) {
+        (Some(folder), _) => Some(folder.clone()),
+        (None, Source::GitHub { repo, .. }) => Some(repo.clone()),
+        (None, Source::Url(url)) => name_of(url),
     }
     .ok_or_else(|| failed(copy, "no folder name".into()))?;
     let dest = if parent_folder(parent, home).join(&name) == copy {
@@ -698,75 +776,158 @@ fn refresh(
             Err(format!("git {}: {}", args[0], out.stderr.trim()))
         }
     };
-    git(&["fetch", "--quiet", "--depth=1", "--no-tags", "origin", "HEAD"]).map_err(|error| failed(&dest, error))?;
-    git(&["reset", "--quiet", "--hard", "FETCH_HEAD"]).map_err(|error| failed(&dest, error))?;
+    match at.branch.as_deref() {
+        None => {
+            git(&["fetch", "--quiet", "--depth=1", "--no-tags", "origin", "HEAD"])
+                .map_err(|error| failed(&dest, error))?;
+            git(&["reset", "--quiet", "--hard", "FETCH_HEAD"]).map_err(|error| failed(&dest, error))?;
+        }
+        // The base branch, as a clone with `--branch` has it: a local branch of that name at its newest commit.
+        Some(branch) => {
+            git(&["fetch", "--quiet", "--depth=1", "--no-tags", "origin", branch])
+                .map_err(|error| failed(&dest, error))?;
+            git(&["checkout", "--quiet", "--force", "-B", branch, "FETCH_HEAD"])
+                .map_err(|error| failed(&dest, error))?;
+        }
+    }
     deepen_in_background(dest.clone(), path.to_string(), github_https, auth.cloned());
     Ok(dest)
 }
 
-/// On a cloud machine, for a setup a person or organization opted into: runs the repository's `.agents/setup` once when it is an
-/// executable file, from `dest`, for at most [`AGENTS_SETUP_LIMIT`], with what it printed in [`AGENTS_SETUP_LOG`].
-/// Ok when it finished well or there is none to run. A failure (a non-zero exit, a run stopped at the limit or that
-/// could not start, git config it planted) answers why, for the person: the clone stands either way. `others` are the
-/// project's other repositories beside `dest`: the setup's user gets them too, and they are checked alike.
-pub fn agents_setup(
+/// On a cloud machine: runs the setup script written at `dest`'s [`SAVED_SETUP`] once, in the project's folder
+/// ([`project_folder`]), for at most [`SETUP_LIMIT`], with what it printed in [`SETUP_LOG`]. `name` is what the
+/// stage and a failure call the script ([`SAVED_SETUP_NAME`] or [`DEFAULT_SETUP_NAME`]). Ok when it finished well. A
+/// failure (a non-zero exit, a run stopped at the limit or that could not start, git config it planted) answers why,
+/// for the person: the clone stands either way. `others` are the project's other repositories beside `dest`: the
+/// setup's user gets them too, and they are checked alike. `secrets` are the project's ([`crate::project_env`]): only
+/// the script's environment gets them, and its log and failure never show one.
+#[allow(clippy::too_many_arguments)]
+pub fn project_setup(
     dest: &Path,
     others: &[PathBuf],
+    name: &str,
     home: &Path,
     path: &str,
+    secrets: &Secrets,
     progress: &dyn Fn(Progress),
+    failure_report: &mut Option<crate::cloud_setup::FailureReport>,
 ) -> Result<(), String> {
     if !blobless() {
         return Ok(());
     }
-    run_setup(dest, others, home, path, AGENTS_SETUP_LIMIT, true, progress)
+    let run = Run {
+        name,
+        limit: SETUP_LIMIT,
+        separate: true,
+    };
+    run_setup(dest, others, home, path, &run, secrets, progress, failure_report)
 }
 
-/// `.agents/setup` run as the host's own user: tests of what does not depend on the user.
+/// The setup script run as the host's own user: tests of what does not depend on the user.
 #[cfg(test)]
-pub(crate) fn run_agents_setup(
-    dest: &Path,
-    home: &Path,
-    path: &str,
-    limit: Duration,
-    progress: &dyn Fn(Progress),
-) -> Result<(), String> {
-    run_setup(dest, &[], home, path, limit, false, progress)
-}
-
-/// `.agents/setup` run as its own OS user, as on a cloud machine ([`crate::setup_user`]).
-#[cfg(all(test, target_os = "linux"))]
-pub(crate) fn run_agents_setup_as_user(
+pub(crate) fn run_project_setup(
     dest: &Path,
     others: &[PathBuf],
     home: &Path,
     path: &str,
     limit: Duration,
+    progress: &dyn Fn(Progress),
 ) -> Result<(), String> {
-    run_setup(dest, others, home, path, limit, true, &|_| {})
+    let run = Run {
+        name: SAVED_SETUP_NAME,
+        limit,
+        separate: false,
+    };
+    run_setup(dest, others, home, path, &run, &Secrets::default(), progress, &mut None)
 }
 
-/// Runs `.agents/setup` from `dest`; as its own OS user when `separate` ([`crate::setup_user`]), which every cloud
-/// machine's setup is. Where that user cannot be had (not Linux, no passwordless sudo), the setup fails: it never runs
-/// as the host's user instead.
+/// [`run_project_setup`] with the project's `secrets`; it also answers the failure report Gateway would get.
+#[cfg(test)]
+pub(crate) fn run_project_setup_with(
+    dest: &Path,
+    home: &Path,
+    path: &str,
+    limit: Duration,
+    secrets: &Secrets,
+) -> (Result<(), String>, Option<crate::cloud_setup::FailureReport>) {
+    let mut report = None;
+    let run = Run {
+        name: SAVED_SETUP_NAME,
+        limit,
+        separate: false,
+    };
+    let result = run_setup(dest, &[], home, path, &run, secrets, &|_| {}, &mut report);
+    (result, report)
+}
+
+/// The setup script run as its own OS user, as on a cloud machine ([`crate::setup_user`]).
+#[cfg(all(test, target_os = "linux"))]
+pub(crate) fn run_project_setup_as_user(
+    dest: &Path,
+    others: &[PathBuf],
+    home: &Path,
+    path: &str,
+    limit: Duration,
+    secrets: &Secrets,
+) -> Result<(), String> {
+    let run = Run {
+        name: SAVED_SETUP_NAME,
+        limit,
+        separate: true,
+    };
+    run_setup(dest, others, home, path, &run, secrets, &|_| {}, &mut None)
+}
+
+/// How one setup run goes: what it calls its script, how long it may take, and whether it runs as its own OS user.
+struct Run<'a> {
+    name: &'a str,
+    limit: Duration,
+    separate: bool,
+}
+
+/// Runs the script at `dest`'s [`SAVED_SETUP`] in the project's folder ([`project_folder`]); as its own OS user when
+/// `separate` ([`crate::setup_user`]), which every cloud machine's setup is. Where that user cannot be had (not Linux,
+/// no passwordless sudo), the setup fails: it never runs as the host's user instead.
+#[allow(clippy::too_many_arguments)]
 fn run_setup(
     dest: &Path,
     others: &[PathBuf],
     home: &Path,
     path: &str,
-    limit: Duration,
-    separate: bool,
+    run: &Run,
+    secrets: &Secrets,
     progress: &dyn Fn(Progress),
+    failure_report: &mut Option<crate::cloud_setup::FailureReport>,
 ) -> Result<(), String> {
-    let script = dest.join(AGENTS_SETUP);
+    let Run { name, limit, separate } = *run;
+    let script = dest.join(SAVED_SETUP);
     if !executable(&script) {
-        return Ok(());
+        return Err(format!("{name} was not written to {}.", script.display()));
     }
-    progress(Progress::stage("Running .agents/setup"));
-    // The clone's hooks before the setup user gets it: one it adds or changes would run later as the host's user.
+    progress(Progress::stage("Running the setup script"));
     let repos: Vec<&Path> = std::iter::once(dest)
         .chain(others.iter().map(PathBuf::as_path))
         .collect();
+    let run_id = format!(
+        "{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos())
+    );
+    // Made before the clones are handed over, so a failure here leaves nothing to take back.
+    let folder = match project_folder::ProjectFolder::make(&project_folder::parent(separate), &run_id, &repos) {
+        Ok(folder) => folder,
+        Err(error) => {
+            let why = format!("{name} could not run: could not make the project's folder: {error}");
+            eprintln!("nexus-workbench: {why}");
+            if let Err(error) = write_log(&home.join(SETUP_LOG), &format!("failed\n{why}\n")) {
+                eprintln!("nexus-workbench: could not write the setup log: {error}");
+            }
+            return Err(format!("{why}. Its output is in ~/{SETUP_LOG}."));
+        }
+    };
+    // The clone's hooks before the setup user gets it: one it adds or changes would run later as the host's user.
     let hooks_before: Option<Vec<_>> = separate.then(|| repos.iter().map(|repo| hooks_of(repo)).collect());
     if separate {
         #[cfg(target_os = "linux")]
@@ -782,40 +943,35 @@ fn run_setup(
         #[cfg(not(target_os = "linux"))]
         let handed: Result<(), String> = Err("a separate setup user needs Linux".into());
         if let Err(why) = handed {
-            let why = format!("{AGENTS_SETUP} could not run as its own user: {why}");
+            let why = format!("{name} could not run as its own user: {why}");
             eprintln!("nexus-workbench: {why} in {}", dest.display());
-            if let Err(error) = write_log(&home.join(AGENTS_SETUP_LOG), &format!("failed\n{why}\n")) {
+            if let Err(error) = write_log(&home.join(SETUP_LOG), &format!("failed\n{why}\n")) {
                 eprintln!("nexus-workbench: could not write the setup log: {error}");
             }
-            return Err(format!("{why}. Its output is in ~/{AGENTS_SETUP_LOG}."));
+            return Err(format!("{why}. Its output is in ~/{SETUP_LOG}."));
         }
     }
-    let run_id = format!(
-        "{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| d.as_nanos())
-    );
     let ran = if separate {
         #[cfg(target_os = "linux")]
-        let ran = crate::setup_user::run(&script, dest, path, SETUP_RUN_VAR, &run_id, limit);
+        let ran = crate::setup_user::run(&script, folder.path(), path, SETUP_RUN_VAR, &run_id, limit, secrets);
         #[cfg(not(target_os = "linux"))]
         let ran = Err(std::io::Error::other("a separate setup user needs Linux"));
         ran
     } else {
         let mut command = process::command(&script);
-        // Repository code gets a short list of variables: nothing of the host's environment (its tokens, its grant).
+        // Repository code gets a short list of variables: nothing of the host's environment (its tokens, its grant),
+        // and the project's secrets, whose names are never these ([`crate::project_env::reserved`]).
         command
-            .current_dir(dest)
+            .current_dir(folder.path())
             .env_clear()
+            .envs(secrets.pairs().iter().cloned())
             .env("PATH", path)
             .env("HOME", home)
             .env("LANG", "C.UTF-8")
             .env(SETUP_RUN_VAR, &run_id);
         git::output_ending_all(command, limit)
     };
-    let (said, mut why) = match ran {
+    let (said, why) = match ran {
         Ok(Some(out)) => {
             let why = (!out.success).then(|| {
                 let last = format!("{}\n{}", out.stdout, out.stderr)
@@ -824,7 +980,7 @@ fn run_setup(
                     .rfind(|line| !line.is_empty())
                     .map(|line| format!(": {}", line.chars().take(200).collect::<String>()))
                     .unwrap_or_default();
-                format!("{AGENTS_SETUP} failed{last}")
+                format!("{name} failed{last}")
             });
             let said = format!(
                 "{}\n{}{}",
@@ -832,20 +988,29 @@ fn run_setup(
                 out.stdout,
                 out.stderr
             );
+            if !out.success {
+                *failure_report = Some(crate::cloud_setup::FailureReport {
+                    reason: format!("{name} failed"),
+                    output: setup_report_output(out, secrets).map(std::sync::Arc::new),
+                });
+            }
             (said, why)
         }
         Ok(None) => (
             format!("stopped after {}", git::seconds(limit)),
             Some(format!(
-                "{AGENTS_SETUP} did not finish within {} and was stopped",
+                "{name} did not finish within {} and was stopped",
                 git::seconds(limit)
             )),
         ),
         Err(error) => (
             format!("could not run it: {error}"),
-            Some(format!("{AGENTS_SETUP} could not run: {error}")),
+            Some(format!("{name} could not run: {error}")),
         ),
     };
+    // The log and the reason (which Nexus shows the project) never hold a secret the script printed.
+    let said = secrets.redact(&said);
+    let mut why = why.map(|why| secrets.redact(&why));
     // What left its process group (`setsid`, a double fork) still carries the run's mark: it ends too.
     end_marked(&run_id);
     // The clone goes back to the host's user before git reads its config as that user. Until it does, the setup has
@@ -857,12 +1022,13 @@ fn run_setup(
             .filter_map(|repo| crate::setup_user::take_back(repo).err())
             .next()
     {
-        let why = format!("{AGENTS_SETUP} ended, but its clone could not be taken back from its user: {error}");
+        *failure_report = None;
+        let why = format!("{name} ended, but its clone could not be taken back from its user: {error}");
         eprintln!("nexus-workbench: {why} in {}", dest.display());
-        if let Err(error) = write_log(&home.join(AGENTS_SETUP_LOG), &format!("failed\n{why}\n{said}")) {
+        if let Err(error) = write_log(&home.join(SETUP_LOG), &format!("failed\n{why}\n{said}")) {
             eprintln!("nexus-workbench: could not write the setup log: {error}");
         }
-        return Err(format!("{why}. Its output is in ~/{AGENTS_SETUP_LOG}."));
+        return Err(format!("{why}. Its output is in ~/{SETUP_LOG}."));
     }
     let mut planted = Vec::new();
     for (at, repo) in repos.iter().enumerate() {
@@ -883,8 +1049,9 @@ fn run_setup(
     let said = if planted.is_empty() {
         said
     } else {
+        *failure_report = None;
         why = Some(format!(
-            "{AGENTS_SETUP} changed the repository's git config or hooks ({}); those entries were removed",
+            "{name} changed the repository's git config or hooks ({}); those entries were removed",
             planted.join(", ")
         ));
         format!(
@@ -892,28 +1059,95 @@ fn run_setup(
             planted.join(", ")
         )
     };
-    let log = home.join(AGENTS_SETUP_LOG);
+    let log = home.join(SETUP_LOG);
     if let Err(error) = write_log(&log, &said) {
         eprintln!("nexus-workbench: could not write {}: {error}", log.display());
     }
     match why {
         None => Ok(()),
         Some(why) => {
-            eprintln!("nexus-workbench: {} in {}: {why}", AGENTS_SETUP, dest.display());
-            Err(format!("{why}. Its output is in ~/{AGENTS_SETUP_LOG}."))
+            eprintln!("nexus-workbench: {} in {}: {why}", name, dest.display());
+            Err(format!("{why}. Its output is in ~/{SETUP_LOG}."))
         }
     }
+}
+
+/// Keep both complete streams up to the capture limit enforced by the command runner. The report goes to Gateway,
+/// where the project sees it, so neither stream holds a secret the script printed.
+fn setup_report_output(output: git::Ran, secrets: &Secrets) -> Option<crate::cloud_setup::ReportOutput> {
+    output.complete.then(|| crate::cloud_setup::ReportOutput {
+        stdout: secrets.redact(&output.stdout),
+        stderr: secrets.redact(&output.stderr),
+    })
+}
+
+#[cfg(test)]
+#[test]
+fn setup_report_keeps_complete_output_and_omits_partial_capture() {
+    let stdout = "x".repeat(git::OUTPUT_CAP);
+    let stderr = "fake-setup-token\nnext line".to_string();
+    let none = Secrets::default();
+    let reported = setup_report_output(
+        git::Ran {
+            success: false,
+            stdout: stdout.clone(),
+            stderr: stderr.clone(),
+            complete: true,
+        },
+        &none,
+    )
+    .expect("complete capture");
+    assert_eq!(reported.stdout, stdout);
+    assert_eq!(reported.stderr, stderr);
+    assert!(
+        setup_report_output(
+            git::Ran {
+                success: false,
+                stdout,
+                stderr,
+                complete: false,
+            },
+            &none,
+        )
+        .is_none()
+    );
+}
+
+#[cfg(test)]
+#[test]
+fn setup_report_never_holds_a_secret_the_script_printed() {
+    let secrets = Secrets::new([("NPM_TOKEN".to_string(), "npm-secret-value".to_string())]);
+    let reported = setup_report_output(
+        git::Ran {
+            success: false,
+            stdout: "token is npm-secret-value\n".into(),
+            stderr: "auth npm-secret-value failed\n".into(),
+            complete: true,
+        },
+        &secrets,
+    )
+    .expect("complete capture");
+    assert_eq!(reported.stdout, "token is [secret]\n");
+    assert_eq!(reported.stderr, "auth [secret] failed\n");
 }
 
 /// Runs `.agents/resume` as the host user from `dest` for at most `limit`.
 /// Uses the supplied host environment and GitHub keys from `agent.env`, with agent plan sign-ins excluded.
 /// Returns `Ok` if the hook succeeds or is absent, and reports failures in the status line.
 /// Writes hook output to [`AGENTS_RESUME_LOG`] and stops its remaining processes when it ends.
-pub fn run_agents_resume(dest: &Path, home: &Path, env: &[(String, String)], limit: Duration) -> Result<(), String> {
+/// The project's `secrets` whose names `env` lacks are added; its log and failure never show one.
+pub fn run_agents_resume(
+    dest: &Path,
+    home: &Path,
+    env: &[(String, String)],
+    secrets: &Secrets,
+    limit: Duration,
+) -> Result<(), String> {
     let script = dest.join(AGENTS_RESUME);
     if !executable(&script) {
         return Ok(());
     }
+    let added = secrets.absent_from(|name| env.iter().any(|(have, _)| have == name));
     let run_id = format!(
         "resume-{}-{}",
         std::process::id(),
@@ -926,6 +1160,7 @@ pub fn run_agents_resume(dest: &Path, home: &Path, env: &[(String, String)], lim
         .current_dir(dest)
         .env_clear()
         .envs(env.iter().cloned())
+        .envs(added)
         .env(SETUP_RUN_VAR, &run_id);
     let (said, why) = match git::output_ending_all(command, limit) {
         Ok(Some(out)) if out.success => (format!("done\n{}{}", out.stdout, out.stderr), None),
@@ -954,6 +1189,7 @@ pub fn run_agents_resume(dest: &Path, home: &Path, env: &[(String, String)], lim
         ),
     };
     end_marked(&run_id);
+    let (said, why) = (secrets.redact(&said), why.map(|why| secrets.redact(&why)));
     let log = home.join(AGENTS_RESUME_LOG);
     if let Err(error) = write_log(&log, &said) {
         eprintln!("nexus-workbench: could not write {}: {error}", log.display());
@@ -977,34 +1213,18 @@ fn write_log(log: &Path, said: &str) -> std::io::Result<()> {
     crate::private_fs::write(log, said.as_bytes())
 }
 
-/// The variable that marks every process of one `.agents/setup` run.
+/// The variable that marks every process of one setup run.
 const SETUP_RUN_VAR: &str = "NEXUS_SETUP_RUN";
 
 /// Ends every process still carrying the mark of setup run `id` in its environment, wherever its session or group is.
 /// Limit: a child that drops the mark (`env -u`, `env -i`) escapes this. A cloud machine's setup runs as its own user
 /// ([`crate::setup_user`]), whose processes all end however they left.
-#[cfg(target_os = "linux")]
+#[cfg(unix)]
 fn end_marked(id: &str) {
-    use nix::sys::signal::{Signal, kill};
-    use nix::unistd::Pid;
-    let needle = format!("{SETUP_RUN_VAR}={id}");
-    let Ok(entries) = std::fs::read_dir("/proc") else {
-        return;
-    };
-    for entry in entries.flatten() {
-        let Some(pid) = entry.file_name().to_str().and_then(|name| name.parse::<i32>().ok()) else {
-            continue;
-        };
-        let Ok(environ) = std::fs::read(entry.path().join("environ")) else {
-            continue;
-        };
-        if environ.split(|b| *b == 0).any(|var| var == needle.as_bytes()) {
-            let _ = kill(Pid::from_raw(pid), Signal::SIGKILL);
-        }
-    }
+    crate::run_mark::end_marked(SETUP_RUN_VAR, id, None);
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(unix))]
 fn end_marked(_id: &str) {}
 
 /// The repository config keys a clone, git itself or a usual setup writes, and that name no program for git to run and
@@ -1262,6 +1482,11 @@ fn take_out_planted_config(dest: &Path, path: &str) -> Vec<String> {
     planted
 }
 
+/// Whether `dest` has an `.agents/resume` to run.
+pub(crate) fn has_agents_resume(dest: &Path) -> bool {
+    executable(&dest.join(AGENTS_RESUME))
+}
+
 /// Whether `file` is a file someone may run.
 fn executable(file: &Path) -> bool {
     #[cfg(unix)]
@@ -1302,12 +1527,16 @@ fn clone_within(
     progress: &dyn Fn(Progress),
 ) -> Result<(), String> {
     let blobless = blobless();
+    let branch = plan.branch.as_deref();
+    if branch.is_some_and(|branch| !branch_name(branch)) {
+        return Err(format!("{:?} is not a branch name.", branch.unwrap_or_default()));
+    }
     for (attempt, url) in plan.urls.iter().enumerate() {
         if attempt > 0 {
             progress(Progress::stage("The SSH key was refused: cloning over HTTPS"));
         }
         let github_https = plan.gh && url.starts_with("https://github.com/");
-        let failed = match run(url, dest, path, github_https, auth, blobless, stall, progress) {
+        let failed = match run(url, branch, dest, path, github_https, auth, blobless, stall, progress) {
             Outcome::Done => {
                 if blobless {
                     deepen_in_background(dest.to_path_buf(), path.to_string(), github_https, auth.cloned());
@@ -1348,6 +1577,7 @@ enum Outcome {
 #[allow(clippy::too_many_arguments)]
 fn run(
     url: &str,
+    branch: Option<&str>,
     dest: &Path,
     path: &str,
     github_https: bool,
@@ -1358,7 +1588,7 @@ fn run(
 ) -> Outcome {
     let mut command = git_command(path, github_https, auth);
     command
-        .args(clone_args(url, blobless))
+        .args(clone_args(url, blobless, branch))
         .arg(dest)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -1731,9 +1961,9 @@ mod tests {
     /// it on.
     #[test]
     fn a_cloud_machines_clone_is_shallow_and_blobless() {
-        assert_eq!(clone_args("u", false), ["clone", "--progress", "--", "u"]);
+        assert_eq!(clone_args("u", false, None), ["clone", "--progress", "--", "u"]);
         assert_eq!(
-            clone_args("u", true),
+            clone_args("u", true, None),
             [
                 "clone",
                 "--progress",
@@ -1929,6 +2159,7 @@ mod tests {
         let auth = GithubAuth::new("ghs_secret123").unwrap_or_else(|| panic!("plain"));
         let taken = take_copy(
             &github,
+            &Checkout::default(),
             "~",
             &home,
             &path,
@@ -1945,6 +2176,108 @@ mod tests {
             chosen.lock().unwrap_or_else(|e| panic!("{e}")).as_slice(),
             [home.join("Web")]
         );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A base branch goes before `--`, as `--branch`; a name git could read as an option is never passed.
+    #[test]
+    fn a_base_branch_is_cloned_by_name_and_a_bad_one_is_refused() {
+        assert_eq!(
+            clone_args("u", true, Some("release/1.2")),
+            [
+                "clone",
+                "--progress",
+                "--filter=blob:none",
+                "--depth=1",
+                "--single-branch",
+                "--no-tags",
+                "--branch",
+                "release/1.2",
+                "--",
+                "u"
+            ]
+        );
+        for good in ["main", "release/1.2", "feat-x", "v2.0_rc"] {
+            assert!(branch_name(good), "{good}");
+        }
+        for bad in [
+            "",
+            "-x",
+            "--upload-pack=sh",
+            "a..b",
+            "a b",
+            "a~1",
+            "a^",
+            "a:b",
+            "x.lock",
+            "/a",
+            "a/",
+            "@",
+            "a@{1}",
+            "a//b",
+            ".a",
+            "a/.b",
+        ] {
+            assert!(!branch_name(bad), "{bad}");
+        }
+        let at = |folder: Option<&str>, branch: Option<&str>| Checkout {
+            folder: folder.map(String::from),
+            branch: branch.map(String::from),
+        };
+        assert_eq!(at(Some("acme-web"), Some("main")).problem(), None);
+        assert!(at(Some(".."), None).problem().is_some());
+        assert!(at(Some("a/b"), None).problem().is_some());
+        assert!(at(None, Some("-x")).problem().is_some());
+        // The clone itself refuses a bad name before git runs.
+        let plan = Plan {
+            urls: vec!["file:///nonexistent".into()],
+            name: "x".into(),
+            gh: false,
+            branch: Some("--upload-pack=touch /tmp/pwned".into()),
+        };
+        let why = clone(&plan, &temp("bad-branch").join("x"), "", &|_| {})
+            .err()
+            .unwrap_or_default();
+        assert!(why.contains("is not a branch name"), "{why}");
+    }
+
+    /// A saved copy holds the default branch: a base branch is fetched and checked out, in the folder asked for.
+    #[test]
+    fn a_saved_copy_checks_out_the_base_branch_in_its_folder() {
+        let root = temp("warm-base");
+        let repo = origin(&root);
+        git_in(&repo, &["switch", "--quiet", "-c", "develop"]);
+        git_in(&repo, &["commit", "--quiet", "--allow-empty", "-m", "on develop"]);
+        git_in(&repo, &["switch", "--quiet", "main"]);
+        let home = root.join("home");
+        std::fs::create_dir_all(home.join(".nexus/warm")).unwrap_or_else(|e| panic!("{e}"));
+        let source = format!("file://{}", repo.display());
+        git_in(&home, &["clone", "--quiet", "--depth=1", "--no-tags", &source, "saved"]);
+        let saved = serde_json::json!({ "repo": "acme/web", "path": home.join("saved") });
+        std::fs::write(home.join(WARM_MARKER), saved.to_string()).unwrap_or_else(|e| panic!("{e}"));
+        let github = Source::GitHub {
+            owner: "acme".into(),
+            repo: "web".into(),
+        };
+        let at = Checkout {
+            folder: Some("acme-web".into()),
+            branch: Some("develop".into()),
+        };
+        let path = std::env::var("PATH").unwrap_or_default();
+        let dest =
+            take_copy(&github, &at, "~", &home, &path, None, &|_| {}, &|_| {}).unwrap_or_else(|| panic!("no copy"));
+        assert_eq!(dest, home.join("acme-web"));
+        let said = |args: &[&str]| {
+            let out = process::command("git")
+                .arg("-C")
+                .arg(&dest)
+                .args(args)
+                .output()
+                .unwrap_or_else(|e| panic!("{e}"));
+            String::from_utf8_lossy(&out.stdout).trim().to_string()
+        };
+        assert_eq!(said(&["branch", "--show-current"]), "develop");
+        assert_eq!(said(&["log", "-1", "--format=%s"]), "on develop");
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -1973,13 +2306,34 @@ mod tests {
 
         // Another repository's copy is not taken, and stays.
         mark("acme/api", &copy);
-        assert_eq!(take_copy(&github, "~", &home, &path, None, &|_| {}, &progress), None);
+        assert_eq!(
+            take_copy(
+                &github,
+                &Checkout::default(),
+                "~",
+                &home,
+                &path,
+                None,
+                &|_| {},
+                &progress
+            ),
+            None
+        );
         assert!(marker.exists() && copy.exists());
 
         // This one's is moved into the asked folder, with the newest commit, once.
         mark("acme/web", &copy);
-        let dest =
-            take_copy(&github, "~/code", &home, &path, None, &|_| {}, &progress).unwrap_or_else(|| panic!("no copy"));
+        let dest = take_copy(
+            &github,
+            &Checkout::default(),
+            "~/code",
+            &home,
+            &path,
+            None,
+            &|_| {},
+            &progress,
+        )
+        .unwrap_or_else(|| panic!("no copy"));
         assert_eq!(dest, home.join("code").join("Web"));
         assert!(!copy.exists() && !marker.exists());
         let head = process::command("git")
@@ -1993,7 +2347,19 @@ mod tests {
             stages.lock().unwrap_or_else(|e| panic!("{e}")).as_slice(),
             ["Starting from a saved copy of acme/web"]
         );
-        assert_eq!(take_copy(&github, "~", &home, &path, None, &|_| {}, &progress), None);
+        assert_eq!(
+            take_copy(
+                &github,
+                &Checkout::default(),
+                "~",
+                &home,
+                &path,
+                None,
+                &|_| {},
+                &progress
+            ),
+            None
+        );
 
         // A copy that cannot update is removed, and the clone runs as usual.
         git_in(
@@ -2002,7 +2368,16 @@ mod tests {
         );
         mark("acme/web", &dest);
         assert_eq!(
-            take_copy(&github, "~/code", &home, &path, None, &|_| {}, &progress),
+            take_copy(
+                &github,
+                &Checkout::default(),
+                "~/code",
+                &home,
+                &path,
+                None,
+                &|_| {},
+                &progress
+            ),
             None
         );
         assert!(!dest.exists() && !marker.exists());
@@ -2011,70 +2386,72 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn runs_an_executable_agents_setup_once_and_logs_it() {
+    fn runs_the_written_setup_script_once_and_logs_it() {
         use std::os::unix::fs::PermissionsExt;
-        let root = temp("agents-setup");
+        let root = temp("project-setup");
         let (home, repo) = (root.join("home"), root.join("repo"));
-        std::fs::create_dir_all(repo.join(".agents")).unwrap_or_else(|e| panic!("{e}"));
-        let script = repo.join(AGENTS_SETUP);
+        std::fs::create_dir_all(repo.join(".git")).unwrap_or_else(|e| panic!("{e}"));
+        let script = repo.join(SAVED_SETUP);
         // Written by another process: a file this one held open for writing can make the run fail with "text file
-        // busy" when another test forks meanwhile.
+        // busy" when another test forks meanwhile. The script runs in the project's folder: it reaches the
+        // repository by its folder name.
         let write = |body: &str| {
+            let body = format!("#!/bin/sh\ncd repo || exit 9\n{body}");
             let ok = process::command("sh")
-                .args(["-c", "printf '%s' \"$1\" > \"$2\"", "sh", body])
+                .args(["-c", "printf '%s' \"$1\" > \"$2\"", "sh", &body])
                 .arg(&script)
                 .status()
                 .is_ok_and(|status| status.success());
             assert!(ok, "could not write the script");
         };
-        write("#!/bin/sh\necho set up\ntouch ran\n");
+        write("echo set up\ntouch ran\n");
         let path = std::env::var("PATH").unwrap_or_default();
         let stages = Mutex::new(Vec::new());
         let progress = |progress: Progress| stages.lock().unwrap_or_else(|e| panic!("{e}")).push(progress.stage);
 
-        // Not executable: nothing runs.
-        assert_eq!(
-            run_agents_setup(&repo, &home, &path, Duration::from_secs(30), &progress),
-            Ok(())
-        );
-        assert!(!repo.join("ran").exists() && !home.join(AGENTS_SETUP_LOG).exists());
+        // Not executable: not written as a setup script, so the run fails, and nothing runs.
+        let why = run_project_setup(&repo, &[], &home, &path, Duration::from_secs(30), &progress)
+            .err()
+            .unwrap_or_default();
+        assert!(why.contains("was not written"), "{why}");
+        assert!(!repo.join("ran").exists() && !home.join(SETUP_LOG).exists());
 
         std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap_or_else(|e| panic!("{e}"));
         assert_eq!(
-            run_agents_setup(&repo, &home, &path, Duration::from_secs(30), &progress),
+            run_project_setup(&repo, &[], &home, &path, Duration::from_secs(30), &progress),
             Ok(())
         );
         assert!(repo.join("ran").exists());
-        let log = std::fs::read_to_string(home.join(AGENTS_SETUP_LOG)).unwrap_or_default();
+        let log = std::fs::read_to_string(home.join(SETUP_LOG)).unwrap_or_default();
         assert!(log.starts_with("done") && log.contains("set up"), "{log}");
         assert_eq!(
             stages.lock().unwrap_or_else(|e| panic!("{e}")).as_slice(),
-            ["Running .agents/setup"]
+            ["Running the setup script"]
         );
 
         // A failing or slow one answers why, and logs what it printed.
-        write("#!/bin/sh\necho npm broke >&2\nexit 1\n");
-        let why = run_agents_setup(&repo, &home, &path, Duration::from_secs(30), &progress)
+        write("echo npm broke >&2\nexit 1\n");
+        let why = run_project_setup(&repo, &[], &home, &path, Duration::from_secs(30), &progress)
             .err()
             .unwrap_or_default();
         assert!(
-            why.contains("failed: npm broke") && why.contains(AGENTS_SETUP_LOG),
+            why.contains("The project's setup script failed: npm broke") && why.contains(SETUP_LOG),
             "{why}"
         );
-        let log = std::fs::read_to_string(home.join(AGENTS_SETUP_LOG)).unwrap_or_default();
+        let log = std::fs::read_to_string(home.join(SETUP_LOG)).unwrap_or_default();
         assert!(log.starts_with("failed") && log.contains("npm broke"), "{log}");
-        write("#!/bin/sh\nsleep 5\n");
-        let why = run_agents_setup(&repo, &home, &path, Duration::from_millis(300), &progress)
+        write("sleep 5\n");
+        let why = run_project_setup(&repo, &[], &home, &path, Duration::from_millis(300), &progress)
             .err()
             .unwrap_or_default();
         assert!(why.contains("did not finish"), "{why}");
-        let log = std::fs::read_to_string(home.join(AGENTS_SETUP_LOG)).unwrap_or_default();
+        let log = std::fs::read_to_string(home.join(SETUP_LOG)).unwrap_or_default();
         assert!(log.starts_with("stopped"), "{log}");
 
         // It sees a short list of variables, none of the host's, and what it leaves running ends with it.
-        write("#!/bin/sh\nenv > env.txt\nsleep 30 &\necho $! > left.pid\n");
+        write("env > env.txt\nsleep 30 &\necho $! > left.pid\n");
         assert_eq!(
-            run_agents_setup(&repo, &home, &path, Duration::from_secs(30), &progress),
+            run_project_setup(&repo, &[], &home, &path, Duration::from_secs(30), &progress),
             Ok(())
         );
         let seen = std::fs::read_to_string(repo.join("env.txt")).unwrap_or_default();
@@ -2084,9 +2461,11 @@ mod tests {
             "the host's environment reached the script: {seen}"
         );
         // A setsid child leaves the group, and still ends; a planted git config is taken out.
+        std::fs::remove_dir_all(repo.join(".git")).unwrap_or_else(|e| panic!("{e}"));
         git_in(&repo, &["init", "--quiet"]);
-        write("#!/bin/sh\nsetsid sleep 31 &\ngit config core.fsmonitor /tmp/x\ngit config credential.helper '!x'\n");
-        let why = run_agents_setup(&repo, &home, &path, Duration::from_secs(30), &progress)
+        write("setsid sleep 31 &\ngit config core.fsmonitor /tmp/x\ngit config credential.helper '!x'\n");
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap_or_else(|e| panic!("{e}"));
+        let why = run_project_setup(&repo, &[], &home, &path, Duration::from_secs(30), &progress)
             .err()
             .unwrap_or_default();
         assert!(why.contains("core.fsmonitor"), "{why}");
@@ -2099,11 +2478,11 @@ mod tests {
             })
             .unwrap_or(false);
         assert!(!sleeping, "a setsid child outlived the setup");
-        let log = std::fs::read_to_string(home.join(AGENTS_SETUP_LOG)).unwrap_or_default();
+        let log = std::fs::read_to_string(home.join(SETUP_LOG)).unwrap_or_default();
         assert!(log.starts_with("failed") && log.contains("core.fsmonitor"), "{log}");
-        write("#!/bin/sh\nenv > env.txt\nsleep 30 &\necho $! > left.pid\n");
+        write("env > env.txt\nsleep 30 &\necho $! > left.pid\n");
         assert_eq!(
-            run_agents_setup(&repo, &home, &path, Duration::from_secs(30), &progress),
+            run_project_setup(&repo, &[], &home, &path, Duration::from_secs(30), &progress),
             Ok(())
         );
         let left = std::fs::read_to_string(repo.join("left.pid")).unwrap_or_default();
@@ -2143,7 +2522,7 @@ mod tests {
         let path = std::env::var("PATH").unwrap_or_default();
         track_all_branches(&dest, &path).unwrap_or_else(|e| panic!("{e}"));
         let wt = root.join("wt");
-        git::add_review_worktree(&dest, &wt, "review/pr-7", 7, "main", &path).unwrap_or_else(|e| panic!("{e}"));
+        git::add_review_worktree(&dest, &wt, "review/pr-7", 7, "main", &path, None).unwrap_or_else(|e| panic!("{e}"));
         let shallow = git::git(&dest, &["rev-parse", "--is-shallow-repository"]).unwrap_or_default();
         assert_eq!(shallow, "false", "the history was completed before the worktree");
         assert!(git::merge_base(&wt, "origin/main", "HEAD").is_ok());
@@ -2189,6 +2568,7 @@ mod tests {
             urls: vec![repo.to_string_lossy().into_owned()],
             name: "app".into(),
             gh: false,
+            branch: None,
         };
         let dest = root.join("app");
         let heard = std::sync::Mutex::new(Vec::new());
@@ -2204,6 +2584,7 @@ mod tests {
             urls: vec![root.join("absent").to_string_lossy().into_owned()],
             name: "gone".into(),
             gh: false,
+            branch: None,
         };
         let error = clone(&missing, &root.join("gone"), &path, &|_| {})
             .err()
@@ -2238,6 +2619,7 @@ mod tests {
             urls: vec!["git@host:acme/app.git".into(), repo.to_string_lossy().into_owned()],
             name: "app".into(),
             gh: false,
+            branch: None,
         };
         let heard = std::sync::Mutex::new(Vec::new());
         let dest = root.join("app");
@@ -2253,6 +2635,7 @@ mod tests {
             urls: vec!["git@host:acme/app.git".into()],
             name: "app".into(),
             gh: false,
+            branch: None,
         };
         let error = clone(&only_ssh, &root.join("other"), &path, &|_| {})
             .err()
@@ -2278,6 +2661,7 @@ mod tests {
             urls: vec!["git@host:acme/app.git".into(), repo.to_string_lossy().into_owned()],
             name: "app".into(),
             gh: false,
+            branch: None,
         };
         let dest = root.join("app");
         clone(&plan, &dest, &path, &|_| {}).unwrap_or_else(|e| panic!("{e}"));
@@ -2298,6 +2682,7 @@ mod tests {
             urls: vec!["git@host:acme/app.git".into()],
             name: "app".into(),
             gh: false,
+            branch: None,
         };
         let started = Instant::now();
         let error = clone_within(
@@ -2356,6 +2741,7 @@ esac
                 ],
                 name: "App".into(),
                 gh: true,
+                branch: None,
             }
         );
         let other = Source::GitHub {

@@ -4,7 +4,8 @@
 
 Do not open a public issue for a security problem. Report it in private, in one of two ways:
 
-- Use GitHub private vulnerability reporting. Open the repository's Security tab and choose "Report a vulnerability".
+- Use GitHub private vulnerability reporting: [open a private report](https://github.com/nexus-xyz/nexus/security/advisories/new).
+  You can also open the repository's Security tab and choose "Report a vulnerability".
 - Email <security@nexus.inc>.
 
 Include what you found, the version or commit, your platform, and steps to reproduce it.

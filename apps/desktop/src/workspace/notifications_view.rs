@@ -93,7 +93,7 @@ impl ThisComputer {
 
     /// Saves a change to this computer's notification settings, as the Nexus app does. `None` while the Nexus app
     /// owns the file: nothing changes. Otherwise whether it saved; when not, the note says why.
-    fn change(&mut self, change: impl FnOnce(&mut Settings)) -> Option<bool> {
+    pub(in crate::workspace) fn change(&mut self, change: impl FnOnce(&mut Settings)) -> Option<bool> {
         if !crate::desktop_settings::writable() {
             return None;
         }

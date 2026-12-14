@@ -20,6 +20,7 @@ use super::cloud_default::InProject;
 use super::code_dock::text_button;
 use super::code_view::{ASLEEP_UNREAD, CodeView};
 use super::new_code::LaunchMenu;
+use super::project_page::Tab;
 use super::{SettingsSection, View, Workspace, glyph};
 use crate::cloud::setup_line::{self, Blocker};
 use crate::cloud::waiting::{Message, Push, Waiting};
@@ -287,7 +288,7 @@ impl Workspace {
 
     /// The cloud setup arrived. Once cloud machines are available again, a cloud start that waited for them goes on
     /// (`setup::done`).
-    fn cloud_account_read(
+    pub(super) fn cloud_account_read(
         &mut self,
         account: Result<CloudAccount, SharedString>,
         window: &mut Window,
@@ -337,11 +338,21 @@ impl Workspace {
         }
     }
 
-    /// The steps the new cloud session still needs, for its agent; empty once the setup is done or not read yet.
+    /// The steps the new cloud session still needs, for its agent and its start (who pays, and whether it has a
+    /// repository); empty once the setup is done or not read yet.
     fn cloud_missing(&self) -> Vec<Check> {
         match &self.cloud_ui.account {
             Some(Ok(account)) => {
-                words::missing(self.code_form.agent, account.claude.connected, account.github.connected)
+                let start = words::Start {
+                    via: self.code_form.effective_via(),
+                    repository: !self.code_form.plain,
+                };
+                words::missing(
+                    self.code_form.agent,
+                    start,
+                    account.claude.connected,
+                    account.github.connected,
+                )
             }
             _ => Vec::new(),
         }
@@ -349,7 +360,7 @@ impl Workspace {
 
     /// Why a new cloud session cannot start now, as one line; None when it can.
     pub(super) fn cloud_blocker(&self) -> Option<SharedString> {
-        if crate::cloud::get().is_none() {
+        if !cloud_runs() {
             return Some(NOT_HERE.into());
         }
         if let Some(refused) = words::plan_refused_line(self.code_form.agent, self.code_form.effective_via()) {
@@ -374,7 +385,7 @@ impl Workspace {
         if !self.cloud_ui.on || self.code_form.starting.is_some() {
             return None;
         }
-        if crate::cloud::get().is_none() {
+        if !cloud_runs() {
             return Some(self.render_cloud_read_only(palette, cx));
         }
         match &self.cloud_ui.account {
@@ -440,10 +451,13 @@ impl Workspace {
                             .flex_1()
                             .gap(px(2.))
                             .child(title_line("Finish setting up Cloud first", palette))
-                            .child(note_line(
-                                format!("Still to do: {}. You do this once, on this computer.", names.join(", ")),
-                                palette,
-                            )),
+                            .child(
+                                note_line(
+                                    format!("Still to do: {}. You do this once, on this computer.", names.join(", ")),
+                                    palette,
+                                )
+                                .debug_selector(|| format!("cloud-setup-steps-{}", names.join("-"))),
+                            ),
                     ),
             )
             .child(
@@ -560,7 +574,7 @@ impl Workspace {
             cx.notify();
             return false;
         }
-        // No project: no repository, so nothing is cloned (`cloud::start_session`).
+        // No project: no repository, so nothing is cloned (`cloud::project_start::start`).
         let repo = match self.cloud_ui.repo.clone() {
             _ if self.code_form.plain => String::new(),
             Some(repo) => repo.url,
@@ -570,12 +584,14 @@ impl Workspace {
         let mut attachments = std::mem::take(&mut self.draft);
         let prompt = attachments.take_artifacts(&prompt, self.gateway.url());
         let form = &self.code_form;
+        let model = self.opencode_model(form.agent, form.model.clone());
+        let effort = form.effort.filter(|_| model == form.model);
         let new = NewSession {
             project_id: String::new(),
             agent: form.agent,
-            model: form.model.clone(),
+            model,
             permission_mode: form.mode.as_str().to_string(),
-            effort: form.effort,
+            effort,
             via: form.effective_via(),
             provider: None,
             worktree: false,
@@ -584,23 +600,28 @@ impl Workspace {
             text: prompt,
             attachments,
         };
-        // In a Cloud ready Gateway project, Gateway starts it with all the project's repositories.
-        let project = self
-            .project_start(cx)
-            .map(|project| crate::cloud::project_start::ProjectRun::new(project.id, project.name));
+        // In a Cloud ready Gateway project, Gateway starts it with all the project's repositories. Outside one, it
+        // starts it from the picked repository alone, or with no repository: an empty workspace.
+        let run = match self.project_start(cx) {
+            Some(project) => crate::cloud::project_start::ProjectRun::new(project.id),
+            None => crate::cloud::run_of(&repo),
+        };
         let start = CloudStart {
             request_id: uuid::Uuid::new_v4().to_string(),
             repo,
             new: new.clone(),
             waiting: Waiting::default(),
-            cloning: Default::default(),
-            project,
+            run,
+            memory: None,
         };
         self.begin_launch_motion(cx);
         let launch_motion = self.launch_motion.clone();
+        // A voice call whose spoken turn starts the session goes on in it (`session_voice.rs`).
+        let voice = self.code_state.voice.set_aside();
         self.reset_chat(cx);
         self.launch_motion = launch_motion;
-        self.open_chat.set_title(words::session_title(&new.text).into());
+        self.open_chat
+            .edit_head(cx, |head| head.set_title(words::session_title(&new.text).into()));
         let mut view = CodeView::pending(new, window, cx);
         if let Some(pending) = &mut view.pending {
             pending.cloud = Some(start.clone());
@@ -608,6 +629,7 @@ impl Workspace {
         let draft = view.id.clone();
         self.hold_section_start(&draft, None);
         self.set_view(View::Code(view), cx);
+        self.code_state.voice.bring_back(voice, &draft, cx);
         self.scroll.scroll_to_bottom();
         self.run_cloud_start(draft, start, window, cx);
         true
@@ -639,9 +661,20 @@ impl Workspace {
         self.upload_view();
         self.code_form.starting = Some(draft.clone());
         self.cloud_ui.starting = Some(start.clone());
+        // The notes the session gets, read-only: read again at each start, so Try again sends what is true now.
+        let memory = start.repo_url().map(|repo| {
+            let read = super::cloud_memory::MemoryRead::start(&self.projects, repo, |id| self.runs(id));
+            (read, repo.to_string())
+        });
         crate::code_run::runtime().spawn(async move {
+            let mut start = start;
+            start.memory = match memory {
+                Some((read, repo)) => super::cloud_memory::cloud_memory(read, repo).await,
+                None => None,
+            };
             let machines = crate::machines::get();
-            let made = crate::cloud::start_session(&machines, &cloud, &crate::desktop_settings::load, &start).await;
+            let made =
+                crate::cloud::project_start::start(&machines, &cloud, &crate::desktop_settings::load, &start).await;
             let event = match made {
                 _ if start.waiting.ended() => CodeEvent::Changed,
                 Ok(id) => CodeEvent::Created { draft, id },
@@ -784,15 +817,37 @@ impl Workspace {
         let mode = self.org_scope.projects_mode.read(cx);
         let (checked, blocked) = self.cloud_ui.default_row(mode, &self.groups.groups)?;
         let this = cx.entity().downgrade();
+        // Why it runs here opens the project's own page on Setup, as its row's chip does (`project_link`).
+        let setup = this.clone();
+        let open_setup = self.cloud_ui.project.as_ref().map(|_| {
+            let this = setup;
+            std::rc::Rc::new(move |window: &mut Window, cx: &mut App| {
+                if let Err(error) = this.update(cx, |this, cx| this.open_project_setup(window, cx)) {
+                    eprintln!("nexus-desktop-gpui: project setup: {error}");
+                }
+            }) as std::rc::Rc<dyn Fn(&mut Window, &mut App)>
+        });
         Some(super::projects_mode::DefaultRow {
             checked,
             blocked,
+            open_setup,
             pick: std::rc::Rc::new(move |window, cx| {
                 if let Err(error) = this.update(cx, |this, cx| this.pick_project_default(window, cx)) {
                     eprintln!("nexus-desktop-gpui: cloud default: {error}");
                 }
             }),
         })
+    }
+
+    /// The project's page on Setup, opened from its row in Runs on while its setup is not checked. The launch menu
+    /// closes: the page takes the main area.
+    pub(super) fn open_project_setup(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(project) = self.cloud_ui.project.clone() else {
+            return;
+        };
+        self.overlay.close_launch_menu();
+        let row = format!("{}{}", super::gateway_groups::GATEWAY_KEY, project.id);
+        self.open_project_page(&row, Tab::Setup, window, cx);
     }
 
     /// Gateway refused a project start (`cloud/project_start.rs`): New session opens again with the message, on this
@@ -853,7 +908,7 @@ impl Workspace {
         let Some(start) = self.starting_cloud() else {
             return;
         };
-        let (session, waiting) = (start.session_id(), start.waiting.clone());
+        let (thread, waiting) = (start.thread(), start.waiting.clone());
         let mut attachments = std::mem::take(&mut self.draft);
         let message = Message {
             id: 0,
@@ -862,8 +917,10 @@ impl Workspace {
         };
         match waiting.push(message) {
             Push::Late(message) => {
-                if let Some(runs) = self.runs(&session) {
-                    runs.send(session, message.text, message.attachments, false);
+                if let Some(thread) = thread
+                    && let Some(runs) = self.runs(&thread)
+                {
+                    runs.send(thread, message.text, message.attachments, false);
                 }
             }
             // `submit_code` stops a full queue before the composer is cleared; this is its backstop.
@@ -897,12 +954,12 @@ impl Workspace {
     /// Gateway refused shows its words above the composer through it.
     pub(super) fn coming_machine(&self, view: &CodeView) -> Option<CloudView> {
         let session = match view.pending.as_ref().and_then(|pending| pending.cloud.as_ref()) {
-            Some(start) => start.machine_session(),
+            Some(start) => start.machine_session()?,
             None => view.id.clone(),
         };
         self.cloud_machines
             .iter()
-            .find(|machine| machine.info.session_id.as_deref() == Some(session.as_str()))
+            .find(|machine| machine.holds_session(&session))
             .cloned()
     }
 
@@ -912,11 +969,12 @@ impl Workspace {
             .is_some_and(|machine| words::machine_line(&machine, now_ms()).is_some())
     }
 
-    /// The cloud machine session `session` runs on.
+    /// The cloud machine session `session` runs on: Gateway's session id (`cs_…`) or the session on the machine
+    /// (`t_…`), so a sleeping machine's session is found before its threads are read.
     pub(super) fn cloud_machine_of_session(&self, session: &str) -> Option<&CloudView> {
         self.cloud_machines
             .iter()
-            .find(|machine| machine.info.session_id.as_deref() == Some(session))
+            .find(|machine| machine.holds_session(session))
     }
 
     /// Whether the open session's cloud machine sleeps (or is going to sleep).
@@ -1035,10 +1093,9 @@ impl Workspace {
         let machine = self.coming_machine(view);
         let pending = view.pending.as_ref();
         let line = match pending.and_then(|pending| pending.cloud.as_ref()) {
-            Some(start) => words::start_line(
+            Some(_) => words::start_line(
                 machine.as_ref(),
                 pending.and_then(|pending| pending.failed.as_deref()),
-                start.cloning.get().as_ref(),
                 now_ms(),
             ),
             None => words::machine_line(machine.as_ref()?, now_ms())?,
@@ -1053,7 +1110,7 @@ impl Workspace {
         let start = pending.and_then(|pending| pending.cloud.as_ref());
         let end = match &machine {
             Some(machine) => {
-                let session = start.map(CloudStart::session_id).unwrap_or_else(|| view.id.clone());
+                let session = start.map_or_else(|| view.id.clone(), |start| start.end_id(&view.id));
                 let machine = machine.id.clone();
                 Some(
                     text_button("start-end", "End", false, palette)
@@ -1165,7 +1222,7 @@ impl Workspace {
             move |this, ended, window, cx| match ended {
                 Ok(crate::cloud::Ended::Gone) => {
                     // Ended while it started: its waiting messages go, and so does its start.
-                    let ours = |start: &CloudStart| start.session_id() == session || start.machine_session() == session;
+                    let ours = |start: &CloudStart| start.is_session(&session);
                     if let Some(start) = this.cloud_ui.starting.take_if(|start| ours(start)) {
                         start.waiting.end();
                         this.code_form.starting = None;
@@ -1206,7 +1263,7 @@ impl Workspace {
     pub(super) fn cloud_machine_for(&self, session: &str) -> Option<String> {
         self.cloud_machines
             .iter()
-            .find(|machine| machine.info.session_id.as_deref() == Some(session))
+            .find(|machine| machine.holds_session(session))
             .map(|machine| machine.id.clone())
     }
 
@@ -1268,6 +1325,28 @@ fn note_line(text: impl Into<SharedString>, palette: Palette) -> Div {
     div().text_size(px(13.)).text_color(palette.muted).child(text.into())
 }
 
+/// Whether this build runs the cloud machines ([`crate::cloud::get`]).
+fn cloud_runs() -> bool {
+    #[cfg(test)]
+    if CLOUD_FOR_TEST.with(|here| here.get().unwrap_or(false)) {
+        return true;
+    }
+    crate::cloud::get().is_some()
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Whether a test draws the cloud cards as if the cloud machines ran here (`set_cloud_for_test`).
+    static CLOUD_FOR_TEST: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+}
+
+/// Draw the cloud cards in a test as if the cloud machines ran here: a test has no live cloud, and the card is
+/// drawn from the account alone (`Workspace::cloud_ui.account`).
+#[cfg(test)]
+pub(super) fn set_cloud_for_test(runs: bool) {
+    CLOUD_FOR_TEST.with(|here| here.set(Some(runs)));
+}
+
 /// Whether typing in a session on `machine` sends a wake: only something typed, only while the machine sleeps, and
 /// once until it is seen awake again (`settle_wakes` takes it out of `woken`).
 fn take_wake(woken: &mut HashSet<String>, machine: &str, asleep: bool, typed: bool) -> bool {
@@ -1319,8 +1398,8 @@ mod tests {
                 attachments: Default::default(),
             },
             waiting: Waiting::default(),
-            cloning: Default::default(),
-            project: None,
+            run: crate::cloud::project_start::ProjectRun::repo("acme/app"),
+            memory: None,
         };
         start.new.attachments.upload = Some(std::sync::Arc::default());
         for text in ["second", "third"] {
@@ -1528,6 +1607,7 @@ mod tests {
                 queued_until: None,
                 stop_reason: None,
                 repo: None,
+                thread_id: None,
             },
             status,
             progress: error.map(|error| CloudProgress {

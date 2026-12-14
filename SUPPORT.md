@@ -5,9 +5,10 @@ phone app.
 
 ## Ask a question
 
-Ask in [GitHub Discussions](https://github.com/nexus-xyz/nexus/discussions), in the Q&A category.
+Ask in the [Q&A category of GitHub Discussions](https://github.com/nexus-xyz/nexus/discussions/categories/q-a).
 Search first: someone may have asked already.
 Share your Nexus version, your operating system and what you tried.
+The [documentation](https://nexus.inc/docs) may answer it too.
 
 ## Report a bug or ask for a feature
 
@@ -17,7 +18,8 @@ Do not post secrets, tokens or private code in an issue.
 
 ## Report a security problem
 
-Do not open a public issue. Follow [SECURITY.md](SECURITY.md) and report it in private.
+Do not open a public issue. [Report it in private](https://github.com/nexus-xyz/nexus/security/advisories/new),
+as [SECURITY.md](SECURITY.md) says.
 
 ## Account or billing help
 
@@ -28,7 +30,8 @@ Do not post account secrets or payment details there.
 
 ## What to expect
 
-We aim to give a first response within a few working days. This matches [CONTRIBUTING.md](CONTRIBUTING.md).
-We cannot promise a fix date.
+A maintainer gives a first response to a new issue within two working days, Monday to Friday.
+A first response is an answer, a question or a label. We cannot promise a fix date.
+[CONTRIBUTING.md](CONTRIBUTING.md#what-to-expect) says what to expect for pull requests.
 
 To change the code yourself, read [CONTRIBUTING.md](CONTRIBUTING.md).

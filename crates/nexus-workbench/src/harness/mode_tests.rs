@@ -95,13 +95,6 @@ fn every_agents_mode_settings() {
                 "{mode:?} {case}"
             );
         }
-        #[cfg(feature = "cursor")]
-        for (mode, expected) in [(PermissionMode::AcceptEdits, "agent"), (PermissionMode::Plan, "plan")] {
-            assert_eq!(
-                harness(SessionAgent::Cursor).mode_settings(mode, &run),
-                settings(&[("modeId", expected)])
-            );
-        }
         #[cfg(feature = "grok")]
         for (mode, id, auto, app, terminal) in [
             (M::Default, "ask", "false", "ask", "Grok and the Terminal tab ask"),
@@ -187,12 +180,11 @@ fn every_agents_mode_settings() {
             if sandboxed {
                 launch.push(("--sandbox", "on"));
             }
-            for tools in [None, Some((false, false)), Some((true, true))] {
+            for tools in [None, Some(false), Some(true)] {
                 let facts = RunFacts {
-                    app_tools: tools.map(|(crew, terminal)| crate::orchestra::Toolsets {
+                    app_tools: tools.map(|crew| crate::orchestra::Toolsets {
                         crew,
                         report: true,
-                        terminal,
                         ..Default::default()
                     }),
                     ..run
@@ -201,15 +193,14 @@ fn every_agents_mode_settings() {
                 if tools.is_some() {
                     expected.push(("nexus_app tools", permission.unwrap_or(mode_id)));
                 }
+                expected.push(("Terminal tools", "unavailable"));
                 if sandboxed || tools.is_some() {
-                    let (crew, terminal) = tools.unwrap_or_default();
                     let status = |offered| match (sandboxed, offered) {
                         (true, _) => "unavailable in the sandbox",
                         (false, true) => "offered",
                         (false, false) => "unavailable",
                     };
-                    expected.push(("Terminal tools", status(terminal)));
-                    expected.push(("Subsession tools", status(crew)));
+                    expected.push(("Subsession tools", status(tools.unwrap_or_default())));
                 }
                 assert_eq!(
                     harness(SessionAgent::Antigravity).mode_settings(mode, &facts),
@@ -249,8 +240,6 @@ fn every_agent_has_a_supported_default_mode() {
                 assert_eq!(harness.default_mode(), PermissionMode::Default);
                 &[PermissionMode::Default, PermissionMode::Plan, PermissionMode::Auto]
             }
-            #[cfg(feature = "cursor")]
-            SessionAgent::Cursor => &[PermissionMode::AcceptEdits, PermissionMode::Plan],
             #[cfg(feature = "opencode")]
             SessionAgent::Opencode => &[
                 PermissionMode::Default,
@@ -262,8 +251,6 @@ fn every_agent_has_a_supported_default_mode() {
         };
         assert_eq!(harness.offered_modes(), expected, "{agent:?}");
         let no_auto_reason = match agent {
-            #[cfg(feature = "cursor")]
-            SessionAgent::Cursor => Some("Cursor has no Auto mode: use Agent or Plan."),
             #[cfg(feature = "opencode")]
             SessionAgent::Opencode => {
                 Some("OpenCode has no Auto mode: it has no reviewer that decides which actions run.")
@@ -282,8 +269,6 @@ fn restart_policy_matches_every_acp_mode_mapping() {
     for agent in SessionAgent::ALL {
         let profile = match agent {
             SessionAgent::Antigravity => antigravity::ACP_PROFILE,
-            #[cfg(feature = "cursor")]
-            SessionAgent::Cursor => cursor::ACP_PROFILE,
             #[cfg(feature = "opencode")]
             SessionAgent::Opencode => opencode::ACP_PROFILE,
             #[cfg(feature = "grok")]

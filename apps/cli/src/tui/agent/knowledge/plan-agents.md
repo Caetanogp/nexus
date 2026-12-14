@@ -18,26 +18,10 @@ nexus agy -p "hello"    # arguments go to agy unchanged
 - It does not start while `~/.gemini/antigravity-cli/settings.json` sets `modelProvider`, which selects an API key. Removing that key fixes it.
 - It gets no page instructions and no skills from Nexus.
 
-Nexus Desktop sessions with Antigravity 1.5.24 or later can use subsession and Terminal tools.
+Nexus Desktop sessions with Antigravity 1.5.24 or later can use subsession tools.
 Antigravity applies its own permission mode to these calls. Nexus passes its approval requests to you.
-Antigravity keeps its own shell and prefers the Terminal tab when the tools are available.
-Nexus withholds subsession and Terminal tools in the sandbox. A subsession can still use `report_to_parent`.
-
-## Cursor
-
-`nexus cursor-agent` starts Cursor's CLI (`cursor-agent`) on the person's own Cursor plan.
-
-```sh
-nexus cursor-agent -p "hello"    # arguments go to cursor-agent unchanged
-```
-
-- It runs on macOS and Linux. On Windows, Nexus refuses to start it.
-- To resume a conversation, put `cursor-agent`'s own `--resume <id>` after `--`.
-- Its calls go straight to Cursor. Nexus records the session and charges nothing. It reads no token counts for it.
-- `--api` and `--model auto` are refused with `route_unsupported` or a usage error.
-- The person signs it in once with `cursor-agent login`. Nexus checks that sign-in with `cursor-agent status`.
-- A run on the plan drops the variables that would sign it in another way or send its calls elsewhere, such as `CURSOR_API_KEY`.
-- It gets no page instructions, no skills and no screen recording from Nexus.
+Antigravity runs shell commands with `run_command`. Terminal tools are unavailable.
+A sandboxed subsession can only use `report_to_parent`.
 
 ## Grok
 
@@ -66,11 +50,14 @@ Grok documents its [installation](https://docs.x.ai/build/overview),
 
 ## OpenCode
 
-On a cloud machine, OpenCode runs on Nexus credits (Team API).
+On a cloud machine, OpenCode runs on Team API.
+Gateway pays its calls with one of the organization's own provider keys, never with Nexus credits.
 Pick OpenCode, or an open-weight model, for a Cloud session in Nexus Desktop or on the website.
+In Nexus Desktop, the model menu also lists the organization's open-weight models as OpenCode rows on this computer.
+Pick one before the first message. The session runs on the organization's budget.
 Nexus configures OpenCode's provider. You configure nothing.
 OpenCode never runs on a personal plan.
-On Linux, Nexus Desktop can also start OpenCode locally with the provider configured in OpenCode.
+On macOS and Linux, Nexus Desktop can also start OpenCode locally with the provider configured in OpenCode.
 Signed-in sessions on this computer or a remote server linked to Desktop can use Nexus tools and the Browser tab.
 Nexus tools include shared memory locally.
 In Desktop, turn on **Let agents start subsessions** in Settings under Subsessions.
@@ -81,7 +68,7 @@ Ask first and Accept edits ask in the Terminal tab before running commands or op
 Ask first and Accept edits ask before Settings tools, unless your OpenCode config allows them.
 They ask before Nexus, browser, and subsession tools, including reads, by default.
 Plan only blocks those tools by default. Full access allows them.
-On Linux, use Settings > Agents > OpenCode to allow read-only Nexus and `nexus_app` tools without asking.
+On macOS and Linux, use Settings > Agents > OpenCode to allow read-only Nexus and `nexus_app` tools without asking.
 The option also allows subsession waits, subscriptions, and reports.
 Browser tools follow the mode.
 Send a message between turns to apply the change to a running OpenCode session.

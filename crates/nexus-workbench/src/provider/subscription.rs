@@ -9,8 +9,8 @@ use nexus_providers::{
 };
 
 use super::{
-    HealthContext, LaunchContext, LaunchRoute, OfferContext, Prepared, Provider, RefusalContext, agent_key,
-    not_offered, open_gateway_session, session_agent, sign_in, signed_out,
+    HealthContext, LaunchContext, LaunchRoute, OfferContext, Prepared, Provider, RefusalContext, not_offered,
+    open_gateway_session, session_agent, sign_in, signed_out,
 };
 use crate::agent_launch::account_of;
 use crate::event::{SessionAgent, Via};
@@ -189,7 +189,7 @@ impl Provider for CliSubscriptionProvider {
             };
             let client = gateway.client;
             let (core_url, key) = sign_in(client, agent)?;
-            let key = agent_key(agent_token, key);
+            let key = agent_token.key(key);
             match credential(Route::Subscription, core_url, key, session_id, None) {
                 Credential::AgentLogin { usage, .. } => Ok(Credential::AgentLogin { account_dir, usage }),
                 other => Ok(other),

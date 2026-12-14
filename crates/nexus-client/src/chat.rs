@@ -1,5 +1,5 @@
 //! Gateway's chat routes: the person's chats, one chat's messages, attachments, rewind and suggestion, the voice
-//! token and the one-shot completion.
+//! token, the voice's speech and the one-shot completion.
 //!
 //! Each path is named once here. The caller sends the call with its own transport. An id is encoded with [`enc`], as
 //! the gateway worker always did, except [`session_form`], which keeps the form encoding the chat menu and the share
@@ -15,6 +15,10 @@ pub const RECENT: &str = "/v1/chat/sessions?limit=50&archived=exclude";
 pub const ARCHIVED: &str = "/v1/chat/sessions?limit=50&archived=only";
 /// `POST`: a short-lived token for the speech socket of dictation and voice mode.
 pub const VOICE_SOCKET: &str = "/v1/chat/voice-token";
+/// `POST`: one piece of a voice-mode answer, up to [`VOICE_SPEECH_MAX_CHARS`] characters, said as `audio/mpeg`.
+pub const VOICE_SPEECH: &str = "/v1/chat/voice-speech";
+/// The longest text one [`VOICE_SPEECH`] says.
+pub const VOICE_SPEECH_MAX_CHARS: usize = 500;
 /// `POST`: one answer to one prompt, without a chat.
 pub const COMPLETIONS: &str = "/v1/chat/completions";
 

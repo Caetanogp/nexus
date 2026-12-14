@@ -10,7 +10,7 @@
 //!
 //! The machine's own setup. When Gateway made the machine for a session on a GitHub repository, for a
 //! person GitHub lets read it, `cloud.json` also has `"setup": { "repo": "<owner/name>", "grant": "<sealed>" }`. The
-//! host then clones the repository and runs its `.agents/setup` at boot, with no app connected (nexus-workbench
+//! host then clones the repository and runs the project's setup script at boot, with no app connected (nexus-workbench
 //! `cloud_setup`). Its GitHub token comes from Gateway ([`GatewayToken`]):
 //!
 //! `POST /v1/cloud/machines/{machineId}/setup-token` with `{ "grant" }` and the machine's own Nexus token, answered
@@ -20,12 +20,21 @@
 //! `"setup": { "repo", "grant", "repos": [{ "repo", "grant" }, ...] }`. `repo` and `grant` are the primary's, as an
 //! older host reads them. The host clones the others beside the primary, each with its own token.
 //!
+//! A machine made for a session that started from a project also names the project and its saved setup script:
+//! `"project": { "projectId", "version", "script" }`. The script runs in the project's folder once every repository
+//! is cloned, as a setup check's does. `script` is null when the project has no saved script: the Nexus default runs.
+//! A repository's own `.agents/setup` never runs.
+//!
 //! Start timing. The host also tells Gateway when the clone is done (`POST /v1/cloud/machines/{machineId}/clone-done`,
 //! not for a saved copy) and when an agent first acts on a thread (`POST .../first-action`), each with no body and
 //! the machine's own Nexus token. Gateway only measures with them. An older Gateway answers 404, which is ignored.
 //!
 //! The grant is no credential by itself: Gateway sealed it for this machine, and it works only with the machine's
 //! own Nexus token. The token is kept in memory only, and never written or printed.
+//!
+//! A machine made for a session that may push also has a push grant: `"push": { "grant": "<sealed>" }`. The host
+//! then points git's helper at itself, sets the author and keeps a token for the agents' `gh` ([`crate::git_push`]).
+//! The token for a push is never on this machine's disk.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -33,7 +42,7 @@ use std::time::Duration;
 
 use futures::future::BoxFuture;
 use nexus_client::Client;
-use nexus_workbench::cloud_setup::{Sibling, TokenError, TokenSource};
+use nexus_workbench::cloud_setup::{Checkout, Sibling, TokenError, TokenSource};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -61,28 +70,79 @@ pub struct CloudFile {
     /// A setup check's project, version and script, when Gateway made the machine for one ([`crate::setup_check`]).
     #[serde(default)]
     pub check: Option<crate::setup_check::CheckFile>,
+    /// The project a session started from, and its saved setup script, when Gateway made the machine for one
+    /// ([`ProjectFile`]).
+    #[serde(default)]
+    pub project: Option<ProjectFile>,
+    /// The machine's git push at boot, when Gateway made it for a session that may push ([`PushFile`]).
+    #[serde(default)]
+    pub push: Option<PushFile>,
 }
 
-/// `cloud.json`'s `setup`: the primary repository and its grant, and a project's repositories in order.
+/// `cloud.json`'s `project`: the project a session started from, and the project's saved setup script and its version.
+/// Both are null when the project has no saved script: the Nexus default runs.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectFile {
+    pub project_id: String,
+    #[serde(default)]
+    pub version: Option<i32>,
+    #[serde(default)]
+    pub script: Option<String>,
+}
+
+/// `cloud.json`'s `push`: Gateway's sealed grant for the session's repositories. It is no credential: it opens only
+/// at Gateway, only for this machine's own Nexus token, and only while the session is open ([`crate::git_push`]).
+#[derive(Clone, PartialEq, Deserialize)]
+pub struct PushFile {
+    pub grant: String,
+}
+
+impl std::fmt::Debug for PushFile {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PushFile").finish_non_exhaustive()
+    }
+}
+
+/// `cloud.json`'s `setup`: the primary repository, its grant and its base branch (null or missing: the default
+/// branch), and a project's repositories in order.
 #[derive(Clone, PartialEq, Deserialize)]
 pub struct SetupFile {
     pub repo: String,
     pub grant: String,
     #[serde(default)]
+    pub branch: Option<String>,
+    #[serde(default)]
     pub repos: Vec<SetupRepo>,
 }
 
-/// GitHub's `owner/name`, and Gateway's grant for the repository's token.
+/// GitHub's `owner/name`, Gateway's grant for the repository's token, its base branch (null or missing: the default
+/// branch) and its folder's name (missing: the repository's name). An older Gateway sends neither.
 #[derive(Clone, PartialEq, Deserialize)]
 pub struct SetupRepo {
     pub repo: String,
     pub grant: String,
+    #[serde(default)]
+    pub branch: Option<String>,
+    #[serde(default)]
+    pub folder: Option<String>,
+}
+
+impl SetupRepo {
+    /// Where its clone goes and which branch it checks out.
+    pub fn checkout(&self) -> Checkout {
+        Checkout {
+            folder: self.folder.clone(),
+            branch: self.branch.clone(),
+        }
+    }
 }
 
 impl std::fmt::Debug for SetupFile {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("SetupFile")
             .field("repo", &self.repo)
+            .field("branch", &self.branch)
             .field("repos", &self.repos)
             .finish_non_exhaustive()
     }
@@ -92,17 +152,21 @@ impl std::fmt::Debug for SetupRepo {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("SetupRepo")
             .field("repo", &self.repo)
+            .field("branch", &self.branch)
+            .field("folder", &self.folder)
             .finish_non_exhaustive()
     }
 }
 
 impl SetupFile {
-    /// The repositories to check out, primary first: `repos` when given, else `repo` alone. A repository that is not
-    /// GitHub's `owner/name`, or is named twice, is left out. None when the primary is not one.
+    /// The repositories to check out, primary first: `repos` when given, else `repo` alone at `branch`. A repository
+    /// that is not GitHub's `owner/name`, or is named twice, is left out. None when the primary is not one.
     pub fn repositories(&self) -> Option<Vec<SetupRepo>> {
         let primary = SetupRepo {
             repo: self.repo.clone(),
             grant: self.grant.clone(),
+            branch: self.branch.clone(),
+            folder: None,
         };
         let listed = if self.repos.is_empty() {
             vec![primary]
@@ -129,6 +193,17 @@ impl CloudFile {
         serde_json::from_str::<CloudFile>(&text)
             .ok()
             .filter(|file| !file.machine_id.trim().is_empty())
+    }
+
+    /// The project's saved setup script, if any. A setup check runs the script it checks. Else a project session runs
+    /// its project's saved script. A blank script is none, and none runs the Nexus default.
+    pub fn setup_script(&self) -> Option<String> {
+        let script = match (&self.check, &self.project) {
+            (Some(check), _) => check.script.clone(),
+            (None, Some(project)) => project.script.clone(),
+            (None, None) => None,
+        };
+        script.filter(|script| !script.trim().is_empty())
     }
 }
 
@@ -230,7 +305,7 @@ pub async fn beat(server: &Server, sources: &Sources) {
 
 /// How often the host looks for `cloud.json` before it starts the machine's own setup: the cloud provider may write it after the
 /// host started.
-const SETUP_LOOK: Duration = Duration::from_secs(2);
+pub(crate) const SETUP_LOOK: Duration = Duration::from_secs(2);
 
 /// Starts the machine's own setup once `cloud.json` is there and names one ([`SetupFile`]); returns at once when it
 /// names none. It also gives the repository's `.agents/resume` its environment ([`HeadlessHost::resume_env`]). The state is saved in `state` (`~/.nexus/host/setup.json`).
@@ -250,36 +325,52 @@ pub async fn begin_setup(
         return;
     };
     let primary = repos.remove(0);
+    let history_secrets = host.history_secrets().cloned();
     let token = |grant: String| {
+        if let Some(secrets) = &history_secrets {
+            secrets.remember([grant.as_str()]);
+        }
         Arc::new(GatewayToken {
             sources: sources.clone(),
             grant,
+            history_secrets: history_secrets.clone(),
         })
     };
     let siblings = repos
         .into_iter()
         .map(|entry| Sibling {
+            checkout: entry.checkout(),
             repo: entry.repo,
             token: token(entry.grant),
         })
         .collect();
+    server.api.set_cloud_setup_checkout(primary.checkout());
     // `.agents/resume` waits until `agent.env` contains an allowed pair.
+    let report_secrets = host.upload_secrets();
     server.api.set_cloud_resume_env(Arc::new(move || host.resume_env()));
-    // A setup check runs the project's saved script, when it has one, and reports how it went.
+    // The setup script and `.agents/resume` get the project's secrets, asked of Nexus as each starts.
     server
         .api
-        .set_cloud_setup_script(file.check.as_ref().and_then(|check| check.script.clone()));
+        .set_cloud_project_env(Arc::new(crate::project_secrets::FromNexus {
+            cloud: sources.cloud.clone(),
+            credentials: sources.credentials.clone(),
+        }));
+    // A setup check, or a session started from a project, runs the project's saved script when it has one, else the
+    // Nexus default. A check also reports how it went.
+    server.api.set_cloud_setup_script(file.setup_script());
     let repo = primary.repo.clone();
     server
         .api
         .begin_cloud_setup(primary.repo, siblings, state, token(primary.grant));
-    if file.check.is_some() {
-        tokio::spawn(crate::setup_check::watch(server.clone(), sources.clone(), file, repo));
+    if file.check.is_some()
+        && let Some(secrets) = report_secrets
+    {
+        tokio::spawn(crate::setup_check::watch(server, sources, file, repo, secrets));
     }
 }
 
 /// GitHub's `owner/name`: two names of letters, digits, `-`, `_` and `.`.
-fn valid_repo(repo: &str) -> bool {
+pub(crate) fn valid_repo(repo: &str) -> bool {
     let name = |part: &str| {
         !part.is_empty()
             && !part.starts_with(['-', '.'])
@@ -295,6 +386,7 @@ fn valid_repo(repo: &str) -> bool {
 pub struct GatewayToken {
     sources: Sources,
     grant: String,
+    history_secrets: Option<crate::secrets::HistorySecrets>,
 }
 
 impl TokenSource for GatewayToken {
@@ -336,6 +428,7 @@ impl TokenSource for GatewayToken {
 
     fn token(&self) -> BoxFuture<'static, Result<String, TokenError>> {
         let (sources, grant) = (self.sources.clone(), self.grant.clone());
+        let history_secrets = self.history_secrets.clone();
         Box::pin(async move {
             let file =
                 CloudFile::load(&sources.cloud).ok_or_else(|| TokenError::Failed("cloud.json is gone".into()))?;
@@ -358,12 +451,15 @@ impl TokenSource for GatewayToken {
                 )
                 .await
                 .map_err(token_error)?;
-            answer
+            let token = answer
                 .get("token")
                 .and_then(Value::as_str)
                 .filter(|token| !token.is_empty())
-                .map(str::to_string)
-                .ok_or_else(|| TokenError::Withdrawn("Gateway gave no token for the repository".into()))
+                .ok_or_else(|| TokenError::Withdrawn("Gateway gave no token for the repository".into()))?;
+            if let Some(secrets) = history_secrets {
+                secrets.remember([token]);
+            }
+            Ok(token.to_string())
         })
     }
 }
@@ -523,6 +619,50 @@ mod tests {
         assert_eq!(token_error(refused(502)), TokenError::Failed("no".into()));
     }
 
+    fn cloud_file(text: &str) -> CloudFile {
+        serde_json::from_str(text).unwrap_or_else(|e| panic!("{e}"))
+    }
+
+    #[test]
+    fn a_project_session_runs_its_project_saved_script() {
+        let file = cloud_file(
+            r#"{"machineId":"m1","setup":{"repo":"acme/web","grant":"g"},
+                "project":{"projectId":"prj_abcdefghijkl","version":4,"script":"make deps"}}"#,
+        );
+        assert_eq!(
+            file.project,
+            Some(ProjectFile {
+                project_id: "prj_abcdefghijkl".into(),
+                version: Some(4),
+                script: Some("make deps".into()),
+            })
+        );
+        assert_eq!(file.setup_script(), Some("make deps".into()));
+        // No saved script, or a blank one: the Nexus default runs.
+        for project in [
+            r#"{"projectId":"prj_abcdefghijkl","version":null,"script":null}"#,
+            r#"{"projectId":"prj_abcdefghijkl"}"#,
+            r#"{"projectId":"prj_abcdefghijkl","version":2,"script":"  \n"}"#,
+        ] {
+            let file = cloud_file(&format!(r#"{{"machineId":"m1","project":{project}}}"#));
+            assert_eq!(file.setup_script(), None, "{project}");
+        }
+        // A machine from a repository alone, as before projects.
+        assert_eq!(cloud_file(r#"{"machineId":"m1"}"#).setup_script(), None);
+    }
+
+    #[test]
+    fn a_setup_check_runs_the_script_it_checks() {
+        let check = cloud_file(r#"{"machineId":"m1","check":{"projectId":"prj_1","version":3,"script":"make deps"}}"#);
+        assert_eq!(check.setup_script(), Some("make deps".into()));
+        // A check of the repository's own setup runs it, whatever else the file names.
+        let own = cloud_file(
+            r#"{"machineId":"m1","check":{"projectId":"prj_1","version":null,"script":null},
+                "project":{"projectId":"prj_1","version":3,"script":"make deps"}}"#,
+        );
+        assert_eq!(own.setup_script(), None);
+    }
+
     #[test]
     fn a_cloud_file_needs_a_machine() {
         let dir = std::env::temp_dir().join(format!("nh-cloudfile-{}", std::process::id()));
@@ -537,6 +677,8 @@ mod tests {
                 gateway_url: Some("https://gw".into()),
                 setup: None,
                 check: None,
+                project: None,
+                push: None,
             })
         );
         // A setup check's machine also names the project, the version and its script.
@@ -564,6 +706,10 @@ mod tests {
         assert!(!format!("{setup:?}").contains("sealed"));
         std::fs::write(&path, r#"{"machineId":""}"#).unwrap_or_else(|e| panic!("{e}"));
         assert_eq!(CloudFile::load(&path), None);
+        // A machine for a session that may push has a sealed push grant.
+        std::fs::write(&path, r#"{"machineId":"m1","push":{"grant":"sealed"}}"#).unwrap_or_else(|e| panic!("{e}"));
+        let push = CloudFile::load(&path).and_then(|file| file.push).map(|push| push.grant);
+        assert_eq!(push.as_deref(), Some("sealed"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -605,5 +751,44 @@ mod tests {
             serde_json::from_str(r#"{"repo":"acme/web","grant":"g","repos":[{"repo":"..","grant":"g"}]}"#)
                 .unwrap_or_else(|e| panic!("{e}"));
         assert_eq!(bad_primary.repositories(), None);
+    }
+
+    /// Each repository's base branch and folder, and the primary's branch alone; an older Gateway's file gives the
+    /// default checkout (the repository's name, its default branch).
+    #[test]
+    fn each_repository_carries_its_base_branch_and_folder() {
+        let checkouts = |text: &str| -> Vec<(String, Checkout)> {
+            let setup: SetupFile = serde_json::from_str(text).unwrap_or_else(|e| panic!("{e}"));
+            setup
+                .repositories()
+                .unwrap_or_default()
+                .into_iter()
+                .map(|entry| (entry.repo.clone(), entry.checkout()))
+                .collect()
+        };
+        let at = |folder: Option<&str>, branch: Option<&str>| Checkout {
+            folder: folder.map(String::from),
+            branch: branch.map(String::from),
+        };
+        assert_eq!(
+            checkouts(
+                r#"{"repo":"acme/web","grant":"g","branch":"develop","repos":[
+                    {"repo":"acme/web","grant":"g","branch":"develop","folder":"acme-web"},
+                    {"repo":"other/web","grant":"g","branch":null,"folder":"other-web"}
+                ]}"#
+            ),
+            [
+                ("acme/web".to_string(), at(Some("acme-web"), Some("develop"))),
+                ("other/web".to_string(), at(Some("other-web"), None)),
+            ]
+        );
+        assert_eq!(
+            checkouts(r#"{"repo":"acme/web","grant":"g","branch":"develop"}"#),
+            [("acme/web".to_string(), at(None, Some("develop")))]
+        );
+        assert_eq!(
+            checkouts(r#"{"repo":"acme/web","grant":"g","repos":[{"repo":"acme/web","grant":"g"}]}"#),
+            [("acme/web".to_string(), Checkout::default())]
+        );
     }
 }

@@ -179,6 +179,12 @@ describe("the agent client, against a fake API", () => {
     expect(JSON.parse(seen[0]!.body!)).toEqual({ message: "Hi", stream: true });
   });
 
+  it("marks a voice turn as spoken", async () => {
+    const seen: Seen[] = [];
+    await fake(seen, () => sse(STREAM)).ask("Hi", { voice: true });
+    expect(JSON.parse(seen[0]!.body!)).toEqual({ message: "Hi", stream: true, voice: true });
+  });
+
   it("returns the API's failure, before the stream and inside it, and a stream that stops early", async () => {
     expect(await fake([], () => json(403, { error: "not_a_person", detail: "Use your own key." })).ask("x")).toEqual({
       kind: "failed",

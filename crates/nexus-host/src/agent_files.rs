@@ -42,7 +42,9 @@
 //! # The Nexus CLI's sign-in
 //!
 //! On a cloud machine every agent gets a signed-in `nexus` ([`AgentFiles::nexus_cli`]): the machine's own key, in a
-//! config file under `run/` that `NEXUS_CONFIG` names. The image holds no sign-in, and `run/` is never saved.
+//! config file under `run/` that `NEXUS_CONFIG` names. The image holds no sign-in, and `run/` is never saved. With
+//! `NEXUS_HOST_CLI_REDACTION=1` on the host, that `nexus` has the host redact known secret values from its writes, as
+//! the built-in `nexus` server does.
 //!
 //! # A native session's fence
 //!
@@ -68,11 +70,13 @@ use std::os::unix::fs::PermissionsExt as _;
 use std::path::PathBuf;
 use std::sync::Mutex;
 
-use nexus_credentials::machine_key::{CLI_CONFIG_ENV as NEXUS_CONFIG, CLI_CONFIG_PATH};
+use nexus_credentials::machine_key::{CLI_CONFIG_ENV as NEXUS_CONFIG, CLI_CONFIG_PATH, CLI_REDACTION_FIELD};
 use nexus_credentials::{AGENT_ENV_FILE, person_github};
 use nexus_workbench::cloud_agent::{plan_sign_in_env, token_vars};
 use nexus_workbench::event::{SessionAgent, Via};
 use serde_json::{Map, Value, json};
+
+use crate::secrets::HistorySecrets;
 
 /// GitHub's tokens in `agent.env`, for any agent on any route.
 pub const GITHUB_KEYS: [&str; 2] = person_github::ENV_NAMES;
@@ -104,14 +108,34 @@ const MAX_BYTES: u64 = 256 * 1024;
 pub struct AgentFiles {
     root: PathBuf,
     warned: Mutex<HashSet<&'static str>>,
+    history_secrets: Option<HistorySecrets>,
+    cli_redaction: bool,
 }
+
+/// Turns on [`AgentFiles::with_cli_redaction`] on a cloud machine's host when set to `1`. Off by default.
+pub const CLI_REDACTION_ENV: &str = "NEXUS_HOST_CLI_REDACTION";
 
 impl AgentFiles {
     pub fn new(root: PathBuf) -> AgentFiles {
         AgentFiles {
             root,
             warned: Mutex::new(HashSet::new()),
+            history_secrets: None,
+            cli_redaction: false,
         }
+    }
+
+    /// Has the agent's signed-in `nexus` ([`AgentFiles::nexus_cli`]) ask this host to redact the known secret values
+    /// in each write's body, as the built-in `nexus` server does. Needs [`AgentFiles::with_history_secrets`]: without
+    /// the host's known values there is nothing to redact with.
+    pub(crate) fn with_cli_redaction(mut self, on: bool) -> Self {
+        self.cli_redaction = on;
+        self
+    }
+
+    pub(crate) fn with_history_secrets(mut self, secrets: Option<HistorySecrets>) -> Self {
+        self.history_secrets = secrets;
+        self
     }
 
     /// Adds what the files give an agent about to start: the allowed variables into `env`, and for Claude the tools of
@@ -177,10 +201,9 @@ impl AgentFiles {
                 let overrides = overrides.into_iter().flat_map(|pair| ["-c".to_string(), pair]);
                 args.splice(at..at, overrides);
             }
-            // OpenCode takes no MCP server from this host; adding one needs the fence too (the module's notes).
+            // OpenCode receives the fenced built-in server through ACP.
             Some(
                 nexus_client::agent_entries::Agent::Antigravity
-                | nexus_client::agent_entries::Agent::Cursor
                 | nexus_client::agent_entries::Agent::Opencode
                 | nexus_client::agent_entries::Agent::Grok,
             )
@@ -271,6 +294,10 @@ impl AgentFiles {
     /// for any agent. `nexus __agent` reads `NEXUS_API_KEY` itself, but the CLI's other commands read only their
     /// config. The image holds no sign-in, and `run/` is never in a snapshot, so the key stays out of the image.
     ///
+    /// With [`AgentFiles::with_cli_redaction`] the file also names this host's folder
+    /// ([`nexus_credentials::machine_key::CLI_REDACTION_FIELD`]): the CLI then has the host redact the known secret
+    /// values in each write's body before it sends it, and refuses the write when the host cannot.
+    ///
     /// It does nothing on a person's own server, when `NEXUS_CONFIG` is set, or when the person signed the CLI in
     /// on the machine themselves (`~/.nexus/factory/config.json` has a key). The file is written at each start, so a
     /// replaced key applies to the next session. The CLI's own fields in it (its chat session) stay.
@@ -291,6 +318,14 @@ impl AgentFiles {
         cli.url = gateway.trim_end_matches('/').to_string();
         cli.api_key = Some(token.to_string());
         cli.kind = Some("api".into());
+        if self.cli_redaction && self.history_secrets.is_some() {
+            cli.extra.insert(
+                CLI_REDACTION_FIELD.into(),
+                self.root.to_string_lossy().into_owned().into(),
+            );
+        } else {
+            cli.extra.remove(CLI_REDACTION_FIELD);
+        }
         match config::save_default_config(&path, &cli) {
             Ok(()) => {
                 env.insert(NEXUS_CONFIG.into(), path.to_string_lossy().into_owned());
@@ -312,10 +347,27 @@ impl AgentFiles {
 
     /// The allowed pairs of `agent.env`, empty when the file is missing, unreadable or not private.
     pub fn agent_env(&self) -> Vec<(String, String)> {
-        let Some(text) = self.read(AGENT_ENV_FILE) else {
+        let Some(text) = self.read(AGENT_ENV_FILE, true) else {
             return Vec::new();
         };
-        parse_env(&text)
+        let env = parse_env(&text);
+        if let Some(secrets) = &self.history_secrets {
+            secrets.remember(env.iter().map(|(_, value)| value.as_str()));
+        }
+        env
+    }
+
+    /// Learn current values without changing which warnings an agent launch has seen.
+    pub(crate) fn learn_history_secrets(&self) {
+        let Some(secrets) = &self.history_secrets else { return };
+        if let Some(text) = self.read(AGENT_ENV_FILE, false) {
+            secrets.remember(parse_env(&text).iter().map(|(_, value)| value.as_str()));
+        }
+        if let Some(text) = self.read("mcp.json", false)
+            && let Ok(servers) = parse_mcp(&text)
+        {
+            secrets.remember_mcp_credentials(&servers);
+        }
     }
 
     /// Builds the resume hook environment once `agent.env` contains an allowed pair.
@@ -341,9 +393,14 @@ impl AgentFiles {
     }
 
     fn read_mcp_servers(&self) -> Option<Map<String, Value>> {
-        let text = self.read("mcp.json")?;
+        let text = self.read("mcp.json", true)?;
         match parse_mcp(&text) {
-            Ok(servers) => Some(servers),
+            Ok(servers) => {
+                if let Some(secrets) = &self.history_secrets {
+                    secrets.remember_mcp_credentials(&servers);
+                }
+                Some(servers)
+            }
             Err(why) => {
                 self.warn("mcp.json", &why);
                 None
@@ -352,49 +409,56 @@ impl AgentFiles {
     }
 
     /// The file's text, when it is there, small, and private; a warning (once) when it is there and not usable.
-    fn read(&self, name: &'static str) -> Option<String> {
+    fn read(&self, name: &'static str, report: bool) -> Option<String> {
+        let warn = |why: &str| {
+            if report {
+                self.warn(name, why);
+            }
+        };
+        let clear = || {
+            if report {
+                self.clear(name);
+            }
+        };
         let path = self.root.join(name);
         let mut file = match std::fs::File::open(&path) {
             Ok(file) => file,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                self.clear(name);
+                clear();
                 return None;
             }
             Err(error) => {
-                self.warn(name, &format!("it cannot be opened ({})", error.kind()));
+                warn(&format!("it cannot be opened ({})", error.kind()));
                 return None;
             }
         };
         // The opened file's own mode, so it cannot change between the check and the read.
         let Ok(meta) = file.metadata() else {
-            self.warn(name, "it cannot be inspected");
+            warn("it cannot be inspected");
             return None;
         };
         if !meta.is_file() {
-            self.warn(name, "it is not a regular file");
+            warn("it is not a regular file");
             return None;
         }
         if meta.permissions().mode() & 0o077 != 0 {
-            self.warn(
-                name,
-                &format!(
-                    "other users can read it (mode {:o}); run `chmod 600 {}`",
-                    meta.permissions().mode() & 0o777,
-                    path.display()
-                ),
-            );
+            warn(&format!(
+                "other users can read it (mode {:o}); run `chmod 600 {}`",
+                meta.permissions().mode() & 0o777,
+                path.display()
+            ));
             return None;
         }
         if meta.len() > MAX_BYTES {
-            self.warn(name, "it is too big");
+            warn("it is too big");
             return None;
         }
         let mut text = String::new();
         if file.by_ref().take(MAX_BYTES).read_to_string(&mut text).is_err() {
-            self.warn(name, "it is not text");
+            warn("it is not text");
             return None;
         }
-        self.clear(name);
+        clear();
         Some(text)
     }
 
@@ -807,6 +871,7 @@ mod tests {
             (saved["url"].as_str(), saved["apiKey"].as_str()),
             (Some("https://gw.test"), Some("nk_1"))
         );
+        assert!(saved.get(CLI_REDACTION_FIELD).is_none(), "off by default");
         let mode = std::fs::metadata(&path)
             .map(|m| m.permissions().mode() & 0o777)
             .unwrap_or_default();
@@ -839,6 +904,36 @@ mod tests {
             !launch(&files, "nk_4").contains_key("NEXUS_CONFIG"),
             "the person's own sign-in wins"
         );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// With the host's opt-in and its known secret values, the agent's `nexus` config names the host's folder, so the
+    /// CLI has the host redact its writes. Without either, or once turned off, the field is not there.
+    #[test]
+    fn the_agents_nexus_cli_names_the_host_for_redaction_only_when_turned_on() {
+        let dir = folder("cli-redaction");
+        let root = dir.join("host");
+        let _ = std::fs::create_dir_all(&root);
+        write(&root, "cloud.json", r#"{"machineId":"bx_1"}"#, 0o600);
+        let home = dir.join("home").to_string_lossy().into_owned();
+        let saved = |files: &AgentFiles| {
+            let mut env = HashMap::from([("HOME".to_string(), home.clone())]);
+            files.nexus_cli("https://gw.test", "nk_1", &mut env);
+            let text = std::fs::read_to_string(root.join(CLI_CONFIG_PATH)).unwrap_or_default();
+            serde_json::from_str::<Value>(&text).unwrap_or_default()
+        };
+        let secrets = Some(HistorySecrets::default());
+
+        let on = AgentFiles::new(root.clone())
+            .with_history_secrets(secrets.clone())
+            .with_cli_redaction(true);
+        assert_eq!(saved(&on)[CLI_REDACTION_FIELD], json!(root.to_string_lossy()));
+        assert_eq!(saved(&on)["apiKey"], "nk_1");
+
+        let off = AgentFiles::new(root.clone()).with_history_secrets(secrets);
+        assert!(saved(&off).get(CLI_REDACTION_FIELD).is_none(), "turned off");
+        let unknown = AgentFiles::new(root.clone()).with_cli_redaction(true);
+        assert!(saved(&unknown).get(CLI_REDACTION_FIELD).is_none(), "no known values");
         let _ = std::fs::remove_dir_all(dir);
     }
 

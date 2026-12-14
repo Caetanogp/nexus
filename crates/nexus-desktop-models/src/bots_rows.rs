@@ -1,0 +1,141 @@
+//! The plain rules the bots screens draw with: the sidebar's order, a bot's status line, and the New bot form's checks.
+//! No state and no Gateway: the [`Bots`](super::bots::Bots) model and the views call these.
+
+use nexus_client::bots::{
+    Bot, BotOwnerKind, BotPauseReason, BotPays, BotRun, BotRunStatus, BotRunsOn, CreateBotRequest,
+};
+
+/// Whether the window shows bots for a sign-in: the desktop's `NEXUS_UI_BOTS` is on (`flag`), and bots are on for the
+/// sign-in. The client's `NEXUS_BOTS` decides that when it says on or off (`switch`); unset, Gateway's
+/// `features.bots` does (`served`). Off, nothing shows and no bot route is called.
+pub fn shown(flag: bool, switch: Option<bool>, served: bool) -> bool {
+    flag && switch.unwrap_or(served)
+}
+
+/// The sidebar's bots: the person's Nexus pinned on top, and the other bots under it by name.
+#[derive(Debug, Default, PartialEq)]
+pub struct Sidebar<'a> {
+    /// None until Gateway lists it (Gateway makes it on first use of `nexus_client::bots::NEXUS`).
+    pub nexus: Option<&'a Bot>,
+    pub bots: Vec<&'a Bot>,
+}
+
+/// Nexus first, then the other bots by name (case folded), then by id so equal names keep one order.
+pub fn sidebar(bots: &[Bot]) -> Sidebar<'_> {
+    let nexus = bots.iter().find(|bot| bot.is_nexus());
+    let mut rest: Vec<&Bot> = bots.iter().filter(|bot| !bot.is_nexus()).collect();
+    rest.sort_by(|a, b| {
+        a.name
+            .to_lowercase()
+            .cmp(&b.name.to_lowercase())
+            .then_with(|| a.id.cmp(&b.id))
+    });
+    Sidebar { nexus, bots: rest }
+}
+
+/// What a bot is doing, for its sidebar dot and its Overview.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Status {
+    /// On, with no run under way.
+    Idle,
+    /// Its newest run is queued or running.
+    Running,
+    /// Its newest run waits for the owner's decision.
+    NeedsDecision,
+    /// Paused. [`BotPauseReason::by_hand`] says whether resume can lift it.
+    Paused(BotPauseReason),
+}
+
+/// The status of `bot`, from its newest run when its runs were read (`runs` is newest first, as Gateway sends it).
+/// A pause wins over any run.
+pub fn status(bot: &Bot, runs: Option<&[BotRun]>) -> Status {
+    if bot.paused {
+        return Status::Paused(bot.paused_reason.unwrap_or(BotPauseReason::Unknown));
+    }
+    match runs.and_then(|runs| runs.first()).map(|run| run.status) {
+        Some(BotRunStatus::Queued | BotRunStatus::Running) => Status::Running,
+        Some(BotRunStatus::NeedsDecision) => Status::NeedsDecision,
+        _ => Status::Idle,
+    }
+}
+
+/// What the New bot form holds. The view owns the draft; [`NewBot::request`] checks it and makes the request.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct NewBot {
+    pub name: String,
+    pub job: String,
+    pub owner_kind: BotOwnerKind,
+    /// The coding agent its sessions run.
+    pub agent: String,
+    pub model: Option<String>,
+    pub runs_on: BotRunsOn,
+    /// Only for [`BotRunsOn::Byoc`].
+    pub runner_id: Option<String>,
+    /// None takes Gateway's default: `Plan` for a person, `Credits` for the company.
+    pub pays: Option<BotPays>,
+    pub projects: Vec<String>,
+}
+
+/// Why the New bot form cannot be sent yet. Each names the one field to fix.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NewBotError {
+    NoName,
+    NoJob,
+    NoAgent,
+    /// A company bot never pays with a person's plan.
+    CompanyOnPlan,
+}
+
+impl NewBotError {
+    /// The form's inline line.
+    pub fn line(self) -> &'static str {
+        match self {
+            NewBotError::NoName => "Give the bot a name.",
+            NewBotError::NoJob => "Say what the bot's job is.",
+            NewBotError::NoAgent => "Pick a coding agent.",
+            NewBotError::CompanyOnPlan => "A company bot can't use a personal plan.",
+        }
+    }
+}
+
+impl NewBot {
+    /// The request to send, with text trimmed and empty text left out, or the first field to fix.
+    pub fn request(&self) -> Result<CreateBotRequest, NewBotError> {
+        let name = self.name.trim();
+        let job = self.job.trim();
+        let agent = self.agent.trim();
+        if name.is_empty() {
+            return Err(NewBotError::NoName);
+        }
+        if job.is_empty() {
+            return Err(NewBotError::NoJob);
+        }
+        if agent.is_empty() {
+            return Err(NewBotError::NoAgent);
+        }
+        if self.owner_kind == BotOwnerKind::Company && self.pays == Some(BotPays::Plan) {
+            return Err(NewBotError::CompanyOnPlan);
+        }
+        let text = |value: &Option<String>| {
+            value
+                .as_deref()
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+                .map(String::from)
+        };
+        Ok(CreateBotRequest {
+            name: name.into(),
+            job: job.into(),
+            owner_kind: self.owner_kind,
+            agent: agent.into(),
+            runs_on: self.runs_on,
+            model: text(&self.model),
+            runner_id: (self.runs_on == BotRunsOn::Byoc)
+                .then(|| text(&self.runner_id))
+                .flatten(),
+            pays: self.pays,
+            projects: self.projects.clone(),
+            ..Default::default()
+        })
+    }
+}

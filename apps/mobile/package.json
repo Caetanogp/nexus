@@ -1,6 +1,6 @@
 {
   "name": "@nexus/mobile",
-  "version": "0.1.3",
+  "version": "0.1.4",
   "main": "index.ts",
   "expo": {
     "autolinking": {
@@ -39,6 +39,7 @@
     "expo-image-manipulator": "~58.0.16",
     "expo-image-picker": "~58.0.10",
     "expo-linking": "~58.0.16",
+    "expo-network": "~58.0.6",
     "expo-notifications": "~58.1.10",
     "expo-router": "~58.0.30",
     "expo-secure-store": "~58.0.2",

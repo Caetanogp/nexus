@@ -8,7 +8,7 @@
 //! start is refused.
 
 use futures::future::BoxFuture;
-use nexus_client::agent_routes;
+use nexus_client::sessions;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -21,6 +21,7 @@ use crate::{Workbench, now_ms, title_of};
 pub mod history;
 mod ops;
 pub mod placement;
+pub mod words;
 
 pub use placement::{Location, Placement};
 
@@ -73,62 +74,7 @@ pub struct CloudStart {
     pub started_by: StartedBy,
 }
 
-/// Who started a cloud session. A cloud child's is always its parent session.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct StartedBy {
-    pub kind: String,
-    pub id: String,
-}
-
-impl StartedBy {
-    pub fn session(id: impl Into<String>) -> StartedBy {
-        StartedBy {
-            kind: "session".into(),
-            id: id.into(),
-        }
-    }
-}
-
-/// A cloud session's state, as Gateway keeps it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum CloudState {
-    Starting,
-    Running,
-    Stopped,
-    Failed,
-}
-
-impl CloudState {
-    /// `stopped` and `failed` are final.
-    pub fn ended(self) -> bool {
-        matches!(self, CloudState::Stopped | CloudState::Failed)
-    }
-}
-
-/// A cloud session as Gateway answers it. Only the fields a parent reads.
-#[derive(Debug, Clone, PartialEq, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct CloudSession {
-    pub id: String,
-    pub state: CloudState,
-    #[serde(default)]
-    pub title: Option<String>,
-    #[serde(default)]
-    pub error: Option<String>,
-    /// The session's thread on its machine, once the agent started.
-    #[serde(default)]
-    pub thread_id: Option<String>,
-    /// Its cloud machine; None once the machine is deleted.
-    #[serde(default)]
-    pub machine: Option<MachineRef>,
-}
-
-/// A cloud machine, by its id (`cm_…`).
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-pub struct MachineRef {
-    pub id: String,
-}
+pub use nexus_client::sessions::{Session as CloudSession, StartedBy, State as CloudState};
 
 /// A Gateway refusal: its HTTP status, its machine-readable code and its words.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -181,73 +127,43 @@ impl GatewaySessions {
     }
 }
 
-fn session_of(answer: nexus_client::Result<Value>) -> Result<CloudSession, CloudRefusal> {
-    let answer = answer?;
-    serde_json::from_value(answer).map_err(|error| CloudRefusal {
-        status: 0,
-        code: None,
-        message: format!("Gateway answered a session in an unknown form: {error}"),
-    })
-}
-
 impl CloudSessions for GatewaySessions {
     fn start(&self, start: CloudStart) -> BoxFuture<'static, Result<CloudSession, CloudRefusal>> {
         let client = self.client.clone();
         Box::pin(async move {
-            let key = vec![("idempotency-key".to_string(), start.idempotency_key.clone())];
             let body = serde_json::to_value(&start).unwrap_or(Value::Null);
-            session_of(
-                client
-                    .call_with(
-                        nexus_client::Method::POST,
-                        agent_routes::CLOUD_SESSIONS,
-                        &key,
-                        Some(body),
-                    )
-                    .await,
-            )
+            sessions::start(&client, body, &start.idempotency_key, &[])
+                .await
+                .map_err(|error| {
+                    let mut refusal = CloudRefusal::from(error);
+                    if refusal.status != 0 {
+                        refusal.message = words::start_refusal(refusal.status, refusal.code.as_deref()).into();
+                    }
+                    refusal
+                })
         })
     }
 
     fn read(&self, id: String) -> BoxFuture<'static, Result<CloudSession, CloudRefusal>> {
         let client = self.client.clone();
-        Box::pin(async move { session_of(client.get(&agent_routes::session(&id)).await) })
+        Box::pin(async move { Ok(sessions::get(&client, &id).await?) })
     }
 
     fn message(&self, id: String, text: String) -> BoxFuture<'static, Result<CloudSession, CloudRefusal>> {
         let client = self.client.clone();
-        Box::pin(async move {
-            session_of(
-                client
-                    .post(
-                        &agent_routes::session_messages(&id),
-                        serde_json::json!({ "text": text }),
-                    )
-                    .await,
-            )
-        })
+        Box::pin(async move { Ok(sessions::message(&client, &id, &text).await?) })
     }
 
     fn stop(&self, id: String) -> BoxFuture<'static, Result<CloudSession, CloudRefusal>> {
         let client = self.client.clone();
-        Box::pin(async move {
-            session_of(
-                client
-                    .call(nexus_client::Method::POST, &agent_routes::session_stop(&id), None)
-                    .await,
-            )
-        })
+        Box::pin(async move { Ok(sessions::stop(&client, &id).await?) })
     }
 
     fn history(&self, machine: String, thread: String) -> BoxFuture<'static, Result<Value, CloudRefusal>> {
         let client = self.client.clone();
         Box::pin(async move {
-            let path = format!(
-                "{}?limit={}",
-                agent_routes::cloud_history_events(&machine, &thread),
-                history::PAGE
-            );
-            Ok(client.get(&path).await?)
+            let query = format!("limit={}", history::PAGE);
+            Ok(sessions::history_page(&client, &machine, &thread, &query).await?)
         })
     }
 }
@@ -385,7 +301,8 @@ impl Workbench {
                 "This session can't start other sessions: its orchestration is off.",
             );
         }
-        self.caller_trusted(parent)?;
+        self.caller_trusted(parent)?
+            .require_free("A review session can't start cloud subsessions.")?;
         let mut chain = vec![parent.clone()];
         chain.extend(self.ancestors(parent)?);
         let mode = self.mode_ceiling(&chain).unwrap_or(parent.summary.permission_mode);

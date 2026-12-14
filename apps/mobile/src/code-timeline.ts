@@ -35,7 +35,7 @@ export interface Step {
   extra?: string;
   state: StepState;
   /** What opening the row shows: the output, or an edit's lines. */
-  body?: { kind: "output"; text: string; error: boolean; truncated: boolean } | { kind: "diff"; rows: DiffRow[] } | { kind: "text"; text: string };
+  body?: { kind: "output"; text: string; error: boolean; truncated: boolean; toolUseId: string } | { kind: "diff"; rows: DiffRow[] } | { kind: "text"; text: string };
 }
 
 export type StepGroup = { kind: "routine"; key: string; steps: Step[] } | { kind: "step"; key: string; step: Step };
@@ -271,7 +271,7 @@ function bodyOf(call: Call): Step["body"] {
   if (result?.output.trim()) {
     return {
       kind: "output", text: result.output.slice(0, MAX_OUTPUT_CHARS).trimEnd(), error: result.isError,
-      truncated: result.truncated || result.output.length > MAX_OUTPUT_CHARS,
+      truncated: result.truncated || result.output.length > MAX_OUTPUT_CHARS, toolUseId: call.id,
     };
   }
   return undefined;

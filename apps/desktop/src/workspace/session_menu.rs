@@ -3,6 +3,7 @@
 //! list, Copy branch name and the rest. Rename edits the title in place. Snoozed and settled sessions leave their project for
 //! the folded "Snoozed" and "Settled" groups under the projects (`workbench/snooze.ts`).
 
+pub(crate) use crate::pull_badge::{pull_color, pull_icon};
 use crate::workspace::MenuTrigger;
 use crate::workspace::menu_item_hover;
 use crate::workspace::overlay::{Overlay, OverlaySlot};
@@ -87,11 +88,20 @@ impl Workspace {
         );
     }
 
+    /// "Detach to top level" on a subsession's row: the row moves to the top of its project. The session keeps its
+    /// parent: it still reports to it and stops with it (`session_tree::detach`).
+    fn detach_session(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.overlay.close_session_menu();
+        super::session_tree::detach(id);
+        self.restore_session_anchor(window, cx);
+        cx.notify();
+    }
+
     pub(super) fn remember_session_anchor(&mut self, id: &str, in_title: bool, cx: &mut Context<Self>) {
         self.session_anchor = Some(SessionAnchor {
             id: id.into(),
             in_title,
-            place: self.history.get(self.history_at).cloned(),
+            place: self.journal.current().cloned(),
             handle: cx.focus_handle(),
         });
     }
@@ -105,7 +115,7 @@ impl Workspace {
 
     pub(super) fn restore_session_anchor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(anchor) = &self.session_anchor else { return };
-        let same_place = anchor.place.as_ref() == self.history.get(self.history_at);
+        let same_place = anchor.place.as_ref() == self.journal.current();
         let connected = self.session_by_id(&anchor.id).is_some()
             && if anchor.in_title {
                 matches!(&self.view, View::Code(view) if view.id == anchor.id)
@@ -170,19 +180,23 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        self.render_session_row_at(sb, session, 0, false, aside, now, palette, window, cx)
+        let family = super::session_tree::Family::default();
+        self.render_session_row_at(sb, session, 0, family, aside, now, palette, window, cx)
     }
 
     /// A session's row at `depth` in its project's tree: a top one's title sits under the project's name, a linked one's
-    /// 16px further in (`sidebar::SESSION_INDENT`, `sidebar::CHILD_INDENT`). A row in a crew (`session_tree::in_crew`)
-    /// or handed off to names its agent; a handed-off one says under its title which agent it came from.
+    /// 16px further in (`sidebar::SESSION_INDENT`, `sidebar::CHILD_INDENT`). Every row shows its agent's mark unless
+    /// Settings › Appearance's "Agent logos" is off; a handed-off one says under its title which agent it came from. A
+    /// parent's row (`family`) has the caret that folds its subsessions after its title, then their count, and the
+    /// needs-you mark of any subsession under it that waits on the person (board P2, canon `session_row`
+    /// "parent-chevron").
     #[allow(clippy::too_many_arguments)]
     pub(super) fn render_session_row_at(
         &self,
         sb: &Sidebar,
         session: &CodeSession,
         depth: usize,
-        crew: bool,
+        family: super::session_tree::Family,
         aside: Option<Aside>,
         now: i64,
         palette: Palette,
@@ -264,6 +278,13 @@ impl Workspace {
         // hover"). The hover card says the state meanwhile.
         let actions_open = menu_open || focused || self.peek.hovers(&session.id);
         let mark = self.session_mark(session, cx);
+        // A subsession under it that waits on the person shows on its row too, folded or not: needing the person outranks
+        // every other state (`sidebar::loudest`). The hover card still says the parent's own state.
+        let shown_mark = if family.needs_you_below {
+            crate::code::Status::NeedsYou
+        } else {
+            mark
+        };
         let actions = h_flex()
             .flex_none()
             .gap(px(2.))
@@ -301,17 +322,18 @@ impl Workspace {
         let gateway_here = self
             .gateway_view(cx)
             .and_then(|gateway| gateway.session_here(&session.id));
-        let picked = sb.filter.picked.has(&session.id);
-        let state_mark = if picked {
-            Some(super::sidebar::picked_mark(palette))
-        } else {
+        // In select mode the row's round check says whether it is picked (`sidebar_select.rs`); its state mark stays.
+        let selecting = self.selecting(sb);
+        let picked = selecting && sb.filter.picked.has(&session.id);
+        let state_mark = {
             // A cloud child in its local parent's tree shows no cloud either: it is one of the tree's sessions.
             let in_local_tree = self.cloud_child_in_local_tree(session);
             match cloud {
-                Some(_) if mark == crate::code::Status::Idle && gateway_here.is_none() && !in_local_tree => {
+                Some(_) if shown_mark == crate::code::Status::Idle && gateway_here.is_none() && !in_local_tree => {
                     Some(super::sidebar_machines::cloud_glyph(palette))
                 }
-                _ => super::sidebar::row_mark(mark).map(|mark| super::sidebar::status_mark(&session.id, mark, palette)),
+                _ => super::sidebar::row_mark(shown_mark)
+                    .map(|mark| super::sidebar::status_mark(&session.id, mark, palette)),
             }
         };
         let marked = state_mark.is_some();
@@ -333,10 +355,37 @@ impl Workspace {
                 ))
                 .into_any_element()
         };
-        let agent_name = crew || session.handoff_from.is_some();
+        let agent_name = crate::paths::agent_logos();
         let pull = pull_icon_of(&session.id, palette);
+        let ended = pull_ended(&session.id);
         let local = gateway_here == Some(true);
-        let meta_shown = agent_name || pull.is_some() || local || machine_state.is_some();
+        // A parent's caret, after its title (canon `session_row` "parent-chevron": "⌄ after a parent's title"), then how
+        // many subsessions sit under it, as a project's head counts its sessions. The caret folds them under the row.
+        let parent_caret = (family.children > 0).then(|| {
+            let open = !sb.folded_parents.contains(&session.id);
+            let id = session.id.clone();
+            let selector = format!("session-fold-{}", session.id);
+            h_flex()
+                .id(SharedString::from(selector.clone()))
+                .debug_selector(move || selector.clone())
+                .flex_none()
+                .h_full()
+                .items_center()
+                .gap(px(4.))
+                .mr(px(6.))
+                .cursor_pointer()
+                .on_click(sb.on(move |sb, _: &ClickEvent, _, cx| {
+                    cx.stop_propagation();
+                    sb.toggle_parent_fold(&id, cx);
+                }))
+                .child(super::disclosure(
+                    SharedString::from(format!("session-caret-{}", session.id)),
+                    open,
+                    palette.icon,
+                ))
+                .child(hint(family.children.to_string(), palette))
+        });
+        let meta_shown = agent_name || pull.is_some() || local || machine_state.is_some() || parent_caret.is_some();
         let meta = h_flex()
             .flex_none()
             .h_full()
@@ -376,7 +425,13 @@ impl Workspace {
                 .when(meta_shown, |slot| slot.pl(px(6.)))
                 .child(state),
         );
-        let tail = h_flex().flex_none().h_full().items_center().child(meta).child(state);
+        let tail = h_flex()
+            .flex_none()
+            .h_full()
+            .items_center()
+            .children(parent_caret)
+            .child(meta)
+            .child(state);
         let row = thread_row_marked(
             SharedString::from(format!("code-{}", session.id)),
             session.title.clone().into(),
@@ -390,6 +445,8 @@ impl Workspace {
             None,
             palette,
         )
+        // A merged or closed pull request's row recedes to the faint tone; hover still brings it up.
+        .when(ended && !selected && !picked, |row| row.text_color(palette.faint))
         .on_hover({
             let id = session.id.clone();
             cx.listener(move |this, hovered: &bool, _, cx| this.hover_session_row(&id, *hovered, cx))
@@ -405,6 +462,14 @@ impl Workspace {
         .relative()
         // Session rows sit under a project or group: the indent is inside the row, so its pill runs from x=8.
         .pl(px(indent))
+        // Select mode's round check, in the indent just before the title.
+        .when(selecting, |row| {
+            row.child(super::sidebar_select::row_check(
+                picked,
+                (indent - 22.).max(4.),
+                palette,
+            ))
+        })
         // A pinned session stays at the top of its project (`session_order.rs`); the pin says why it sits there.
         .when(session.pinned, |row| {
             row.child(glyph(Lucide::Pin, palette.faint).size(px(12.)))
@@ -575,6 +640,7 @@ impl Workspace {
                 if !sb.open_aside.remove(&group) {
                     sb.open_aside.insert(group);
                 }
+                sb.save_folds();
                 let open = sb.open_aside.contains(&group);
                 // The same fold as a project's sessions (`render_projects`).
                 sb.aside_fold_motion
@@ -688,7 +754,7 @@ impl Workspace {
             .projects
             .iter()
             .flat_map(|project| &project.sessions)
-            .chain(&self.archived_code)
+            .chain(&self.code_list.archived)
             .filter(|candidate| candidate.machine == session.machine)
             .map(|candidate| candidate.id.as_str());
         let source = nexus_workbench::send_back::source_id(&session.id, session.source.as_deref(), available)
@@ -735,6 +801,8 @@ impl Workspace {
                 }))
                 .child(div().flex_1().truncate().child(label))
         };
+        // The top bar's own rows, made before `update` holds `cx`.
+        let title = (in_title && matches!(page, MenuPage::Main)).then(|| self.title_menu_items(session, palette, cx));
         let update = |args: UpdateArgs| {
             cx.listener(move |this: &mut Workspace, _: &ClickEvent, window, cx| {
                 cx.stop_propagation();
@@ -763,7 +831,7 @@ impl Workspace {
                     | MenuPage::KeepAwake
                     | MenuPage::Delete
             ) {
-                340.
+                crate::tokens::menu::CONFIRM_WIDTH
             } else if matches!(page, MenuPage::Snooze | MenuPage::SnoozeCustom) {
                 // Its longest row, "Until tomorrow morning" with its wake time, and the custom time page in its place.
                 crate::tokens::menu::SNOOZE_WIDTH
@@ -782,189 +850,327 @@ impl Workspace {
         match page {
             MenuPage::Main => {
                 let snoozed = session.snoozed_until.is_some_and(|until| until > now);
-                // As designed: no icons, groups cut by a line. The designed items come first, then the
-                // ones this app has kept (Snooze, Settle, Send back, Move to a new worktree, Share, Export, Copy branch name
-                // and the top bar's own).
-                let sep = || div().h(px(1.)).mx(px(4.)).my(px(3.)).bg(palette.menu_ring());
-                body = body
-                    .child(item("open-editor", None, "Open in editor".into()).on_click({
-                        let id = id.clone();
-                        cx.listener(move |this, _, _, cx| {
-                            cx.stop_propagation();
-                            this.overlay.close_session_menu();
-                            this.open_session_editor(&id, None, None, cx);
-                        })
-                    }))
-                    .child(sep())
-                    .when(!session.archived, |body| {
-                        body.child(
-                            item("pin", None, if session.pinned { "Unpin" } else { "Pin" }.into()).on_click(update(
-                                UpdateArgs {
-                                    pinned: Some(!session.pinned),
-                                    ..thread(&id)
-                                },
-                            )),
-                        )
-                    })
-                    .child(item("rename", None, "Rename".into()).on_click({
-                        let id = id.clone();
-                        cx.listener(move |this, _, window, cx| {
-                            cx.stop_propagation();
-                            this.start_rename(&id, in_title, window, cx);
-                        })
-                    }))
-                    .child(item("fork", None, "Fork".into()).on_click(cx.listener({
-                        let id = id.clone();
-                        move |this, _, window, cx| {
-                            cx.stop_propagation();
-                            this.open_fork_points(id.clone(), window, cx);
-                            this.probe_plans(cx);
-                            if let Some(runner) = &this.runner {
-                                runner.load_access();
-                            }
-                        }
-                    })))
-                    // A linked session goes with the one that started it, so only a top one moves (`session_drop.rs`).
-                    .when(!session.archived && session.parent.is_none(), |body| {
-                        body.child(
-                            item("move-section", None, tr("Move to section"))
-                                .child(glyph(Lucide::ChevronRight, palette.faint).size(px(14.)))
-                                .on_click(cx.listener(|this, _, _, cx| {
+                let chevron = || glyph(Lucide::ChevronRight, palette.faint).size(px(14.));
+                let (title_terminal, title_subsessions, title_stop, title_remove_worktree) = match title {
+                    Some(title) => (
+                        Some(title.terminal),
+                        title.subsessions,
+                        Some(title.stop),
+                        title.remove_worktree,
+                    ),
+                    None => (None, None, None, None),
+                };
+                // As designed: no icons, groups cut by a line. The groups follow what a person came to do, most used
+                // first, and Delete last (`with_separators`).
+                //
+                // Select, alone at the top: select mode with this session picked, for the bar's bulk actions
+                // (`sidebar_select.rs`). Only from the sidebar's row: the archived list and the top bar have no checks
+                // to pick more with.
+                let mut select = Vec::new();
+                if !session.archived && !in_title {
+                    select.push(
+                        item("select", None, tr("Select"))
+                            .on_click({
+                                let id = id.clone();
+                                cx.listener(move |this, _, _, cx| {
                                     cx.stop_propagation();
-                                    this.set_menu_page(MenuPage::MoveToSection, cx);
-                                })),
-                        )
-                    })
-                    .child(sep())
-                    .child(
-                        item(
-                            "archive",
-                            None,
-                            if session.archived {
-                                "Restore from the archive"
-                            } else {
-                                "Archive"
-                            }
-                            .into(),
-                        )
-                        .on_click(update(UpdateArgs {
-                            archived: Some(!session.archived),
-                            ..thread(&id)
-                        })),
-                    )
-                    .child(
-                        item("delete", None, "Delete".into())
-                            .text_color(palette.destructive)
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                cx.stop_propagation();
-                                this.set_menu_page(MenuPage::Delete, cx);
-                            })),
-                    )
-                    .child(sep())
-                    .when(!session.archived, |body| {
-                        body.child(
-                            item(
-                                "snooze",
-                                None,
-                                if snoozed { "Snooze until another time" } else { "Snooze" }.into(),
-                            )
-                            .child(glyph(Lucide::ChevronRight, palette.faint).size(px(14.)))
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                cx.stop_propagation();
-                                this.set_menu_page(MenuPage::Snooze, cx);
-                            })),
-                        )
-                    })
-                    .child(
-                        item("keep-awake", None, "Keep awake".into())
-                            .child(hint(super::sidebar_awake::choice_label(&id), palette))
-                            .child(glyph(Lucide::ChevronRight, palette.faint).size(px(14.)))
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                cx.stop_propagation();
-                                this.set_menu_page(MenuPage::KeepAwake, cx);
-                            })),
-                    )
-                    .when(snoozed, |body| {
-                        body.child(item("wake", None, "Unsnooze".into()).on_click(update(UpdateArgs {
-                            snoozed_until: Some(0),
-                            ..thread(&id)
-                        })))
-                    })
-                    // Settled by hand, as a merge settles it: it leaves the list for the "Settled" group.
-                    .when(!session.archived && !session.settled, |body| {
-                        body.child(item("settle", None, "Settle".into()).on_click(update(UpdateArgs {
-                            settled: Some(true),
-                            ..thread(&id)
-                        })))
-                    })
-                    .when(session.settled, |body| {
-                        body.child(item("keep", None, "Keep in list".into()).on_click(update(UpdateArgs {
-                            keep_listed: Some(true),
-                            ..thread(&id)
-                        })))
-                    })
-                    .when_some(source, |body, (source_id, title)| {
-                        let fork = id.clone();
-                        body.child(
-                            item("send-back", None, "Send back to source".into())
-                                .tooltip(move |window, cx| {
-                                    gpui_kit::component::tooltip::Tooltip::new(nexus_workbench::send_back::hint(&title))
-                                        .build(window, cx)
+                                    this.start_select(&id, cx);
                                 })
-                                .on_click(cx.listener(move |this, _, window, cx| {
-                                    cx.stop_propagation();
-                                    this.send_back_to_source(fork.clone(), source_id.clone(), window, cx);
-                                })),
-                        )
-                    })
-                    .when(move_offered, |body| {
-                        body.child(
-                            item("move-worktree", None, "Move to a new worktree".into())
-                                .opacity(if move_blocked.is_some() { 0.45 } else { 1.0 })
-                                .tooltip(move |window, cx| {
-                                    gpui_kit::component::tooltip::Tooltip::new(
-                                        move_blocked
-                                            .unwrap_or("Its own branch and folder, with the uncommitted changes"),
-                                    )
-                                    .build(window, cx)
-                                })
-                                .when(move_blocked.is_none(), |item| {
-                                    item.on_click(cx.listener(|this, _, _, cx| {
-                                        cx.stop_propagation();
-                                        this.set_menu_page(MenuPage::MoveWorktree, cx);
-                                    }))
-                                }),
-                        )
-                    })
-                    .child(item("share-artifact", None, "Share as artifact".into()).on_click({
-                        let id = id.clone();
-                        cx.listener(move |this, _, window, cx| {
-                            cx.stop_propagation();
-                            this.open_session_share(&id, window, cx);
+                            })
+                            .into_any_element(),
+                    );
+                }
+
+                // Open: go to the work.
+                let mut open = vec![
+                    item("open-editor", None, "Open in editor".into())
+                        .on_click({
+                            let id = id.clone();
+                            cx.listener(move |this, _, _, cx| {
+                                cx.stop_propagation();
+                                this.overlay.close_session_menu();
+                                this.open_session_editor(&id, None, None, cx);
+                            })
                         })
-                    }))
-                    .child(
-                        item("export", None, "Export".into())
-                            .child(glyph(Lucide::ChevronRight, palette.faint).size(px(14.)))
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                cx.stop_propagation();
-                                this.set_menu_page(MenuPage::Export, cx);
-                            })),
-                    )
-                    .when_some(session.branch.clone(), |body, branch| {
-                        body.child(item("branch", None, "Copy branch name".into()).on_click(cx.listener(
-                            move |this, _, window, cx| {
+                        .into_any_element(),
+                ];
+                // A subsession opens beside its parent, in the parent's Workbench (`subsession_view.rs`).
+                if super::subsession_view::beside(session).is_some() {
+                    open.push(
+                        item("open-beside", None, super::subsession_view::OPEN_BESIDE.into())
+                            .on_click({
+                                let id = id.clone();
+                                cx.listener(move |this, _, window, cx| {
+                                    cx.stop_propagation();
+                                    this.overlay.close_session_menu();
+                                    this.open_subsession_beside(&id, window, cx);
+                                })
+                            })
+                            .into_any_element(),
+                    );
+                }
+                open.extend(title_terminal);
+                if let Some(branch) = session.branch.clone() {
+                    open.push(
+                        item("branch", None, "Copy branch name".into())
+                            .on_click(cx.listener(move |this, _, window, cx| {
                                 cx.stop_propagation();
                                 cx.write_to_clipboard(ClipboardItem::new_string(branch.clone()));
                                 this.overlay.close_session_menu();
                                 this.restore_session_anchor(window, cx);
                                 cx.notify();
-                            },
-                        )))
-                    })
-                    .when(in_title, |body| {
-                        body.children(self.title_menu_items(session, palette, cx))
-                    });
+                            }))
+                            .into_any_element(),
+                    );
+                }
+
+                // Organize: where it sits in the list.
+                let mut organize = vec![
+                    item("rename", None, "Rename".into())
+                        .on_click({
+                            let id = id.clone();
+                            cx.listener(move |this, _, window, cx| {
+                                cx.stop_propagation();
+                                this.start_rename(&id, in_title, window, cx);
+                            })
+                        })
+                        .into_any_element(),
+                ];
+                if !session.archived {
+                    organize.push(
+                        item("pin", None, if session.pinned { "Unpin" } else { "Pin" }.into())
+                            .on_click(update(UpdateArgs {
+                                pinned: Some(!session.pinned),
+                                ..thread(&id)
+                            }))
+                            .into_any_element(),
+                    );
+                }
+                // A linked session goes with the one that started it, so only a top one moves (`session_drop.rs`).
+                // A detached one is a top one now (`session_tree::detach`).
+                if !session.archived && super::session_tree::listed_parent(session).is_none() {
+                    organize.push(
+                        item("move-section", None, tr("Move to section"))
+                            .child(chevron())
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                cx.stop_propagation();
+                                this.set_menu_page(MenuPage::MoveToSection, cx);
+                            }))
+                            .into_any_element(),
+                    );
+                }
+                // Canon `session_row` menu: "Detach to top level", only on a child session. Its row moves to the top
+                // of its project; it stays its parent's subsession (`session_tree::detach`).
+                if super::session_tree::detach_offered(session) {
+                    organize.push(
+                        item("detach", None, tr("Detach to top level"))
+                            .on_click({
+                                let id = id.clone();
+                                cx.listener(move |this, _, window, cx| {
+                                    cx.stop_propagation();
+                                    this.detach_session(&id, window, cx);
+                                })
+                            })
+                            .into_any_element(),
+                    );
+                }
+                if !session.archived {
+                    organize.push(
+                        item(
+                            "snooze",
+                            None,
+                            if snoozed { "Snooze until another time" } else { "Snooze" }.into(),
+                        )
+                        .child(chevron())
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            cx.stop_propagation();
+                            this.set_menu_page(MenuPage::Snooze, cx);
+                        }))
+                        .into_any_element(),
+                    );
+                }
+                if snoozed {
+                    organize.push(
+                        item("wake", None, "Unsnooze".into())
+                            .on_click(update(UpdateArgs {
+                                snoozed_until: Some(0),
+                                ..thread(&id)
+                            }))
+                            .into_any_element(),
+                    );
+                }
+                // Settled by hand, as a merge settles it: it leaves the list for the "Settled" group.
+                if !session.archived && !session.settled {
+                    organize.push(
+                        item("settle", None, "Settle".into())
+                            .on_click({
+                                let id = id.clone();
+                                cx.listener(move |this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    this.overlay.close_session_menu();
+                                    this.settle_sessions(vec![id.clone()], cx);
+                                })
+                            })
+                            .into_any_element(),
+                    );
+                }
+                if session.settled {
+                    organize.push(
+                        item("keep", None, "Keep in list".into())
+                            .on_click(update(UpdateArgs {
+                                keep_listed: Some(true),
+                                ..thread(&id)
+                            }))
+                            .into_any_element(),
+                    );
+                }
+
+                // Branch out: a copy of the session, or the session sent on. "…" marks a row that asks for more.
+                let mut branch_out = vec![
+                    item("fork", None, "Fork…".into())
+                        .on_click(cx.listener({
+                            let id = id.clone();
+                            move |this, _, window, cx| {
+                                cx.stop_propagation();
+                                this.open_fork_points(id.clone(), window, cx);
+                                this.probe_plans(cx);
+                                if let Some(runner) = &this.runner {
+                                    runner.load_access();
+                                }
+                            }
+                        }))
+                        .into_any_element(),
+                ];
+                if let Some((source_id, title)) = source {
+                    let fork = id.clone();
+                    branch_out.push(
+                        item("send-back", None, "Send back to source".into())
+                            .tooltip(move |window, cx| {
+                                gpui_kit::component::tooltip::Tooltip::new(nexus_workbench::send_back::hint(&title))
+                                    .build(window, cx)
+                            })
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                cx.stop_propagation();
+                                this.send_back_to_source(fork.clone(), source_id.clone(), window, cx);
+                            }))
+                            .into_any_element(),
+                    );
+                }
+                if move_offered {
+                    branch_out.push(
+                        item("move-worktree", None, "Move to a new worktree…".into())
+                            .opacity(if move_blocked.is_some() { 0.45 } else { 1.0 })
+                            .tooltip(move |window, cx| {
+                                gpui_kit::component::tooltip::Tooltip::new(
+                                    move_blocked.unwrap_or("Its own branch and folder, with the uncommitted changes"),
+                                )
+                                .build(window, cx)
+                            })
+                            .when(move_blocked.is_none(), |item| {
+                                item.on_click(cx.listener(|this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    this.set_menu_page(MenuPage::MoveWorktree, cx);
+                                }))
+                            })
+                            .into_any_element(),
+                    );
+                }
+                branch_out.push(
+                    item("share-artifact", None, "Share as artifact…".into())
+                        .on_click({
+                            let id = id.clone();
+                            cx.listener(move |this, _, window, cx| {
+                                cx.stop_propagation();
+                                this.open_session_share(&id, window, cx);
+                            })
+                        })
+                        .into_any_element(),
+                );
+                branch_out.push(
+                    item("export", None, "Export".into())
+                        .child(chevron())
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            cx.stop_propagation();
+                            this.set_menu_page(MenuPage::Export, cx);
+                        }))
+                        .into_any_element(),
+                );
+
+                // The agent: how it runs. The top bar adds Allow subsessions and Stop agent.
+                let mut agent: Vec<AnyElement> = title_subsessions.into_iter().collect();
+                agent.push(
+                    item("keep-awake", None, "Keep awake".into())
+                        .child(hint(super::sidebar_awake::choice_label(&id), palette))
+                        .child(chevron())
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            cx.stop_propagation();
+                            this.set_menu_page(MenuPage::KeepAwake, cx);
+                        }))
+                        .into_any_element(),
+                );
+                agent.extend(title_stop);
+
+                // Remove, last: Archive, then Delete in red.
+                let mut remove = vec![
+                    item(
+                        "archive",
+                        None,
+                        if session.archived {
+                            "Restore from the archive"
+                        } else {
+                            "Archive"
+                        }
+                        .into(),
+                    )
+                    .on_click(update(UpdateArgs {
+                        archived: Some(!session.archived),
+                        ..thread(&id)
+                    }))
+                    .into_any_element(),
+                ];
+                // CANON GAP: the canon's session menu has no such item (nav.yaml session_row menu); it sits after
+                // Archive, as the spec's Settle step asks.
+                if nexus_workbench::crew_chips::archive_with_subsessions(
+                    session.archived,
+                    self.open_subsessions(&id).len(),
+                ) {
+                    let id = id.clone();
+                    remove.push(
+                        item("archive-tree", None, "Archive with subsessions".into())
+                            .tooltip(|window, cx| {
+                                gpui_kit::component::tooltip::Tooltip::new(super::archive::ARCHIVE_TREE_TIP)
+                                    .build(window, cx)
+                            })
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                cx.stop_propagation();
+                                this.archive_with_subsessions(id.clone(), window, cx);
+                            }))
+                            .into_any_element(),
+                    );
+                }
+                remove.extend(title_remove_worktree);
+                remove.push(
+                    item("delete", None, "Delete…".into())
+                        .text_color(palette.destructive)
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            cx.stop_propagation();
+                            this.set_menu_page(MenuPage::Delete, cx);
+                        }))
+                        .into_any_element(),
+                );
+
+                let sep = || {
+                    div()
+                        .h(px(1.))
+                        .mx(px(4.))
+                        .my(px(3.))
+                        .bg(palette.menu_ring())
+                        .into_any_element()
+                };
+                body = body.children(with_separators(
+                    [select, open, organize, branch_out, agent, remove],
+                    sep,
+                ));
             }
             MenuPage::Fork => {
                 let busy = self.fork_in_progress(&id);
@@ -1411,7 +1617,7 @@ impl Workspace {
         cx.notify();
     }
 
-    fn delete_session(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn delete_session(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
         self.overlay.close_session_menu();
         // A cloud session goes with its machine, so no machine stays behind asleep where nobody sees it.
         if let Some(machine) = self.cloud_machine_for(&id) {
@@ -1439,7 +1645,9 @@ impl Workspace {
             .map(|session| session.title.clone())
             .unwrap_or_default();
         self.sidebar.edit(cx, |sidebar, cx| {
-            sidebar.row_exits.start(&id, std::time::Instant::now());
+            sidebar
+                .row_exits
+                .start(&id, row_exit::Leave::Delete, std::time::Instant::now());
             cx.notify();
         });
         let answer = runs.call(
@@ -1555,8 +1763,8 @@ impl Workspace {
         match (event, open.target) {
             (RenameEvent::Submit { title }, RenameTarget::ChatTitle) => {
                 if !title.is_empty()
-                    && title != self.open_chat.title().as_ref()
-                    && let Some(id) = self.open_chat.id().map(String::from)
+                    && title != self.open_chat.head(cx).title().as_ref()
+                    && let Some(id) = self.open_chat.head(cx).id().map(String::from)
                 {
                     self.rename_chat(id, title, cx);
                 }
@@ -1591,50 +1799,145 @@ impl Workspace {
     }
 }
 
-/// The session's pull request before its state (canon `session_row` `pr`): one 14px icon in the rows' icon tone, its
-/// shape the pull request's state (draft, open, merged, closed) from the watch's last read. The row's card
-/// ([`pull_card`]) says the state, the number and any other pull requests in words. None before the watch read one.
+/// The session's pull request before its state (canon `session_row` `pr`): its [`pull_mark`] at 14px, from the
+/// watch's last read. The row's card ([`pull_card`]) says the state, the number and any other pull requests in words.
+/// None before the watch read one.
 fn pull_icon_of(thread_id: &str, palette: Palette) -> Option<AnyElement> {
     let watch = crate::pr_watch::known(thread_id)?;
-    let pull = watch.status.clone()?;
-    // Approved keeps the pull request's own icon: a check at a row's end would read as a state.
-    let icon = match nexus_pull_requests::badge::Badge::of(&pull) {
-        nexus_pull_requests::badge::Badge::Approved => Lucide::GitPullRequest,
+    let pull = watch.status.as_ref()?;
+    Some(pull_mark(
+        SharedString::from(format!("session-pull-{thread_id}")),
+        pull,
+        14.,
+        palette,
+    ))
+}
+
+/// Whether the session's pull request is merged or closed: its row's title recedes, so open work stands out.
+fn pull_ended(thread_id: &str) -> bool {
+    use nexus_pull_requests::badge::Badge;
+    crate::pr_watch::known(thread_id)
+        .and_then(|watch| watch.status)
+        .is_some_and(|pull| matches!(Badge::of(&pull), Badge::Merged | Badge::Closed))
+}
+
+/// Show a red dot for failed checks or a conflict on an open pull request.
+/// Running and passing checks leave the pull request's own icon intact.
+pub(crate) fn checks_failed(pull: &nexus_pull_requests::pull_request::PullRequestStatus) -> bool {
+    pull.state == "OPEN" && (nexus_pull_requests::chip::tally(pull).failed > 0 || pull.mergeable == "CONFLICTING")
+}
+
+/// A pull request's mark wherever a session shows it (its sidebar row, its hover card): the state's icon in the
+/// state's hue ([`pull_color`]), and a red failure dot that takes the place of the icon's head node (its bottom-right
+/// circle). The dot is centred on that node and a little larger, so it covers it whole and the stem runs into it: an
+/// offset dot left a sliver of the node beside it and read as two circles stacked. Approved keeps the pull request's
+/// own icon: a check would read as the row's state.
+pub(crate) fn pull_mark(
+    id: SharedString,
+    pull: &nexus_pull_requests::pull_request::PullRequestStatus,
+    size: f32,
+    palette: Palette,
+) -> AnyElement {
+    use nexus_pull_requests::badge::Badge;
+    let badge = Badge::of(pull);
+    let icon = match badge {
+        Badge::Approved => Lucide::GitPullRequest,
         badge => pull_icon(badge),
     };
-    Some(glyph(icon, palette.icon).size(px(14.)).flex_none().into_any_element())
+    let dot = checks_failed(pull).then(|| {
+        // Lucide draws the head node at (18, 18) of 24 with radius 3 and a 2-unit stroke: 4.7px across at 14px. The
+        // dot is 6px there (5px at 12px), so it hides the node's stroke on every side.
+        let across = (size * 3. / 7.).round();
+        let centre = size * 18. / 24.;
+        div()
+            .absolute()
+            .left(px(centre - across / 2.))
+            .top(px(centre - across / 2.))
+            .size(px(across))
+            .rounded_full()
+            .bg(pull_color(Badge::Closed, palette))
+    });
+    div()
+        .id(id)
+        .relative()
+        .flex_none()
+        .size(px(size))
+        .child(glyph(icon, pull_color(badge, palette)).size(px(size)))
+        .children(dot)
+        .into_any_element()
 }
 
-/// Each state's icon, as the Nexus app's `pull-badge.tsx` has them; the top bar's chip uses them too.
-pub(super) fn pull_icon(badge: nexus_pull_requests::badge::Badge) -> Lucide {
-    use nexus_pull_requests::badge::Badge;
-    match badge {
-        Badge::Draft => Lucide::GitPullRequestDraft,
-        Badge::Open | Badge::Changes => Lucide::GitPullRequest,
-        Badge::Approved => Lucide::Check,
-        Badge::Merged => Lucide::GitMerge,
-        Badge::Closed => Lucide::GitPullRequestClosed,
+/// A menu's groups in order, with one `sep` between two groups that have rows. A group with no rows leaves no line.
+fn with_separators<T>(groups: impl IntoIterator<Item = Vec<T>>, mut sep: impl FnMut() -> T) -> Vec<T> {
+    let mut rows = Vec::new();
+    for group in groups.into_iter().filter(|group| !group.is_empty()) {
+        if !rows.is_empty() {
+            rows.push(sep());
+        }
+        rows.extend(group);
     }
-}
-
-/// Each state's hue, as on GitHub and in the Nexus app's `sidebar.css` (`.wb-thread-pr`): draft grey, open blue,
-/// approved green, changes amber, merged purple, closed red. The word still says it.
-pub(crate) fn pull_color(badge: nexus_pull_requests::badge::Badge, palette: Palette) -> Hsla {
-    use nexus_pull_requests::badge::Badge;
-    let (light, dark) = match badge {
-        Badge::Draft => return palette.muted,
-        Badge::Open => (0x0969DA, 0x4493F8),
-        Badge::Approved => (0x1A7F37, 0x3FB950),
-        Badge::Changes => (0x9A6700, 0xD29922),
-        Badge::Merged => (0x8250DF, 0xA371F7),
-        Badge::Closed => (0xCF222E, 0xF85149),
-    };
-    rgb(if palette.dark { dark } else { light }).into()
+    rows
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{DELETE_BODY, delete_title};
+    use super::{DELETE_BODY, checks_failed, delete_title, with_separators};
+
+    #[test]
+    fn a_line_parts_groups_with_rows_and_no_group_leaves_two_lines() {
+        let rows = with_separators(
+            [
+                vec![],
+                vec!["open"],
+                vec![],
+                vec!["rename", "pin"],
+                vec!["delete"],
+                vec![],
+            ],
+            || "|",
+        );
+        assert_eq!(rows, ["open", "|", "rename", "pin", "|", "delete"]);
+        assert!(with_separators(Vec::<Vec<&str>>::new(), || "|").is_empty());
+    }
+    use nexus_pull_requests::pull_request::{Check, PullRequestStatus};
+
+    fn pull(state: &str, mergeable: &str, checks: &[&str]) -> PullRequestStatus {
+        PullRequestStatus {
+            number: 42,
+            title: "Sample".into(),
+            url: "https://github.com/example/repo/pull/42".into(),
+            draft: false,
+            state: state.into(),
+            checks: checks
+                .iter()
+                .enumerate()
+                .map(|(ix, state)| Check {
+                    name: format!("check-{ix}"),
+                    state: (*state).into(),
+                    url: None,
+                })
+                .collect(),
+            review_decision: None,
+            reviews: vec![],
+            mergeable: mergeable.into(),
+            host: nexus_workbench::source_host::Host::GitHub,
+            head_branch: String::new(),
+            base_branch: String::new(),
+            comments: vec![],
+        }
+    }
+
+    #[test]
+    fn the_checks_dot_only_shows_failures_and_conflicts_on_open_pull_requests() {
+        assert!(!checks_failed(&pull("OPEN", "MERGEABLE", &[])));
+        assert!(!checks_failed(&pull("OPEN", "MERGEABLE", &["success", "skipped"])));
+        assert!(!checks_failed(&pull("OPEN", "MERGEABLE", &["success", "pending"])));
+        assert!(!checks_failed(&pull("OPEN", "MERGEABLE", &["in_progress"])));
+        assert!(checks_failed(&pull("OPEN", "MERGEABLE", &["pending", "failure"])));
+        assert!(checks_failed(&pull("OPEN", "CONFLICTING", &["success"])));
+        assert!(!checks_failed(&pull("MERGED", "MERGEABLE", &["failure"])));
+        assert!(!checks_failed(&pull("CLOSED", "CONFLICTING", &["pending"])));
+    }
 
     #[test]
     fn the_delete_dialog_names_the_session_and_what_stays() {

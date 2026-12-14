@@ -64,7 +64,26 @@ async fn flaky_read(State(seen): State<Seen>) -> Response {
     axum::Json(json!({ "ok": true })).into_response()
 }
 
-async fn chat() -> Response {
+async fn chat(
+    State(seen): State<Seen>,
+    axum::extract::Path(id): axum::extract::Path<String>,
+    headers: HeaderMap,
+) -> Response {
+    if id == "chs_busy" {
+        let key = headers
+            .get("idempotency-key")
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("");
+        seen.keys.lock().expect("keys").push(key.to_string());
+        return Response::builder()
+            .status(529)
+            .header(header::RETRY_AFTER, "7")
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(
+                json!({ "error": { "message": "busy", "code": "overloaded" } }).to_string(),
+            ))
+            .expect("response");
+    }
     let events = [
         json!({ "nexus": { "question": { "id": "q_1", "content": "hi" } } }),
         json!({ "model": "mock", "choices": [{ "delta": { "content": "Hel" } }] }),
@@ -204,43 +223,6 @@ async fn redirects_never_forward_gateway_credentials_or_request_bodies() {
 }
 
 #[tokio::test]
-async fn desktop_attribution_rechecks_org_membership_and_refuses_unverified_signins() {
-    let reads = Arc::new(AtomicUsize::new(0));
-    let endpoint_reads = reads.clone();
-    let app = Router::new().route(
-        "/v1/tenants/me",
-        get(move || {
-            let read = endpoint_reads.fetch_add(1, Ordering::SeqCst);
-            async move {
-                match read {
-                    0 => axum::Json(json!({
-                        "tenant": {"slug": "nexus-xyz"},
-                        "user": {"email": "contractor@example.com"},
-                        "role": "member"
-                    }))
-                    .into_response(),
-                    1 => axum::Json(json!({
-                        "tenant": {"slug": "personal-contractor"},
-                        "user": {"email": "contractor@example.com"}
-                    }))
-                    .into_response(),
-                    _ => StatusCode::UNAUTHORIZED.into_response(),
-                }
-            }
-        }),
-    );
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
-    let url = format!("http://{}", listener.local_addr().expect("addr"));
-    let server = tokio::spawn(async move { axum::serve(listener, app).await.expect("serve") });
-    let client = Client::new(ClientOptions::new(&url));
-    assert!(nexus_client::commit_trailer::desktop_eligible(&client).await);
-    assert!(!nexus_client::commit_trailer::desktop_eligible(&client).await);
-    assert!(!nexus_client::commit_trailer::desktop_eligible(&client).await);
-    assert_eq!(reads.load(Ordering::SeqCst), 3);
-    server.abort();
-}
-
-#[tokio::test]
 async fn calls_retries_and_streams() {
     let (url, seen) = serve().await;
     let client = Client::new(ClientOptions {
@@ -299,7 +281,7 @@ async fn calls_retries_and_streams() {
     // A streamed answer: every chunk in order, then the outcome.
     let mut text = String::new();
     let outcome = client
-        .stream_chat_message("chs_1", json!({ "content": "hi" }), |chunk| {
+        .stream_chat_message("chs_1", json!({ "content": "hi" }), None, |chunk| {
             text.push_str(nexus_client::sse::delta(chunk).unwrap_or(""));
         })
         .await
@@ -307,6 +289,22 @@ async fn calls_retries_and_streams() {
     assert_eq!(text, "Hello");
     assert_eq!(outcome.message["id"], "m_1");
     assert_eq!(outcome.session["id"], "chs_1");
+
+    // A busy model: the send carries the caller's own key, and the refusal its `Retry-After`.
+    seen.keys.lock().expect("keys").clear();
+    for _ in 0..2 {
+        let Err(Error::Core(busy)) = client
+            .stream_chat_message("chs_busy", json!({ "content": "hi" }), Some("k_busy"), |_| {})
+            .await
+        else {
+            panic!("a busy model is a refusal")
+        };
+        assert_eq!(
+            (busy.status, busy.code.as_deref(), busy.interval),
+            (529, Some("overloaded"), Some(7.0))
+        );
+    }
+    assert_eq!(*seen.keys.lock().expect("keys"), ["k_busy", "k_busy"]);
 }
 
 #[tokio::test]

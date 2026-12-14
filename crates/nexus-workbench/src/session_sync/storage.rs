@@ -144,7 +144,7 @@ impl Store {
         let mut statement = self
             .db
             .prepare(
-                "select s.thread_id, s.sync_id, t.archived, s.archived_synced from session_sync_threads s
+                "select s.thread_id, s.sync_id, t.archived, s.archived_synced, t.side_chat from session_sync_threads s
                  join threads t on t.id = s.thread_id where s.scope = ?1 and s.owner = ?2",
             )
             .map_err(sql)?;
@@ -155,6 +155,7 @@ impl Store {
                     sync_id: row.get(1)?,
                     here: row.get(2)?,
                     agreed: row.get(3)?,
+                    side_chat: row.get(4)?,
                 })
             })
             .map_err(sql)?

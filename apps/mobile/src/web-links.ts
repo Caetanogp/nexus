@@ -24,10 +24,24 @@ function cleanHost(host: string): string | undefined {
   }
 }
 
-/** Nexus's hosts: the site and Nexus UI (`nexus.inc`), the retired `*.nexus.xyz` names, and the build's legacy UI. */
+/** Nexus's domains: the site and Nexus UI (`nexus.inc`) and the retired `nexus.xyz`. Each counts with its subdomains. */
+const NEXUS_DOMAINS = ["nexus.inc", "nexus.xyz"] as const;
+
+/** Nexus's hosts: each Nexus domain, bare or with a subdomain, and the build's legacy UI. */
 export function nexusHost(host: string, legacyUi: string | undefined = BUILD_HOSTS.legacyUi): boolean {
   const name = cleanHost(host) ?? host.toLowerCase();
-  return name === "nexus.inc" || name.endsWith(".nexus.inc") || name.endsWith(".nexus.xyz") || (!!legacyUi && name === cleanHost(legacyUi));
+  return NEXUS_DOMAINS.some((domain) => name === domain || name.endsWith(`.${domain}`)) || (!!legacyUi && name === cleanHost(legacyUi));
+}
+
+/**
+ * Nexus subdomains that serve no Nexus UI page, so no "Buy credits": the API, downloads, and the signed links for
+ * cloud desktop streams and session files. A signed link must open as it is: `via=ios` would break its signature.
+ */
+const NEXUS_SERVICES: ReadonlySet<string> = new Set(["api", "gateway", "agents", "downloads", "storage", "files", "stream"]);
+
+/** A Nexus host that serves no Nexus UI page (`NEXUS_SERVICES`). Any other Nexus host may show Billing. */
+function nexusServiceHost(host: string): boolean {
+  return NEXUS_DOMAINS.some((domain) => host.endsWith(`.${domain}`) && NEXUS_SERVICES.has(host.slice(0, -domain.length - 1)));
 }
 
 /**
@@ -138,13 +152,17 @@ export function markedLink(url: string, os: string = Platform.OS): string {
 /**
  * Opens a web page where `webLinkKind` says: Nexus's in Safari, someone else's in the in-app browser, a purchase page
  * nowhere. `ui`: the signed-in Nexus UI's origin, which counts as Nexus's. Resolves `false` when it opened nothing, so
- * a caller can say so. Never rejects.
+ * a caller can say so. `inApp`: a signed link (a cloud desktop or a session file) opens intact in the in-app browser,
+ * also on a Nexus service host (`NEXUS_SERVICES`). A Nexus UI link still opens in Safari: its sidebar has Buy credits.
+ * Never rejects.
  */
-export async function openWeb(url: string, options: { ui?: string } = {}): Promise<boolean> {
+export async function openWeb(url: string, options: { ui?: string; inApp?: boolean } = {}): Promise<boolean> {
   const kind = webLinkKind(url, undefined, options.ui ? [options.ui] : []);
   if (!kind || kind === "purchase") return false;
+  const host = cleanHost(parts(asRead(url))?.host ?? "");
+  const nexusUi = kind === "nexus" && !(options.inApp && host && nexusServiceHost(host));
   try {
-    if (kind === "nexus") await Linking.openURL(markedLink(url));
+    if (nexusUi) await Linking.openURL(markedLink(url));
     else await WebBrowser.openBrowserAsync(url);
     return true;
   } catch {

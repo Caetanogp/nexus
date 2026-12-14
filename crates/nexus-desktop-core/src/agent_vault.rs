@@ -179,7 +179,7 @@ pub enum Decided {
     ConfirmOnDevice,
 }
 
-/// A write's answer: the vault as it is now, the errands a revoke stopped, and what an ask came to.
+/// A write's answer: the vault as it is now, the tasks a revoke stopped, and what an ask came to.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Changed {
     pub vault: VaultView,
@@ -842,8 +842,8 @@ pub fn manager_line(view: &VaultView) -> String {
 pub fn revoked_text(name: &str, stopped: u64) -> String {
     match stopped {
         0 => format!("{name} revoked. Nothing running was using it."),
-        1 => format!("{name} revoked. It stopped one errand that used it."),
-        count => format!("{name} revoked. It stopped {count} errands that used it."),
+        1 => format!("{name} revoked. It stopped one task that used it."),
+        count => format!("{name} revoked. It stopped {count} tasks that used it."),
     }
 }
 
@@ -1037,7 +1037,7 @@ mod tests {
         );
         assert_eq!(
             revoked_text("United", 2),
-            "United revoked. It stopped 2 errands that used it."
+            "United revoked. It stopped 2 tasks that used it."
         );
         assert_eq!(
             decided_text(&view.asks[0], Some(Decided::Approved)),

@@ -16,7 +16,9 @@ mod updates;
 
 fn fixture(cx: &mut TestAppContext) -> (Entity<Workspace>, &mut VisualTestContext) {
     cx.update(gpui_kit::init);
-    let gateway = crate::gateway::Gateway::for_view_test(crate::code_run::runtime());
+    // An in-process fake, not `Gateway::for_view_test`: that one sends real requests from the Code runtime's
+    // thread, and their answers wake GPUI from that thread, which fails the test at random.
+    let gateway = crate::workspace::navigation::test_backend::BackendProbe::new();
     let (_send, events) = futures::channel::mpsc::unbounded();
     let (_arrive, arrivals) = futures::channel::mpsc::unbounded();
     let (workspace, cx) = cx.add_window_view(|window, cx| {
@@ -273,6 +275,38 @@ fn favorites_removal_reconciles_the_actual_picker_cursor(cx: &mut TestAppContext
     });
 }
 
+/// The catalog landing while the model menu is open keeps the cursor on the picked row: the menu reconciles it as it
+/// draws, and the Workspace's own frame does not.
+#[gpui_kit::test]
+fn the_open_menu_restores_the_picked_row_when_the_catalog_lands(cx: &mut TestAppContext) {
+    let _agents = crate::code_run::fixture_agents(Vec::new());
+    let (workspace, cx) = fixture(cx);
+    let catalog = workspace.update_in(cx, |workspace, window, cx| {
+        workspace.view = View::NewCode;
+        workspace.code_form.agent = SessionAgent::Claude;
+        workspace.code_form.model = Some("opus".into());
+        let catalog = std::mem::take(&mut workspace.code_agents);
+        workspace.open_overlay(Overlay::LaunchMenu(LaunchMenu::Model));
+        workspace.prepare_model_search(window, cx);
+        cx.notify();
+        catalog
+    });
+    cx.run_until_parked();
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    workspace.update_in(cx, |workspace, _, cx| {
+        assert_eq!(workspace.composer.state(cx).picker.cursor, 0);
+        workspace.code_agents = catalog;
+        cx.notify();
+    });
+    cx.run_until_parked();
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    workspace.update_in(cx, |workspace, _, cx| {
+        let cursor = workspace.composer.state(cx).picker.cursor;
+        assert_eq!(cursor, 3, "the drawn menu restores the saved model");
+        assert_eq!(workspace.launch_rows(cx)[cursor].model.as_deref(), Some("opus"));
+    });
+}
+
 #[gpui_kit::test]
 fn code_open_waits_for_the_catalog_before_restoring_the_picked_row(cx: &mut TestAppContext) {
     let _agents = crate::code_run::fixture_agents(Vec::new());
@@ -320,7 +354,7 @@ fn an_existing_code_session_offers_both_agents_without_applying_an_unconfirmed_s
             "contextWindow": null, "createdAt": 0, "updatedAt": 1, "archived": false,
         }))
         .expect("fixture thread");
-        workspace.archived_code = vec![crate::code::CodeSession::of(thread)];
+        workspace.code_list.archived = vec![crate::code::CodeSession::of(thread)];
         workspace.projects = vec![crate::code::CodeProject {
             id: "unrelated-remote-project".into(),
             name: "Remote fixture".into(),
@@ -371,7 +405,7 @@ fn an_existing_code_session_offers_both_agents_without_applying_an_unconfirmed_s
             workspace.session_pick().is_some(),
             "invalid selection leaves the menu open"
         );
-        workspace.archived_code[0].machine = Some("disconnected-session-fixture".into());
+        workspace.code_list.archived[0].machine = Some("disconnected-session-fixture".into());
         assert!(
             workspace.launch_rows(cx).is_empty(),
             "an unknown remote cannot borrow the local catalog"
@@ -384,8 +418,8 @@ fn an_existing_code_session_offers_both_agents_without_applying_an_unconfirmed_s
             window,
             cx,
         );
-        assert_eq!(workspace.archived_code[0].model.as_deref(), Some("sonnet"));
-        workspace.archived_code[0].machine = None;
+        assert_eq!(workspace.code_list.archived[0].model.as_deref(), Some("sonnet"));
+        workspace.code_list.archived[0].machine = None;
         assert_eq!(
             workspace.launch_rows(cx).len(),
             1,
@@ -397,7 +431,7 @@ fn an_existing_code_session_offers_both_agents_without_applying_an_unconfirmed_s
         if let View::Code(view) = &mut workspace.view {
             view.dock.menu = Some(crate::workspace::code_dock::Menu::Model);
         }
-        workspace.archived_code.clear();
+        workspace.code_list.archived.clear();
         assert!(
             workspace.launch_rows(cx).is_empty(),
             "a missing session summary is not a new-session picker"
@@ -445,7 +479,7 @@ fn session_picker_lists_only_agents_its_session_can_switch_to(cx: &mut TestAppCo
                 .expect("fixture thread"),
             )
         };
-        workspace.archived_code = vec![
+        workspace.code_list.archived = vec![
             session("claude-session", "claude", "opus", "nexus"),
             session("agy-session", "antigravity", "gemini-3.8-flash", "subscription"),
         ];
@@ -661,7 +695,7 @@ fn saved_server_model_selection_controls_send_and_catalog_picks_clear_it(cx: &mu
             window,
             cx,
         );
-        // Servers serve only OpenCode, which runs local sessions only where `nexus_agents` lists it (Linux today).
+        // Servers serve only OpenCode, which runs local sessions only where `nexus_agents` lists it (macOS and Linux).
         // Elsewhere the picker does not offer its rows, so the pick changes nothing.
         if SessionAgent::Opencode.supported_on_current_platform() {
             assert!(workspace.code_form.provider.is_none());
@@ -722,7 +756,7 @@ fn permissions_keep_an_open_sessions_model_and_reasoning_moves_it(cx: &mut TestA
             "contextWindow": null, "createdAt": 0, "updatedAt": 1, "archived": false,
         }))
         .expect("fixture thread");
-        workspace.archived_code = vec![crate::code::CodeSession::of(thread)];
+        workspace.code_list.archived = vec![crate::code::CodeSession::of(thread)];
         let mut view = crate::workspace::code_view::CodeView::new("panel-session".into(), window, cx);
         view.dock.menu = Some(crate::workspace::code_dock::Menu::Model);
         workspace.view = View::Code(view);
@@ -907,11 +941,11 @@ fn an_organization_switch_stops_the_open_chats_running_answer(cx: &mut TestAppCo
             crate::workspace::Entry::user(1, "question".into()),
             crate::workspace::Entry::answer(2, "half an", true, cx),
         ];
-        workspace.open_chat.set_entries(entries);
-        workspace.cancel_live_chats();
+        workspace.open_chat.set_entries(entries, cx);
+        workspace.cancel_live_chats(cx);
         let answer = workspace
             .open_chat
-            .entries()
+            .entries(cx)
             .last()
             .expect("the answer stays on screen");
         assert!(workspace.chat_turns.asking.is_none());
@@ -992,8 +1026,8 @@ fn cross_agent_confirmation_cancel_and_confirm_use_the_same_session_and_original
             .code_state
             .run_fixtures
             .insert("switch-ui-session".into(), transport.clone());
-        workspace.code_error = None;
-        workspace.code_overview_loaded = true;
+        workspace.code_list.error = None;
+        workspace.code_list.loaded = true;
         workspace.code_agents = vec![
             agent(SessionAgent::Claude, &["sonnet"]),
             agent(SessionAgent::Codex, &["gpt-5"]),
@@ -1005,7 +1039,7 @@ fn cross_agent_confirmation_cancel_and_confirm_use_the_same_session_and_original
             "contextWindow":200000, "createdAt":0, "updatedAt":1, "archived":false
         }))
         .expect("summary");
-        workspace.archived_code = vec![crate::code::CodeSession::of(summary)];
+        workspace.code_list.archived = vec![crate::code::CodeSession::of(summary)];
         let mut view = crate::workspace::code_view::CodeView::new("switch-ui-session".into(), window, cx);
         view.dock.menu = Some(crate::workspace::code_dock::Menu::Model);
         workspace.view = View::Code(view);
@@ -1027,9 +1061,9 @@ fn cross_agent_confirmation_cancel_and_confirm_use_the_same_session_and_original
                 "confirmation must stay open"
             );
             assert!(
-                workspace.code_error.is_none(),
+                workspace.code_list.error.is_none(),
                 "unexpected store error: {:?}",
-                workspace.code_error
+                workspace.code_list.error
             );
             assert!(workspace.code_session().is_some(), "session must remain visible");
         });
@@ -1155,4 +1189,89 @@ fn an_open_gateway_chat_lists_gateway_models_under_the_nexus_agent(cx: &mut Test
         );
         assert_eq!(workspace.overlay.launch_menu(), None);
     });
+}
+
+/// A new session with OpenCode on Gateway's catalog browsed: more rows than the panel can show at once.
+fn big_panel(cx: &mut TestAppContext) -> (Entity<Workspace>, &mut VisualTestContext) {
+    cx.update(gpui_kit::init);
+    // An in-process fake, not `Gateway::for_view_test`: that one sends real requests from the Code runtime's
+    // thread, and their answers wake GPUI from that thread, which fails the test at random.
+    let gateway = crate::workspace::navigation::test_backend::BackendProbe::new();
+    let (_send, events) = futures::channel::mpsc::unbounded();
+    let (_arrive, arrivals) = futures::channel::mpsc::unbounded();
+    let (workspace, cx) = cx.add_window_view(|window, cx| {
+        let mut workspace = Workspace::with_machine_source(
+            Arc::new(gateway),
+            events,
+            arrivals,
+            false,
+            MachineSource::isolated(),
+            window,
+            cx,
+        );
+        workspace._code_poll = gpui_kit::Task::ready(());
+        workspace
+    });
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.code_form = CodeForm::default();
+        workspace.code_form.org = None;
+        workspace.auth = Auth::SignedIn;
+        workspace.view = View::NewCode;
+        workspace.models = (0..300)
+            .map(|ix| chat_model(&format!("maker{}/model-{ix}", ix % 12), "openai", true, false))
+            .collect();
+        // Codex runs on every system, so its long catalog keeps the list long where OpenCode's rows are hidden (Windows).
+        let codex_models: Vec<String> = (0..300).map(|ix| format!("gpt-{ix}")).collect();
+        let codex_models: Vec<&str> = codex_models.iter().map(String::as_str).collect();
+        workspace.code_agents = vec![
+            agent(SessionAgent::Claude, &["sonnet", "opus"]),
+            agent(SessionAgent::Codex, &codex_models),
+            agent(SessionAgent::Opencode, &["own-1", "own-2"]),
+        ];
+        workspace.code_form.access = Some(crate::code_run::AgentAccess {
+            subscriptions: true,
+            answer: Some(serde_json::json!({ "agents": [] })),
+        });
+        workspace.code_form.agent = SessionAgent::Opencode;
+        workspace.open_overlay(Overlay::LaunchMenu(LaunchMenu::Model));
+        workspace.prepare_model_search(window, cx);
+        workspace.browse_all_models(cx);
+        cx.notify();
+    });
+    cx.run_until_parked();
+    (workspace, cx)
+}
+
+#[gpui_kit::test]
+fn a_long_model_list_builds_only_the_rows_on_screen_and_the_cursor_reveals_the_last(cx: &mut TestAppContext) {
+    let _agents = crate::code_run::fixture_agents(Vec::new());
+    let (workspace, cx) = big_panel(cx);
+    let rows = workspace.update(cx, |workspace, cx| workspace.launch_rows(cx).len());
+    assert!(rows > 300, "the fixture lists more rows than the panel shows: {rows}");
+    let last = rows - 1;
+    // The row ids a person can see, as the frame lays them out.
+    let last_id: &'static str = Box::leak(format!("launch-row-{last}").into_boxed_str());
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    assert!(cx.debug_bounds("launch-row-0").is_some(), "the first row is on screen");
+    assert!(
+        cx.debug_bounds(last_id).is_none(),
+        "the last row is not built before the list scrolls"
+    );
+
+    // ↑ from the first row wraps to the last, and the list brings it into view.
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.composer.edit(cx, |composer, _| composer.picker.cursor = 0);
+        workspace.on_keystroke(&Keystroke::parse("up").unwrap(), window, cx);
+        assert_eq!(workspace.composer.state(cx).picker.cursor, last);
+    });
+    cx.run_until_parked();
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    let list = cx.debug_bounds("launch-model-list").expect("the panel's list draws");
+    let row = cx
+        .debug_bounds(last_id)
+        .expect("the last row is built once the cursor reaches it");
+    assert!(
+        row.top() >= list.top() && row.bottom() <= list.bottom(),
+        "the cursor's row is inside the list: {row:?} in {list:?}"
+    );
 }

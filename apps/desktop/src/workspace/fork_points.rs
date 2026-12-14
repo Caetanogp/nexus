@@ -195,6 +195,58 @@ impl Workspace {
         .detach();
         cx.notify();
     }
+
+    /// Whether a subsession is being started from a message ("Run in a subsession", `person_subsession.rs`): its
+    /// action waits.
+    pub(super) fn subsession_starting(&self) -> bool {
+        self.code_state.person_subsession.is_some()
+    }
+
+    /// Start a subsession of session `parent` on `text`, the person's message (`person_subsession.rs`), as Fork makes
+    /// a session: the notice says it is starting, then what it started or why it was refused. The new row nests under
+    /// the parent in the sidebar, and the parent stays open.
+    pub(super) fn run_in_subsession(
+        &mut self,
+        parent: String,
+        text: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use super::person_subsession::{STARTING, STARTING_STAY, Starting, outcome, start_call};
+        if self.subsession_starting() {
+            return;
+        }
+        let Some(runs) = self.runs(&parent) else {
+            let note = self.read_only_note();
+            self.show_notice(
+                format!("Couldn't start the subsession: {note}"),
+                None,
+                nexus_desktop_core::notice::NOTICE,
+                cx,
+            );
+            return;
+        };
+        let notice = self.show_notice(STARTING, None, STARTING_STAY, cx);
+        self.code_state.person_subsession = Some(Starting { notice });
+        let (call, args) = start_call(&parent, &text);
+        let started = runs.call(call, args);
+        cx.spawn_in(window, async move |this, cx| {
+            let answer = started.await.unwrap_or_else(|_| Err("The answer was lost.".into()));
+            let _ = this.update(cx, |this, cx| {
+                if let Some(starting) = this.code_state.person_subsession.take() {
+                    this.notices
+                        .update(cx, |notices, cx| notices.dismiss(Some(starting.notice), cx));
+                }
+                if answer.is_ok() {
+                    this.refresh_code(cx);
+                }
+                this.show_notice(outcome(&answer), None, nexus_desktop_core::notice::NOTICE, cx);
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
 }
 
 #[cfg(test)]
@@ -218,6 +270,7 @@ mod tests {
                 text: text.into(),
                 images: Vec::new(),
                 from: None,
+                inbox_ids: vec![],
             },
         )
     }

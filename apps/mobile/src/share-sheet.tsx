@@ -26,8 +26,12 @@ import {
   type AudienceChoice,
   type Shareable,
 } from "@/share";
+import { hideActionLabel, type HiddenAuthor } from "@/hidden-authors";
+import { WHAT_IS_SENT_CONTENT, type ReportTarget } from "@/report";
+import { ReportChoices, useContentReport } from "@/report-sheet";
 import { Sheet, SheetRow, SheetTitle } from "@/sheet";
 import { font, mono, text, useTheme } from "@/theme";
+import { useToast } from "@/toast";
 
 export type ShareActions = {
   /** What the sheet is about, at its head. */
@@ -47,9 +51,15 @@ export type ShareActions = {
   openUrl?: string;
   /** Yours to revoke: asked once more before it goes. */
   revoke?: () => Promise<void>;
+  /**
+   * Someone else's: Report it, and with `hide`, hide content from its author on this phone (App Review 1.2 and
+   * 4.7.1, `report-sheet.tsx`). The Hide row names what `hide` hides (`hideActionLabel`): the author, the
+   * organization, or only this page or share.
+   */
+  report?: { target: ReportTarget; hide?: HiddenAuthor };
 };
 
-type Step = "menu" | "revoke" | "busy" | "copied" | "audience" | "teams" | "people" | "external" | "public" | "access";
+type Step = "menu" | "revoke" | "busy" | "copied" | "audience" | "teams" | "people" | "external" | "public" | "access" | "report";
 type IconName = ComponentProps<typeof Icon>["name"];
 
 /** Each audience's mark, the same in "Share with" and "Who has access". */
@@ -95,7 +105,11 @@ export function ShareSheet({ actions, onClose, onError, solid }: { actions: Shar
   const [access, setAccess] = useState<Record<string, ArtifactAccess>>({});
   const [confirming, setConfirming] = useState<string>();
   const [problem, setProblem] = useState<string | null>(null);
+  const reporting = useContentReport();
+  const toast = useToast();
+  const resetReport = reporting.reset;
   useEffect(() => {
+    resetReport();
     setStep("menu");
     setOffer(null);
     setTeams([]);
@@ -109,7 +123,7 @@ export function ShareSheet({ actions, onClose, onError, solid }: { actions: Shar
     setAccess({});
     setConfirming(undefined);
     setProblem(null);
-  }, [actions]);
+  }, [actions, resetReport]);
   if (!actions) return <Sheet visible={false} onClose={onClose} solid={solid}>{null}</Sheet>;
   const shareable = actions.shareable;
 
@@ -348,6 +362,25 @@ export function ShareSheet({ actions, onClose, onError, solid }: { actions: Shar
           </>
         );
       }
+      case "report": {
+        const report = actions.report;
+        if (!report) return null;
+        return (
+          <ReportChoices
+            heading="Report this content"
+            what={WHAT_IS_SENT_CONTENT}
+            busy={reporting.busy}
+            problem={reporting.problem}
+            onPick={(reason) =>
+              reporting.report(report.target, reason, () => {
+                onClose();
+                toast({ text: "Reported. Thanks for telling us.", icon: "flag" });
+              })
+            }
+            onCancel={onClose}
+          />
+        );
+      }
       case "access":
         return (
           <>
@@ -400,6 +433,19 @@ export function ShareSheet({ actions, onClose, onError, solid }: { actions: Shar
             {actions.openUrl ? <SheetRow label="Open in Nexus UI" onPress={() => run(async () => open(actions.openUrl!), true)} /> : null}
             {actions.stopSharing ? <SheetRow label="Stop sharing" tone="danger" onPress={() => run(actions.stopSharing!)} /> : null}
             {actions.revoke ? <SheetRow label="Revoke" tone="danger" onPress={() => setStep("revoke")} /> : null}
+            {actions.report ? <SheetRow label="Report" tone="danger" onPress={() => setStep("report")} /> : null}
+            {actions.report?.hide ? (
+              <SheetRow
+                label={hideActionLabel(actions.report.hide)}
+                tone="danger"
+                onPress={() => {
+                  const { target, hide } = actions.report!;
+                  onClose();
+                  // The screen shows the hidden notice at once; it says whether the report went once it has.
+                  void reporting.block(target, hide!);
+                }}
+              />
+            ) : null}
             <SheetRow label="Cancel" tone="muted" onPress={onClose} />
           </>
         );

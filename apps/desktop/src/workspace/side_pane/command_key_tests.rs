@@ -78,19 +78,38 @@ fn fixture(cx: &mut TestAppContext) -> (Entity<Workspace>, &mut VisualTestContex
 
 fn terminal_shown(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> bool {
     workspace.read_with(cx, |workspace, _| {
-        workspace.side.open && workspace.side.tool == Tool::Terminal && !workspace.side.terminals.is_empty()
+        let in_workbench =
+            workspace.side.open && workspace.side.tool == Tool::Terminal && !workspace.side.terminals.is_empty();
+        if workspace.side.bottom_beta {
+            // A draft's or session's Commands tab, else the bottom panel.
+            in_workbench || workspace.bottom_terminal().is_some()
+        } else {
+            in_workbench
+        }
     })
 }
 
 #[gpui_kit::test]
 fn a_command_key_runs_its_command_in_a_new_terminal(cx: &mut TestAppContext) {
+    a_command_key_runs_its_command(cx, false);
+}
+
+#[gpui_kit::test]
+fn a_command_key_runs_its_command_in_the_bottom_panel_when_it_is_on(cx: &mut TestAppContext) {
+    a_command_key_runs_its_command(cx, true);
+}
+
+fn a_command_key_runs_its_command(cx: &mut TestAppContext, bottom_panel: bool) {
     let (workspace, cx) = fixture(cx);
+    workspace.update_in(cx, |workspace, _, _| workspace.side.bottom_beta = bottom_panel);
     let mod_key = if cfg!(target_os = "macos") { "cmd" } else { "ctrl" };
     // Another key with the same modifiers runs nothing.
     cx.simulate_keystrokes(&format!("{mod_key}-shift-u"));
     assert!(!terminal_shown(&workspace, cx));
     cx.simulate_keystrokes(&format!("{mod_key}-shift-y"));
     assert!(terminal_shown(&workspace, cx), "the command's key opens its terminal");
+    let in_panel = workspace.read_with(cx, |workspace, _| workspace.bottom_terminal().is_some());
+    assert_eq!(in_panel, bottom_panel, "the bottom panel holds it only when it is on");
 }
 
 #[gpui_kit::test]

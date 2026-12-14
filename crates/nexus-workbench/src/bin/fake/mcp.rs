@@ -189,6 +189,34 @@ fn dechunk(mut body: &[u8]) -> Vec<u8> {
     out
 }
 
+/// `text` without what a result frame carries past its `seq` (a branch, its base, a Tests line) and without its list of
+/// changed files: a branch is named after its child's prompt, whose words are not this message's own.
+#[allow(dead_code)]
+pub fn without_frame_extras(text: &str) -> String {
+    const FILES: (&str, &str) = ("<nexus-session-files>", "</nexus-session-files>");
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(at) = rest.find("<nexus-session-result ") {
+        out.push_str(&rest[..at]);
+        rest = &rest[at..];
+        let Some(close) = rest.find('>') else { break };
+        let tag = &rest[..close];
+        let keep = tag
+            .find(" seq=\"")
+            .and_then(|seq| tag[seq + 6..].find('"').map(|quote| seq + 6 + quote + 1))
+            .unwrap_or(close);
+        out.push_str(&tag[..keep]);
+        rest = &rest[close..];
+    }
+    out.push_str(rest);
+    while let Some(start) = out.find(FILES.0)
+        && let Some(end) = out[start..].find(FILES.1)
+    {
+        out.replace_range(start..start + end + FILES.1.len(), "");
+    }
+    out
+}
+
 /// Whether a message asks this agent to hand its work off (`handoff`, `hand off`).
 pub fn hands_off(text: &str) -> bool {
     let text = text.to_lowercase();

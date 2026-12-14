@@ -229,11 +229,14 @@ impl Transport for GatewayBackend {
 
     fn admission_sender(&self, sender: String) -> BoxFuture<'_, Result<bool>> {
         Box::pin(async move {
-            let trusted = self.directory().await?;
-            Ok(trusted
-                .holders
-                .iter()
-                .any(|h| h.id == sender && h.keys.signing.is_some()))
+            let admits = |trusted: &Trusted| {
+                trusted
+                    .holders
+                    .iter()
+                    .any(|h| h.id == sender && h.keys.signing.is_some())
+            };
+            // A sender approved a moment ago may be missing from the shared read: one not in it is checked again now.
+            Ok(admits(&self.directory().await?) || admits(&self.directory_now().await?))
         })
     }
 
@@ -263,7 +266,8 @@ impl Transport for GatewayBackend {
     fn presence(&self, info: c::Info, enabled: bool) -> BoxFuture<'_, Result<()>> {
         Box::pin(async move {
             thread_path(&info.computer_id)?;
-            let trusted = self.directory().await?;
+            // Presence names only this device: a recent verification stands, as for a lease.
+            let me = self.me().await?;
             // By Gateway's clock, as the lease is: a computer whose clock is off still shows online.
             let now = self.clock.now();
             let expires = now + 45_000;
@@ -273,7 +277,7 @@ impl Transport for GatewayBackend {
                     &self.computer_scope,
                     &[
                         info.computer_id.clone(),
-                        trusted.me.id.clone(),
+                        me.clone(),
                         info.name.clone(),
                         info.generation.to_string(),
                         now.to_string(),
@@ -282,7 +286,7 @@ impl Transport for GatewayBackend {
                         caps.join(","),
                     ],
                 );
-                json!({"version":1,"scope":self.computer_scope,"computerId":info.computer_id,"runnerDeviceId":trusted.me.id,"name":info.name,"generation":info.generation,"issuedAt":now,"expiresAt":expires,"enabled":enabled,"capabilities":caps,"signature":e2e::b64u(&self.device.sign(&msg))})
+                json!({"version":1,"scope":self.computer_scope,"computerId":info.computer_id,"runnerDeviceId":me,"name":info.name,"generation":info.generation,"issuedAt":now,"expiresAt":expires,"enabled":enabled,"capabilities":caps,"signature":e2e::b64u(&self.device.sign(&msg))})
             };
             let path = format!("/v1/computers/{}/presence", info.computer_id);
             let result = self.client.put(&path, payload(&CAPABILITIES)).await;
@@ -297,7 +301,14 @@ impl Transport for GatewayBackend {
                 }
                 result => result,
             };
-            result.map(|_| ()).map_err(|error| refusal(&error))
+            result.map(|_| ()).map_err(|error| match &error {
+                ClientError::Core(core)
+                    if core.status == 409 && core.code.as_deref() == Some("computer_binding_changed") =>
+                {
+                    c::BINDING_CHANGED.to_string()
+                }
+                _ => refusal(&error),
+            })
         })
     }
     fn requests<'a>(&'a self, computer: &'a str) -> BoxFuture<'a, Result<Vec<c::Request>>> {
@@ -481,7 +492,7 @@ impl Transport for GatewayBackend {
             {
                 self.keys.confirm_approver(&self.owner, &mine.id, &approver)?;
             }
-            let trusted = self.directory().await?;
+            let trusted = self.directory_now().await?;
             if !admission.current() {
                 return Err("The connection invitation was cancelled or expired.".into());
             }
@@ -523,6 +534,7 @@ impl Transport for GatewayBackend {
                 .post(&format!("/v1/devices/{}/approve", p.sender), body)
                 .await
                 .map_err(|e| refusal(&e))?;
+            self.directory_changed();
             Ok(())
         })
     }

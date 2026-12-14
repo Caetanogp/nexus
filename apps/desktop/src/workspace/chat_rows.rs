@@ -65,7 +65,7 @@ impl Workspace {
                 .child(div().flex_1().min_w(px(0.)).child(form.clone()))
                 .into_any_element();
         }
-        let selected = matches!(self.view, View::Chat) && self.open_chat.is(&session.id);
+        let selected = matches!(self.view, View::Chat) && self.open_chat.head(cx).is(&session.id);
         let menu_open = self.overlay.row_menu().is_some_and(|menu| menu.id == session.id);
         let open_menu = {
             let id = session.id.clone();
@@ -101,7 +101,7 @@ impl Workspace {
                 move |this, _, cx| open_menu(this, cx),
             )
         };
-        let state = if self.chat_answering(&session.id) {
+        let state = if self.chat_answering(&session.id, cx) {
             Status::Running
         } else {
             Status::Idle
@@ -292,17 +292,19 @@ impl Workspace {
         };
         self.refresh_code(cx);
         let request = account_gateway.request(Verb::Get, nexus_client::chat::ARCHIVED.into(), None);
-        fetch(cx, request, |this, answer, _| {
-            this.chat_sessions.set_archived(
-                answer
-                    .map(|page| {
-                        page.get("sessions")
-                            .and_then(Value::as_array)
-                            .map(|sessions| sessions.iter().filter_map(SessionSummary::from_json).collect())
-                            .unwrap_or_default()
-                    })
-                    .map_err(|error| format!("Couldn't load the archive: {error}")),
-            );
+        fetch(cx, request, |this, answer, cx| {
+            this.chat_sessions.edit(cx, |sessions| {
+                sessions.set_archived(
+                    answer
+                        .map(|page| {
+                            page.get("sessions")
+                                .and_then(Value::as_array)
+                                .map(|sessions| sessions.iter().filter_map(SessionSummary::from_json).collect())
+                                .unwrap_or_default()
+                        })
+                        .map_err(|error| format!("Couldn't load the archive: {error}")),
+                )
+            });
         });
     }
 
@@ -320,6 +322,7 @@ impl Workspace {
             .history_head(sb, "Archived", Lucide::Archive, None, open, palette)
             .on_click(sb.on(|sb, _, _, cx| {
                 sb.archived_open = !sb.archived_open;
+                sb.save_folds();
                 if sb.archived_open {
                     cx.emit(SidebarEvent::LoadArchived);
                 }
@@ -349,7 +352,7 @@ impl Workspace {
         if expansion.visible() {
             rows.extend(hidden);
             super::sidebar_marks::in_place_while(expansion.moving(), || {
-                match self.chat_sessions.archived() {
+                match self.chat_sessions.archived_rows(cx).as_ref() {
                     None => rows.push(note("Loading…", palette)),
                     Some(Err(error)) => rows.push(note(error, palette)),
                     Some(Ok(chats)) => rows.extend(
@@ -358,7 +361,7 @@ impl Workspace {
                             .map(|session| self.render_chat_row(sb, session, true, true, now, palette, cx)),
                     ),
                 }
-                rows.extend(self.archived_code.iter().map(|session| {
+                rows.extend(self.code_list.archived.iter().map(|session| {
                     let row = self.render_session_row(sb, session, None, now, palette, window, cx);
                     self.drag_row(
                         sb,
@@ -372,23 +375,24 @@ impl Workspace {
                     )
                 }));
             });
-            rows.extend(self.archived_projects.iter().map(|project| {
+            rows.extend(self.code_list.archived_projects.iter().map(|project| {
                 let asking = sb.project_delete.as_deref() == Some(project.id.as_str());
                 self.render_archived_project(project, asking, palette, cx)
             }));
-            if matches!(self.chat_sessions.archived(), Some(Ok(chats)) if chats.is_empty())
-                && self.archived_code.is_empty()
-                && self.archived_projects.is_empty()
+            if matches!(self.chat_sessions.state(cx).archived(), Some(Ok(chats)) if chats.is_empty())
+                && self.code_list.archived.is_empty()
+                && self.code_list.archived_projects.is_empty()
                 && !hidden_any
             {
                 rows.push(note("Nothing archived", palette));
             }
         }
         let height = if expansion.visible() {
-            let chat_height = rows.len().saturating_sub(self.archived_code.len()) as f32 * ROW;
+            let chat_height = rows.len().saturating_sub(self.code_list.archived.len()) as f32 * ROW;
             chat_height
                 + sb.row_exits.height(
-                    self.archived_code
+                    self.code_list
+                        .archived
                         .iter()
                         .map(|session| (session.id.as_str(), super::session_tree::row_height(session))),
                     std::time::Instant::now(),

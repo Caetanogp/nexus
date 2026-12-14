@@ -2,6 +2,8 @@ import { describe, expect, it } from "vitest";
 import { AGENT_LAUNCHERS, agentCatalogEntry, agentEntry, agentLabel, agentPlan, knownAgentName, offlineAgentAccess, payerLabel, resumeCommand, routeLabel, routeOf, sessionPayer, setupReady, setupSteps } from "./agent-setup";
 import type { AgentAccessEntry, AgentName } from "./api";
 
+import { createCoreClient } from "./core-client";
+
 const claude = agentEntry(undefined, "claude");
 const keyless: AgentAccessEntry = {
   ...claude,
@@ -161,13 +163,35 @@ describe("each agent's text", () => {
     expect(agentPlan(agent)).toBeUndefined();
   });
 
+  it("accepts old Gateway agent ids without offering them for setup or resume", async () => {
+    const legacy = { ...claude, agent: "cursor", name: "Cursor" };
+    const session = { agent: legacy.agent, agentSessionId: "old", status: "succeeded", via: "subscription" };
+    const policy = { allowedModels: [], defaultModel: "" };
+    const core = createCoreClient({
+      baseUrl: "http://gateway.invalid",
+      fetch: async (url) => {
+        const path = new URL(String(url)).pathname;
+        if (path === "/v1/agents/sessions") return Response.json({ sessions: [session] });
+        if (path === "/v1/agents/policy") return Response.json({ agents: { claude: policy, cursor: policy } });
+        return Response.json({ agentSubscriptions: true, agents: [legacy, claude] });
+      },
+    });
+
+    expect((await core.agentAccess()).agents).toEqual([claude]);
+    expect((await core.setAgentAccess({ claude: "subscription" })).agents).toEqual([claude]);
+    expect((await core.agentPolicy()).agents.claude).toEqual(policy);
+    const listed = (await core.agentSessions()).sessions[0]!;
+    expect(agentLabel(listed.agent)).toBe("cursor");
+    expect(knownAgentName(listed.agent)).toBeUndefined();
+    expect(resumeCommand(listed)).toBeUndefined();
+  });
+
   it("names each catalog agent and advertises only released launchers", () => {
-    const agents: AgentName[] = ["claude", "codex", "antigravity", "cursor", "grok"];
-    expect(agents.map(agentLabel)).toEqual(["Claude Code", "Codex", "Antigravity", "Cursor", "Grok"]);
-    expect(agents.map(knownAgentName)).toEqual(["Claude Code", "Codex", "Antigravity", "Cursor", "Grok"]);
-    expect(agents.map(agentPlan)).toEqual(["Claude", "ChatGPT", "Google AI", "Cursor", "Grok"]);
-    expect(resumeCommand({ agent: "cursor", agentSessionId: "c_1", status: "succeeded", via: "subscription" })).toBe("nexus cursor-agent --subscription --resume c_1");
-    expect(AGENT_LAUNCHERS).toEqual(["nexus claude", "nexus codex", "nexus agy", "nexus cursor-agent", "nexus grok"]);
+    const agents: AgentName[] = ["claude", "codex", "antigravity", "grok"];
+    expect(agents.map(agentLabel)).toEqual(["Claude Code", "Codex", "Antigravity", "Grok"]);
+    expect(agents.map(knownAgentName)).toEqual(["Claude Code", "Codex", "Antigravity", "Grok"]);
+    expect(agents.map(agentPlan)).toEqual(["Claude", "ChatGPT", "Google AI", "Grok"]);
+    expect(AGENT_LAUNCHERS).toEqual(["nexus claude", "nexus codex", "nexus agy", "nexus grok"]);
   });
 
   it("lists the Gateway route of an agent without one as unavailable, with the reason the Rust client gives", () => {
@@ -209,7 +233,6 @@ describe("each agent's text", () => {
         },
         // Its own test is below.
         agentEntry(undefined, "antigravity"),
-        agentEntry(undefined, "cursor"),
         agentEntry(undefined, "grok"),
       ],
     });
@@ -223,7 +246,7 @@ describe("Antigravity", () => {
   const installed = { agent: "antigravity" as const, installed: true };
 
   it("is in the fallback answer with its Gateway route unavailable and no provider", () => {
-    expect(offlineAgentAccess().agents.map((entry) => entry.agent)).toEqual(["claude", "codex", "antigravity", "cursor", "grok"]);
+    expect(offlineAgentAccess().agents.map((entry) => entry.agent)).toEqual(["claude", "codex", "antigravity", "grok"]);
     expect(antigravity).toEqual({
       agent: "antigravity",
       name: "Antigravity",

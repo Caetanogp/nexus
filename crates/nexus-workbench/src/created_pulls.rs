@@ -94,9 +94,7 @@ impl Commands {
 /// Whether `name` is one of [`TERMINAL_TOOLS`], as an agent names an MCP tool: bare, `mcp__nexus_app__terminal_read`
 /// (Claude Code) or `nexus_app.terminal_read`.
 fn is_terminal_tool(name: &str) -> bool {
-    let bare = name.rsplit(['.', '/']).next().unwrap_or(name);
-    let bare = bare.rsplit("__").next().unwrap_or(bare);
-    TERMINAL_TOOLS.contains(&bare)
+    crate::orchestra::logged_app_tool(name).is_some_and(|tool| TERMINAL_TOOLS.contains(&tool))
 }
 
 /// The URLs a shared-terminal result shows its command created: `terminal_read`'s `{"terminal": {"command"}, "output"}`,
@@ -123,13 +121,13 @@ fn terminal_created(result: &str) -> Vec<String> {
 }
 
 /// Terminal output without its escape sequences (colors, cursor moves, `ESC ] … BEL` titles): a URL a PTY painted is
-/// still alone on its line.
+/// still alone on its line. Carriage returns separate redraws, so a spinner cannot prefix the URL.
 fn without_escapes(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut chars = text.chars().peekable();
     while let Some(c) = chars.next() {
         if c != '\u{1b}' {
-            out.push(c);
+            out.push(if c == '\r' { '\n' } else { c });
             continue;
         }
         match chars.next() {

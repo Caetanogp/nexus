@@ -1,6 +1,6 @@
 //! The Assistant thread's quick replies and link cards, read strictly as the kit's
-//! `agent-chat.ts` reads them (`answerSuggestions`, `answerSessions`, `noticeErrand`), with the cards' words as Nexus UI
-//! writes them (`agent-session-card.tsx`, `agent-errand-card.tsx`). Nexus GPUI draws them
+//! `agent-chat.ts` reads them (`answerSuggestions`, `answerSessions`), with the cards' words as Nexus UI
+//! writes them (`agent-session-card.tsx`). Nexus GPUI draws them
 //! (`desktop-gpui/src/pages/agent/thread_links.rs`).
 //!
 //! Each reader drops an entry that is not one and keeps the rest, so a bad entry never drops the answer. A link is
@@ -10,15 +10,11 @@
 use serde_json::Value;
 
 use crate::agent::{Message, control, js_len, safe_url};
-use crate::agent_errands::{Errand, Status, errand_line, errand_of};
 
 /// The most quick replies one answer shows, and the longest one (the kit's `AGENT_MAX_SUGGESTIONS`,
 /// `AGENT_SUGGESTION_CHARS`).
 pub const MAX_SUGGESTIONS: usize = 3;
 pub const SUGGESTION_CHARS: usize = 40;
-
-/// The line before an opened errand's card.
-pub const OPENED_ERRAND: &str = "I opened an errand for this.";
 
 /// An answer's quick replies: plain text on one line, at most [`SUGGESTION_CHARS`] each, each once (ignoring
 /// case), at most [`MAX_SUGGESTIONS`]. Anything else is left out.
@@ -237,39 +233,6 @@ pub fn session_card_line(session: &Session) -> CardLine {
     }
 }
 
-/// The errand an "I opened an errand" notice carries (`topic: "errands"`, `state: "opened"`), read strictly; None for
-/// any other message.
-pub fn notice_errand(message: &Message) -> Option<Errand> {
-    let Message::Notice {
-        topic, state, errand, ..
-    } = message
-    else {
-        return None;
-    };
-    (topic == "errands" && state == "opened")
-        .then(|| errand_of(errand))
-        .flatten()
-}
-
-/// The errand card's line (Nexus UI's `errandCardLine`): what it needs or how it goes; a failed one says why, when the
-/// agent said.
-pub fn errand_card_line(errand: &Errand) -> String {
-    match (&errand.status, &errand.detail) {
-        (Status::Failed, Some(detail)) => detail.clone(),
-        _ => errand_line(errand),
-    }
-}
-
-/// The word a screen reader hears for an errand's state.
-pub fn errand_state_word(status: Status) -> &'static str {
-    match status {
-        Status::Running => "Running",
-        Status::NeedsYou => "Needs you",
-        Status::Done => "Done",
-        Status::Failed => "Failed",
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -363,38 +326,5 @@ mod tests {
             (line.lead(), line.repo.as_deref()),
             ("Running · Cloud".into(), Some("web"))
         );
-    }
-
-    #[test]
-    fn an_opened_errand_notice_carries_its_card() {
-        let notice = |topic: &str, state: &str, errand: Value| -> Message {
-            serde_json::from_value(
-                json!({ "kind": "notice", "text": "x", "topic": topic, "state": state, "errand": errand }),
-            )
-            .expect("a notice")
-        };
-        let row = json!({ "id": "i3", "goal": "Book the dentist", "status": "running", "steps": 2, "at": "2026-11-18T09:00:00Z" });
-        let errand = notice_errand(&notice("errands", "opened", row.clone())).expect("the errand");
-        assert_eq!(
-            (errand.id.as_str(), errand_card_line(&errand)),
-            ("i3", "2 steps so far".into())
-        );
-        assert_eq!(notice_errand(&notice("errands", "closed", row.clone())), None);
-        assert_eq!(notice_errand(&notice("memory", "opened", row)), None);
-        assert_eq!(
-            notice_errand(&notice("errands", "opened", json!({ "id": "../x" }))),
-            None
-        );
-        let plain: Message = serde_json::from_value(json!({ "kind": "notice", "text": "Saved." })).expect("a notice");
-        assert_eq!(notice_errand(&plain), None);
-
-        // A failed errand says why, when the agent said; else the list's own line.
-        let failed = errand_of(
-            &json!({ "id": "i4", "goal": "g", "status": "failed", "detail": "The site was down", "at": "t" }),
-        )
-        .expect("an errand");
-        assert_eq!(errand_card_line(&failed), "The site was down");
-        let failed = errand_of(&json!({ "id": "i4", "goal": "g", "status": "failed", "at": "t" })).expect("an errand");
-        assert_eq!(errand_card_line(&failed), "It did not finish");
     }
 }

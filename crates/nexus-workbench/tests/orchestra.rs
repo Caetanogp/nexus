@@ -193,12 +193,16 @@ fn endpoint(launch: &Launched) -> Option<Endpoint> {
         let table = arg.strip_prefix("mcp_servers.nexus_app={url=\"")?;
         table.split_once('"').map(|(url, _)| url.to_string())
     })?;
+    loopback_endpoint(&url, launch.env(TOKEN_VAR)?)
+}
+
+fn loopback_endpoint(url: &str, token: &str) -> Option<Endpoint> {
     let rest = url.strip_prefix("http://127.0.0.1:")?;
     let (port, path) = rest.split_once('/')?;
     Some(Endpoint {
         port: port.parse().ok()?,
         path: format!("/{path}"),
-        token: launch.env(TOKEN_VAR)?.to_string(),
+        token: token.to_string(),
     })
 }
 
@@ -807,8 +811,10 @@ async fn speaks_mcp_over_json_rpc() {
         .flatten()
         .filter_map(|tool| tool["name"].as_str().map(|name| format!("mcp__nexus_app__{name}")))
         .collect();
+    // A root session also gets the app actions, after the crew's tools.
     let all: Vec<String> = nexus_workbench::orchestra::tools::NAMES
         .iter()
+        .chain(nexus_workbench::orchestra::actions::NAMES.iter())
         .map(|name| format!("mcp__nexus_app__{name}"))
         .collect();
     assert_eq!(names, all);
@@ -1068,7 +1074,11 @@ async fn each_agent_is_started_with_the_server_and_its_token_only_in_its_environ
                     "--mcp-config={{\"mcpServers\":{{\"nexus_app\":{{\"type\":\"http\",\"url\":\"{url}\",\
                      \"headers\":{{\"Authorization\":\"Bearer ${{NEXUS_APP_MCP_TOKEN}}\"}}}}}}}}"
                 );
-                let allowed = format!("--allowedTools={}", allowed_tools().join(","));
+                // A root session runs the app actions without a prompt too.
+                let allowed = format!(
+                    "--allowedTools={},mcp__nexus_app__find_app_action,mcp__nexus_app__do_app_action",
+                    allowed_tools().join(",")
+                );
                 assert_eq!(launch.args[launch.args.len() - 2..], [config, allowed]);
                 assert_eq!(launch.env("MCP_TOOL_TIMEOUT"), Some("660000"));
             }
@@ -1084,8 +1094,6 @@ async fn each_agent_is_started_with_the_server_and_its_token_only_in_its_environ
                 assert_eq!(launch.args[at_server - 1], "-c");
                 assert_eq!(launch.args.last().map(String::as_str), Some("app-server"));
             }
-            #[cfg(feature = "cursor")]
-            SessionAgent::Cursor => unreachable!("not among the agents this test runs"),
             #[cfg(feature = "opencode")]
             SessionAgent::Opencode => unreachable!("not among the agents this test runs"),
             #[cfg(feature = "grok")]
@@ -1104,6 +1112,12 @@ async fn each_agent_is_started_with_the_server_and_its_token_only_in_its_environ
                 "mcp__nexus_app__handoff_session",
                 "mcp__nexus_app__archive_session",
                 "mcp__nexus_app__subscribe_session",
+                "mcp__nexus_app__edit_message",
+                "mcp__nexus_app__message_status",
+                "mcp__nexus_app__inbox_send",
+                "mcp__nexus_app__inbox_status",
+                "mcp__nexus_app__inbox_edit",
+                "mcp__nexus_app__inbox_read",
                 "mcp__nexus_app__list_schedules",
             ]
         );
@@ -1202,8 +1216,6 @@ async fn end_to_end(name: &str, agent: SessionAgent) {
         SessionAgent::Claude => "Message 1 of this session.",
         SessionAgent::Codex => "Message 1 of this thread.",
         SessionAgent::Nexus => "You said:",
-        #[cfg(feature = "cursor")]
-        SessionAgent::Cursor => unreachable!("not among the agents this test runs"),
         #[cfg(feature = "opencode")]
         SessionAgent::Opencode => unreachable!("not among the agents this test runs"),
         #[cfg(feature = "grok")]
@@ -1389,9 +1401,12 @@ async fn a_lead_messages_its_child_through_the_server() {
     let args = json!({"session_id": c.id, "text": "And the tests"});
     let (error, data) = tool_answer(&post(&lead.at, &tool_call("message_session", &args)).await);
     assert!(!error, "{data}");
-    assert_eq!(data, json!({"session_id": c.id, "status": "started"}));
+    assert_eq!(data["session_id"], json!(c.id));
+    assert_eq!(data["status"], "started");
+    assert!(data["message_id"].is_i64(), "{data}");
     let events = wait_for(&lead.s.workbench, &c.id, |e| turn_ends(e).len() == 2).await;
-    assert_eq!(users(&events)[1].0, "And the tests");
+    let said = &users(&events)[1].0;
+    assert!(said.contains(">And the tests</nexus-message>"), "{said}");
     // The lead is not its own child.
     let args = json!({"session_id": lead.id, "text": "Hi"});
     let (error, data) = tool_answer(&post(&lead.at, &tool_call("message_session", &args)).await);
@@ -1581,6 +1596,17 @@ async fn new_starts_exactly_one_child_and_remembered_new_still_enforces_plan_mod
         .expect("valid test fixture");
     let started = result_data(&read_answer(&mut stream).await);
     let id = started["session_id"].as_str().expect("valid test fixture").to_string();
+    // The answer names the child's branch, though its worktree is made after it: the name is decided first.
+    let branch = started["branch"].as_str().expect("the child's branch").to_string();
+    assert!(branch.starts_with("nexus/build-the-changelog-"), "{branch}");
+    until("the child's worktree", || {
+        thread(&lead.s.workbench, &id).worktree.is_some()
+    })
+    .await;
+    assert_eq!(
+        thread(&lead.s.workbench, &id).worktree.map(|worktree| worktree.branch),
+        Some(branch)
+    );
     // The answer says what the child's agent runs with: Claude Code's own setting for the child's mode.
     let mode = thread(&lead.s.workbench, &id).permission_mode;
     assert_eq!(started["runsAs"], json!({"--permission-mode": mode.as_str()}));
@@ -1697,6 +1723,74 @@ async fn concurrent_retries_share_one_choice_and_one_child() {
         1
     );
     done(lead).await;
+}
+
+#[tokio::test]
+async fn a_crew_only_grant_cannot_call_tools_after_sign_in_changes() {
+    let lead = lead("crew-only-old-sign-in").await;
+    let listed = rpc(&post(&lead.at, &json!({"jsonrpc":"2.0","id":1,"method":"tools/list"})).await);
+    let tools = listed["result"]["tools"].as_array().expect("tool list");
+    assert!(tools.iter().any(|tool| tool["name"] == "list_projects"));
+    assert!(!tools.iter().any(|tool| tool["name"] == "terminal_run"));
+
+    let call = json!({
+        "jsonrpc":"2.0","id":2,"method":"tools/call",
+        "params":{"name":"list_projects","arguments":{}}
+    });
+    assert_eq!(rpc(&post(&lead.at, &call).await)["result"]["isError"], false);
+    *lead.s.host.choice_identity.lock().expect("identity") = Some("another-person".into());
+    assert_eq!(post(&lead.at, &call).await.status, 401);
+    done(lead).await;
+}
+
+#[tokio::test]
+async fn a_sandboxed_child_cannot_report_after_sign_in_changes() {
+    let s = setup_with("report-only-old-sign-in", bounded(), true, |config| Config {
+        terminal: true,
+        subsession_agents: nexus_workbench::SubsessionAgents::all(),
+        ..config
+    });
+    s.host
+        .antigravity_sandbox
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    {
+        let mut env = s.host.extra.lock().expect("fixture environment");
+        env.insert("FAKE_AGY_VERSION".into(), "1.5.24".into());
+        env.insert("FAKE_AGY_RECORD_APP_ENDPOINT".into(), "1".into());
+    }
+    let parent = root(&s, new_root(&s.project, "Parent")).await;
+    let child = s
+        .workbench
+        .start_child(&parent.id, child(SessionAgent::Antigravity, "Inspect tools"))
+        .await
+        .expect("start a sandboxed child");
+    wait_for(&s.workbench, &child.id, |events| turn_ends(events).len() == 1).await;
+
+    let endpoint = std::fs::read_to_string(s.host.memory.join("app-endpoint")).expect("fixture endpoint");
+    let endpoint: Value = serde_json::from_str(&endpoint).expect("fixture endpoint JSON");
+    let url = endpoint["url"].as_str().expect("app URL");
+    let token = endpoint["headers"]
+        .as_array()
+        .expect("app headers")
+        .iter()
+        .find(|header| header["name"] == "Authorization")
+        .and_then(|header| header["value"].as_str()?.strip_prefix("Bearer "))
+        .expect("app token");
+    let at = loopback_endpoint(url, token).expect("local MCP endpoint");
+    let listed = rpc(&post(&at, &json!({"jsonrpc":"2.0","id":1,"method":"tools/list"})).await);
+    let tools = listed["result"]["tools"].as_array().expect("tool list");
+    assert_eq!(tools.len(), 1);
+    assert_eq!(tools[0]["name"], "report_to_parent");
+
+    let call = json!({
+        "jsonrpc":"2.0","id":2,"method":"tools/call",
+        "params":{"name":"report_to_parent","arguments":{"text":"The fixture is ready."}}
+    });
+    assert_eq!(rpc(&post(&at, &call).await)["result"]["isError"], false);
+    *s.host.choice_identity.lock().expect("identity") = Some("another-person".into());
+    assert_eq!(post(&at, &call).await.status, 401);
+    s.workbench.shutdown().await;
+    let _ = std::fs::remove_dir_all(s.root);
 }
 
 #[tokio::test]

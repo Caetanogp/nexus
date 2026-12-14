@@ -102,7 +102,7 @@ impl Workspace {
             self.groups = Default::default();
             self.readiness = Default::default();
             self.clear_navigation();
-            self.history = vec![super::Place::NewCode];
+            self.journal.start_at(super::Place::NewCode);
             self.open_code_scope(SessionScope::Local, window, cx);
             self.open_first_connection(window, cx);
             self.open_new_code_form(window, cx);
@@ -140,6 +140,8 @@ impl Workspace {
         } else {
             window.focus(&self.focus, cx);
         }
+        // Signed in now: the team presence may start (`team_presence.rs`).
+        self.team_presence_changed(cx);
         cx.notify();
     }
 
@@ -179,6 +181,10 @@ impl Workspace {
             return Some(("Signing in to Nexus…", false));
         }
         let Some(runner) = self.runner.as_ref() else {
+            // The store still opens on the background executor: the read-only line says so (`read_only.rs`).
+            if self.owner.is_opening() {
+                return None;
+            }
             return Some(("Code is waiting for access to its local sessions store.", true));
         };
         if let Some(blocker) = self.code_handoff_blocker() {
@@ -246,3 +252,7 @@ impl Workspace {
         cx.notify();
     }
 }
+
+#[cfg(test)]
+#[path = "local_mode_launch_tests.rs"]
+mod launch_tests;

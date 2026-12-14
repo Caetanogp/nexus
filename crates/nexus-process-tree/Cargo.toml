@@ -1,0 +1,40 @@
+[package]
+name = "nexus-process-tree"
+description = "Finds and ends what an agent run left behind: the processes that carry its mark in their environment, wherever their process group or session is. The few OS calls this needs live here, so nexus-workbench can keep forbidding unsafe code."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+license = "MIT"
+repository.workspace = true
+homepage.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+# Another process's environment (sysctl KERN_PROCARGS2), its start time (proc_pidinfo) and the list of processes
+# (proc_listallpids).
+libc = "=0.2.191"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+# The parent-death signal (prctl PR_SET_PDEATHSIG), and PR_SET_DUMPABLE.
+libc = "=0.2.191"
+
+[target.'cfg(windows)'.dependencies]
+# The Job Object that holds a run's process tree, and a child on a restricted token (src/restricted.rs).
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Security_Authorization",
+    "Win32_System_Console",
+    "Win32_System_JobObjects",
+    "Win32_System_Threading",
+] }
+
+[lints.rust]
+# Denied, not forbidden: src/macos.rs reads other processes through sysctl and libproc, src/linux.rs sets the
+# parent-death signal between fork and exec, src/windows.rs makes Job Objects, and src/restricted.rs restricted tokens; allowed in those modules alone.
+unsafe_code = "deny"
+
+[lints.clippy]
+dbg_macro = "warn"
+todo = "warn"
+unwrap_used = "warn"

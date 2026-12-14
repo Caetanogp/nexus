@@ -122,12 +122,12 @@ function QuestionFiles({ files, theme }: { files: ChatAttachmentRef[]; theme: Th
   );
 }
 
-/** A finished answer: its prose and the line under it. The chat adds Thinking and Retry around it. */
-export function Answer({ message, models, theme }: { message: MessageLike; models: Model[]; theme: Theme }) {
+/** A finished answer: its prose and the line under it, with `onMore` its More button. The chat adds Thinking and Retry around it. */
+export function Answer({ message, models, theme, onMore }: { message: MessageLike; models: Model[]; theme: Theme; onMore?: () => void }) {
   return (
     <View style={styles.answer}>
       {message.content ? <AnswerProse message={message} theme={theme} /> : null}
-      <AnswerFoot message={message} models={models} theme={theme} />
+      <AnswerFoot message={message} models={models} theme={theme} onMore={onMore} />
     </View>
   );
 }

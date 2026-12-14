@@ -18,7 +18,7 @@ use gpui_kit::*;
 
 use super::org_menu::OrgMenu;
 use super::search::{
-    ACTIONS, DEBOUNCE, Entry, Go, PER_GROUP, Row, Target, WORKBENCH, assistant_setting_rows, hint, hit_row, key_text,
+    DEBOUNCE, Entry, Go, PER_GROUP, Row, Target, app_keys, assistant_setting_rows, entries, hint, hit_row, key_text,
     keycaps, opens_web, score, scored, settings_rows, shortcut_rows,
 };
 use super::settings_registry::Visibility;
@@ -53,7 +53,7 @@ pub(super) struct PaletteSource {
     pub(super) pages: Vec<Entry>,
     /// Unread notifications.
     pub(super) inbox: usize,
-    /// Whether the Assistant is here: Delegate, New errand and its settings.
+    /// Whether the Assistant is here: Delegate and its settings.
     pub(super) assistant: bool,
     /// Whether "Show when I'm online" may be offered.
     pub(super) online_preference: bool,
@@ -310,19 +310,6 @@ impl SearchPalette {
         })
     }
 
-    /// The second row over typed text (A23·e): "New errand “Acme SOW”", with ⇧⌘J.
-    fn new_errand_row(&self) -> Option<Row> {
-        let text = self.hand_off_text()?;
-        Some(Row {
-            group: "Nexus".into(),
-            icon: Lucide::Plus,
-            title: format!("New errand “{text}”").into(),
-            sub: None,
-            keys: Some(super::sidebar::NEW_ERRAND_HINT.into()),
-            target: Target::NewErrand(text),
-        })
-    }
-
     /// The palette's rows, group by group, for the query as typed.
     fn compute_rows(&self) -> Vec<Row> {
         let raw = self.query.trim().to_lowercase();
@@ -361,15 +348,17 @@ impl SearchPalette {
         let keys_of = |entry: &Entry| match entry.go {
             Go::NewChat if entry.title == "New session" && !new_keys.is_empty() => Some(new_keys.clone()),
             Go::ToggleSidebar => Some(toggle_keys.to_string()),
-            Go::Workbench(Command::Toggle) => Some(if cfg!(target_os = "macos") {
-                "⌥ ⌘ \\".to_string()
-            } else {
-                "Ctrl Alt \\".to_string()
-            }),
-            Go::Workbench(Command::NewTerminal) => Some("Ctrl Shift `".to_string()),
+            // The catalog names the shortcut; the keys are the person's (`key_bindings`).
+            Go::App(id) => app_keys(id),
+            // With the bottom panel on, ⇧⌃` maximizes it instead.
+            Go::Workbench(Command::NewTerminal) if !crate::services::config::bottom_panel_enabled() => {
+                Some("Ctrl Shift `".to_string())
+            }
             Go::Workbench(Command::Maximize) => Some("Ctrl Shift Enter".to_string()),
             _ => None,
         };
+        let workbench = entries("Workbench");
+        let actions = entries("Actions");
 
         let sessions = if scope.is_none() {
             self.source.sessions.clone()
@@ -409,16 +398,16 @@ impl SearchPalette {
             }
             if scope != Some('/') {
                 // New session and Toggle sidebar; the rest (Workbench, Keyboard shortcuts...) are found by typing.
-                let take = if scope == Some('>') { ACTIONS.len() } else { 2 };
+                let take = if scope == Some('>') { actions.len() } else { 2 };
                 rows.extend(
-                    ACTIONS
+                    actions
                         .iter()
                         .take(take)
                         .map(|entry| entry_row("Actions", entry, keys_of(entry))),
                 );
                 if scope == Some('>') {
                     rows.extend(
-                        WORKBENCH
+                        workbench
                             .iter()
                             .map(|entry| entry_row("Workbench", entry, keys_of(entry))),
                     );
@@ -475,8 +464,8 @@ impl SearchPalette {
                 found.first().map_or(0., |(best, _)| *best),
                 found.into_iter().map(|(_, row)| row).collect(),
             ));
-            groups.push(ranked(ACTIONS, "Actions"));
-            groups.push(ranked(WORKBENCH, "Workbench"));
+            groups.push(ranked(&actions, "Actions"));
+            groups.push(ranked(&workbench, "Workbench"));
             groups.push(scored(command_rows, &query));
             groups.push(scored(code_rows, &query));
             groups.push(scored(new_project_rows, &query));
@@ -516,8 +505,6 @@ impl SearchPalette {
         groups.sort_by(|a, b| b.0.total_cmp(&a.0));
         // Delegate comes first, whatever else matches: Enter or Cmd+J sends the text to Nexus.
         let mut rows: Vec<Row> = self.hand_off_row().into_iter().collect();
-        // Then New errand with the same text (A23·e), with ⇧⌘J.
-        rows.extend(self.new_errand_row());
         rows.extend(groups.into_iter().flat_map(|(_, rows)| rows));
         rows
     }

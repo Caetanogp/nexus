@@ -24,8 +24,10 @@ pub struct AllowlistStatus {
     pub missing: Vec<String>,
     /// Desired rules present verbatim in `userSettings.globalPermissionGrants.allow`.
     pub present: Vec<String>,
-    /// A broader wildcard (such as `mcp(nexus/*)` or `mcp(*)`) covering rules not listed verbatim.
-    pub covered_by: Option<String>,
+    /// Exact allow entries for the managed servers outside the desired set.
+    pub other: Vec<String>,
+    /// Wildcards (such as `mcp(nexus/*)`) covering rules not listed verbatim.
+    pub covered_by: Vec<String>,
     /// Distinct `ask` or `deny` rules that override one or more desired rules (`Deny > Ask > Allow`).
     pub overridden_by: Vec<String>,
 }
@@ -37,17 +39,34 @@ impl AllowlistStatus {
     }
 }
 
+/// Which exact grants the person reviewed for removal.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GrantGroup {
+    ReadOnly,
+    Other,
+}
+
+impl GrantGroup {
+    /// The saved allow entries in this group.
+    pub fn rules(self, status: &AllowlistStatus) -> &[String] {
+        match self {
+            Self::ReadOnly => &status.present,
+            Self::Other => &status.other,
+        }
+    }
+}
+
 /// Inspects `path`'s `userSettings.globalPermissionGrants` against `desired`.
 /// A missing or empty file reports all `desired` rules as missing.
-pub fn inspect(path: &Path, desired: &[String]) -> Result<AllowlistStatus, String> {
+pub fn inspect(path: &Path, desired: &[String], servers: &[&str]) -> Result<AllowlistStatus, String> {
     let doc = read_doc(path)?;
     let grants = read_grants(&doc, path)?;
-    Ok(summarize(path, desired, &grants))
+    Ok(summarize(path, desired, servers, &grants))
 }
 
 /// Adds every rule in `desired` that is not already covered by `userSettings.globalPermissionGrants.allow` in `path`.
 /// Creates parent directories and the file when missing; preserves all other keys and rules.
-pub fn add(path: &Path, desired: &[String]) -> Result<AllowlistStatus, String> {
+pub fn add(path: &Path, desired: &[String], servers: &[&str]) -> Result<AllowlistStatus, String> {
     let target = resolve_target(path)?;
     let parent = parent_dir(&target);
     fs::create_dir_all(parent).map_err(|error| format!("Could not create {}: {error}", parent.display()))?;
@@ -55,7 +74,7 @@ pub fn add(path: &Path, desired: &[String]) -> Result<AllowlistStatus, String> {
 
     let mut doc = read_doc(&target)?;
     let grants = read_grants(&doc, &target)?;
-    let before = summarize(path, desired, &grants);
+    let before = summarize(path, desired, servers, &grants);
     if before.missing.is_empty() {
         return Ok(before);
     }
@@ -85,24 +104,36 @@ pub fn add(path: &Path, desired: &[String]) -> Result<AllowlistStatus, String> {
 
     write_doc(&target, &doc)?;
     let updated = read_grants(&doc, &target)?;
-    Ok(summarize(path, desired, &updated))
+    Ok(summarize(path, desired, servers, &updated))
 }
 
-/// Removes verbatim matches of `rules` from `userSettings.globalPermissionGrants.allow` in `path`.
-/// Leaves all other user rules (including broader wildcards, `ask`, and `deny`) untouched.
-pub fn remove(path: &Path, rules: &[String]) -> Result<AllowlistStatus, String> {
+/// Removes reviewed entries from one group, preserving the other group and wildcards.
+pub fn remove(
+    path: &Path,
+    desired: &[String],
+    servers: &[&str],
+    group: GrantGroup,
+    reviewed: &[String],
+) -> Result<AllowlistStatus, String> {
     let target = resolve_target(path)?;
     let parent = parent_dir(&target);
     if !parent.exists() {
-        return inspect(path, rules);
+        return inspect(path, desired, servers);
     }
     let _lock = lock(parent)?;
 
     let mut doc = read_doc(&target)?;
     let grants = read_grants(&doc, &target)?;
-    let targets: HashSet<&str> = rules.iter().map(String::as_str).collect();
-    if !grants.allow.iter().any(|entry| targets.contains(entry.as_str())) {
-        return Ok(summarize(path, rules, &grants));
+    let before = summarize(path, desired, servers, &grants);
+    let reviewed: HashSet<&str> = reviewed.iter().map(String::as_str).collect();
+    let targets: HashSet<&str> = group
+        .rules(&before)
+        .iter()
+        .map(String::as_str)
+        .filter(|rule| reviewed.contains(rule))
+        .collect();
+    if targets.is_empty() {
+        return Ok(before);
     }
 
     if let Some(allow_arr) = doc
@@ -114,12 +145,12 @@ pub fn remove(path: &Path, rules: &[String]) -> Result<AllowlistStatus, String> 
         .and_then(|grants| grants.get_mut("allow"))
         .and_then(Value::as_array_mut)
     {
-        allow_arr.retain(|item| item.as_str().is_none_or(|s| !targets.contains(s)));
+        allow_arr.retain(|item| item.as_str().is_none_or(|rule| !targets.contains(rule)));
     }
 
     write_doc(&target, &doc)?;
     let updated = read_grants(&doc, &target)?;
-    Ok(summarize(path, rules, &updated))
+    Ok(summarize(path, desired, servers, &updated))
 }
 
 #[derive(Default)]
@@ -143,12 +174,12 @@ fn ensure_object<'a>(
         .ok_or_else(|| format!("{label} in {} is not a JSON object.", path.display()))
 }
 
-fn summarize(path: &Path, desired: &[String], grants: &Grants) -> AllowlistStatus {
+fn summarize(path: &Path, desired: &[String], servers: &[&str], grants: &Grants) -> AllowlistStatus {
     let allow_set: HashSet<&str> = grants.allow.iter().map(String::as_str).collect();
     let mut seen_desired = HashSet::new();
     let mut missing = Vec::new();
     let mut present = Vec::new();
-    let mut covered_by = None;
+    let mut covered_by = Vec::new();
     let mut overridden_seen = HashSet::new();
     let mut overridden_by = Vec::new();
 
@@ -159,8 +190,8 @@ fn summarize(path: &Path, desired: &[String], grants: &Grants) -> AllowlistStatu
         if allow_set.contains(rule.as_str()) {
             present.push(rule.clone());
         } else if let Some(wildcard) = covering_rule(rule, &grants.allow) {
-            if covered_by.is_none() {
-                covered_by = Some(wildcard.to_string());
+            if !covered_by.iter().any(|entry| entry == wildcard) {
+                covered_by.push(wildcard.to_string());
             }
         } else {
             missing.push(rule.clone());
@@ -173,13 +204,38 @@ fn summarize(path: &Path, desired: &[String], grants: &Grants) -> AllowlistStatu
         }
     }
 
+    let mut seen_other = HashSet::new();
+    let other = grants
+        .allow
+        .iter()
+        .filter(|rule| !seen_desired.contains(rule.as_str()) && is_exact_rule_for(rule, servers))
+        .filter(|rule| seen_other.insert(rule.as_str()))
+        .cloned()
+        .collect();
+
     AllowlistStatus {
         path: path.to_path_buf(),
         missing,
         present,
+        other,
         covered_by,
         overridden_by,
     }
+}
+
+fn is_exact_rule_for(rule: &str, servers: &[&str]) -> bool {
+    let Some((server, tool)) = rule
+        .strip_prefix("mcp(")
+        .and_then(|rule| rule.strip_suffix(')'))
+        .and_then(|rule| rule.split_once('/'))
+    else {
+        return false;
+    };
+    servers.contains(&server)
+        && !tool.is_empty()
+        && tool
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-' | b'.'))
 }
 
 /// Finds a broader rule in `entries` whose glob pattern covers `rule`.
@@ -390,9 +446,15 @@ fn write_doc(target: &Path, doc: &Value) -> Result<(), String> {
 }
 
 #[cfg(test)]
+#[path = "antigravity_permissions_other_tests.rs"]
+mod other_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
+
+    const SERVERS: &[&str] = &["nexus", "nexus_app", "nexus_browser"];
 
     fn rules() -> Vec<String> {
         vec!["mcp(nexus/recall)".into(), "mcp(nexus/listPages)".into()]
@@ -403,13 +465,13 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let path = dir.path().join(".gemini/config/config.json");
 
-        let before = inspect(&path, &rules()).expect("inspect");
+        let before = inspect(&path, &rules(), SERVERS).expect("inspect");
         assert_eq!(before.missing, rules());
         assert!(before.present.is_empty());
         assert!(before.overridden_by.is_empty());
         assert!(!before.all_allowed());
 
-        let after = add(&path, &rules()).expect("add");
+        let after = add(&path, &rules(), SERVERS).expect("add");
         assert!(after.all_allowed());
         assert_eq!(after.present, rules());
 
@@ -447,15 +509,22 @@ mod tests {
         )
         .expect("write");
 
-        let status = inspect(&path, &rules()).expect("inspect");
+        let mut expanded = rules();
+        expanded.extend([
+            "mcp(nexus_app/list_sessions)".into(),
+            "mcp(nexus_browser/browser_read)".into(),
+        ]);
+
+        let status = inspect(&path, &expanded, SERVERS).expect("inspect");
         assert_eq!(status.present, vec!["mcp(nexus/recall)"]);
-        assert_eq!(status.missing, vec!["mcp(nexus/listPages)"]);
+        assert_eq!(status.missing, expanded[1..]);
         assert!(status.overridden_by.is_empty());
 
-        let after = add(&path, &rules()).expect("add");
+        let after = add(&path, &expanded, SERVERS).expect("add");
         assert!(after.all_allowed());
-        let again = add(&path, &rules()).expect("add again");
+        let again = add(&path, &expanded, SERVERS).expect("add again");
         assert!(again.all_allowed());
+        assert_eq!(again.present, expanded);
 
         let saved: Value = serde_json::from_str(&fs::read_to_string(&path).expect("read")).expect("json");
         assert_eq!(
@@ -465,7 +534,10 @@ mod tests {
                 "userSettings": {
                     "theme": "dark",
                     "globalPermissionGrants": {
-                        "allow": ["command(git status)", "mcp(nexus/recall)", "mcp(nexus/listPages)"],
+                        "allow": [
+                            "command(git status)", "mcp(nexus/recall)", "mcp(nexus/listPages)",
+                            "mcp(nexus_app/list_sessions)", "mcp(nexus_browser/browser_read)"
+                        ],
                         "ask": ["mcp(nexus/createPage)"],
                         "deny": ["write_file(.env)"]
                     }
@@ -484,12 +556,12 @@ mod tests {
         )
         .expect("write");
 
-        let status = inspect(&path, &rules()).expect("inspect");
+        let status = inspect(&path, &rules(), SERVERS).expect("inspect");
         assert!(status.all_allowed());
         assert!(status.present.is_empty());
-        assert_eq!(status.covered_by.as_deref(), Some("mcp(*/*)"));
+        assert_eq!(status.covered_by, ["mcp(*/*)", "mcp(nexus/list*)"]);
 
-        let after = add(&path, &rules()).expect("add");
+        let after = add(&path, &rules(), SERVERS).expect("add");
         assert!(after.all_allowed());
         let saved: Value = serde_json::from_str(&fs::read_to_string(&path).expect("read")).expect("json");
         assert_eq!(
@@ -517,7 +589,7 @@ mod tests {
         )
         .expect("write");
 
-        let status = inspect(&path, &rules()).expect("inspect");
+        let status = inspect(&path, &rules(), SERVERS).expect("inspect");
         assert!(status.missing.is_empty());
         assert!(!status.all_allowed());
         assert_eq!(
@@ -532,7 +604,7 @@ mod tests {
         let path = dir.path().join("config.json");
         let dupes = vec!["mcp(nexus/recall)".into(), "mcp(nexus/recall)".into()];
 
-        let after = add(&path, &dupes).expect("add");
+        let after = add(&path, &dupes, SERVERS).expect("add");
         assert_eq!(after.present, vec!["mcp(nexus/recall)"]);
         let saved: Value = serde_json::from_str(&fs::read_to_string(&path).expect("read")).expect("json");
         assert_eq!(
@@ -551,7 +623,7 @@ mod tests {
         )
         .expect("write");
 
-        let after = remove(&path, &rules()).expect("remove");
+        let after = remove(&path, &rules(), SERVERS, GrantGroup::ReadOnly, &rules()).expect("remove");
         assert_eq!(after.missing, rules());
         assert!(after.present.is_empty());
 
@@ -572,10 +644,10 @@ mod tests {
         fs::create_dir_all(link.parent().expect("link parent")).expect("mkdir");
         symlink(&target, &link).expect("symlink");
 
-        let before = inspect(&link, &rules()).expect("inspect");
+        let before = inspect(&link, &rules(), SERVERS).expect("inspect");
         assert_eq!(before.missing, rules());
 
-        let after = add(&link, &rules()).expect("add");
+        let after = add(&link, &rules(), SERVERS).expect("add");
         assert!(after.all_allowed());
         assert!(
             fs::symlink_metadata(&link)
@@ -595,7 +667,7 @@ mod tests {
         fs::write(&path, "{}").expect("write");
         fs::set_permissions(&path, fs::Permissions::from_mode(0o444)).expect("chmod");
 
-        let err = add(&path, &rules()).expect_err("should refuse readonly");
+        let err = add(&path, &rules(), SERVERS).expect_err("should refuse readonly");
         assert!(err.contains("read-only"), "{err}");
         fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).expect("restore perms");
     }
@@ -605,22 +677,22 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let path = dir.path().join("config.json");
         fs::write(&path, "{not json").expect("write");
-        assert!(inspect(&path, &rules()).is_err());
-        assert!(add(&path, &rules()).is_err());
+        assert!(inspect(&path, &rules(), SERVERS).is_err());
+        assert!(add(&path, &rules(), SERVERS).is_err());
         assert_eq!(fs::read_to_string(&path).expect("read"), "{not json");
 
         fs::write(&path, r#"{"userSettings": "bad"}"#).expect("write");
-        assert!(add(&path, &rules()).is_err());
+        assert!(add(&path, &rules(), SERVERS).is_err());
         assert_eq!(fs::read_to_string(&path).expect("read"), r#"{"userSettings": "bad"}"#);
 
         fs::write(&path, r#"{"userSettings": {"globalPermissionGrants": "bad"}}"#).expect("write");
-        assert!(add(&path, &rules()).is_err());
+        assert!(add(&path, &rules(), SERVERS).is_err());
 
         fs::write(
             &path,
             r#"{"userSettings": {"globalPermissionGrants": {"allow": "bad"}}}"#,
         )
         .expect("write");
-        assert!(add(&path, &rules()).is_err());
+        assert!(add(&path, &rules(), SERVERS).is_err());
     }
 }

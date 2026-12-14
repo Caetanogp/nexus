@@ -1,4 +1,4 @@
-import type { AgentConversation, AgentErrandList } from "@nexus/kit";
+import type { AgentConversation } from "@nexus/kit";
 
 /**
  * The Assistant's row at the top of the drawer (A21·c, A2·B), without React Native: an unread count, the mark thinking
@@ -36,15 +36,11 @@ export function waitsOnYou(read: AgentConversation | undefined): boolean {
   return last?.role === "assistant" && !!last.messages?.some((message) => message.kind === "pending_action");
 }
 
-/** Whether an errand needs the person (A12), from the errands list the strip reads. Off or failing, none does. */
-export const errandNeedsYou = (list: AgentErrandList | undefined): boolean => list?.kind === "list" && list.errands.some((errand) => errand.status === "needs-you");
-
 /**
- * The row's state from the reads the drawer makes when it opens: the kept conversation (`conversation`, its id) and the
- * errands. A read that failed or was not made counts nothing.
+ * The row's state from the reads the drawer makes when it opens: the kept conversation (`conversation`, its id). A read that failed or was not made counts nothing.
  */
-export function rowState({ conversation, read, errands, seen }: { conversation?: string; read?: AgentConversation; errands?: AgentErrandList; seen?: Seen }): RowState {
-  const needsYou = waitsOnYou(read) || errandNeedsYou(errands);
+export function rowState({ conversation, read, seen }: { conversation?: string; read?: AgentConversation; seen?: Seen }): RowState {
+  const needsYou = waitsOnYou(read);
   if (!conversation || read?.kind !== "turns") return { unread: 0, needsYou };
   const answers = answersIn(read);
   if (!seen) return { unread: 0, needsYou, baseline: { conversation, answers } };

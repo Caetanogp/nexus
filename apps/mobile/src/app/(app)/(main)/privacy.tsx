@@ -6,6 +6,7 @@ import { Switch } from "@/controls";
 import { keptDictationConsent } from "@/dictation";
 import { Page, Row, Section } from "@/list";
 import { errorReportsOn, setErrorReports } from "@/reporting";
+import { useHiddenAuthors } from "@/use-hidden-authors";
 import { keptVoiceConsent, voiceAvailable } from "@/voice-mode";
 
 /** A permission Privacy withdraws: `withdraw` is false when the change was not saved. */
@@ -28,7 +29,8 @@ const withdrawing = (kept: Kept, body: string, unsaved: string, done: () => void
 
 /**
  * Privacy, under You (the desktop's Privacy row): the permissions to send chats to AI providers and the voice to
- * speech providers, to withdraw (App Review 5.1.1(ii)), and the switch for error and crash reports. Moved here from
+ * speech providers, to withdraw (App Review 5.1.1(ii)), the people and content you hid (`hidden-content.tsx`, App
+ * Review 1.2), and the switch for error and crash reports. Moved here from
  * Settings' foot.
  */
 export default function Privacy() {
@@ -36,6 +38,7 @@ export default function Privacy() {
   const [aiAllowed, setAiAllowed] = useState(false);
   const [dictationAllowed, setDictationAllowed] = useState(false);
   const [voiceAllowed, setVoiceAllowed] = useState(false);
+  const { hidden } = useHiddenAuthors();
   const reload = useCallback(() => {
     setAiAllowed(!!keptConsent.load()?.length);
     setDictationAllowed(!!keptDictationConsent.load()?.length);
@@ -106,6 +109,15 @@ export default function Privacy() {
             accessibilityHint={voiceAllowed ? "Withdraws your permission for voice mode's speech providers" : undefined}
           />
         ) : null}
+      </Section>
+      <Section footer="People and content you hid on this phone. Unhide them there.">
+        <Row
+          icon="shield"
+          bareIcon
+          label="Hidden people and content"
+          value={hidden.length ? String(hidden.length) : "None"}
+          href="/hidden-content"
+        />
       </Section>
       <Section footer="What failed and where in the app's code, never your chats. Off deletes the reports not sent yet.">
         <Row

@@ -80,9 +80,9 @@ A call that needs a provider key the organization does not have is refused with 
 
 With `NEXUS_BYO_PROVIDERS=1`, open Settings › Local providers.
 If you are signed out, choose Continue without an account.
-On first entry, choose a CLI subscription, an API key, an OpenAI-compatible server or Nexus Cloud.
+On first entry, choose a CLI subscription, an API key, an OpenAI-compatible server or Cloud.
 An API key or server saved during setup is selected for the first local session.
-Nexus Cloud opens the Nexus sign-in.
+Cloud (Nexus Cloud) opens the Nexus sign-in.
 Open Settings from local Code to manage providers later.
 Add an Anthropic or OpenAI key, or add an OpenAI-compatible model server.
 Check contacts the saved provider and offers any model IDs the server lists.

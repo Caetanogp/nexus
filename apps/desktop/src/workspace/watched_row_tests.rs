@@ -38,6 +38,7 @@ fn fixture<'a>(cx: &'a mut TestAppContext, notices: &[&str]) -> &'a mut VisualTe
         text: "Restack the branches".into(),
         images: Vec::new(),
         from: None,
+        inbox_ids: vec![],
     }];
     events.extend(notices.iter().map(|text| WbEvent::Notice { text: (*text).into() }));
     let transcript = Transcript::of(

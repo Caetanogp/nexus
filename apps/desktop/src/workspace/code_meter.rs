@@ -58,9 +58,9 @@ pub(in crate::workspace) fn agent_name(agent: SessionAgent) -> &'static str {
     nexus_workbench::driver::label(agent)
 }
 
-/// A mode's name for a session: the agent's own words when the canon defines them (`code_dock::mode_words`).
+/// A mode's name for a session: the agent's own words when the canon defines them (`agents::modes::mode_words`).
 pub(in crate::workspace) fn permissions(agent: SessionAgent, mode: PermissionMode) -> &'static str {
-    crate::workspace::code_dock::mode_words(agent, mode).0
+    crate::agents::modes::mode_words(agent, mode).0
 }
 
 impl Workspace {

@@ -1,5 +1,6 @@
-//! Headless: the Artifacts tab's page header draws its title menu, actions and Full view (no Close), and the Workbench's own
-//! maximize gives way to the header's Full view, so the one state has one control.
+//! Headless: the Artifacts tab's page header draws its title menu and Full view (no Close, no ⋯), and the Workbench's
+//! own maximize gives way to the header's Full view, so the one state has one control. Your page's Share comes last
+//! and opens its popover.
 use super::super::machine_source::MachineSource;
 use super::super::side_pane::Tool;
 use super::super::{Auth, Workspace};
@@ -68,8 +69,8 @@ fn the_page_header_has_its_controls_and_its_full_view_is_the_only_one(cx: &mut T
         "the header has no Close: the Workbench strip closes the tab"
     );
     assert!(
-        cx.debug_bounds("page-actions").is_some(),
-        "the header draws the actions menu"
+        cx.debug_bounds("page-actions").is_none(),
+        "the title's menu holds the actions: the header has no ⋯"
     );
     assert!(
         cx.debug_bounds("side-maximize").is_none(),
@@ -114,14 +115,19 @@ fn a_short_title_keeps_its_own_width(cx: &mut TestAppContext) {
     );
 }
 
-/// One of your pages with a long title, at several Workbench widths: the title ends before Share, its lock included,
-/// and Share ends before Full view. Above `SHARE_LABEL_MIN_WIDTH` Share has its label, below it its lock only.
+/// One of your pages with a long title, at several Workbench widths: the title ends before Full view, and Share comes
+/// after it, last, as Claude's. Above `SHARE_LABEL_MIN_WIDTH` Share has its label, below it its icon only.
 #[gpui_kit::test]
 fn a_long_title_stays_left_of_share_at_every_width(cx: &mut TestAppContext) {
     let long = "Quarterly roadmap review: setup and launch plan for the first four weeks";
     let _agents = crate::code_run::fixture_agents(Vec::new());
     cx.update(gpui_kit::init);
-    let gateway = crate::gateway::Gateway::for_view_test(crate::code_run::runtime());
+    // Keep Gateway completions off the real nexus-code threads: GPUI's test scheduler owns this thread.
+    // This layout fixture supplies its page data below, so its Gateway runtime stays idle.
+    let idle = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .expect("a runtime");
+    let gateway = crate::gateway::Gateway::for_view_test(idle.handle().clone());
     let (_, events) = futures::channel::mpsc::unbounded();
     let (_, arrivals) = futures::channel::mpsc::unbounded();
     let pages = serde_json::json!({"pages": [{"id": "plan", "format": "md", "title": long}]});
@@ -142,7 +148,7 @@ fn a_long_title_stays_left_of_share_at_every_width(cx: &mut TestAppContext) {
         workspace.runner = None;
         workspace.auth = Auth::SignedIn;
         workspace.library.lists = Some(Ok(lists));
-        workspace.library_opening = Some("page:plan".into());
+        workspace.library.opening = Some("page:plan".into());
         workspace.open_chat_text(
             ChatText {
                 title: long.into(),
@@ -165,16 +171,12 @@ fn a_long_title_stays_left_of_share_at_every_width(cx: &mut TestAppContext) {
         let share = cx.debug_bounds("page-share").expect("your page has Share");
         let full_view = cx.debug_bounds("page-full-view").expect("the header draws Full view");
         assert!(
-            title.right() <= share.left(),
-            "at {width} px the title ends at {:?}, past Share at {:?}",
-            title.right(),
-            share.left()
+            title.right() <= full_view.left(),
+            "at {width} px the title overlaps Full view"
         );
         assert!(
-            share.right() <= full_view.left(),
-            "at {width} px Share ends at {:?}, past Full view at {:?}",
-            share.right(),
-            full_view.left()
+            full_view.right() <= share.left(),
+            "at {width} px Full view overlaps Share"
         );
     }
 }

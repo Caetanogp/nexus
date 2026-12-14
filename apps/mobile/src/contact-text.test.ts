@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { referralOffer } from "./account";
 import { afterMessages, contactMatches, nameScore, phoneChoices, phoneLabel, textCardTitle, textToSend, type DeviceContact } from "./contact-text";
 
 const ana: DeviceContact = { id: "1", fullName: "Ana Lima", phones: [{ label: "_$!<Mobile>!$_", number: "+1 (555) 010-2000" }, { label: "work", number: "+1 555 010 2000" }] };
@@ -37,6 +38,13 @@ describe("the text the person sends", () => {
     const card = { to: "Ana", text: "Try Nexus with me", invite: true as const };
     expect(textToSend(card, "https://nexus.inc/r/x").text).toBe("Try Nexus with me\n\nhttps://nexus.inc/r/x");
     expect(textToSend({ ...card, text: "Join: https://nexus.inc/r/x" }, "https://nexus.inc/r/x").text).toBe("Join: https://nexus.inc/r/x");
+  });
+
+  it("adds the sender's handle link to an invitation, and the code link when they have no handle", () => {
+    const card = { to: "Ana", text: "Try Nexus with me", invite: true as const };
+    const list = { code: "k3f7", rewardsActive: true, rewardUsdDecimal: "1.000000" };
+    expect(textToSend(card, referralOffer({ ...list, handle: "maya" }, "https://nexus.inc", true, true).link).text).toBe("Try Nexus with me\n\nhttps://nexus.inc/r/maya");
+    expect(textToSend(card, referralOffer(list, "https://nexus.inc").link).text).toBe("Try Nexus with me\n\nhttps://nexus.inc/r/k3f7");
   });
 
   it("says when an invitation has no link to add", () => {

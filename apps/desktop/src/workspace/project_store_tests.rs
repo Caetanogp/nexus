@@ -11,6 +11,7 @@ use nexus_client::projects::{LIST as PROBE_PATH, one};
 use serde_json::{Value, json};
 use test_backend::BackendFixture;
 
+use super::super::gateway_project_delete::GatewayDelete;
 use super::super::overlay::{Overlay, OverlaySlot as _};
 use super::super::{Auth, Workspace, machine_source::MachineSource};
 use crate::code::CodeProject;
@@ -232,8 +233,8 @@ fn offline_the_saved_list_shows_with_its_line_and_writes_are_off(cx: &mut TestAp
         workspace.open_overlay(Overlay::ProjectMenu("gw:web".into()));
         cx.notify();
     });
-    assert!(drawn(cx, "project-members"));
-    assert!(!drawn(cx, "projects:off"), "no note: the rows open the page");
+    assert!(drawn(cx, "project-settings"));
+    assert!(!drawn(cx, "projects:off"), "no note: the row opens the page");
     // It tries again (`refresh_after`, soon offline), and the line goes when the Gateway answers.
     workspace.update_in(cx, |workspace, _, cx| workspace.projects_refresh(cx));
     answer(&backend, Ok(seeded()), cx);
@@ -265,7 +266,7 @@ fn an_offline_start_with_no_account_read_draws_the_last_account_s_list(cx: &mut 
         workspace.open_overlay(Overlay::ProjectMenu("gw:web".into()));
         cx.notify();
     });
-    assert!(drawn(cx, "project-members"));
+    assert!(drawn(cx, "project-settings"));
     workspace.update_in(cx, |workspace, _, cx| {
         workspace.overlay.close_project_menu();
         cx.notify();
@@ -296,13 +297,13 @@ fn the_rows_wait_for_this_computers_first_read_and_then_arrive_together(cx: &mut
     // that show empty and then fill.
     workspace.update(cx, |workspace, cx| {
         workspace.code_scope = Some("scope".into());
-        workspace.code_overview_loaded = false;
+        workspace.code_list.loaded = false;
         cx.notify();
     });
     assert!(drawn(cx, "projects-loading"));
     assert!(!drawn(cx, "project-gw:pay"));
     workspace.update(cx, |workspace, cx| {
-        workspace.code_overview_loaded = true;
+        workspace.code_list.loaded = true;
         cx.notify();
     });
     assert!(!drawn(cx, "projects-loading"));
@@ -324,6 +325,7 @@ fn machine(id: &str, repo: &str, status: nexus_remote::machine::Status) -> crate
             queued_until: None,
             stop_reason: None,
             repo: Some(format!("https://github.com/{repo}")),
+            thread_id: None,
         },
         status,
         progress: None,
@@ -408,7 +410,7 @@ fn a_refused_rename_comes_back_with_its_line(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn folders_link_by_remote_and_the_rest_stay_on_this_computer(cx: &mut TestAppContext) {
+fn linked_folders_join_their_project_and_the_rest_stay_on_this_computer(cx: &mut TestAppContext) {
     let (workspace, backend, cx) = fixture(cx);
     crate::projects_mode::save(&scope("links", "p1"), Mode::Gateway).unwrap();
     read(&workspace, account("links", "p1"), cx);
@@ -420,6 +422,8 @@ fn folders_link_by_remote_and_the_rest_stay_on_this_computer(cx: &mut TestAppCon
             folder("l-notes", Some("https://github.com/me/notes"), false),
             folder("l-plain", None, false),
         ];
+        workspace.groups.groups.set_gateway_link("l-web", "web");
+        workspace.groups.groups.set_gateway_link("l-pay", "pay");
         cx.notify();
     });
     workspace.read_with(cx, |workspace, cx| {
@@ -438,6 +442,77 @@ fn folders_link_by_remote_and_the_rest_stay_on_this_computer(cx: &mut TestAppCon
     assert!(drawn(cx, "projects-on-this-computer"));
     assert!(drawn(cx, "project-l-notes"));
     assert!(!drawn(cx, "project-l-web"), "a linked folder is in its project's group");
+}
+
+#[gpui_kit::test]
+fn a_new_project_does_not_take_the_folders_that_share_its_repositories(cx: &mut TestAppContext) {
+    let (workspace, backend, cx) = fixture(cx);
+    crate::projects_mode::save(&scope("no-take", "p1"), Mode::Gateway).unwrap();
+    read(&workspace, account("no-take", "p1"), cx);
+    answer(&backend, Ok(seeded()), cx);
+    // Folders that were here before Web App and Payments API listed their repositories.
+    workspace.update_in(cx, |workspace, _, cx| {
+        workspace.projects = vec![
+            folder("l-web", Some("git@github.com:acme/web.git"), false),
+            folder("l-pay", Some("https://github.com/acme/payments"), false),
+        ];
+        cx.notify();
+    });
+    workspace.read_with(cx, |workspace, cx| {
+        let view = workspace.gateway_view(cx).unwrap();
+        assert!(workspace.projects.iter().all(|project| view.owner(project).is_none()));
+        assert!(view.unplaced(), "Import can still offer them");
+    });
+    assert!(drawn(cx, "project-l-web"), "its sessions stay on this computer");
+    assert!(drawn(cx, "project-l-pay"));
+}
+
+#[gpui_kit::test]
+fn a_clone_that_only_shares_a_repository_is_not_the_project_s_copy(cx: &mut TestAppContext) {
+    let (workspace, backend, cx) = fixture(cx);
+    crate::projects_mode::save(&scope("own", "p1"), Mode::Gateway).unwrap();
+    read(&workspace, account("own", "p1"), cx);
+    answer(&backend, Ok(seeded()), cx);
+    // A clone of acme/web made for something else: it stays on this computer and isn't Web App's copy.
+    workspace.update_in(cx, |workspace, _, cx| {
+        workspace.projects = vec![folder("l-web", Some("https://github.com/acme/web"), false)];
+        cx.notify();
+    });
+    workspace.read_with(cx, |workspace, cx| {
+        let view = workspace.gateway_view(cx).unwrap();
+        assert_eq!(view.owner(&workspace.projects[0]), None);
+        assert!(!view.own_copy(&workspace.projects[0], "web"));
+    });
+    // The "+" asks to set the project up, with every repository, not the first one.
+    workspace.update_in(cx, |workspace, window, cx| {
+        let lead = workspace.gateway_view(cx).unwrap().leads().remove(0);
+        workspace.open_new_in_gateway(&lead, None, window, cx);
+    });
+    workspace.read_with(cx, |workspace, cx| {
+        let here = workspace.groups.clone_here.as_ref().expect("the set-up dialog");
+        let repos: Vec<_> = here
+            .dialog
+            .read(cx)
+            .repos
+            .iter()
+            .map(|(_, name)| name.clone())
+            .collect();
+        assert_eq!(repos, ["acme/web", "acme/web-e2e"]);
+    });
+    assert!(drawn(cx, "clone-here"));
+    // A folder the dialog made, once added, is the project's copy.
+    workspace.update_in(cx, |workspace, _, cx| {
+        workspace.groups.clone_here = None;
+        workspace.groups.link_next_added = Some("web".into());
+        crate::workspace::project_clone_here::CloneHere::link(workspace, "l-made", cx);
+        workspace.projects.push(folder("l-made", None, false));
+        cx.notify();
+    });
+    workspace.read_with(cx, |workspace, cx| {
+        let view = workspace.gateway_view(cx).unwrap();
+        assert!(view.own_copy(&workspace.projects[1], "web"));
+        assert_eq!(view.owner(&workspace.projects[1]).as_deref(), Some("web"));
+    });
 }
 
 #[gpui_kit::test]
@@ -492,7 +567,9 @@ fn a_hidden_project_waits_under_archived_and_comes_back(cx: &mut TestAppContext)
             sidebar.archived_open = true;
             sidebar.archived_fold_motion = super::super::folder_motion::Transition::settled(1.);
         });
-        workspace.chat_sessions.set_archived(Ok(Vec::new()));
+        workspace
+            .chat_sessions
+            .edit(cx, |sessions| sessions.set_archived(Ok(Vec::new())));
     });
     assert!(!drawn(cx, "project-gw:pay"));
     assert!(drawn(cx, "project-l-pay"), "its folder's sessions stay in sight");
@@ -516,7 +593,9 @@ fn every_new_part_draws_in_both_modes(cx: &mut TestAppContext) {
                 sidebar.archived_open = true;
                 sidebar.archived_fold_motion = super::super::folder_motion::Transition::settled(1.);
             });
-            workspace.chat_sessions.set_archived(Ok(Vec::new()));
+            workspace
+                .chat_sessions
+                .edit(cx, |sessions| sessions.set_archived(Ok(Vec::new())));
             cx.notify();
         });
         for menu in ["gw:web", "l-web"] {
@@ -548,4 +627,141 @@ fn every_new_part_draws_in_both_modes(cx: &mut TestAppContext) {
     workspace.update_in(cx, |workspace, _, cx| workspace.projects_refresh(cx));
     answer(&backend, offline(), cx);
     open_everything(&workspace, cx);
+}
+
+fn notice(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> Option<String> {
+    workspace.read_with(cx, |workspace, cx| {
+        workspace.notices.read(cx).current().map(|notice| notice.text.clone())
+    })
+}
+
+fn open_menu(workspace: &Entity<Workspace>, lead: &str, cx: &mut VisualTestContext) {
+    workspace.update_in(cx, |workspace, _, cx| {
+        workspace.open_overlay(Overlay::ProjectMenu(lead.into()));
+        cx.notify();
+    });
+}
+
+#[gpui_kit::test]
+fn a_deleted_project_s_folder_moves_to_this_computer_tagged(cx: &mut TestAppContext) {
+    let (workspace, backend, cx) = fixture(cx);
+    crate::projects_mode::save(&scope("delete", "p1"), Mode::Gateway).unwrap();
+    read(&workspace, account("delete", "p1"), cx);
+    answer(&backend, Ok(seeded()), cx);
+    workspace.update_in(cx, |workspace, _, cx| {
+        workspace.projects = vec![folder("l-pay", Some("https://github.com/acme/payments"), false)];
+        workspace.groups.groups.set_gateway_link("l-pay", "pay");
+        cx.notify();
+    });
+    assert!(!drawn(cx, "project-l-pay"), "in its project's group");
+    // The menu's last row, in the danger hue, asks first.
+    open_menu(&workspace, "gw:pay", cx);
+    assert!(drawn(cx, "project-delete-gateway"));
+    workspace.update_in(cx, |workspace, _, cx| GatewayDelete::ask(workspace, "pay", cx));
+    assert!(drawn(cx, "gateway-delete"));
+    // A refusal stays in the dialog, with why and Try again.
+    workspace.update_in(cx, |workspace, _, cx| GatewayDelete::confirm(workspace, cx));
+    let write = backend.take(&one("pay"));
+    assert_eq!(write.verb, Verb::Delete);
+    let _ = write.answer.send(offline());
+    cx.run_until_parked();
+    assert!(drawn(cx, "gateway-delete-error"));
+    assert_eq!(names(&workspace, cx), ["Web App", "Payments API"]);
+    // Try again: the Gateway deletes it.
+    workspace.update_in(cx, |workspace, _, cx| GatewayDelete::confirm(workspace, cx));
+    let write = backend.take(&one("pay"));
+    let _ = write.answer.send(Ok(json!({"id": "pay", "name": "Payments API"})));
+    cx.run_until_parked();
+    assert!(!drawn(cx, "gateway-delete"), "the dialog closes");
+    assert_eq!(names(&workspace, cx), ["Web App"]);
+    assert!(drawn(cx, "projects-on-this-computer"));
+    assert!(drawn(cx, "project-l-pay"), "its folder shows on this computer");
+    assert!(drawn(cx, "project-left-tag"));
+    assert_eq!(
+        notice(&workspace, cx).as_deref(),
+        Some("Payments API was deleted from Acme.")
+    );
+    workspace.read_with(cx, |workspace, cx| {
+        let project = &workspace.projects[0];
+        assert_eq!(
+            GatewayDelete::tag(workspace, project, cx).as_deref(),
+            Some("Deleted from Acme")
+        );
+    });
+    // The next read doesn't list it either: nothing more is said.
+    workspace.update_in(cx, |workspace, _, cx| {
+        workspace.notices.update(cx, |notices, cx| notices.dismiss(None, cx))
+    });
+    workspace.update_in(cx, |workspace, _, cx| workspace.projects_refresh(cx));
+    answer(&backend, Ok(list(&[("web", "Web App", &["acme/web"])])), cx);
+    assert_eq!(notice(&workspace, cx), None);
+}
+
+#[gpui_kit::test]
+fn a_project_deleted_elsewhere_is_said_once_with_its_tag(cx: &mut TestAppContext) {
+    let (workspace, backend, cx) = fixture(cx);
+    crate::projects_mode::save(&scope("gone", "p1"), Mode::Gateway).unwrap();
+    read(&workspace, account("gone", "p1"), cx);
+    answer(&backend, Ok(seeded()), cx);
+    workspace.update_in(cx, |workspace, _, cx| {
+        workspace.projects = vec![folder("l-pay", Some("https://github.com/acme/payments"), false)];
+        workspace.groups.groups.set_gateway_link("l-pay", "pay");
+        cx.notify();
+    });
+    // Web App leaves too, but no folder here was in it: nothing to say about it.
+    workspace.update_in(cx, |workspace, _, cx| workspace.projects_refresh(cx));
+    answer(&backend, Ok(json!({"data": []})), cx);
+    assert_eq!(
+        notice(&workspace, cx).as_deref(),
+        Some("Payments API is no longer in Acme.")
+    );
+    assert!(drawn(cx, "project-l-pay"));
+    workspace.read_with(cx, |workspace, cx| {
+        let project = &workspace.projects[0];
+        assert_eq!(
+            GatewayDelete::tag(workspace, project, cx).as_deref(),
+            Some("No longer in Acme")
+        );
+    });
+}
+
+#[gpui_kit::test]
+fn only_an_admin_online_can_delete(cx: &mut TestAppContext) {
+    let (workspace, backend, cx) = fixture(cx);
+    crate::projects_mode::save(&scope("member", "p1"), Mode::Gateway).unwrap();
+    read(&workspace, account("member", "p1"), cx);
+    answer(
+        &backend,
+        Ok(json!({"data": [{"id": "pay", "name": "Payments API", "role": "member", "ownerKind": "org", "repos": []}]})),
+        cx,
+    );
+    open_menu(&workspace, "gw:pay", cx);
+    assert!(drawn(cx, "project-delete-gateway-off"));
+    workspace.update_in(cx, |workspace, _, cx| GatewayDelete::ask(workspace, "pay", cx));
+    assert!(!drawn(cx, "gateway-delete"), "nothing opens");
+    assert!(
+        !backend
+            .pending
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|pending| pending.path == one("pay"))
+    );
+}
+
+#[test]
+fn the_notice_says_what_stayed() {
+    use super::super::gateway_project_delete::notice_text;
+    assert_eq!(
+        notice_text("Checkout", "Acme", true, 2),
+        "Checkout was deleted from Acme. Your 2 sessions stay on this computer."
+    );
+    assert_eq!(
+        notice_text("Checkout", "Acme", false, 1),
+        "Checkout is no longer in Acme. Your session stays on this computer."
+    );
+    assert_eq!(
+        notice_text("Checkout", "Acme", true, 0),
+        "Checkout was deleted from Acme."
+    );
 }

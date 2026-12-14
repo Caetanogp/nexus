@@ -76,6 +76,12 @@ impl Paths {
         self.dir.join(PAIRED)
     }
 
+    /// On a cloud machine only: the read-only copy of the person's notes the app sent with a new session
+    /// (`host_memory`, `nexus_agent_memory::Store::install_copy`).
+    pub fn memory_copy(&self) -> PathBuf {
+        self.dir.join(MEMORY_COPY)
+    }
+
     /// On a cloud machine only: where its own setup at boot stands (nexus-workbench `cloud_setup`).
     pub fn setup(&self) -> PathBuf {
         self.dir.join("setup.json")
@@ -189,6 +195,9 @@ pub(crate) fn make_private(path: &Path) {
 /// [`Paths::paired`]'s name in the host's folder.
 pub const PAIRED: &str = "paired.json";
 
+/// [`Paths::memory_copy`]'s name in the host's folder.
+pub const MEMORY_COPY: &str = "memory-copy";
+
 /// Writes `path` readable by its person only, whatever mode it had.
 pub(crate) fn save_private(path: &Path, text: &str) -> Result<()> {
     write_private(path, text.as_bytes()).map_err(|e| format!("Could not write {}: {e}", path.display()))?;
@@ -225,6 +234,13 @@ pub struct Credentials {
 }
 
 impl Credentials {
+    /// The saved sign-in as the file holds it: no migration, no write. Read this on a path that runs again and again
+    /// ([`changed_credentials`]); [`Credentials::load`] is for the start-up read.
+    pub fn read(path: &Path) -> Option<Credentials> {
+        let text = std::fs::read_to_string(path).ok()?;
+        serde_json::from_str(&text).ok()
+    }
+
     /// The saved sign-in. One saved on a retired Gateway host (`nexus_client::config::moved_gateway`) moves to
     /// production's, and the file is saved with it (best effort). On a cloud machine Gateway writes the file with
     /// the provider's default mode, so a file others can read is made 0600 here (best effort).
@@ -243,6 +259,14 @@ impl Credentials {
         let text = serde_json::to_string_pretty(self).map_err(|e| e.to_string())?;
         save_private(path, &format!("{text}\n"))
     }
+}
+
+/// The saved sign-in in `path`, when it holds a token other than `token`: Gateway rewrites this file with a fresh
+/// token when a cloud machine wakes, and the host keeps its memory across a wake. A pure read: the caller may run it
+/// every second, and a write here could race the wake that is writing the fresh token. A file that is gone or
+/// unreadable changes nothing. Each fresh token is the caller's to remember for redaction.
+pub fn changed_credentials(path: &Path, token: &str) -> Option<Credentials> {
+    Credentials::read(path).filter(|credentials| credentials.token != token)
 }
 
 /// How long [`Lock::take`] waits out a probe's shared lock before it says a host already runs.
@@ -321,6 +345,35 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("nexus-host-files-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         Paths::at(dir)
+    }
+
+    /// Gateway may rewrite the credentials file while a host runs. Reading it to follow a fresh token must not write
+    /// to it: a write-back of the token read a moment earlier could undo the wake.
+    #[test]
+    fn following_the_token_never_writes_the_credentials_file() {
+        let paths = temp("follow");
+        paths.create().unwrap_or_else(|e| panic!("{e}"));
+        let path = paths.credentials();
+        let saved = |token: &str| Credentials {
+            gateway: "https://api.nexus.xyz".into(),
+            token: token.into(),
+            org: Some("acme".into()),
+            label: "box".into(),
+        };
+        saved("nx_current_machine_token")
+            .save(&path)
+            .unwrap_or_else(|e| panic!("{e}"));
+        let before = std::fs::read(&path).unwrap_or_else(|e| panic!("{e}"));
+        let fresh = changed_credentials(&path, "nx_old_machine_token").expect("a fresh token");
+        assert_eq!(fresh.token, "nx_current_machine_token");
+        assert_eq!(fresh.gateway, "https://api.nexus.xyz", "the file is read as it is");
+        assert_eq!(
+            std::fs::read(&path).unwrap_or_else(|e| panic!("{e}")),
+            before,
+            "a read leaves the file as it was"
+        );
+        assert!(changed_credentials(&path, "nx_current_machine_token").is_none());
+        let _ = std::fs::remove_dir_all(&paths.dir);
     }
 
     #[test]

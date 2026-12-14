@@ -9,6 +9,31 @@ use super::{Answer, App, Command, Key, Mode, Turn};
 use crate::error::CliError;
 use crate::style::usd;
 
+#[derive(Clone, Copy)]
+pub(super) enum ApprovalLevel {
+    Ask,
+    AutoEdit,
+    Auto,
+}
+
+impl ApprovalLevel {
+    pub(super) fn name(self) -> &'static str {
+        match self {
+            Self::Ask => "ask",
+            Self::AutoEdit => "auto-edit",
+            Self::Auto => "auto",
+        }
+    }
+
+    fn allows(self, ask: &Ask) -> bool {
+        match self {
+            Self::Ask => false,
+            Self::AutoEdit => matches!(ask, Ask::Edit { .. }),
+            Self::Auto => true,
+        }
+    }
+}
+
 impl App {
     /// ⇧tab: chat (Nexus chat sessions) or agent (tools in this folder). The next prompt goes to the mode chosen.
     pub(super) fn switch_mode(&mut self) {
@@ -18,14 +43,14 @@ impl App {
         };
     }
 
-    /// The agent asks before an edit or a command: answered at once when the person said "don't ask again".
+    /// Answer a tool's approval at once when the level or an earlier "always" allows it.
     pub(super) fn ask(&mut self, ask: Ask) -> Option<Command> {
         let always = match &ask {
             Ask::Edit { .. } => self.always_edits,
-            // The terminal session has no MCP servers; a tool would be asked as a command is.
-            Ask::Run { .. } | Ask::Tool { .. } => self.always_commands,
+            Ask::Run { .. } => self.always_commands,
+            Ask::Tool { name, .. } => self.always_tools.contains(name),
         };
-        if always {
+        if self.approval_level.allows(&ask) || always {
             return Some(Command::Decide(Decision::Allow));
         }
         self.approval = Some((ask, 0));
@@ -53,7 +78,10 @@ impl App {
         if decision == Decision::Always {
             match ask {
                 Ask::Edit { .. } => self.always_edits = true,
-                Ask::Run { .. } | Ask::Tool { .. } => self.always_commands = true,
+                Ask::Run { .. } => self.always_commands = true,
+                Ask::Tool { name, .. } => {
+                    self.always_tools.insert(name.clone());
+                }
             }
         }
         self.approval = None;
@@ -149,3 +177,7 @@ impl App {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "agent_tests.rs"]
+mod tests;

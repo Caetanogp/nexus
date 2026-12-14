@@ -1,5 +1,6 @@
 //! Plain source authority and replaceable SharedTerminals presentations.
 use super::super::runs::Source;
+use crate::workspace::gateway_access::AccountApp;
 use crate::{
     backend::ExecutionAuthority,
     code::{CodeReader, SessionFolder},

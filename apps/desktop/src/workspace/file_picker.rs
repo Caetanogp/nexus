@@ -1,11 +1,9 @@
-//! Ctrl+P (Cmd+P on macOS), the file picker, and Ctrl+Shift+F, project search, over a Code session's folder, as the
-//! Nexus app's (`file-picker.tsx`). Both look like the search palette (`search.rs`) and open what
-//! is picked in the Workbench's Files tool, at its line. The picker lists the folder's files (nexus-workbench
-//! `files::list`, `wb_files` on a server) and ranks them as the "@" menu does (`project_files.rs`); search runs in the
-//! shared core (`project_files::search`, `wb_file_search` on a server). With no session on screen, Ctrl+Shift+F filters
-//! the sidebar instead (`sidebar_filter.rs`), as in the Nexus app.
+//! Open a file or search the current session or IDE project folder.
+//! The picker and search open results in Files at the requested line.
+//! Without a folder, project search filters sessions in the sidebar.
 
 use crate::workspace::glass::FloatingGround;
+use std::collections::HashMap;
 use std::ops::Range;
 use std::sync::Arc;
 use std::time::Duration;
@@ -21,11 +19,12 @@ use super::project_files::{
     PICKER_LIMIT, group_matches, in_folder, in_name, match_ranges, match_span, offered, pick_files, picker_query,
 };
 use super::slash::mention::FileIndex;
-use super::{View, Workspace};
+use super::{View, Workspace, side_pane::Scope};
 use crate::file_icons::FileIcon;
 use crate::motion;
 use crate::palette::Palette;
 use crate::side::Place;
+use crate::side::files::recent::recent_then_changed;
 
 /// How long typing must pause before a search runs (`SEARCH_DELAY_MS`).
 const SEARCH_DELAY: Duration = Duration::from_millis(250);
@@ -71,7 +70,13 @@ pub(super) struct FilePicker {
     case_sensitive: bool,
     /// The folder's files, and whether the list was cut; None while they are read.
     files: Option<Result<(Arc<FileIndex>, bool), String>>,
-    /// The picker's rows for `text`.
+    /// Files the open-files limit closed in this session, newest first (`side::files::recent`).
+    recent: Vec<String>,
+    /// The folder's git-changed files that can open (not deleted), by path.
+    changed: Vec<String>,
+    /// How many of the rows show under Changed, after the recently closed ones: only while nothing is typed.
+    changed_rows: usize,
+    /// The picker's rows for `text`: with nothing typed, the first [`FilePicker::recent_rows`] are recently closed.
     shown: Vec<String>,
     /// The last search's answer and the key (case and text) it is for.
     found: Option<(String, Result<SearchResult, String>)>,
@@ -89,6 +94,7 @@ impl FilePicker {
         mode: Mode,
         place: Place,
         (text, case_sensitive): (String, bool),
+        recent: Vec<String>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> FilePicker {
@@ -117,6 +123,9 @@ impl FilePicker {
             text,
             case_sensitive,
             files: None,
+            recent,
+            changed: Vec::new(),
+            changed_rows: 0,
             shown: Vec::new(),
             found: None,
             cursor: 0,
@@ -134,26 +143,28 @@ impl FilePicker {
 
     /// Read the folder's files, off the UI thread: each open lists them again, so files an agent just wrote show.
     fn list(&mut self, cx: &mut Context<Self>) {
-        let read: Task<Result<(Arc<Vec<String>>, bool), String>> = match &self.place {
-            Place::Here(Err(error)) => Task::ready(Err(error.clone())),
+        type Listed = (Result<(Arc<Vec<String>>, bool), String>, HashMap<String, char>);
+        let read: Task<Listed> = match &self.place {
+            Place::Here(Err(error)) => Task::ready((Err(error.clone()), HashMap::new())),
             Place::Here(Ok(folder)) => {
                 let dir = folder.path.clone();
-                cx.background_executor()
-                    .spawn(async move { nexus_workbench::files::list(&dir).map(|list| (list.files, list.truncated)) })
+                cx.background_executor().spawn(async move {
+                    let list = nexus_workbench::files::list(&dir).map(|list| (list.files, list.truncated));
+                    (list, crate::side::files::git_status(&dir))
+                })
             }
             Place::Server(server) => {
                 let server = server.clone();
                 cx.background_executor().spawn(async move {
-                    server
-                        .files()
-                        .await
-                        .map(|(files, truncated)| (Arc::new(files), truncated))
+                    let (list, status) = futures::join!(server.files(), server.status());
+                    (list.map(|(files, truncated)| (Arc::new(files), truncated)), status)
                 })
             }
         };
         self._work = Some(cx.spawn(async move |this, cx| {
-            let read = read.await;
+            let (read, status) = read.await;
             let _ = this.update(cx, |this, cx| {
+                this.changed = changed_files(&status);
                 this.files = Some(read.map(|(files, truncated)| (Arc::new(FileIndex::new(files)), truncated)));
                 this.rank();
                 cx.notify();
@@ -162,12 +173,46 @@ impl FilePicker {
     }
 
     fn rank(&mut self) {
+        self.changed_rows = 0;
         self.shown = match &self.files {
+            Some(Ok((index, _))) if self.text.trim().is_empty() => {
+                // Closed files still in the folder come first, then the changed ones.
+                let recent: Vec<String> = self
+                    .recent
+                    .iter()
+                    .filter(|path| index.paths.contains(path))
+                    .cloned()
+                    .collect();
+                self.recent = recent;
+                self.changed.retain(|path| index.paths.contains(path));
+                let (rows, changed) =
+                    recent_then_changed(&self.recent, &self.changed, pick_files(index, &self.text, PICKER_LIMIT));
+                self.changed_rows = changed;
+                rows
+            }
             Some(Ok((index, _))) => pick_files(index, &self.text, PICKER_LIMIT),
             _ => Vec::new(),
         };
         self.cursor = 0;
         self.scroll.scroll_to_item(0);
+    }
+
+    /// How many of the rows are recently closed files, under their heading: only while nothing is typed.
+    fn recent_rows(&self) -> usize {
+        if self.mode == Mode::Files && self.text.trim().is_empty() {
+            self.recent.len()
+        } else {
+            0
+        }
+    }
+
+    /// How many rows show under Changed: only while nothing is typed.
+    fn changed_rows(&self) -> usize {
+        if self.mode == Mode::Files && self.text.trim().is_empty() {
+            self.changed_rows
+        } else {
+            0
+        }
     }
 
     fn key(&self) -> String {
@@ -301,6 +346,54 @@ fn marked(text: String, ranges: &[Range<usize>], palette: Palette) -> StyledText
     StyledText::new(text).with_highlights(highlights)
 }
 
+/// The heading over the files the open-files limit closed.
+const RECENTLY_CLOSED: &str = "Recently closed";
+/// The heading over the folder's git-changed files.
+const CHANGED: &str = "Changed";
+
+/// The git-changed files a picker offers, by path: a deleted file has nothing to open.
+fn changed_files(status: &HashMap<String, char>) -> Vec<String> {
+    let mut changed: Vec<String> = status
+        .iter()
+        .filter(|(_, letter)| **letter != 'D')
+        .map(|(path, _)| path.clone())
+        .collect();
+    changed.sort();
+    changed
+}
+
+/// The list child of file row `cursor` when the rows sit in headed groups of `lead` sizes (Recently closed, Changed),
+/// and the rest under "Files". No heading when only the rest has rows; an empty group has none.
+fn grouped_child(cursor: usize, lead: &[usize]) -> usize {
+    if lead.iter().all(|rows| *rows == 0) {
+        return cursor;
+    }
+    let mut headings = 0;
+    let mut start = 0;
+    for &rows in lead.iter().filter(|rows| **rows > 0) {
+        headings += 1;
+        if cursor < start + rows {
+            return cursor + headings;
+        }
+        start += rows;
+    }
+    cursor + headings + 1
+}
+
+/// A group's heading in the list, as search's file headings.
+fn heading(text: impl Into<SharedString>, palette: Palette) -> AnyElement {
+    div()
+        .pt(px(10.))
+        .px(px(12.))
+        .pb(px(4.))
+        .text_size(px(12.))
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(palette.faint)
+        .truncate()
+        .child(text.into())
+        .into_any_element()
+}
+
 fn plural(n: usize, word: &str) -> String {
     format!("{n} {word}{}", if n == 1 { "" } else { "s" })
 }
@@ -361,7 +454,19 @@ impl FilePicker {
         if self.shown.is_empty() {
             rows.push(Self::empty("No file matches.", palette).into_any_element());
         }
+        let recent = self.recent_rows();
+        let changed = self.changed_rows();
+        let grouped = recent + changed > 0;
         for (ix, path) in self.shown.iter().enumerate() {
+            if recent > 0 && ix == 0 {
+                rows.push(heading(RECENTLY_CLOSED, palette));
+            }
+            if changed > 0 && ix == recent {
+                rows.push(heading(CHANGED, palette));
+            }
+            if grouped && ix == recent + changed {
+                rows.push(heading("Files", palette));
+            }
             let selected = ix == self.cursor;
             let ranges = match_ranges(path, &self.text);
             let cut = path.rfind('/').map_or(0, |slash| slash + 1);
@@ -429,18 +534,7 @@ impl FilePicker {
         }
         let mut ix = 0;
         for (path, found) in groups {
-            rows.push(
-                div()
-                    .pt(px(10.))
-                    .px(px(12.))
-                    .pb(px(4.))
-                    .text_size(px(12.))
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(palette.faint)
-                    .truncate()
-                    .child(path)
-                    .into_any_element(),
-            );
+            rows.push(heading(path, palette));
             for hit in found {
                 rows.push(self.hit_row(ix, &hit, palette, cx).into_any_element());
                 ix += 1;
@@ -476,7 +570,7 @@ impl FilePicker {
     /// The child each row the cursor reaches is, in the list (search's file headings are children too).
     fn child_of(&self, cursor: usize) -> usize {
         if self.mode == Mode::Files {
-            return cursor;
+            return grouped_child(cursor, &[self.recent_rows(), self.changed_rows()]);
         }
         let Some(Ok(result)) = self.current() else {
             return cursor;
@@ -624,16 +718,16 @@ impl Render for FilePicker {
 /// The workspace's picker: the open one, and project search's last text and Match case.
 #[derive(Default)]
 pub(super) struct PickerState {
-    /// The session it is for, the picker, and what it asks.
-    open: Option<(String, Entity<FilePicker>, Subscription)>,
+    /// The folder's scope, the picker, and what it asks.
+    open: Option<(Scope, Entity<FilePicker>, Subscription)>,
     search: (String, bool),
 }
 
 impl Workspace {
-    /// The Code session on screen, if one is (not one being made).
-    fn picker_session(&self) -> Option<String> {
+    fn picker_scope(&self) -> Option<Scope> {
         match &self.view {
-            View::Code(view) if !view.is_draft() => Some(view.id.clone()),
+            View::Code(view) if !view.is_draft() => Some(Scope::Session(view.id.clone())),
+            _ if self.ide_active() => self.local_ide_project().map(|id| Scope::Project(id.to_owned())),
             _ => None,
         }
     }
@@ -657,8 +751,7 @@ impl Workspace {
             _ => None,
         };
         if let Some(mode) = mode {
-            // With no session on screen, Ctrl+Shift+F is the sidebar's filter; Ctrl+P is nothing.
-            if self.picker_session().is_none() {
+            if self.picker_scope().is_none() {
                 return false;
             }
             self.open_file_picker(mode, window, cx);
@@ -674,21 +767,23 @@ impl Workspace {
         picker.update(cx, |picker, cx| picker.key_down(&keystroke.key, cx))
     }
 
-    /// Open the file picker or project search over the session on screen, when its machine offers them.
+    /// Open the picker or search over the folder on screen, when its machine offers them.
     pub(super) fn open_file_picker(&mut self, mode: Mode, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(id) = self.picker_session() else {
+        let Some(scope) = self.picker_scope() else {
             return;
         };
         if self
             .file_picker
             .open
             .as_ref()
-            .is_some_and(|(open, picker, _)| *open == id && picker.read(cx).mode() == mode)
+            .is_some_and(|(open, picker, _)| *open == scope && picker.read(cx).mode() == mode)
         {
             return;
         }
-        let machine = crate::machines::get().machine_of(&id);
-        if !offered(machine.as_deref()) {
+        let place = self.scope_place(&scope);
+        if let Place::Server(server) = &place
+            && !offered(Some(&server.machine))
+        {
             let keys = if cfg!(target_os = "macos") {
                 "⌘P and ⇧⌘F"
             } else {
@@ -703,13 +798,19 @@ impl Workspace {
             return;
         }
         self.close_palette(window, cx);
-        let place = self.session_place(&id);
         let last = self.file_picker.search.clone();
-        let picker = cx.new(|cx| FilePicker::new(mode, place, last, window, cx));
-        let events = cx.subscribe_in(
-            &picker,
-            window,
-            |this, _, event: &PickerEvent, window, cx| match event {
+        let recent = self.side.recently_closed_files(cx);
+        let picker = cx.new(|cx| FilePicker::new(mode, place, last, recent, window, cx));
+        let events = cx.subscribe_in(&picker, window, |this, picker, event: &PickerEvent, window, cx| {
+            if !this
+                .file_picker
+                .open
+                .as_ref()
+                .is_some_and(|(scope, open, _)| open == picker && this.picker_scope().as_ref() == Some(scope))
+            {
+                return;
+            }
+            match event {
                 PickerEvent::Close => this.close_file_picker(window, cx),
                 PickerEvent::Searched { text, case_sensitive } => {
                     this.file_picker.search = (text.clone(), *case_sensitive);
@@ -719,9 +820,9 @@ impl Workspace {
                     this.close_file_picker(window, cx);
                     this.open_in_files(path, line, window, cx);
                 }
-            },
-        );
-        self.file_picker.open = Some((id, picker, events));
+            }
+        });
+        self.file_picker.open = Some((scope, picker, events));
         cx.notify();
     }
 
@@ -738,17 +839,71 @@ impl Workspace {
 
     /// The overlay over the window, while open.
     pub(super) fn render_file_picker(&mut self) -> Option<AnyElement> {
-        // A picker for a session no longer on screen closes.
-        let session = self.picker_session();
+        // A picker closes when its folder leaves the screen.
+        let scope = self.picker_scope();
         if self
             .file_picker
             .open
             .as_ref()
-            .is_some_and(|(id, _, _)| session.as_ref() != Some(id))
+            .is_some_and(|(open, _, _)| scope.as_ref() != Some(open))
         {
             self.file_picker.open = None;
         }
         let (_, picker, _) = self.file_picker.open.as_ref()?;
         Some(deferred(picker.clone()).with_priority(2).into_any_element())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use core::prelude::v1::test;
+
+    use super::*;
+
+    #[test]
+    fn recently_closed_rows_sit_under_their_heading_and_the_rest_under_files() {
+        assert_eq!(grouped_child(3, &[0, 0]), 3, "no recently closed file: no heading");
+        assert_eq!(grouped_child(0, &[2, 0]), 1, "under Recently closed");
+        assert_eq!(grouped_child(1, &[2, 0]), 2);
+        assert_eq!(grouped_child(2, &[2, 0]), 4, "under Files");
+    }
+
+    /// "Go to file (⌘P, fuzzy, recent first)": Recent, then Changed, then Files, each under its heading.
+    #[test]
+    fn changed_rows_sit_between_recent_and_files() {
+        assert_eq!(grouped_child(0, &[1, 2]), 1, "under Recently closed");
+        assert_eq!(grouped_child(1, &[1, 2]), 3, "under Changed");
+        assert_eq!(grouped_child(2, &[1, 2]), 4);
+        assert_eq!(grouped_child(3, &[1, 2]), 6, "under Files");
+        assert_eq!(grouped_child(0, &[0, 1]), 1, "Changed alone");
+        assert_eq!(grouped_child(1, &[0, 1]), 3);
+        let status = HashMap::from([
+            ("b.rs".to_string(), 'M'),
+            ("gone.rs".to_string(), 'D'),
+            ("a.rs".to_string(), 'U'),
+        ]);
+        assert_eq!(
+            changed_files(&status),
+            ["a.rs", "b.rs"],
+            "a deleted file has nothing to open"
+        );
+    }
+
+    /// ⌘P matches on the path, fuzzily: letters in order across folders and the name.
+    #[test]
+    fn the_picker_matches_the_path_fuzzily() {
+        let index = FileIndex::new(Arc::new(vec![
+            "apps/desktop/src/side/file_view.rs".to_string(),
+            "apps/desktop/src/main.rs".into(),
+            "README.md".into(),
+        ]));
+        assert_eq!(
+            pick_files(&index, "sidfv", PICKER_LIMIT),
+            ["apps/desktop/src/side/file_view.rs"]
+        );
+        assert_eq!(
+            pick_files(&index, "dskmain", PICKER_LIMIT),
+            ["apps/desktop/src/main.rs"]
+        );
     }
 }

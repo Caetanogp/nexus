@@ -12,6 +12,8 @@
 //! the schedule says. A schedule starts at most `maxRunsPerDay` runs a local calendar day, whatever started them.
 
 pub mod agents;
+pub mod local_bots;
+pub mod to_bots;
 pub mod trigger;
 pub mod when;
 
@@ -176,6 +178,9 @@ pub struct Schedule {
     /// Its webhook is on ([`trigger`]).
     #[serde(default)]
     pub webhook: bool,
+    /// It moved to a local bot ([`to_bots`]): it stays here turned off, naming the bot it became.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub moved: Option<to_bots::Moved>,
 }
 
 /// A schedule as the app's window sees it: with its webhook's address while the trigger listens.
@@ -262,6 +267,7 @@ impl Schedule {
             runs_on_day: previous.map_or(0, |previous| previous.runs_on_day),
             runs: previous.map(|previous| previous.runs.clone()).unwrap_or_default(),
             webhook: previous.is_some_and(|previous| previous.webhook),
+            moved: previous.and_then(|previous| previous.moved.clone()),
         };
         schedule.next_run_at = schedule.next(now, tz);
         Ok(schedule)
@@ -470,6 +476,8 @@ impl Workbench {
     /// Every due schedule moves to its next time under the store's lock before any run starts, so none runs twice.
     pub async fn run_schedules(&self, now: i64) {
         self.serve_triggers().await;
+        self.move_to_bots_once().await;
+        self.run_local_bots().await;
         let scope = self.config().scope;
         let steps = {
             let store = self.store();
@@ -508,6 +516,25 @@ impl Workbench {
                 // A failure is in the schedule's runs.
                 let _ = self.start_run(schedule, Trigger::Time, request, None).await;
             }
+        }
+    }
+
+    /// With `NEXUS_BOTS` and `NEXUS_BOTS_MOVE_SCHEDULES` on and Nexus signed in, moves the schedules to local bots
+    /// ([`to_bots`]) once a process: a schedule left for a refusal is tried again at the next start.
+    async fn move_to_bots_once(&self) {
+        static TRIED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+        if !to_bots::enabled_by_env() || !self.bots_on().await {
+            return;
+        }
+        let Some(gateway) = self.inner.host.bots_gateway() else {
+            return;
+        };
+        if TRIED.swap(true, std::sync::atomic::Ordering::SeqCst) {
+            return;
+        }
+        let report = self.move_schedules_to_bots(&gateway).await;
+        for (id, why) in &report.kept {
+            eprintln!("nexus-workbench: schedule {id} stays on this computer: {why}");
         }
     }
 

@@ -970,6 +970,9 @@ async fn acted_at_moves_only_when_the_person_sends_a_message() {
 #[tokio::test]
 async fn runs_a_codex_turn() {
     let s = setup("turn", &[]);
+    // Word by word: the fake agent's one-line answer streams as it comes.
+    s.workbench
+        .set_reply_streaming(nexus_workbench::reply_stream::ReplyStreaming::Word);
     let id = create(&s, "Which model? model", Some("gpt-6-sol")).await;
     let events = wait_for(&s.workbench, &id, |e| turn_ends(e).len() == 1).await;
     let kinds: Vec<&str> = events

@@ -35,7 +35,7 @@ jobs:
             Please check that the form is filled in, so we can reproduce or understand the issue quickly.
             If you have a question rather than a bug or request, see [SUPPORT.md](https://github.com/nexus-xyz/nexus/blob/main/SUPPORT.md) or start a thread in [Discussions](https://github.com/nexus-xyz/nexus/discussions).
 
-            A maintainer will take a look soon.
+            A maintainer will give a first response within two working days.
           pr_message: |
             Thanks for your first pull request to Nexus. We are glad you are here.
 
@@ -44,4 +44,4 @@ jobs:
             - Every commit needs a DCO sign-off. Use `git commit -s`. To fix existing commits, run `git rebase --signoff main` and push again.
             - Run the tests described in [CONTRIBUTING.md](https://github.com/nexus-xyz/nexus/blob/main/CONTRIBUTING.md) before you ask for review.
 
-            A maintainer will review your PR within a few working days.
+            Workflow runs from contributors outside Nexus wait for a maintainer's approval. A maintainer approves them within one working day, and gives a first review within two working days.

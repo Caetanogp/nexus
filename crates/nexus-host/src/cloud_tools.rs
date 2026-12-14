@@ -7,17 +7,37 @@
 //! A cloud machine has no app attached: a cloud session starts from any device and keeps running with none of them
 //! open. So its agents get the Gateway tools alone, signed in as the machine (its own token, which the agent already
 //! holds on the Gateway route, and which `NEXUS_MACHINE_TOKEN_SCOPE` holds to its machine), and nothing that would need
-//! a device. The tools are the same ones (`nexus_client::mcp`): no second CLI in the image and no tool server on
-//! Gateway.
+//! a device. OpenCode starts this same server through ACP with a one-time launch credential.
 //!
-//! A server named `nexus` in the machine's `mcp.json` wins, as a Settings server of that name does on the desktop. Inside
+//! For agents that read the machine's `mcp.json`, a server named `nexus` there wins. Inside
 //! a native session the server also gets the session's fence, so its connector writes are the lease's: Codex passes a
 //! stdio server only the variables it names.
+//!
+//! The server also has the shared memory tools on the read-only copy of the person's notes that the app sends with a
+//! new session (`host_memory`, [`CloudHost::memory_copy`]). `recall` reads the copy at each call, since the app may
+//! reach the machine after the agent starts; `remember`, `edit` and `forget` say that cloud sessions can't save notes.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
+use nexus_workbench::app_socket::Launchables;
 use nexus_workbench::event::SessionAgent;
 use nexus_workbench::mcp_servers::{self, McpServer, SessionMcp};
+
+/// What a cloud machine's host gives its agents' built-in server.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CloudHost {
+    /// This binary, which serves the server (`--mcp`).
+    pub program: PathBuf,
+    /// The read-only copy of the person's notes (`crate::files::Paths::memory_copy`).
+    pub memory_copy: PathBuf,
+}
+
+#[derive(Clone)]
+pub(crate) struct Source {
+    pub(crate) host: CloudHost,
+    pub(crate) launcher: Option<Arc<crate::app_relay::AppRelay>>,
+}
 
 /// What an agent on a cloud machine starts with for the built-in server: arguments to put before its own, variables to
 /// add to its environment, and the server's name for the session's attribution.
@@ -29,19 +49,22 @@ pub struct CloudTools {
     pub session: SessionMcp,
 }
 
-/// The built-in server for `agent` on the cloud machine whose host is `program`, signed in to `gateway` with `token`.
-/// `taken` are the server names the machine's `mcp.json` already gives the agent; `fence` is the native session's fence
-/// (empty outside one). Only agents that take servers at process launch get an entry here.
+/// The built-in server for `agent` in session `thread` on the cloud machine `host`, signed in to `gateway` with
+/// `token`. `taken` are the server names the machine's `mcp.json` already gives the agent; `fence` is the native
+/// session's fence (empty outside one). OpenCode receives the built-in server through its session launcher.
+#[expect(clippy::too_many_arguments, reason = "each argument is a launch input")]
 pub fn launch(
     agent: SessionAgent,
-    program: &Path,
+    host: &CloudHost,
+    host_dir: &Path,
+    thread: &str,
     gateway: &str,
     token: &str,
     taken: &[String],
     fence: &[(String, String)],
+    grant: impl FnOnce(Launchables) -> Option<(String, String)>,
 ) -> CloudTools {
-    // Cloud machines have no app socket to start ACP session servers.
-    if mcp_servers::in_session(agent) {
+    if agent != SessionAgent::Opencode && mcp_servers::in_session(agent) {
         return CloudTools {
             session: SessionMcp {
                 cloud_without_tools: true,
@@ -50,6 +73,8 @@ pub fn launch(
             ..CloudTools::default()
         };
     }
+    // OpenCode receives its servers over ACP and does not read the machine's mcp.json.
+    let taken = if agent == SessionAgent::Opencode { &[] } else { taken };
     let named = taken
         .iter()
         .map(|name| McpServer {
@@ -63,12 +88,32 @@ pub fn launch(
             plugin: None,
         })
         .collect::<Vec<_>>();
-    let Some((mut server, mut values)) = mcp_servers::builtin(&named, &program.to_string_lossy(), gateway, token)
+    let Some((mut server, mut values)) = mcp_servers::builtin(&named, &host.program.to_string_lossy(), gateway, token)
     else {
         return CloudTools::default();
     };
+    crate::mcp::with_redaction(&mut server, &mut values, host_dir);
     mcp_servers::with_fence(&mut server, &mut values, fence);
-    let (args, env) = mcp_servers::launch(agent, std::slice::from_ref(&server), &values);
+    mcp_servers::with_memory_copy(&mut server, &mut values, agent, thread, &host.memory_copy);
+    let servers = std::slice::from_ref(&server);
+    if let Some(session) = mcp_servers::session(agent, servers, &values) {
+        let session = match grant(session.launchable.clone()) {
+            Some((address, credential)) => {
+                mcp_servers::session_entries(&host.program.to_string_lossy(), &address, &credential, &session)
+                    .with_app_servers(mcp_servers::AppServers {
+                        nexus: true,
+                        ..mcp_servers::AppServers::default()
+                    })
+            }
+            None => SessionMcp::unstarted(&session),
+        };
+        return CloudTools {
+            names: session.names(),
+            session,
+            ..CloudTools::default()
+        };
+    }
+    let (args, env) = mcp_servers::launch(agent, servers, &values);
     if args.is_empty() {
         return CloudTools::default();
     }
@@ -81,77 +126,5 @@ pub fn launch(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use nexus_workbench::mcp_servers::{SERVE_ARG, TOKEN_VAR, URL_VAR};
-
-    const PROGRAM: &str = "/home/nexus/.nexus/bin/nexus-host";
-
-    fn tools(agent: SessionAgent, taken: &[&str], fence: &[(&str, &str)]) -> CloudTools {
-        let taken: Vec<String> = taken.iter().map(|name| name.to_string()).collect();
-        let fence: Vec<(String, String)> = fence.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
-        launch(
-            agent,
-            Path::new(PROGRAM),
-            "https://api.nexus.test",
-            "nx_machine",
-            &taken,
-            &fence,
-        )
-    }
-
-    fn value<'a>(env: &'a [(String, String)], name: &str) -> Option<&'a str> {
-        env.iter().find(|(key, _)| key == name).map(|(_, value)| value.as_str())
-    }
-
-    #[test]
-    fn claude_code_gets_the_host_as_the_nexus_server_signed_in_as_the_machine() {
-        let tools = tools(SessionAgent::Claude, &[], &[]);
-        assert_eq!(tools.names, ["nexus"]);
-        let config = tools.args.join(" ");
-        assert!(config.contains("--mcp-config"), "{config}");
-        assert!(config.contains(PROGRAM) && config.contains(SERVE_ARG), "{config}");
-        // The token reaches the server through the environment, never the arguments.
-        assert!(!config.contains("nx_machine"), "{config}");
-        assert_eq!(value(&tools.env, TOKEN_VAR), Some("nx_machine"));
-        assert_eq!(value(&tools.env, URL_VAR), Some("https://api.nexus.test"));
-    }
-
-    #[test]
-    fn codex_gets_it_with_the_fence_named_so_connector_writes_stay_the_leases() {
-        let fence = [
-            (nexus_client::fence::SESSION_VAR, "ses_1"),
-            (nexus_client::fence::TOKEN_VAR, "7"),
-        ];
-        let tools = tools(SessionAgent::Codex, &[], &fence);
-        assert_eq!(tools.names, ["nexus"]);
-        let config = tools.args.join(" ");
-        assert!(config.starts_with("-c mcp_servers.nexus="), "{config}");
-        for name in [
-            URL_VAR,
-            TOKEN_VAR,
-            nexus_client::fence::SESSION_VAR,
-            nexus_client::fence::TOKEN_VAR,
-        ] {
-            assert!(config.contains(name), "{name} in {config}");
-        }
-        assert!(!config.contains("nx_machine"), "{config}");
-        assert_eq!(value(&tools.env, nexus_client::fence::SESSION_VAR), Some("ses_1"));
-    }
-
-    #[test]
-    fn a_nexus_server_in_mcp_json_wins() {
-        assert_eq!(tools(SessionAgent::Claude, &["nexus"], &[]), CloudTools::default());
-        assert_eq!(tools(SessionAgent::Codex, &["Nexus"], &[]), CloudTools::default());
-        assert_eq!(tools(SessionAgent::Claude, &["github"], &[]).names, ["nexus"]);
-    }
-
-    #[test]
-    fn an_agent_that_takes_session_servers_gets_the_skipped_servers_notice() {
-        let tools = tools(SessionAgent::Opencode, &[], &[]);
-        assert!(tools.args.is_empty() && tools.env.is_empty() && tools.names.is_empty());
-        assert!(tools.session.servers.is_empty());
-        assert!(tools.session.cloud_without_tools);
-        assert!(tools.session.left_out.is_empty());
-    }
-}
+#[path = "cloud_tools_tests.rs"]
+mod tests;

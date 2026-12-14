@@ -16,6 +16,7 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 
 use super::Workspace;
+use super::glass::FloatingGround;
 use crate::attachments::{self, Attachment};
 use crate::motion;
 use crate::palette::Palette;
@@ -25,6 +26,7 @@ const ACROSS: f32 = 0.9;
 const DOWN: f32 = 0.8;
 /// The bar under the image.
 const BAR: f32 = 44.;
+const BAR_RADIUS: f32 = 10.;
 
 /// One image, ready to draw full size.
 struct Shown {
@@ -69,6 +71,23 @@ fn fit(width: f32, height: f32, room: (f32, f32)) -> (f32, f32) {
     }
     let scale = (room.0 / width).min(room.1 / height).min(1.);
     (width * scale, height * scale)
+}
+
+/// The bar's box, as wide as the image and at least 320 px. It floats over the chat, so it lies on the floating ground:
+/// glass under the floating tier on a see-through window, so the text behind it blurs instead of reading through.
+fn bar_box(width: f32, palette: Palette) -> Stateful<Div> {
+    h_flex()
+        .id("image-viewer-bar")
+        .relative()
+        .h(px(BAR))
+        .w(px(width.max(320.)))
+        .px(px(12.))
+        .gap(px(8.))
+        .rounded(px(BAR_RADIUS))
+        .border_1()
+        .border_color(palette.border)
+        .text_size(px(13.))
+        .floating_ground(BAR_RADIUS, palette.pop, true, &palette)
 }
 
 impl Workspace {
@@ -198,17 +217,7 @@ impl Workspace {
         } else {
             shown.detail.clone()
         };
-        let bar = h_flex()
-            .id("image-viewer-bar")
-            .h(px(BAR))
-            .w(px(width.max(320.)))
-            .px(px(12.))
-            .gap(px(8.))
-            .rounded(px(10.))
-            .bg(palette.raised)
-            .border_1()
-            .border_color(palette.border)
-            .text_size(px(13.))
+        let bar = bar_box(width, palette)
             // A click on the bar is not a click outside.
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(div().min_w(px(0.)).truncate().child(shown.name.clone()))
@@ -276,7 +285,46 @@ impl Workspace {
 
 #[cfg(test)]
 mod tests {
-    use super::{fit, step};
+    use super::{bar_box, fit, step};
+    use crate::frost::Transparency;
+    use crate::palette::Palette;
+    use gpui_kit::prelude::*;
+    use gpui_kit::{Context, IntoElement, Render, TestAppContext, Window, div, px};
+
+    struct Bar {
+        palette: Palette,
+    }
+
+    impl Render for Bar {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div()
+                .p(px(20.))
+                .child(bar_box(400., self.palette).debug_selector(|| "bar".into()))
+        }
+    }
+
+    /// The bar floats over the chat: on a see-through window it lies on glass, so the text behind it blurs instead of
+    /// reading through. On an opaque window its fill is solid.
+    #[gpui_kit::test]
+    fn the_bar_lies_on_glass_only_on_a_see_through_window(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        for dark in [false, true] {
+            for (palette, glass) in [
+                (Palette::solid_for(dark), false),
+                (Palette::solid_for(dark).frosted(Transparency::Frost), true),
+                (Palette::solid_for(dark).frosted(Transparency::Glass), true),
+            ] {
+                let (_, cx) = cx.add_window_view(|_, _| Bar { palette });
+                cx.run_until_parked();
+                let bar = cx.debug_bounds("bar").expect("the bar is drawn");
+                let ground = cx.debug_bounds("floating-glass");
+                assert_eq!(ground.is_some(), glass, "dark {dark}, glass {glass}");
+                if let Some(ground) = ground {
+                    assert_eq!(ground, bar, "the glass covers the whole bar");
+                }
+            }
+        }
+    }
 
     #[test]
     fn stepping_goes_round_the_ends() {

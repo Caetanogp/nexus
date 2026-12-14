@@ -10,7 +10,9 @@
 //!   [`BLOCK_END`]. The rest of the file is the person's and stays. A symlinked file is written through to its target,
 //!   which keeps its mode. Under a lock on `<folder>/.nexus-md.lock`.
 //! - git's global name and email; `gh auth login --with-token` and `gh auth setup-git` when `gh` is there and its
-//!   token differs. The token goes on standard input, never the command line.
+//!   token differs. The token goes on standard input, never the command line. With `gitCredential` on a machine that
+//!   has a push grant ([`crate::git_push`]), none of that: the token stays off the disk, a sign-in with the same token
+//!   is signed out, and git's helper for github.com is this host, which asks Gateway for a short-lived token per push.
 //! - Each agent's first-run marks (nexus-workbench's `cloud_agent`: Claude Code's `hasCompletedOnboarding` and
 //!   `autoUpdates: false` in `~/.claude.json`), so the agent starts without its welcome.
 //!
@@ -108,6 +110,15 @@ pub fn apply(places: &Places, provision: &HostProvision) -> Result<Value, String
         said(file.report, agent_md_in(folder, file.name, block));
     }
 
+    let use_helper = provision.git_credential && has_push_grant(places);
+    if !use_helper {
+        for name in [crate::git_push::GH_MARKER, crate::git_push::GH_PENDING] {
+            let path = places.root.join(name);
+            if path.is_file() {
+                let _ = std::fs::remove_file(path);
+            }
+        }
+    }
     if let Some(github) = &provision.github {
         let line = |value: &Option<String>| {
             value
@@ -123,13 +134,23 @@ pub fn apply(places: &Places, provision: &HostProvision) -> Result<Value, String
             said("gitEmail", git_config(places, "user.email", &email));
         }
         let token = line(&github.token).filter(|token| !token.chars().any(char::is_whitespace));
-        if let Some(token) = token {
+        if let Some(token) = token.as_deref()
+            && use_helper
+        {
+            for (key, outcome) in helper_only(places, token) {
+                said(key, outcome);
+            }
+        } else if let Some(token) = token {
             let (github, setup_git) = gh_login(places, &token);
             said("github", github);
             if let Some(setup_git) = setup_git {
                 said("setupGit", setup_git);
             }
         }
+    }
+    if use_helper {
+        let outcome = crate::git_push::install_gh(&crate::files::Paths::at(places.root.clone()), &places.home);
+        said("ghCredential", if outcome.is_ok() { "set" } else { "failed" });
     }
     for first_run in first_run_files() {
         said(first_run.report, first_run_marks(&places.home, &first_run));
@@ -164,6 +185,11 @@ fn file(path: &Path, change: Change) -> Result<&'static str, String> {
     }
 }
 
+/// Writes `bytes` to `path` whole, as [`replace`] does: for the host's other files.
+pub(crate) fn replace_file(path: &Path, bytes: &[u8], mode: u32) -> std::io::Result<()> {
+    replace(path, bytes, mode)
+}
+
 /// Writes `bytes` to `path` through a temporary file beside it with `mode`, then renames it over.
 fn replace(path: &Path, bytes: &[u8], mode: u32) -> std::io::Result<()> {
     let part = part_path(path);
@@ -195,6 +221,13 @@ fn part_path(path: &Path) -> PathBuf {
 
 /// The app's block in `<folder>/<name>`, under the folder's lock (`.nexus-md.lock`).
 fn agent_md_in(folder: &Path, name: &str, block: Option<&str>) -> &'static str {
+    marked_block_in(folder, name, block, (BLOCK_BEGIN, BLOCK_END))
+}
+
+/// The block between `marks` (a begin line and an end line) in `<folder>/<name>`, under the folder's lock
+/// (`.nexus-md.lock`): the old one goes, then `block` goes last. None only removes. The rest of the file stays. Answers
+/// `written`, `removed`, `none` or `failed`.
+pub(crate) fn marked_block_in(folder: &Path, name: &str, block: Option<&str>, marks: (&str, &str)) -> &'static str {
     if std::fs::create_dir_all(folder).is_err() {
         return "failed";
     }
@@ -210,11 +243,12 @@ fn agent_md_in(folder: &Path, name: &str, block: Option<&str>) -> &'static str {
     let Ok(_held) = nix::fcntl::Flock::lock(lock, nix::fcntl::FlockArg::LockExclusive) else {
         return "failed";
     };
-    agent_md(&folder.join(name), block)
+    agent_md(&folder.join(name), block, marks)
 }
 
-/// The app's block in the instructions file at `link`: the old one goes, then `block` goes last. None only removes.
-fn agent_md(link: &Path, block: Option<&str>) -> &'static str {
+/// The block between `marks` in the instructions file at `link`: the old one goes, then `block` goes last. None only
+/// removes.
+fn agent_md(link: &Path, block: Option<&str>, (begin, end): (&str, &str)) -> &'static str {
     let symlink = link.symlink_metadata().is_ok_and(|meta| meta.file_type().is_symlink());
     let md = if symlink {
         match std::fs::canonicalize(link) {
@@ -237,17 +271,17 @@ fn agent_md(link: &Path, block: Option<&str>) -> &'static str {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
         Err(_) => return "failed",
     };
-    if block.is_none() && !text.as_deref().is_some_and(|text| text.contains(BLOCK_BEGIN)) {
+    if block.is_none() && !text.as_deref().is_some_and(|text| text.contains(begin)) {
         return "none";
     }
-    let mut lines = without_block(text.as_deref().unwrap_or(""), BLOCK_BEGIN, BLOCK_END);
+    let mut lines = without_block(text.as_deref().unwrap_or(""), begin, end);
     if let Some(block) = block {
         if !lines.is_empty() {
             lines.push(String::new());
         }
-        lines.push(BLOCK_BEGIN.into());
+        lines.push(begin.into());
         lines.extend(block.split('\n').map(String::from));
-        lines.push(BLOCK_END.into());
+        lines.push(end.into());
     }
     if lines.is_empty() {
         // Nothing of the person's was left, and no block to add: the file only ever held ours. A symlink's target is
@@ -366,15 +400,21 @@ fn git_config(places: &Places, key: &str, value: &str) -> &'static str {
     }
 }
 
+fn gh_command(home: &Path, args: &[&str]) -> std::process::Command {
+    let mut command = nexus_workbench::process::command("gh");
+    command.args(args).env("HOME", home);
+    command
+}
+
+pub(crate) fn github_token_command(home: &Path) -> std::process::Command {
+    gh_command(home, &["auth", "token", "--hostname", crate::git_push::HOST])
+}
+
 /// `gh` signed in with `token`, and git using it for github.com: `no-gh`, `already`, `set` or `failed`, and
 /// `failed` for `gh auth setup-git` when only that failed.
 fn gh_login(places: &Places, token: &str) -> (&'static str, Option<&'static str>) {
-    let gh = |args: &[&str]| {
-        let mut command = nexus_workbench::process::command("gh");
-        command.args(args).env("HOME", &places.home);
-        command
-    };
-    let Some((_, current)) = run(gh(&["auth", "token", "--hostname", "github.com"]), None) else {
+    let gh = |args: &[&str]| gh_command(&places.home, args);
+    let Some((_, current)) = run(github_token_command(&places.home), None) else {
         return ("no-gh", None);
     };
     if current.trim() == token {
@@ -396,6 +436,43 @@ fn gh_login(places: &Places, token: &str) -> (&'static str, Option<&'static str>
         Some((true, _)) => ("set", None),
         _ => ("set", Some("failed")),
     }
+}
+
+/// Whether Gateway gave this machine a push grant (`cloud.json`'s `push`): then git has the host's own helper, and
+/// pushes need no token on disk.
+fn has_push_grant(places: &Places) -> bool {
+    crate::cloud::CloudFile::load(&places.root.join("cloud.json")).is_some_and(|file| file.push.is_some())
+}
+
+/// The GitHub token kept off the disk ([`HostProvision::git_credential`]): `gh` is not signed in, and is signed out
+/// when it holds this same token (the app signed it in before); git's helper for github.com is this binary, in place
+/// of every other one (`gh auth setup-git` left two). Reports `github=helper`, `githubLogout` and `gitHelper`.
+fn helper_only(places: &Places, token: &str) -> Vec<(&'static str, &'static str)> {
+    let mut report = vec![("github", "helper")];
+    if let Some((true, current)) = run(github_token_command(&places.home), None)
+        && current.trim() == token
+    {
+        let logout = gh_command(&places.home, &["auth", "logout", "--hostname", crate::git_push::HOST]);
+        let outcome = match run(logout, None) {
+            Some((true, _)) => "yes",
+            _ => "failed",
+        };
+        report.push(("githubLogout", outcome));
+    }
+    let helper = match std::env::current_exe() {
+        Ok(exe) => {
+            let set = crate::git_push::config_pairs(&exe).into_iter().all(|(key, value)| {
+                let mut git = nexus_workbench::process::command("git");
+                git.args(["config", "--global", "--replace-all", key, &value])
+                    .env("HOME", &places.home);
+                matches!(run(git, None), Some((true, _)))
+            });
+            if set { "set" } else { "failed" }
+        }
+        Err(_) => "failed",
+    };
+    report.push(("gitHelper", helper));
+    report
 }
 
 /// An agent's first-run marks ([`FirstRun`], from its `CloudAgent`) in `~/<file>` (through a symlink), the rest kept.
@@ -501,6 +578,7 @@ mod tests {
             agent_env: Some("CLAUDE_CODE_OAUTH_TOKEN=x\n".into()),
             mcp: Some("{\"mcpServers\":{}}".into()),
             instructions: Some("# Nexus\nUse the tools.\n".into()),
+            git_credential: false,
         };
         let first = apply(&places, &provision).unwrap_or_else(|e| panic!("{e}"));
         assert_eq!(first["agentEnv"], "written");
@@ -626,6 +704,44 @@ mod tests {
         if std::env::var_os("GIT_CONFIG_GLOBAL").is_none() && report["gitName"] == "set" {
             assert!(read(&dir.join(".gitconfig")).contains("Ada Lovelace"));
             assert_eq!(report["gitEmail"], "set");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// With `gitCredential` on a machine Gateway gave a push grant, `gh` is not signed in: git's helper for github.com
+    /// is this host. Without a push grant the switch changes nothing ([`has_push_grant`]).
+    #[test]
+    fn a_push_grant_keeps_the_github_token_off_the_disk() {
+        let dir = temp("helper");
+        let places = places(&dir);
+        let provision = HostProvision {
+            github: Some(Github {
+                token: Some("gho_kept_off_disk".into()),
+                name: None,
+                email: None,
+            }),
+            git_credential: true,
+            ..HostProvision::default()
+        };
+        assert!(!has_push_grant(&places), "no cloud.json");
+        std::fs::create_dir_all(&places.root).unwrap_or_else(|e| panic!("{e}"));
+        std::fs::write(places.root.join("cloud.json"), r#"{"machineId":"m1"}"#).unwrap_or_else(|e| panic!("{e}"));
+        assert!(!has_push_grant(&places), "no push grant");
+        std::fs::write(
+            places.root.join("cloud.json"),
+            r#"{"machineId":"m1","push":{"grant":"sealed"}}"#,
+        )
+        .unwrap_or_else(|e| panic!("{e}"));
+        assert!(has_push_grant(&places));
+
+        let report = apply(&places, &provision).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(report["github"], "helper");
+        assert!(report.get("setupGit").is_none());
+        assert!(!dir.join(".config/gh/hosts.yml").exists(), "gh was not signed in");
+        if std::env::var_os("GIT_CONFIG_GLOBAL").is_none() && report["gitHelper"] == "set" {
+            let git = read(&dir.join(".gitconfig"));
+            assert!(git.contains("git-credential") && git.contains("useHttpPath"), "{git}");
+            assert!(!git.contains("gho_kept_off_disk"), "{git}");
         }
         let _ = std::fs::remove_dir_all(&dir);
     }

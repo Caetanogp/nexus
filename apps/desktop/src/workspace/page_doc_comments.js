@@ -1,14 +1,15 @@
 (function () {
   // A doc's comments (`page_comment_anchors.rs`), ported from the phone's `doc-comment-anchor.ts`, with Claude's
   // comment mode. It reports the selected passage with the text just before and after it, and draws the threads.
-  // Only the top document of a doc: a design or a deck pins with its own canvas.
+  // Only the top document of a doc: a design or a deck pins with its own canvas. On a design, comment mode picks the
+  // canvas's Comment tool (`canvasTool`).
   //
   // Comment mode (`__nexusCommentMode`) is off by default: then the page works as a page, with no pins and no targets.
   // On, the page gets no clicks: the word under the pointer is boxed, a control is outlined, a container is outlined
   // and tinted; a click is a point comment (`pin` on board "page", named by the element's role and text), a drag over
   // text is a passage comment (`quote-pick`). Each thread shows a pin, an avatar stack, at the end of its passage or
-  // at its point: hovering it asks for its preview (`pin-hover`, `pin-leave`), a click opens it (`pin-open`). Only the
-  // thread shown gets the yellow wash.
+  // at its point, in comment mode only: hovering it asks for its preview (`pin-hover`, `pin-leave`), a click opens it
+  // (`pin-open`). Only the thread shown gets the yellow wash, in the mode or not.
   if (window.top !== window) return;
   var binding = "__nexusPageMessage";
   var BOARD = "page";
@@ -266,10 +267,12 @@
     CSS.highlights.set("nexus-comment-active", shown);
     place();
   }
-  // The pins, where their passages end and their points are now: only in comment mode, or the thread shown.
+  // The pins, where their passages end and their points are now: only in comment mode. Out of it the thread shown
+  // keeps only its yellow wash.
   function place() {
     if (!ensure()) return;
     Array.prototype.slice.call(layer.querySelectorAll(".nexus-pin")).forEach(function (pin) { pin.remove(); });
+    if (!mode) return;
     var all = [];
     marks.forEach(function (mark) {
       var rects = mark.range.getClientRects();
@@ -289,7 +292,6 @@
       all.push({ id: point.id, x: x, y: y, avatars: point.avatars, pending: point.id === "new" });
     });
     all.forEach(function (spot) {
-      if (!mode && spot.id !== active) return;
       var pin = document.createElement("div");
       pin.className = "nexus-pin" + (spot.pending ? " pending" : "");
       pin.style.left = Math.round(spot.x) + "px";
@@ -316,10 +318,26 @@
     });
   }
 
+  // A design has its own Comment tool. The canvas names its tool on the root (`data-nx-tool`) and picks Comment with C
+  // and Select with V, so the mode presses those keys: turning it on picks Comment, turning it off puts Select back
+  // while Comment is still the tool. Only on a change, so a tool the person picked in between stays. Before the
+  // canvas has started there is no tool yet; the app sends the mode again when the canvas says it is ready.
+  var canvasMode = false;
+  function canvasTool(on) {
+    var tool = document.documentElement.getAttribute("data-nx-tool");
+    if (!tool || on === canvasMode) return;
+    canvasMode = on;
+    if ((tool === "comment") === on) return;
+    var key = on ? "c" : "v";
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: key, code: on ? "KeyC" : "KeyV", bubbles: true }));
+  }
+
   // The app turns comment mode on or off.
   window.__nexusCommentMode = function (on) {
-    // A design or a deck has its own Comment tool: the mode is a doc's.
-    mode = (on === true || on === "true") && !!root();
+    on = on === true || on === "true";
+    canvasTool(on);
+    // A deck has its own Comment tool too; the rest of the mode is a doc's.
+    mode = on && !!root();
     down = null;
     if (!mode) hide();
     if (mode) { previous = ""; send({ type: "quote" }); }

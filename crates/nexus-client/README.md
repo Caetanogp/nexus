@@ -41,8 +41,25 @@ Default features are empty and enable the async `Client` over `reqwest` and `tok
 - `e2e`: end-to-end encryption for synced sessions (AES-256-GCM, HPKE, Ed25519).
 - `fence`: session runner leases and fencing tokens.
 - `agent_entries`, `agents`, `agent_setup`, `local_agents`, `local_sessions`, `auto_route`: coding agent catalog, local detection, launch configuration, and local session discovery.
-- `session_share`, `commit_trailer`, `machine_key`, `qr`, `url`, `base`, `error`, `staff`: shared client helpers.
+- `commit_trailer`: the git hook that adds `Co-authored-by: Nexus CLI` or `Co-authored-by: Nexus Desktop` to commits made in a Nexus session, and its on/off switch (see below).
+- `session_share`, `machine_key`, `qr`, `url`, `base`, `error`, `staff`: shared client helpers.
 - `mcp`, `mcp_ask` (`mcp` feature): JSON-RPC stdio MCP server core backed by the bundled API contract in `contract/`.
+
+## The Nexus co-author line
+
+A commit made in a Nexus session ends with a `Co-authored-by` line for Nexus.
+It applies to every signed-in person, in any repository, and it is on by default.
+Other co-author lines stay.
+Merges, rebases, cherry-picks and reverts get no line.
+
+The switch is the git global config `hook.nexus-commit-trailer.enabled`.
+Unset or `true` means on. `false` means off.
+Every surface reads it: the CLI, Desktop, its terminals and its agents.
+
+- Turn it off: `git config --global hook.nexus-commit-trailer.enabled false`.
+- Turn it on again: `git config --global --unset hook.nexus-commit-trailer.enabled`.
+- In Nexus Desktop, use Settings › This computer › App › Credit Nexus as co-author.
+- In code, use `commit_trailer::enabled()` and `commit_trailer::set_enabled(on)`.
 
 ## License
 

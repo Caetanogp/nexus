@@ -4,8 +4,8 @@ import { CONNECTOR_UNLOCKS, DISCOVER_IDEAS, DISCOVER_NEWS, seenNewsOf, unlocksOf
 // Discover's static words (A15): the ideas, what each connector unlocks, and the dot on What's new.
 
 describe("Discover's static lists", () => {
-  it("has about eight ideas, each with its own id and a line Nexus can take as it is", () => {
-    expect(DISCOVER_IDEAS.length).toBe(8);
+  it("has about seven ideas, each with its own id and a line Nexus can take as it is", () => {
+    expect(DISCOVER_IDEAS.length).toBe(7);
     expect(new Set(DISCOVER_IDEAS.map((idea) => idea.id)).size).toBe(DISCOVER_IDEAS.length);
     for (const idea of DISCOVER_IDEAS) {
       expect(idea.title.length).toBeLessThanOrEqual(24);

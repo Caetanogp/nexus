@@ -150,6 +150,7 @@ impl Workbench {
                 waits_on: vec![],
                 pending_results: 0,
                 start_choices: vec![],
+                action_requests: vec![],
                 halt: None,
                 crew_paused: false,
                 crew_tripped: false,
@@ -275,6 +276,7 @@ mod tests {
                 text: text.into(),
                 images: vec![],
                 from: None,
+                inbox_ids: vec![],
             },
         )
     }

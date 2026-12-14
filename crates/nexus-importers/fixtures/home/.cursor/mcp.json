@@ -1,0 +1,6 @@
+{
+  "mcpServers": {
+    "github": { "command": "npx", "args": ["-y", "@modelcontextprotocol/server-github"], "env": { "GITHUB_TOKEN": "fixture-not-a-real-value" } },
+    "search": { "url": "https://search.example/mcp?api_key=fixture-not-a-real-value" }
+  }
+}

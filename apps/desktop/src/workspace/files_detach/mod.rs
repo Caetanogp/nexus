@@ -80,7 +80,7 @@ impl Workspace {
             .files_key(session, cx)
             .ok_or("This local session source is not ready.")?;
         #[cfg(test)]
-        let runs = self.files_fixture_runs.clone().or_else(|| self.runs(session));
+        let runs = self.returns.files_runs.clone().or_else(|| self.runs(session));
         #[cfg(not(test))]
         let runs = self.runs(session);
         if runs.as_ref().is_some_and(|runs| runs.source() != key.source) {

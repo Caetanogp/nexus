@@ -3,7 +3,7 @@
 //! window draws after each answer, so a panic in a render fails the test.
 use super::super::navigation::test_backend::BackendProbe;
 use super::super::overlay::OverlaySlot as _;
-use super::super::{Auth, NewErrand, View, Workspace, machine_source::MachineSource};
+use super::super::{Auth, NewConversation, View, Workspace, machine_source::MachineSource};
 use super::ListState;
 use crate::agent::{Call, Chunk, Entry};
 use crate::gateway::{Account, Verb};
@@ -31,7 +31,7 @@ fn make(window: &mut Window, cx: &mut Context<Workspace>, backend: &BackendProbe
     workspace.auth = Auth::SignedIn;
     workspace.code_scope = Some(format!("{}|org-a", backend.url));
     workspace.side.open = false;
-    workspace.navigation_place_sink = Some(Rc::new(RefCell::new(vec![])));
+    workspace.journal.place_sink = Some(Rc::new(RefCell::new(vec![])));
     let account = Account::from_json(&json!({"tenant":{"id":"org-a","slug":"org-a","name":"Acme","kind":"company"},"user":{"id":"person-a","personId":"person-a","name":"A","email":"a@example.test"},"role":"member","permissions":[]})).expect("account wire fixture");
     workspace.accept_navigation_identity(&account, cx);
     workspace.org_scope.put_account(Some(account), cx);
@@ -156,7 +156,7 @@ fn two_conversations_and_the_first_opens_again_from_the_list(cx: &mut TestAppCon
 
     // ⇧⌘J over the thread: a new, empty conversation with the composer focused. The view stays the thread.
     workspace.update_in(cx, |workspace, window, cx| {
-        workspace.on_new_errand(&NewErrand, window, cx)
+        workspace.on_new_conversation(&NewConversation, window, cx)
     });
     cx.run_until_parked();
     workspace.read_with(cx, |workspace, _| {
@@ -187,7 +187,7 @@ fn two_conversations_and_the_first_opens_again_from_the_list(cx: &mut TestAppCon
         Some("c2".into())
     );
 
-    // The title opens the list and reads it again. c1 has a reply since the person left it (an errand, or Slack).
+    // The title opens the list and reads it again. c1 has a reply since the person left it (from Slack).
     workspace.update_in(cx, |workspace, window, cx| {
         workspace.toggle_conversation_list(window, cx)
     });
@@ -259,7 +259,7 @@ fn two_conversations_and_the_first_opens_again_from_the_list(cx: &mut TestAppCon
 }
 
 /// The agent API has the list off (404): the title is plain text and opens nothing, `+` still starts a conversation,
-/// and the list is not read again. ⇧⌘J away from the thread still opens a new errand.
+/// and the list is not read again. ⇧⌘J away from the thread opens it on a new conversation.
 #[gpui_kit::test]
 fn a_list_that_is_off_hides_the_list_and_keeps_new_conversation(cx: &mut TestAppContext) {
     let _agents = crate::code_run::fixture_agents(vec![]);
@@ -284,13 +284,14 @@ fn a_list_that_is_off_hides_the_list_and_keeps_new_conversation(cx: &mut TestApp
     assert_eq!(title(&workspace, cx), NEW_TITLE);
 
     workspace.update_in(cx, |workspace, window, cx| {
-        workspace.open_assistant(PageId::AgentMemory, None, window, cx);
-        workspace.on_new_errand(&NewErrand, window, cx);
+        workspace.open_assistant(PageId::AgentMemory, window, cx);
+        workspace.on_new_conversation(&NewConversation, window, cx);
     });
     cx.run_until_parked();
     workspace.read_with(cx, |workspace, _| {
-        assert!(matches!(workspace.view, View::Page(PageId::AgentErrands)))
+        assert!(matches!(workspace.view, View::Page(PageId::Agent)))
     });
+    page.read_with(cx, |page, _| assert_eq!(page.conversation(), None));
 }
 
 /// A list that cannot be read says so in one line, and the chat still works.
@@ -378,6 +379,13 @@ fn an_answer_that_ends_reads_the_children_and_stop_reaches_the_session(cx: &mut 
     let id = "cs_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
     // Only what Stop sends: the shell may have written before (presence).
     let from = backend.sent.lock().expect("sent").len();
+    page.update(cx, |page, cx| page.stop_child(id, cx));
+    cx.run_until_parked();
+    // Gateway still lists it as needing the person: the card says "Stopping…", and a second press sends nothing.
+    assert_eq!(
+        page.read_with(cx, |page, _| page.child_state_line(id)).as_deref(),
+        Some("Stopping…")
+    );
     page.update(cx, |page, cx| page.stop_child(id, cx));
     cx.run_until_parked();
     let writes: Vec<_> = backend.sent.lock().expect("sent")[from..]

@@ -44,11 +44,7 @@ impl CloudSessions for Arc<FakeGateway> {
             this.starts.lock().expect("starts").push(start);
             let session = CloudSession {
                 id: id.clone(),
-                state: CloudState::Starting,
-                title: None,
-                error: None,
-                thread_id: None,
-                machine: None,
+                ..CloudSession::default()
             };
             this.sessions.lock().expect("sessions").insert(id, session.clone());
             Ok(session)
@@ -207,6 +203,7 @@ fn child(prompt: &str, key: Option<&str>) -> StartChild {
         permission_mode: None,
         key: key.map(str::to_string),
         project: None,
+        repo: None,
     }
 }
 
@@ -332,6 +329,9 @@ async fn a_cloud_child_keeps_the_parents_checks() {
     assert!(s.gateway.starts.lock().expect("starts").is_empty());
 }
 
+/// A Gateway session id: `cs_` and 40 hex digits.
+const ID: &str = "cs_abcabcabcabcabcabcabcabcabcabcabcabcabca";
+
 #[tokio::test]
 async fn gateway_sessions_post_the_start_and_read_a_refusal() {
     let seen = Arc::new(Mutex::new(Vec::new()));
@@ -345,10 +345,12 @@ async fn gateway_sessions_post_the_start_and_read_a_refusal() {
             ),
             "/v1/sessions" => (
                 201,
-                json!({"id": "cs_abc", "state": "starting", "title": "T", "error": null, "threadId": null,
+                json!({"id": ID, "state": "starting", "title": "T", "error": null, "threadId": null,
                        "repo": "acme/site", "agent": "codex"}),
             ),
-            "/v1/sessions/cs_abc" => (200, json!({"id": "cs_abc", "state": "running", "threadId": "t_1"})),
+            "/v1/sessions/cs_abcabcabcabcabcabcabcabcabcabcabcabcabca" => {
+                (200, json!({"id": ID, "state": "running", "threadId": "t_1"}))
+            }
             _ => (404, json!({"error": {"code": "not_found", "message": "No"}})),
         }
     })
@@ -364,14 +366,14 @@ async fn gateway_sessions_post_the_start_and_read_a_refusal() {
         started_by: StartedBy::session("ns_1"),
     };
     let session = sessions.start(start.clone()).await.expect("started");
-    assert_eq!((session.id.as_str(), session.state), ("cs_abc", CloudState::Starting));
+    assert_eq!((session.id.as_str(), session.state), (ID, CloudState::Starting));
     let (path, body) = seen.lock().expect("log")[0].clone();
     assert_eq!(path, "/v1/sessions");
     assert_eq!(
         serde_json::from_str::<Value>(&body).expect("json"),
         serde_json::to_value(&start).expect("start")
     );
-    let read = sessions.read("cs_abc".into()).await.expect("read");
+    let read = sessions.read(ID.into()).await.expect("read");
     assert_eq!(
         (read.state, read.thread_id.as_deref()),
         (CloudState::Running, Some("t_1"))
@@ -386,7 +388,12 @@ async fn gateway_sessions_post_the_start_and_read_a_refusal() {
         .expect_err("refused");
     assert_eq!(refused.status, 409);
     assert_eq!(refused.code.as_deref(), Some("depth_limit"));
-    assert_eq!(refusal_error(refused).gateway_code.as_deref(), Some("depth_limit"));
+    let error = refusal_error(refused);
+    assert_eq!(error.gateway_code.as_deref(), Some("depth_limit"));
+    assert_eq!(
+        error.message,
+        "This session can't start more nested subsessions. Continue the work here."
+    );
     server.abort();
 }
 
@@ -407,7 +414,7 @@ async fn running_child(s: &Setup) -> CloudChild {
     s.gateway.set(&child.id, |session| {
         session.state = CloudState::Running;
         session.thread_id = Some("t_cloud".into());
-        session.machine = Some(MachineRef { id: "cm_1".into() });
+        session.machine = Some(json!({ "id": "cm_1" }));
     });
     child
 }

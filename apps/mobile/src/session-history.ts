@@ -3,6 +3,8 @@ import { compareSessions, createUnifiedHistory, originLabel, sessionKey, type Un
 import { useCallback, useMemo, useRef, useState } from "react";
 import { useHeldThreads, useReader, useTitles, useUnconfirmedApprover } from "./code-reader";
 import { accessOf, STATUS_WORDS, titleText, type TitleState } from "./code-sessions";
+import { visibleSessions } from "./team-sessions";
+import { useHiddenAuthors } from "./use-hidden-authors";
 
 export { sessionKey };
 export type { UnifiedSession };
@@ -57,11 +59,14 @@ export function useSessionHistory(core: Core, limit = 50, includeTeam = false) {
       if (current.current === owner && generation === owner.revision) { owner.pending = false; setLoading(false); }
     }
   }, [pager, owner, limit, includeTeam]);
-  const { titles, approver } = useHistoryReader(core, active.sessions);
+  // A hidden person's sessions leave the list at once (`team-sessions.ts`).
+  const { hidden } = useHiddenAuthors();
+  const sessions = useMemo(() => visibleSessions(active.sessions, hidden), [active.sessions, hidden]);
+  const { titles, approver } = useHistoryReader(core, sessions);
   const remove = (session: Pick<UnifiedSession, "source" | "id">) => setState((previous) => previous.owner === pager ? { ...previous, sessions: previous.sessions.filter((row) => sessionKey(row) !== sessionKey(session)) } : previous);
   // `approver`: only while a computer session is listed, since only those lock.
-  const locked = active.sessions.some((session) => session.source === "synced") ? approver : undefined;
-  return { ...active, loading, titles, approver: locked, remove, refresh: useCallback(() => { void load(true); }, [load]), refreshQuiet: useCallback(() => { void load(true, true); }, [load]), loadMore: () => active.more && void load(false) };
+  const locked = sessions.some((session) => session.source === "synced") ? approver : undefined;
+  return { ...active, sessions, loading, titles, approver: locked, remove, refresh: useCallback(() => { void load(true); }, [load]), refreshQuiet: useCallback(() => { void load(true, true); }, [load]), loadMore: () => active.more && void load(false) };
 }
 
 /** Opens titles through the current account’s existing key cache. */

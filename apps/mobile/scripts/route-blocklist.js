@@ -4,18 +4,15 @@
 // Nothing may import a blocked file, or the bundle fails to resolve it.
 const path = require("node:path");
 
-/** The same reading as the app's `errandsOn` and `guestEnabled`. */
+/** The same reading as the app's `guestEnabled`. */
 const on = (flag) => flag?.trim().toLowerCase() === "on";
 
 /**
  * The files and folders under src/app (a folder ends in "/") that a build with this environment leaves out:
- * errands and guest mode unless their flag is on, and the development screens in a production bundle.
+ * guest mode unless its flag is on, and the development screens in a production bundle.
  */
 function hiddenRoutes(env) {
   const hidden = [];
-  if (!on(env.EXPO_PUBLIC_NEXUS_AGENT_ERRANDS)) {
-    hidden.push("(app)/(main)/errands.tsx", "(app)/(main)/assistant-projects.tsx", "(app)/(main)/assistant-project.tsx", "(app)/(drawer)/(chat)/errand/");
-  }
   if (!on(env.EXPO_PUBLIC_NEXUS_GUEST)) hidden.push("guest.tsx");
   if (env.NODE_ENV === "production") hidden.push("dev/", "diagnostics/");
   return hidden;

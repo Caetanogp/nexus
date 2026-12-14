@@ -1,0 +1,16 @@
+# The side crate: the app's store rules (apps/desktop/clippy.toml), as when it was `apps/desktop/src/side`.
+# Clippy reads only the nearest clippy.toml, so this file repeats the list. Keep it in step with the app's.
+# The shared crates' rule against a bare `Command::new` (crates/clippy.toml) is not on yet: 4 git and language
+# server starts still call it. Turn it on when they move to nexus_workbench::process.
+
+[[disallowed-methods]]
+path = "nexus_workbench::store::Store::open"
+reason = "a writing open waits for a running session's write lock: read with crate::local_store::open_in"
+
+[[disallowed-methods]]
+path = "nexus_workbench::reader::open_in"
+reason = "a writing open waits for a running session's write lock: read with crate::local_store::open_in"
+
+[[disallowed-methods]]
+path = "nexus_workbench::reader::summaries_in"
+reason = "a writing open waits for a running session's write lock: read with crate::local_store::open_in"

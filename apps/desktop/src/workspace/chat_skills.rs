@@ -53,6 +53,8 @@ impl Workspace {
         self.read_chat_skills(cx);
     }
 
+    /// Reads the skill list when the composer holds a `/` token, and forgets a list another scope read. Typing, the
+    /// caret, the view, the account and the Gateway changing call it; drawing does not.
     pub(super) fn read_chat_skills(&mut self, cx: &mut Context<Self>) {
         let Some(account_gateway) = self.account_gateway() else {
             return;
@@ -355,3 +357,7 @@ struct SkillMenu {
     blocked: Vec<String>,
     active: usize,
 }
+
+#[cfg(test)]
+#[path = "chat_skills_trigger_tests.rs"]
+mod trigger_tests;

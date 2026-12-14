@@ -12,7 +12,8 @@ export interface UnifiedHistoryPage {
   errors: { source: HistorySource; message: string }[];
 }
 
-export const sessionKey = (session: Pick<UnifiedSession, "source" | "id">): string => `${session.source}:${session.id}`;
+/** A session's key in pins and the drawer's layout. A cloud session's (`cloud:<machine or cs_…>`) is its row's key. */
+export const sessionKey = (session: { source: UnifiedSession["source"] | "cloud"; id: string }): string => `${session.source}:${session.id}`;
 
 export function originLabel(origin: UnifiedSession["origin"], currentComputerId?: string): string {
   switch (origin.kind) {

@@ -247,20 +247,26 @@ export const allEntries = (sessions: readonly UnifiedSession[], titles: Record<s
 const filterName = (name: string) => name.trim().toLowerCase().replace(/[ -]+/g, "-");
 const sessionAgent = (session: UnifiedSession) => session.source === "synced" ? (session.thread.agent ?? null) : "nexus";
 
-export function drawerAgents(sessions: readonly UnifiedSession[]): { id: string; label: string }[] {
+export function drawerAgents(sessions: readonly UnifiedSession[], cloud: readonly CloudListRow[] = []): { id: string; label: string }[] {
   const names = new Map<string, string>();
-  for (const session of sessions) {
-    const id = sessionAgent(session);
+  for (const id of [...sessions.map(sessionAgent), ...cloud.map((row) => row.agent)]) {
     if (id && !names.has(id)) names.set(id, agentName(id) ?? id);
   }
   return [...names].map(([id, label]) => ({ id, label })).sort((a, b) => a.label.localeCompare(b.label));
 }
 
-export function filterDrawerSessions(sessions: readonly UnifiedSession[], query: string): readonly UnifiedSession[] {
+function agentFilter(query: string): ((id: string | null) => boolean) | undefined {
   const name = filterName(query.replace(/^agent:\s*/i, ""));
-  if (!name) return sessions;
-  return sessions.filter((session) => {
-    const id = sessionAgent(session);
-    return id !== null && [id, agentName(id) ?? id].some((value) => filterName(value) === name);
-  });
+  if (!name) return;
+  return (id) => id !== null && [id, agentName(id) ?? id].some((value) => filterName(value) === name);
+}
+
+export function filterDrawerSessions(sessions: readonly UnifiedSession[], query: string): readonly UnifiedSession[] {
+  const matches = agentFilter(query);
+  return matches ? sessions.filter((session) => matches(sessionAgent(session))) : sessions;
+}
+
+export function filterCloudSessions(rows: readonly CloudListRow[], query: string): readonly CloudListRow[] {
+  const matches = agentFilter(query);
+  return matches ? rows.filter((row) => matches(row.agent)) : rows;
 }

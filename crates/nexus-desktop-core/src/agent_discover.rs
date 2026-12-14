@@ -17,7 +17,7 @@ pub struct Idea {
 }
 
 /// The kit's `DISCOVER_IDEAS`: each a line the agent answers today.
-pub const IDEAS: [Idea; 8] = [
+pub const IDEAS: [Idea; 7] = [
     Idea {
         id: "prep-meeting",
         title: "Prep a meeting",
@@ -37,11 +37,6 @@ pub const IDEAS: [Idea; 8] = [
         id: "my-issues",
         title: "Catch up on work",
         line: "List my open Linear issues",
-    },
-    Idea {
-        id: "my-pulls",
-        title: "Check my reviews",
-        line: "List my open pull requests on GitHub",
     },
     Idea {
         id: "find-doc",
@@ -86,7 +81,6 @@ pub fn unlocks_of(connector: &str, fallback: &str) -> String {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum View {
     Chat,
-    Errands,
     Memory,
     Approvals,
 }
@@ -304,6 +298,6 @@ mod tests {
     fn whats_new_keeps_a_dot_until_seen() {
         assert_eq!(unseen_news(&[]).len(), NEWS.len());
         assert_eq!(unseen_news(&["2026-11-brief".into()])[0], "2026-11-hand-off");
-        assert_eq!(IDEAS.len(), 8);
+        assert_eq!(IDEAS.len(), 7);
     }
 }

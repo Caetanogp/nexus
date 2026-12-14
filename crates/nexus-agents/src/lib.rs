@@ -12,7 +12,7 @@
 mod agents;
 mod entry;
 
-pub use agents::{Antigravity, Claude, Codex, Cursor, Grok, Opencode};
+pub use agents::{Antigravity, Claude, Codex, Grok, Opencode};
 pub use entry::{AgentEntry, Billing, GatewayBinding, Identity, Install, Platform, Profile, Session, SignIn};
 
 use serde::{Deserialize, Serialize};
@@ -60,7 +60,6 @@ agents! { $
     Claude,
     Codex,
     Antigravity,
-    Cursor,
     Opencode,
     // Desktop and the CLI enable the `grok` feature by default.
     #[cfg(feature = "grok")]
@@ -134,6 +133,31 @@ impl Agent {
             .collect::<Vec<_>>()
             .join(sep)
     }
+
+    /// The commands of the agents a client sets up on the person's machine, joined by `sep`
+    /// (`claude,codex,agy,opencode`): the value of [`AGENT_LAUNCHERS_HEADER`]. Gateway answers an agent's access row
+    /// only to a client that names its command, so a client names every agent it can set up, not only the ones it
+    /// launches.
+    ///
+    /// An agent counts when Nexus supports a local session on a platform ([`Session::platforms`]), and the client sets
+    /// it up with a launcher ([`Session::has_cli_launcher`]) or through a provider the person configures in Nexus itself
+    /// ([`Billing::configured_provider`]). OpenCode is the second kind: Desktop sets it up on its own page, and no
+    /// `nexus opencode` launcher starts it. [`Agent::commands`] stays launchers only, for the CLI's help and
+    /// `nexus agents use`.
+    pub fn setup_commands(sep: &str) -> String {
+        Agent::ALL
+            .into_iter()
+            .filter(|agent| sets_up_locally(agent.entry()))
+            .map(Agent::command)
+            .collect::<Vec<_>>()
+            .join(sep)
+    }
+}
+
+/// Whether a client sets this agent up on the person's machine: a local session it launches, or one it runs through a
+/// provider the person configures in Nexus. See [`Agent::setup_commands`].
+fn sets_up_locally(entry: &AgentEntry) -> bool {
+    !entry.session.platforms.is_empty() && (entry.session.cli_launcher || entry.billing.configured_provider.is_some())
 }
 
 /// Its id, as the API and sessions name it. Its command is [`Agent::command`].
@@ -155,9 +179,8 @@ mod tests {
             Agent::Claude => 0,
             Agent::Codex => 1,
             Agent::Antigravity => 2,
-            Agent::Cursor => 3,
-            Agent::Opencode => 4,
-            Agent::Grok => 5,
+            Agent::Opencode => 3,
+            Agent::Grok => 4,
         }
     }
 
@@ -201,7 +224,6 @@ mod tests {
                 "claude",
                 "codex",
                 "antigravity",
-                "cursor",
                 "opencode",
                 #[cfg(feature = "grok")]
                 "grok"
@@ -218,18 +240,53 @@ mod tests {
             assert_eq!(Agent::parse_named(agent.as_str()), Some(agent));
         }
         assert_eq!(Agent::from_command("antigravity"), None);
+        assert_eq!(Agent::parse_named("cursor"), None);
+        assert_eq!(Agent::parse_named("cursor-agent"), None);
         #[cfg(feature = "grok")]
         {
-            assert_eq!(Agent::ids("|"), "claude|codex|antigravity|cursor|opencode|grok");
-            assert_eq!(Agent::commands("|"), "claude|codex|agy|cursor-agent|grok");
+            assert_eq!(Agent::ids("|"), "claude|codex|antigravity|opencode|grok");
+            assert_eq!(Agent::commands("|"), "claude|codex|agy|grok");
         }
         #[cfg(not(feature = "grok"))]
         {
-            assert_eq!(Agent::ids("|"), "claude|codex|antigravity|cursor|opencode");
-            assert_eq!(Agent::commands("|"), "claude|codex|agy|cursor-agent");
+            assert_eq!(Agent::ids("|"), "claude|codex|antigravity|opencode");
+            assert_eq!(Agent::commands("|"), "claude|codex|agy");
+            assert_eq!(Agent::setup_commands("|"), "claude|codex|agy|opencode");
             assert_eq!(Agent::parse("grok"), None);
             assert_eq!(Agent::from_command("grok"), None);
         }
+    }
+
+    /// A client names every agent it sets up, so the header lists the launchers and OpenCode, which Desktop sets up
+    /// through a provider the person configures in Nexus. The CLI's help keeps the launchers alone.
+    #[test]
+    fn setup_commands_list_the_agents_a_client_sets_up() {
+        let setup_text = Agent::setup_commands("|");
+        let launcher_text = Agent::commands("|");
+        let setup: Vec<&str> = setup_text.split('|').collect();
+        let launchers: Vec<&str> = launcher_text.split('|').collect();
+        assert!(setup.contains(&Agent::Opencode.command()));
+        assert!(!launchers.contains(&Agent::Opencode.command()));
+        // Every launcher, then OpenCode, in the order the catalog lists them, each named once.
+        let mut expected: Vec<&str> = Vec::new();
+        for agent in Agent::ALL {
+            let command = agent.command();
+            if launchers.contains(&command) || agent == Agent::Opencode {
+                assert!(!expected.contains(&command), "{command} twice");
+                expected.push(command);
+            }
+        }
+        assert_eq!(setup, expected);
+        // The rule: a local session, and a way to set the agent up.
+        let mut no_session = *Agent::Opencode.entry();
+        no_session.session.platforms = &[];
+        assert!(!sets_up_locally(&no_session), "no local session, nothing to set up");
+        assert!(sets_up_locally(Agent::Opencode.entry()));
+        let mut through_a_provider = *Agent::Antigravity.entry();
+        through_a_provider.session.cli_launcher = false;
+        assert!(!sets_up_locally(&through_a_provider));
+        through_a_provider.billing.configured_provider = Some("A provider");
+        assert!(sets_up_locally(&through_a_provider));
     }
 
     /// Each agent's entry states every field in its own file, at every level: no struct update (`..CLAUDE_CODE`), no

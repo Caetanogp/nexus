@@ -13,9 +13,7 @@ yanked = "deny"
 ignore = [
     # chrono is unmaintained. Remove it when these paths move to jiff or time.
     { id = "RUSTSEC-2026-0543", reason = "chrono is unmaintained, with no known vulnerability; GPUI, nexus-host and nexus-workbench use it" },
-    # The UI kit: gpui-component 0.9 reaches these through syntect (bincode 1), its own code (instant, paste),
-    # gpui-kit-assets' vendored reqwest (rustls-pemfile) and resvg/usvg (rustybuzz, ttf-parser).
-    { id = "RUSTSEC-2025-0141", reason = "bincode 1 is unmaintained, with no known vulnerability; syntect 5 (gpui-component's highlighter) uses it" },
+    # The UI kit and its assets reach these dependencies.
     { id = "RUSTSEC-2024-0384", reason = "instant is unmaintained, with no known vulnerability; gpui-base and gpui-component 0.9 use it" },
     { id = "RUSTSEC-2024-0436", reason = "paste is unmaintained, with no known vulnerability; a compile-time macro crate, through gpui-component 0.9 and image's exr (pulp)" },
     { id = "RUSTSEC-2025-0134", reason = "rustls-pemfile is unmaintained, with no known vulnerability; gpui-pre-reqwest 0.12 (gpui-kit-assets) uses it" },

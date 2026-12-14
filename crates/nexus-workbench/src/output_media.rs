@@ -20,6 +20,17 @@ pub const CHUNK: u64 = 4 * 1024 * 1024;
 /// The folder where the agents keep their proof, inside the project. The agent instructions name it too.
 pub const ARTIFACTS_DIR: &str = ".nexus/artifacts";
 
+/// The refusals no second read changes, as the person reads them under the card (which then offers no "Try again").
+/// The agent learns where to save from its instructions and its tools, never from this card.
+pub const OUTSIDE_PROJECT: &str = "This file is outside the project, so it is not shown here.";
+pub const NOT_MEDIA: &str = "Only images (PNG, JPEG, GIF, WebP) and videos (MP4, WebM, MOV) show inline.";
+pub const NOT_REGULAR: &str = "Only regular files show inline.";
+
+/// Whether a read's error is one of the refusals above: reading again would give it again.
+pub fn refused(error: &str) -> bool {
+    [OUTSIDE_PROJECT, NOT_MEDIA, NOT_REGULAR].contains(&error)
+}
+
 /// One piece of a media file. `status` is `ready` (here are `data`, from `offset`), or `tooLarge` (no data: `size` is
 /// over the cap of its kind). Written by the session's machine, read by the app that shows it
 /// ([`crate::inline_media::read_all`]).
@@ -62,11 +73,10 @@ pub fn limit(media_type: &str) -> u64 {
 /// outside `root` (also through a symlink), folders and devices, and an offset past the end.
 pub fn read(root: &Path, path: &str, offset: u64) -> Result<MediaChunk, String> {
     let full = crate::output_files::resolve(root, path)?;
-    let media =
-        media_type(&full).ok_or("Only images (PNG, JPEG, GIF, WebP) and videos (MP4, WebM, MOV) show inline.")?;
+    let media = media_type(&full).ok_or(NOT_MEDIA)?;
     let inside = root.canonicalize().is_ok_and(|root| full.starts_with(root));
     if !inside {
-        return Err("Only files inside the project show inline. Save the file under .nexus/artifacts/.".into());
+        return Err(OUTSIDE_PROJECT.into());
     }
     let mut options = std::fs::OpenOptions::new();
     options.read(true);
@@ -79,7 +89,7 @@ pub fn read(root: &Path, path: &str, offset: u64) -> Result<MediaChunk, String> 
     let mut file = options.open(&full).map_err(read_error)?;
     let metadata = file.metadata().map_err(read_error)?;
     if !metadata.is_file() {
-        return Err("Only regular files show inline.".into());
+        return Err(NOT_REGULAR.into());
     }
     let size = metadata.len();
     let mut chunk = MediaChunk {
@@ -193,30 +203,25 @@ mod tests {
         let f = Fixture::new();
         std::fs::write(f.0.join("outside.png"), b"png").expect("write the outside image");
         let outside = read(&f.root(), "../outside.png", 0).expect_err("refuse a file outside the project");
-        assert!(outside.contains("inside the project"));
+        // A refusal: the card offers no "Try again" for it.
+        assert_eq!(outside, OUTSIDE_PROJECT);
+        assert!(refused(&outside));
         let absolute = f.0.join("outside.png");
-        assert!(read(&f.root(), &absolute.to_string_lossy(), 0).is_err());
+        assert_eq!(
+            read(&f.root(), &absolute.to_string_lossy(), 0),
+            Err(OUTSIDE_PROJECT.into())
+        );
         std::fs::write(f.root().join("notes.md"), b"# notes").expect("write a text file");
-        assert!(
-            read(&f.root(), "notes.md", 0)
-                .expect_err("refuse text")
-                .contains("Only images")
-        );
-        assert!(
-            read(&f.root(), "missing.png", 0)
-                .expect_err("report a missing file")
-                .contains("missing")
-        );
+        assert_eq!(read(&f.root(), "notes.md", 0), Err(NOT_MEDIA.into()));
+        // A file not there yet may be there on the next read: not a refusal.
+        let missing = read(&f.root(), "missing.png", 0).expect_err("report a missing file");
+        assert!(missing.contains("missing") && !refused(&missing));
         std::fs::create_dir_all(f.root().join("folder.png")).expect("make a folder named like an image");
         assert!(read(&f.root(), "folder.png", 0).is_err());
         #[cfg(unix)]
         {
             std::os::unix::fs::symlink(&absolute, f.root().join("link.png")).expect("link the outside image");
-            assert!(
-                read(&f.root(), "link.png", 0)
-                    .expect_err("refuse a link out")
-                    .contains("inside the project")
-            );
+            assert_eq!(read(&f.root(), "link.png", 0), Err(OUTSIDE_PROJECT.into()));
         }
     }
 

@@ -9,8 +9,6 @@ fn a_message_alone_shows_to_everyone_with_the_channels_download_page() {
     let notice = notice(serde_json::json!({ "message": "Nexus 0.11.4 fixes updates." })).expect("valid");
     for (installed, on, url) in [
         ("0.11.3", vec![Channel::Stable], DOWNLOAD_PAGE),
-        ("0.11.3", vec![Channel::Stable, Channel::Internal], DOWNLOAD_PAGE),
-        ("0.11.2-internal.514", vec![Channel::Internal], DOWNLOAD_PAGE),
         ("0.12.0-beta.1", vec![Channel::Beta], BETA_DOWNLOAD_PAGE),
     ] {
         let shown = notice.shown(installed, &on).expect("shown");
@@ -26,37 +24,41 @@ fn below_the_minimum_the_notice_says_the_app_must_be_updated() {
         "message": "Download it from nexus.inc.",
         "url": "https://nexus.inc/download",
         "min_version": "0.11.4",
-        "channels": ["internal"],
+        "channels": ["stable"],
     }))
     .expect("valid");
-    // A verified employee on stable 0.11.3 reads the internal channel too.
-    let shown = notice
-        .shown("0.11.3", &[Channel::Stable, Channel::Internal])
-        .expect("shown");
+    let shown = notice.shown("0.11.3", &[Channel::Stable]).expect("shown");
     assert!(shown.required);
     assert_eq!(
         shown.text,
         "This version of Nexus (0.11.3) must be updated to 0.11.4 or later. Download it from nexus.inc."
     );
     assert_eq!(shown.url, "https://nexus.inc/download");
-    // 0.11.4-internal.N sorts below 0.11.4, so it is still told.
+    // 0.11.4-beta.N sorts below 0.11.4, so a build on stable's list is still told.
     assert!(
         notice
-            .shown("0.11.4-internal.2", &[Channel::Internal])
+            .shown("0.11.4-beta.2", &[Channel::Stable])
             .expect("shown")
             .required
     );
-    assert_eq!(
-        notice
-            .shown("0.11.2-internal.514", &[Channel::Internal])
-            .map(|s| s.required),
-        Some(true)
-    );
     // At or above the minimum, or on another channel, nothing shows.
-    assert_eq!(notice.shown("0.11.4", &[Channel::Stable, Channel::Internal]), None);
-    assert_eq!(notice.shown("0.11.5-internal.1", &[Channel::Internal]), None);
-    assert_eq!(notice.shown("0.11.3", &[Channel::Stable]), None);
+    assert_eq!(notice.shown("0.11.4", &[Channel::Stable]), None);
     assert_eq!(notice.shown("0.12.0-beta.1", &[Channel::Beta]), None);
+}
+
+#[test]
+fn the_retired_internal_channel_is_skipped_not_an_error() {
+    // A name that is no longer a channel leaves the rest of the notice readable.
+    let both = notice(serde_json::json!({ "message": "Hi", "channels": ["internal", "stable"] })).expect("valid");
+    assert_eq!(both.channels, vec![Channel::Stable]);
+    assert!(both.shown("0.11.3", &[Channel::Stable]).is_some());
+    assert_eq!(both.shown("0.12.0-beta.1", &[Channel::Beta]), None);
+    // A notice for no remaining channel still reads, and is for no build. An empty list would mean every build.
+    let only = notice(serde_json::json!({ "message": "Hi", "channels": ["internal"] })).expect("valid");
+    assert!(only.retired_only);
+    for (installed, on) in [("0.11.3", Channel::Stable), ("0.12.0-beta.1", Channel::Beta)] {
+        assert_eq!(only.shown(installed, &[on]), None);
+    }
 }
 
 #[test]

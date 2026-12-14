@@ -137,7 +137,7 @@ impl GatewayBackend {
         }
         let pending_inviter = match inviter.state.as_str() {
             "pending" => {
-                self.directory().await.map_err(|error| match error.as_str() {
+                self.directory_now().await.map_err(|error| match error.as_str() {
                     trust::NOT_TRUSTED | trust::APPROVER_UNCONFIRMED => {
                         "Open this link on a trusted device, or create a link from a trusted computer.".into()
                     }
@@ -248,7 +248,7 @@ impl GatewayBackend {
         {
             self.keys.confirm_approver(&self.owner, &mine.id, &approver)?;
         }
-        let trusted = self.directory().await?;
+        let trusted = self.directory_now().await?;
         if trusted.me.id != sender_id || !trusted.holders.contains(peer) {
             return Err("The connected computer is no longer trusted.".into());
         }
@@ -273,6 +273,7 @@ impl GatewayBackend {
                 )
                 .await
                 .map_err(|e| refusal(&e))?;
+            self.directory_changed();
         }
         let (listed, device_id) = self.own_device().await?;
         if listed
@@ -299,7 +300,7 @@ impl GatewayBackend {
         if inviter.state != "pending" || envelope.expires_at <= crate::now_ms() {
             return Err(BAD_INVITATION.into());
         }
-        let trusted = self.directory().await?;
+        let trusted = self.directory_now().await?;
         if trusted.me.id != sender_id {
             return Err(INVALID.into());
         }
@@ -312,9 +313,12 @@ impl GatewayBackend {
             .post(&format!("/v1/devices/{}/approve", recipient.id), body)
             .await
         {
-            Ok(_) => Ok(()),
+            Ok(_) => {
+                self.directory_changed();
+                Ok(())
+            }
             Err(ClientError::Core(error)) if error.code.as_deref() == Some("device_not_pending") => {
-                if self.directory().await?.holders.contains(recipient) {
+                if self.directory_now().await?.holders.contains(recipient) {
                     Ok(())
                 } else {
                     Err(BAD_INVITATION.into())

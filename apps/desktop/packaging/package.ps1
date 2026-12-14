@@ -15,7 +15,7 @@ $callerPwd = (Get-Location).ProviderPath
 $crate = Split-Path -Parent $PSScriptRoot
 Set-Location $crate
 $bin = 'nexus-desktop-gpui'
-# The release sets NEXUS_DESKTOP_BUILD_VERSION (an internal build's `<version>-internal.<n>`); else Cargo.toml's.
+# The release sets NEXUS_DESKTOP_BUILD_VERSION (a beta's `<version>-beta.<n>`); else Cargo.toml's.
 $version = if ($env:NEXUS_DESKTOP_BUILD_VERSION) { $env:NEXUS_DESKTOP_BUILD_VERSION } else {
   (Select-String -Path Cargo.toml -Pattern '^version = "(.*)"' | Select-Object -First 1).Matches[0].Groups[1].Value
 }
@@ -61,7 +61,7 @@ New-Item -ItemType Directory -Path $stage | Out-Null
 Copy-Item $exe $stage
 
 # CEF's files a running app needs. The rest is for building, or for the Chromium sandbox, which this build turns off.
-# Of the locales, only English: see `locale` in src/web/host.rs.
+# Of the locales, only English: see `locale` in crates/nexus-desktop-web/src/host.rs.
 $skip = @('include', 'libcef_dll', 'cmake', 'CMakeLists.txt', 'archive.json', 'chrome-sandbox', 'locales')
 Get-ChildItem -Path $libcef.DirectoryName | Where-Object {
   ($skip -notcontains $_.Name) -and ($_.Extension -ne '.lib') -and ($_.Name -notlike 'bootstrap*.exe')

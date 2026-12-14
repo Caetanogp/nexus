@@ -1,7 +1,6 @@
 import { NEVER_TRAINS, PAUSE_TITLE, pausedLine, revokedText, revokeText, type AgentClient, type AgentPrivacyView } from "@nexus/kit";
 import { useEffect, useState } from "react";
 import { Alert } from "react-native";
-import { ERRANDS_ON } from "@/agent-errands";
 import { useAuth } from "@/auth";
 import { Blank, Empty, Footnote, Loading, Page, Row, Section } from "@/list";
 import { accountHead, clock, neverLine, pauseText, privacyFailed, shortList } from "@/privacy-words";
@@ -9,8 +8,8 @@ import { useToast } from "@/toast";
 
 type Read = { kind: "loading" } | { kind: "view"; view: AgentPrivacyView } | { kind: "off" } | { kind: "problem"; text: string };
 
-/** What Pause stops, naming only what the phone has: errands only in a build with them, and no watches. */
-const STOPS = ERRANDS_ON ? "Every errand, brief and message stops at once." : "Every brief and message stops at once.";
+/** What Pause stops, naming only what the phone has: no watches. */
+const STOPS = "Every brief and message stops at once.";
 
 /**
  * Account › Assistant › Privacy (A11): Pause and Resume, Revoke all access, and what Nexus can see per

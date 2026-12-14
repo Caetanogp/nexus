@@ -194,6 +194,31 @@ fn a_shared_terminal_command_links_the_url_a_later_read_shows() {
 }
 
 #[test]
+fn a_shared_terminal_links_a_url_after_the_cli_spinner_redraws() {
+    let command = "git push -u origin HEAD && GH_PAGER=cat gh pr create --draft --fill";
+    let printed = format!(
+        "Creating draft pull request\r\n\r\n\u{1b}[?25l\r\u{1b}[K\r\u{1b}[36m⣾\u{1b}[0m\r\u{1b}[K\r\u{1b}[36m⣽\u{1b}[0m\u{1b}[?25h\r\u{1b}[K{PR}\r\n"
+    );
+    let mut commands = Commands::default();
+    commands.event(&tool_call(
+        "read",
+        "mcp__nexus_app__terminal_read",
+        json!({"id": "cmd-1"}),
+    ));
+    assert_eq!(
+        commands.event(&tool_result(
+            "read",
+            &terminal_read(command, &printed, "process_output")
+        )),
+        [PR]
+    );
+    assert!(
+        terminal_created(&terminal_read(command, &format!("⣾ {PR}\r\n"), "process_output")).is_empty(),
+        "a URL beside other text still does not count"
+    );
+}
+
+#[test]
 fn a_shared_terminal_result_counts_only_for_a_create_command_s_own_output() {
     let mut commands = Commands::default();
     let read = |commands: &mut Commands, id: &str, result: String| {
@@ -255,6 +280,7 @@ fn terminal_tools_are_known_by_any_agent_s_name_for_them() {
     for name in [
         "terminal_input",
         "mcp__nexus_app__terminal_open",
+        "mcp__custom__terminal_read",
         "Bash",
         "my_terminal_run",
     ] {

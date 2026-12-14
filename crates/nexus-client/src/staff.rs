@@ -1,6 +1,5 @@
-//! Whether the person signed in is one of Nexus's own people. The CLIs keep `--env dev` for them, and
-//! CLI launchers add the commit trailer hook only for them. Desktop includes every Nexus organization
-//! member through [`crate::commit_trailer::desktop_eligible`].
+//! Whether the person signed in is one of Nexus's own people. The CLIs keep `--env dev` for them. The commit
+//! trailer ([`crate::commit_trailer`]) does not depend on it: every signed-in person gets it.
 
 use serde_json::Value;
 

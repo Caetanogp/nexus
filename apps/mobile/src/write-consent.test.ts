@@ -28,7 +28,7 @@ vi.mock("@/use-assistant-name", () => ({ useAssistantName: () => "Nexus" }));
 vi.mock("@/markdown", () => ({ Markdown: ({ source }: { source: string }) => createElement("div", null, source), open: vi.fn() }));
 vi.mock("@/messages", () => ({ messageStyles: {} }));
 vi.mock("@/provider-mark", () => ({ ProviderMark: () => null }));
-vi.mock("@/thread-cards", () => ({ ErrandCard: () => null, SessionCard: () => null }));
+vi.mock("@/thread-cards", () => ({ SessionCard: () => null }));
 vi.mock("@/text-card", () => ({ TextCard: () => null }));
 vi.mock("@/connect-card", () => ({ ConnectCard: () => null }));
 vi.mock("@/controls", () => ({ TextInput: () => null }));

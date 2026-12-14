@@ -242,6 +242,43 @@ pub fn warns(allowance: Option<&Allowance<'_>>, limited: bool) -> bool {
     allowance.is_some_and(|allowance| allowance.left <= LOW_ALLOWANCE) && !limited
 }
 
+/// A usage warning the person dismissed. It hides that limit's warning until the limit resets. A limit that runs out
+/// warns again, because "used up" is new news.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Dismissal {
+    source: Source,
+    label: String,
+    used_up: bool,
+    /// When the limit resets, epoch ms. None: the agent reported no reset, so the warning stays hidden while the app
+    /// runs.
+    until: Option<i64>,
+}
+
+impl Dismissal {
+    /// Dismiss the warning `source` and `allowance` show now.
+    pub fn of(source: Source, allowance: &Allowance<'_>) -> Self {
+        Self {
+            source,
+            label: allowance.limit.label.clone(),
+            used_up: allowance.left == 0,
+            until: allowance.limit.resets_at,
+        }
+    }
+
+    /// Whether this dismissal hides the warning for `source` and `allowance` at `now`.
+    pub fn hides(&self, source: Source, allowance: &Allowance<'_>, now: i64) -> bool {
+        self.source == source
+            && self.label == allowance.limit.label
+            && self.used_up == (allowance.left == 0)
+            && !self.expired(now)
+    }
+
+    /// Whether the limit has reset since the dismissal, so it hides nothing.
+    pub fn expired(&self, now: i64) -> bool {
+        self.until.is_some_and(|until| until <= now)
+    }
+}
+
 /// The warning over the composer: `94% of your Claude 5-hour limit used`, `Your Claude weekly limit is used up`.
 pub fn warning(source: Source, allowance: &Allowance<'_>) -> String {
     let label = limit_label(&allowance.limit.label).to_lowercase();
@@ -537,11 +574,6 @@ mod tests {
         );
         assert_eq!(line(claude, Reading::Checking), "Claude · Checking plan usage…");
         assert_eq!(line(claude, Reading::Failed), "Claude · Usage unavailable");
-        #[cfg(feature = "cursor")]
-        assert_eq!(
-            line(Source::Plan(SessionAgent::Cursor), Reading::NotReported),
-            "Cursor · Usage unavailable"
-        );
         assert_eq!(
             line(Source::Plan(SessionAgent::Codex), Reading::Read(None)),
             "Codex · Usage unavailable"
@@ -596,6 +628,41 @@ mod tests {
             warning(Source::Plan(SessionAgent::Codex), &out),
             "Your Codex 5-hour limit is used up"
         );
+    }
+
+    #[test]
+    fn a_dismissal_hides_the_warning_until_the_limit_resets_or_runs_out() {
+        let claude = Source::Plan(SessionAgent::Claude);
+        let session = limit("Session", 90., Some(10_000));
+        let low = Allowance {
+            limit: &session,
+            left: 10,
+        };
+        let dismissal = Dismissal::of(claude, &low);
+        assert!(dismissal.hides(claude, &low, 0));
+        let lower = Allowance { left: 4, ..low };
+        assert!(dismissal.hides(claude, &lower, 0), "a lower number is the same warning");
+        let out = Allowance { left: 0, ..low };
+        assert!(!dismissal.hides(claude, &out, 0), "used up warns again");
+        assert!(!dismissal.hides(claude, &low, 10_000), "the limit reset");
+        assert!(dismissal.expired(10_000));
+        assert!(!dismissal.hides(Source::Plan(SessionAgent::Codex), &low, 0));
+        let weekly = limit("Weekly", 90., Some(10_000));
+        let other = Allowance {
+            limit: &weekly,
+            left: 10,
+        };
+        assert!(!dismissal.hides(claude, &other, 0), "another limit is another warning");
+        let unknown = limit("Session", 90., None);
+        let forever = Dismissal::of(
+            claude,
+            &Allowance {
+                limit: &unknown,
+                left: 10,
+            },
+        );
+        assert!(forever.hides(claude, &low, i64::MAX));
+        assert!(!forever.expired(i64::MAX));
     }
 
     #[test]

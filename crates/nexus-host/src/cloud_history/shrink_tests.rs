@@ -1,5 +1,6 @@
 use super::*;
 use crate::cloud_history::{MAX_EVENT_BYTES, wire};
+use crate::secrets::Redactor;
 use image::{ImageFormat, RgbImage};
 use nexus_workbench::store::EventText;
 use serde_json::json;
@@ -62,7 +63,7 @@ fn a_large_screenshot_goes_as_a_smaller_jpeg() {
     assert_eq!(fit(&body, MAX_EVENT_BYTES).as_deref(), Some(text.as_str()));
 
     // As the task sends it: with a body, not as its size only.
-    let (sent, _) = wire(&EventText { seq: 4, at: 9, body });
+    let (sent, _) = wire(&EventText { seq: 4, at: 9, body }, &Redactor::default());
     assert_eq!(sent["body"].as_str(), Some(text.as_str()));
     assert!(sent.get("omittedBytes").is_none());
 }

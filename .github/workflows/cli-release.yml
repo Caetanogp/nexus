@@ -15,7 +15,8 @@
 #      `nexus-win32-x64.exe`, a `.sha256` and a `.sig` beside each, the version's `latest.json`, then `SHA256SUMS`
 #      last, as the folder's completion mark. Written once: a run again on the same version uploads nothing.
 #   2. `cli/<channel>/latest.json`, the channel's pointer. It only moves forward.
-#   3. On `stable`, the Homebrew tap's `nexus-cli` formula, when the environment holds the tap App's secrets.
+#   3. On `stable`, the Homebrew tap's `nexus-cli` formula, when the environment holds the tap App's secrets, and the
+#      AUR's `nexus-inc-cli-bin`, when it holds AUR_SSH_PRIVATE_KEY.
 #   4. A GitHub release of the tag, with the version's files as the bucket serves them. Never "Latest": that stays the
 #      desktop app's stable release. A beta is a prerelease.
 # The channel is `stable` for X.Y.Z, and `beta` for a prerelease (X.Y.Z-beta.1).
@@ -41,7 +42,12 @@
 #
 # Environment `cli-release`. Variables: CLI_BUCKET, GCP_WORKLOAD_IDENTITY_PROVIDER, GCP_SERVICE_ACCOUNT,
 # CLI_SIGNING_KEY (the KMS key version). Secrets, optional: RELEASE_ENGINE_APP_ID and RELEASE_ENGINE_APP_PRIVATE_KEY
-# (the App that may push to the Homebrew tap). Without them, the tap is not moved and the release still succeeds.
+# (the App that may push to the Homebrew tap), and AUR_SSH_PRIVATE_KEY (the AUR account's SSH key). Without them, the
+# tap or the AUR package is not moved and the release still succeeds.
+#
+# Each publishing run posts one Slack notice at its end, from a Slack app that can only post: the secret
+# RELEASE_SLACK_TOKEN and variable RELEASE_SLACK_CHANNEL_ID of `cli-release`. Without either it posts nothing, and a
+# Slack failure is only a warning. A dry run or a signing rehearsal posts none.
 #
 # Cost per release: one macOS, one Linux and one Windows build (about 15 runner minutes each), and two short jobs.
 name: cli-release
@@ -87,7 +93,8 @@ jobs:
     outputs:
       # dry_run, sign or release.
       mode: ${{ steps.plan.outputs.mode }}
-      commit: ${{ steps.plan.outputs.commit }}
+      # The commit the run builds, named as in release.yml.
+      candidate: ${{ steps.plan.outputs.candidate }}
       version: ${{ steps.plan.outputs.version }}
       channel: ${{ steps.plan.outputs.channel }}
       publish: ${{ steps.plan.outputs.publish }}
@@ -173,7 +180,7 @@ jobs:
           [[ "$mode" != release ]] || publish=true
           {
             echo "mode=$mode"
-            echo "commit=$sha"
+            echo "candidate=$sha"
             echo "version=$version"
             echo "channel=$channel"
             echo "publish=$publish"
@@ -194,7 +201,7 @@ jobs:
 
   # darwin-arm64 and darwin-x64 on one macOS runner, linux-x64 and linux-arm64 static (musl) on one Linux runner with
   # cargo-zigbuild, and win32-x64 on Windows. Windows may fail alone: no install path requires it yet.
-  # The build checks out the plan's commit. `rehearse` and `release` run the release scripts and read the keys at the
+  # The build checks out the plan's candidate. `rehearse` and `release` run the release scripts and read the keys at the
   # commit the run is on: on main, the job that holds the signing key runs only main's scripts and main's keys, even
   # for an older `sha` whose keys may predate a key rotation.
   build:
@@ -219,15 +226,17 @@ jobs:
         shell: bash
     env:
       VERSION: ${{ needs.plan.outputs.version }}
-      COMMIT: ${{ needs.plan.outputs.commit }}
+      COMMIT: ${{ needs.plan.outputs.candidate }}
       OUT: ${{ github.workspace }}/cli-out
       ZIG_VERSION: 0.15.2
       CARGO_ZIGBUILD_VERSION: 0.24.0
     steps:
+      # The candidate is main's head, or a `sha` that plan checked is on main. Only a dry run builds a commit off main,
+      # and it runs on that branch, so it never writes to main's cache.
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           persist-credentials: false
-          ref: ${{ needs.plan.outputs.commit }}
+          ref: ${{ needs.plan.outputs.candidate }}
       # The binary reports <VERSION>+<sha7> (build/version.rs).
       - name: Build settings
         run: |
@@ -321,7 +330,7 @@ jobs:
         env:
           VERSION: ${{ needs.plan.outputs.version }}
           CHANNEL: ${{ needs.plan.outputs.channel }}
-          COMMIT: ${{ needs.plan.outputs.commit }}
+          COMMIT: ${{ needs.plan.outputs.candidate }}
         run: |
           node apps/cli/release/cli-sign.mjs self-test
           apps/cli/release/stage.sh "$RUNNER_TEMP/cli" "$RUNNER_TEMP/cli" "$VERSION" "$CHANNEL" "$COMMIT"
@@ -348,6 +357,7 @@ jobs:
       contents: write # the tag and the GitHub release
       id-token: write # the bucket's identity (Workload Identity Federation, no key), and provenance
       attestations: write
+      actions: read # who approved the run, for the Slack notice
     defaults:
       run:
         shell: bash
@@ -355,7 +365,7 @@ jobs:
       VERSION: ${{ needs.plan.outputs.version }}
       CHANNEL: ${{ needs.plan.outputs.channel }}
       PUBLISH: ${{ needs.plan.outputs.publish }}
-      COMMIT: ${{ needs.plan.outputs.commit }}
+      COMMIT: ${{ needs.plan.outputs.candidate }}
       TAG: ${{ needs.plan.outputs.tag }}
       CLI_BUCKET: ${{ vars.CLI_BUCKET }}
       CLI_SIGNING_KEY: ${{ vars.CLI_SIGNING_KEY }}
@@ -561,6 +571,25 @@ jobs:
           TAP_TOKEN: ${{ steps.tap.outputs.token }}
         run: apps/cli/release/homebrew/update-tap.sh formula "$VERSION"
 
+      # The AUR, stable only. A failure here never fails the release either.
+      - name: AUR credentials
+        id: aur
+        if: env.PUBLISH == 'true' && env.CHANNEL == 'stable'
+        env:
+          HAS_AUR: ${{ secrets.AUR_SSH_PRIVATE_KEY != '' }}
+        run: |
+          if [ "$HAS_AUR" = true ]; then
+            echo "present=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice title=AUR not updated::The cli-release environment has no AUR_SSH_PRIVATE_KEY."
+          fi
+      - name: Move the AUR package nexus-inc-cli-bin to ${{ env.VERSION }}
+        if: steps.aur.outputs.present == 'true'
+        continue-on-error: true
+        env:
+          AUR_SSH_PRIVATE_KEY: ${{ secrets.AUR_SSH_PRIVATE_KEY }}
+        run: apps/cli/release/aur/update-aur.sh "$VERSION"
+
       # The GitHub release, last: the files and the pointer are out already, so a failure here says so and leaves them.
       # It carries the files the bucket serves, read back by name, so a run again on the version (which signs nothing)
       # attaches the same files. A release that exists already is kept.
@@ -607,3 +636,47 @@ jobs:
           gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --verify-tag "${flags[@]}" \
             --title "Nexus CLI $VERSION" --notes-file "$notes" "$files"/*
           echo "GitHub release $TAG: ${#names[@]} binaries, their checksums and signatures." >> "$GITHUB_STEP_SUMMARY"
+
+      # One notice per publishing run, as this job's last step. A dry run or a signing rehearsal posts none. A run that
+      # fails before this job posts nothing; its page shows the failure. A Slack failure is a warning: the notice never
+      # fails the release.
+      - name: Post the release notice to Slack
+        if: ${{ !cancelled() && env.PUBLISH == 'true' }}
+        continue-on-error: true
+        timeout-minutes: 2
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SLACK_TOKEN: ${{ secrets.RELEASE_SLACK_TOKEN }}
+          SLACK_CHANNEL: ${{ vars.RELEASE_SLACK_CHANNEL_ID }}
+          OUTCOME: ${{ job.status }}
+        run: |
+          if [[ -z "$SLACK_TOKEN" || -z "$SLACK_CHANNEL" ]]; then
+            echo "::notice title=No Slack notice::RELEASE_SLACK_TOKEN or RELEASE_SLACK_CHANNEL_ID is not set in the cli-release environment."
+            exit 0
+          fi
+          asked="Asked by $GITHUB_TRIGGERING_ACTOR"
+          approvers="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/approvals" \
+            --jq '[.[] | select(.state == "approved") | .user.login] | unique | join(", ")' 2> /dev/null)" || approvers=""
+          run="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          if [[ "$OUTCOME" == success ]]; then
+            result="$DOWNLOADS_URL/cli/$CHANNEL/$VERSION/ is published, with the GitHub release $TAG."
+          else
+            result="The release failed. See the run for what it published."
+          fi
+          text="Nexus CLI $VERSION, $CHANNEL. $asked${approvers:+, approved by $approvers}."
+          text+=$'\n'"$result"$'\n'"$run"
+          body="$RUNNER_TEMP/slack-notice.json"
+          jq -n --arg channel "$SLACK_CHANNEL" --arg text "$text" \
+            '{channel: $channel, text: $text, unfurl_links: false}' > "$body"
+          # The token reaches curl on stdin, never in its arguments, which `ps` shows.
+          reply="$(printf 'header = "Authorization: Bearer %s"\n' "$SLACK_TOKEN" |
+            curl --silent --max-time 20 --config - -H 'Content-Type: application/json; charset=utf-8' \
+              --data-binary @"$body" https://slack.com/api/chat.postMessage)" || reply=""
+          rm -f "$body"
+          ok="$(jq -r '.ok // false' <<< "$reply" 2> /dev/null)" || ok=false
+          if [[ "$ok" == true ]]; then
+            echo "Slack notice posted." >> "$GITHUB_STEP_SUMMARY"
+          else
+            error="$(jq -r '.error // empty' <<< "$reply" 2> /dev/null)" || error=""
+            echo "::warning title=No Slack notice::Slack did not take the notice (${error:-no answer}). The release is not affected."
+          fi

@@ -10,6 +10,7 @@ use serde_json::Value;
 use crate::client::{ClientOptions, attempts, is_read, retry_answer, retry_delay, retry_transport};
 use crate::error::{Error, Result, Transport, failed_answer, failed_answer_after, parse_answer, transport};
 use crate::etag::{Etags, needs_if_match, read_path};
+use crate::rate_limit::{Hold, LIMITED_RETRIES};
 use crate::sse::{ChatOutcome, ChatStream, Decoder};
 
 /// The header that names an export, whose audit event holds a CSV file's manifest (`EXPORT_ID_HEADER` in
@@ -43,6 +44,8 @@ pub struct Client {
     base: String,
     http: Http,
     etags: Etags,
+    /// Gateway's rate limit for this credential (`rate_limit.rs`).
+    hold: Hold,
 }
 
 /// A blocking HTTP client with this user agent (and the TLS provider installed).
@@ -68,11 +71,13 @@ impl Client {
             .to_string();
         // Download clients may follow redirects; API calls must keep credentials and bodies on this Gateway.
         let http = build_http_client(options.user_agent.as_deref(), reqwest::redirect::Policy::none());
+        let hold = Hold::of(&base, options.api_key.as_deref());
         Client {
             options,
             base,
             http,
             etags: Etags::default(),
+            hold,
         }
     }
 
@@ -113,7 +118,10 @@ impl Client {
             request = request.header(crate::CLIENT_HEADER, client);
         }
         if path == "/v1/agents/access" {
-            request = request.header(nexus_agents::AGENT_LAUNCHERS_HEADER, nexus_agents::Agent::commands(","));
+            request = request.header(
+                nexus_agents::AGENT_LAUNCHERS_HEADER,
+                nexus_agents::Agent::setup_commands(","),
+            );
         }
         if let Some(body) = body {
             request = request
@@ -149,25 +157,39 @@ impl Client {
             1
         };
         let mut attempt = 0;
+        let mut limited = 0;
         loop {
+            if let Some(left) = self.hold.left() {
+                std::thread::sleep(left);
+            }
             let mut request = self.request(&method, path, body, key.as_deref());
             if let Some(etag) = &if_match {
                 request = request.header("if-match", etag);
             }
             let result = request.send().and_then(|response| {
                 let status = response.status();
-                let header = |name: &str| {
-                    response
-                        .headers()
-                        .get(name)
-                        .and_then(|value| value.to_str().ok())
-                        .map(String::from)
-                };
-                let (retry_after, etag) = (header("retry-after"), header("etag"));
-                response.text().map(|text| (status, text, retry_after, etag))
+                let headers: Vec<(String, String)> = response
+                    .headers()
+                    .iter()
+                    .filter_map(|(name, value)| Some((name.as_str().to_string(), value.to_str().ok()?.to_string())))
+                    .collect();
+                response.text().map(|text| (status, text, headers))
             });
             match result {
-                Ok((status, text, retry_after, etag)) => {
+                Ok((status, text, headers)) => {
+                    let header = |name: &str| {
+                        headers
+                            .iter()
+                            .find(|(key, _)| key.eq_ignore_ascii_case(name))
+                            .map(|(_, value)| value.clone())
+                    };
+                    let (retry_after, etag) = (header("retry-after"), header("etag"));
+                    self.hold.learn(status.as_u16(), &headers);
+                    // Refused before Gateway did anything: sent again once the hold has passed.
+                    if status.as_u16() == 429 && self.options.retry && limited < LIMITED_RETRIES {
+                        limited += 1;
+                        continue;
+                    }
                     if attempt + 1 < attempts && retry_answer(read, status.as_u16(), &text) {
                         std::thread::sleep(retry_delay(attempt, read, retry_after.as_deref()));
                         attempt += 1;

@@ -71,8 +71,8 @@ pub(super) fn web_search_for(
 
 impl Workspace {
     /// The app window's new chat, where the team chip shows (Nexus UI's large composer).
-    fn chat_home(&self) -> bool {
-        !self.panel && self.open_chat.id().is_none()
+    fn chat_home(&self, cx: &App) -> bool {
+        !self.panel && self.open_chat.head(cx).id().is_none()
     }
 
     /// The choices the next question goes with. The open session takes the web search it sends.
@@ -83,9 +83,9 @@ impl Workspace {
             .and_then(|account| account.default_team.clone());
         let team = send_team(self.choices.team.as_deref(), default.as_deref());
         let (web_search, patch_web_search, flag) = web_search_for(
-            self.panel || self.open_chat.id().is_none(),
+            self.panel || self.open_chat.head(cx).id().is_none(),
             self.choices.web_search,
-            session.filter(|_| self.open_chat.id().is_some()),
+            session.filter(|_| self.open_chat.head(cx).id().is_some()),
             self.choices.org_settings.as_ref(),
         );
         (
@@ -93,6 +93,7 @@ impl Workspace {
                 team,
                 web_search,
                 patch_web_search,
+                bots: self.bots_shown(cx),
             },
             flag,
         )
@@ -141,7 +142,7 @@ impl Workspace {
     }
 
     fn set_team(&mut self, slug: String, cx: &mut Context<Self>) {
-        if self.chat_home() {
+        if self.chat_home(cx) {
             self.choices.home_team = Some(slug.clone());
         }
         self.choices.team = Some(slug);
@@ -153,7 +154,7 @@ impl Workspace {
     /// The team chip after the model, when teams are available.
     pub(super) fn render_chat_team_chip(&self, palette: Palette, cx: &mut Context<Self>) -> Option<AnyElement> {
         let teams = self.org_scope.account(cx).map_or(0, |account| account.teams.len());
-        shows_team_chip(self.panel, self.open_chat.id().is_some(), teams)
+        shows_team_chip(self.panel, self.open_chat.head(cx).id().is_some(), teams)
             .then(|| self.render_team_chip(palette, cx).into_any_element())
     }
 

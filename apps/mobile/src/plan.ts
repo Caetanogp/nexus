@@ -190,11 +190,22 @@ const PAYMENT_WORDS = /\b(?:buy|buys|bought|purchase|credits?|top[- ]?ups?|card|
 /** What the phone says in place of a refusal about paying: a fact, with no way to pay (App Review 3.1.1). */
 export const PAYMENT_REFUSAL = "Models Nexus runs are paused for this organization. Your own provider keys still work. An owner can see why in Billing.";
 
+/** Gateway's refusal for a provider with no key (`provider_key_required`): it names the provider. */
+const MISSING_KEY = /no (\w+) key for this organization/i;
+
+/** What the phone says for a missing provider key, in place of Gateway's words for the CLI (`nexus keys add …`). */
+const missingKeyWords = (provider: string) => `No ${provider} key for this organization. An owner or admin adds one under Settings → API keys.`;
+
 /**
- * A refusal's words as the phone shows them: the server's own, unless they send the person to pay (the agent API
- * passes on Gateway's words for the CLI and the web, such as "buy more in Billing"). Those become `PAYMENT_REFUSAL`.
+ * A refusal's words as the phone shows them: the server's own, unless they name a missing provider key or send the
+ * person to pay (the agent API passes on Gateway's words for the CLI and the web, such as "buy more in Billing"). A
+ * missing key says where to add one; words about paying become `PAYMENT_REFUSAL`.
  */
-export const refusalWords = (detail: string): string => (PAYMENT_WORDS.test(detail) ? PAYMENT_REFUSAL : detail);
+export function refusalWords(detail: string): string {
+  const missing = MISSING_KEY.exec(detail)?.[1];
+  if (missing) return missingKeyWords(missing);
+  return PAYMENT_WORDS.test(detail) ? PAYMENT_REFUSAL : detail;
+}
 
 export interface Explained extends Notice {
   /** The refusal says the Nexus usage is used up: read it again. */
@@ -298,7 +309,7 @@ export function explainRefusal(failure: { code?: string; message: string; detail
       open: KEYS,
     };
   }
-  const missing = /no (\w+) key for this organization/i.exec(message)?.[1];
+  const missing = MISSING_KEY.exec(message)?.[1];
   if (missing) {
     return { title: `No ${missing} key for this organization`, body: "An owner or admin adds one under Settings → API keys.", usedUp: false, open: KEYS };
   }

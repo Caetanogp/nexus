@@ -29,6 +29,9 @@ pub struct Choice {
     #[serde(default)]
     pub account: Option<String>,
     pub rotate: bool,
+    /// The accounts no session switches to ([`crate::rotate::Accounts::skip`]). Empty from an older app.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub skip: Vec<Option<String>>,
 }
 
 /// The service's call that takes the [`Choice`] list again, after Settings saved it.

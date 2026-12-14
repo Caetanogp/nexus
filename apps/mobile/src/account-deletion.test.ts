@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { CoreError, createCoreClient, type OrgSummary } from "@nexus/kit";
-import { accountDeletionFailure, deleteConfirmedAccount, deletionMoney, ownershipTransferUrl, previewAccountDeletion } from "./account-deletion";
+import { accountDeletionFailure, deleteConfirmedAccount, deletionMoney, orgClosureRequestUrl, ownershipTransferUrl, previewAccountDeletion, requestOrgClosure } from "./account-deletion";
 
 const deleted = { userId: "person", dryRun: false, deleted: true, left: [], planEnded: false, signInNeeded: false };
 
@@ -117,6 +117,40 @@ describe("account deletion", () => {
     expect(ownershipTransferUrl({ gateway: base.gateway, org: { id: "ten_c" } }))
       .toBe("https://gateway.test/app/ten_c/settings/members");
     expect(ownershipTransferUrl({ org: { id: "ten_c" } })).toBeUndefined();
+  });
+});
+
+describe("a sole owner's way out", () => {
+  const acme = { id: "ten_acme", slug: "acme", name: "Acme & Co" };
+
+  it("prefills a mail to support that names the organization to close", () => {
+    const url = orgClosureRequestUrl(acme);
+    expect(url.startsWith("mailto:support@nexus.inc?subject=")).toBe(true);
+    const query = new URLSearchParams(url.slice(url.indexOf("?") + 1));
+    expect(query.get("subject")).toBe("Close my organization Acme & Co");
+    expect(query.get("body")).toBe("Please close my Nexus organization Acme & Co (id ten_acme, slug acme).\n\nI am its owner. I want to delete my Nexus account.");
+    expect(new URLSearchParams(orgClosureRequestUrl({ id: "ten_b", name: "Beta" }).split("?")[1]).get("body")).toContain("(id ten_b).");
+  });
+
+  it("opens the mail first and leaves the support page shut when the mail opens", async () => {
+    const openMail = vi.fn().mockResolvedValue(true);
+    const openPage = vi.fn().mockResolvedValue(true);
+    expect(await requestOrgClosure({ org: acme, openMail, openPage })).toBe("mail");
+    expect(openMail).toHaveBeenCalledWith(orgClosureRequestUrl(acme));
+    expect(openPage).not.toHaveBeenCalled();
+  });
+
+  it("falls back to the support page in Safari when no mail app opens, and reports when neither opens", async () => {
+    const openPage = vi.fn().mockResolvedValueOnce(true).mockResolvedValueOnce(false);
+    const openMail = vi.fn().mockResolvedValue(false);
+    expect(await requestOrgClosure({ org: acme, openMail, openPage })).toBe("support_page");
+    expect(openPage).toHaveBeenCalledWith("https://nexus.inc/support");
+    expect(await requestOrgClosure({ org: acme, openMail, openPage })).toBe("failed");
+  });
+
+  it("names support as a way out when Gateway refuses an owner's deletion", () => {
+    const error = new CoreError(409, "you own Acme", "owns_organization");
+    expect(accountDeletionFailure(error)).toContain("ask support to close them");
   });
 });
 

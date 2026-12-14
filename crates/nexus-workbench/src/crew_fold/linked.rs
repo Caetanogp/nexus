@@ -31,7 +31,7 @@ impl Crew {
                     continue;
                 }
                 let id = format!("session:{}", child.id);
-                let mut node = crew.linked_node(&id, &parent_id, depth + 1, linked_status(child.status));
+                let mut node = crew.linked_node(&id, &parent_id, depth + 1, child_status(child));
                 node.provider = child.agent;
                 node.title = child.title.clone();
                 node.model = child.model.clone();
@@ -130,6 +130,77 @@ impl Crew {
     }
 }
 
+impl Crew {
+    /// Gives each waiting subsession's node the open approvals its own log holds (`needs`, by session id, as
+    /// [`LinkedAsks`] reads them), so its "Needs you" card says what it asks and can answer it in place. A node that
+    /// no longer waits keeps none.
+    pub fn with_linked_needs(&self, needs: &HashMap<String, LinkedAsks>) -> Self {
+        let mut crew = self.clone();
+        for node in &mut crew.nodes {
+            if node.kind != AgentKind::Linked || node.status != AgentStatus::Needs {
+                continue;
+            }
+            if let Some(asks) = node.id.strip_prefix("session:").and_then(|id| needs.get(id)) {
+                node.needs = asks.open.clone();
+            }
+        }
+        crew
+    }
+}
+
+/// A subsession's open approvals, read from its own log a part at a time: the Agents tab reads only what is new since
+/// `after`. An approval stays open until it is resolved or its turn ends.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct LinkedAsks {
+    /// The last seq read.
+    pub after: i64,
+    /// Its open approvals, the oldest first.
+    pub open: Vec<NeedRef>,
+}
+
+impl LinkedAsks {
+    /// Folds the events after [`LinkedAsks::after`]; older ones (a read that crossed another) are skipped.
+    pub fn push(&mut self, events: &[StoredEvent]) {
+        for event in events {
+            if event.seq <= self.after {
+                continue;
+            }
+            self.after = event.seq;
+            match &event.event {
+                WbEvent::Approval {
+                    request_id,
+                    tool_use_id,
+                    tool,
+                    input,
+                    description,
+                    ..
+                } => {
+                    self.open.retain(|need| need.request_id != *request_id);
+                    self.open.push(NeedRef {
+                        request_id: request_id.clone(),
+                        tool_use_id: tool_use_id.clone(),
+                        tool: tool.clone(),
+                        input: input.clone(),
+                        description: description.clone(),
+                        at: event.at,
+                    });
+                }
+                WbEvent::ApprovalResolved { request_id, .. } => {
+                    self.open.retain(|need| need.request_id != *request_id);
+                }
+                WbEvent::TurnEnd { .. } => self.open.clear(),
+                _ => {}
+            }
+        }
+    }
+}
+
+/// Whether `need` is answered with Allow or Deny, so its card can answer it in place: a tool request. A question or a
+/// plan to approve needs its own form, in the subsession's conversation.
+pub fn answers_in_place(need: &NeedRef) -> bool {
+    need.tool != crate::event::QUESTION_TOOL && need.tool != crate::event::PLAN_TOOL
+}
+
 /// A child that runs on another machine, as the app knows it: a cloud child under a local session.
 #[derive(Debug, Clone, PartialEq)]
 pub struct OutsideChild {
@@ -152,6 +223,16 @@ pub fn linked_status(status: ThreadStatus) -> AgentStatus {
         ThreadStatus::Approval => AgentStatus::Needs,
         ThreadStatus::Interrupted => AgentStatus::Stopped,
         ThreadStatus::Error => AgentStatus::Failed,
+    }
+}
+
+/// A linked child's node status. An idle child still at work in the background (a background sub-agent runs, or a
+/// turn it owes is due: `in_background`) runs: the crew line under the composer counts it as running too
+/// (`crew_chips::Crews::running`), and its parent has no final result from it yet.
+fn child_status(child: &ThreadSummary) -> AgentStatus {
+    match child.status {
+        ThreadStatus::Idle if child.in_background => AgentStatus::Running,
+        status => linked_status(status),
     }
 }
 
@@ -248,12 +329,140 @@ mod tests {
         assert_eq!(crew.counts.total, 2, "a child already in the tree is not added twice");
     }
 
+    fn stored(seq: i64, event: WbEvent) -> StoredEvent {
+        StoredEvent {
+            thread_id: "child".into(),
+            seq,
+            at: seq * 10,
+            event,
+        }
+    }
+
+    fn ask(seq: i64, request: &str, tool: &str) -> StoredEvent {
+        stored(
+            seq,
+            WbEvent::Approval {
+                request_id: request.into(),
+                tool_use_id: None,
+                tool: tool.into(),
+                input: serde_json::json!({"command": "pnpm db:migrate"}),
+                description: None,
+                suggestions: vec![],
+                parent: None,
+            },
+        )
+    }
+
+    #[test]
+    fn a_subsessions_open_asks_fold_a_part_at_a_time() {
+        let mut asks = LinkedAsks::default();
+        asks.push(&[ask(1, "r1", "Bash"), ask(2, "r2", crate::event::QUESTION_TOOL)]);
+        assert_eq!(asks.after, 2);
+        let open: Vec<&str> = asks.open.iter().map(|need| need.request_id.as_str()).collect();
+        assert_eq!(open, ["r1", "r2"]);
+        assert_eq!(asks.open[0].at, 10);
+        assert!(answers_in_place(&asks.open[0]), "a tool request: Allow or Deny");
+        assert!(!answers_in_place(&asks.open[1]), "a question needs its own form");
+        // Resolved, then read again across the same seqs: nothing comes back.
+        asks.push(&[stored(
+            3,
+            WbEvent::ApprovalResolved {
+                request_id: "r1".into(),
+                decision: crate::event::Decision::Allow,
+                message: None,
+            },
+        )]);
+        asks.push(&[ask(1, "r1", "Bash")]);
+        let open: Vec<&str> = asks.open.iter().map(|need| need.request_id.as_str()).collect();
+        assert_eq!(open, ["r2"]);
+        // A turn's end closes what was left open.
+        asks.push(&[stored(
+            4,
+            WbEvent::TurnEnd {
+                turn_id: "t".into(),
+                status: TurnStatus::Interrupted,
+                cost_usd: None,
+                duration_ms: 0,
+                error: None,
+                cursor: None,
+            },
+        )]);
+        assert!(asks.open.is_empty());
+    }
+
+    #[test]
+    fn only_a_waiting_subsession_takes_its_asks() {
+        let root = summary("root", None, "p", "running");
+        let crew = fold_crew(&[], SessionAgent::Claude).with_linked_sessions(
+            Some(&root),
+            &[
+                summary("asks", Some("root"), "p", "approval"),
+                summary("works", Some("root"), "p", "running"),
+            ],
+        );
+        let mut asks = LinkedAsks::default();
+        asks.push(&[ask(1, "r1", "Bash")]);
+        let needs = HashMap::from([("asks".to_string(), asks.clone()), ("works".to_string(), asks)]);
+        let crew = crew.with_linked_needs(&needs);
+        let node = |id: &str| crew.resolve(id).unwrap_or_else(|| panic!("{id}"));
+        assert_eq!(node("session:asks").needs.len(), 1);
+        assert!(node("session:works").needs.is_empty());
+    }
+
+    #[test]
+    fn a_subsession_offers_stop_while_it_works_and_its_own_composer() {
+        let root = summary("root", None, "p", "running");
+        let crew = fold_crew(&[], SessionAgent::Claude).with_linked_sessions(
+            Some(&root),
+            &[
+                summary("works", Some("root"), "p", "running"),
+                summary("asks", Some("root"), "p", "approval"),
+                summary("done", Some("root"), "p", "idle"),
+            ],
+        );
+        let node = |id: &str| crew.resolve(id).unwrap_or_else(|| panic!("{id}"));
+        // The lead's capabilities don't apply: none at all still lets the person stop a subsession.
+        for id in ["session:works", "session:asks"] {
+            let controls = controls_of(node(id), None);
+            assert!(controls.stop.available, "{id}");
+            assert_eq!(
+                (controls.message.available, controls.message_to),
+                (true, Some(MessageTo::Own))
+            );
+            assert!(!controls.background.available && !controls.output.available);
+        }
+        assert_eq!(
+            controls_of(node("session:done"), None).stop.reason,
+            Some("This subsession has finished.")
+        );
+        // The lead still points at the session's own Interrupt and Stop.
+        let caps = AgentCapabilities::default();
+        assert_eq!(
+            controls_of(crew.lead(), Some(&caps)).stop.reason,
+            Some("Use the session's Interrupt or Stop.")
+        );
+    }
+
     #[test]
     fn a_child_in_the_leads_project_names_no_project() {
         let root = summary("root", None, "p", "running");
         let crew = fold_crew(&[], SessionAgent::Claude)
             .with_linked_sessions(Some(&root), &[summary("child", Some("root"), "p", "idle")]);
         assert_eq!(crew.resolve("session:child").map(|n| n.project.clone()), Some(None));
+    }
+    #[test]
+    fn an_idle_child_at_work_in_the_background_runs() {
+        let root = summary("root", None, "p", "idle");
+        let background = ThreadSummary {
+            in_background: true,
+            ..summary("background", Some("root"), "p", "idle")
+        };
+        let crew = fold_crew(&[], SessionAgent::Claude)
+            .with_linked_sessions(Some(&root), &[background, summary("done", Some("root"), "p", "idle")]);
+        let status = |id: &str| crew.resolve(id).map(|node| node.status);
+        assert_eq!(status("session:background"), Some(AgentStatus::Running));
+        assert_eq!(status("session:done"), Some(AgentStatus::Idle));
+        assert_eq!(crew.counts.agents_running, 1);
     }
     #[test]
     fn cycles_do_not_duplicate_the_root_or_a_member() {

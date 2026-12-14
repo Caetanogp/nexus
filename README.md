@@ -31,8 +31,8 @@
   <a href="https://x.com/nexusinc">X</a>
 </h3>
 
-Nexus is one place for all your coding agents. Run Claude Code, Codex, Cursor, OpenCode and Antigravity side by side,
-each one unmodified, on your own computer or on a cloud machine. Every session gets a workbench with a browser, a
+Nexus is one place for all your coding agents. Run Claude Code, Codex, Grok, OpenCode and Antigravity side by side.
+Run each agent unmodified on your computer or on a cloud machine. Every session gets a workbench with a browser, a
 terminal, files and changes, and you can follow and answer your agents from your phone.
 
 This repository holds the native desktop app for macOS, Linux and Windows, the `nexus` command line, and the phone app.
@@ -86,7 +86,7 @@ Point it at another Gateway with the `NEXUS_URL` environment variable.
 <td width="50%" valign="top">
   <img src="docs/assets/readme/agents.png" width="100%" alt="The model picker: Auto or a specific agent and model, who pays for the session, the reasoning level and the permissions.">
   <h3>Every agent, one place</h3>
-  <p>Run Claude Code, Codex, Cursor, OpenCode and Antigravity in parallel sessions. Pick the agent and model per session, and choose who pays: your own plan or your team's budget.</p>
+  <p>Run Claude Code, Codex, Grok, OpenCode and Antigravity in parallel sessions. Pick the agent and model per session. Pay with your own plan or your team's budget.</p>
 </td>
 <td width="50%" valign="top">
   <img src="docs/assets/readme/workbench.png" width="100%" alt="The Changes tab of the workbench, showing the uncommitted diff of a test fix.">

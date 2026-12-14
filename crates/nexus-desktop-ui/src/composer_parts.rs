@@ -1,0 +1,406 @@
+//! The composer's drawing pieces: its box, ring, shadow and tray, the one-line and classic layouts, and the attach, send,
+//! queue and stop buttons. The app's composer (`workspace/composer.rs`) builds the box from them. They hold no state.
+
+use std::rc::Rc;
+
+use gpui_kit::assets::IconName as Lucide;
+use gpui_kit::component::input::Textarea;
+use gpui_kit::component::{Icon, h_flex, v_flex};
+use gpui_kit::prelude::*;
+use gpui_kit::*;
+
+use crate::palette::Palette;
+
+/// The composer's corners (`--radius-composer`).
+pub const RADIUS: f32 = crate::tokens::radius::COMPOSER;
+
+/// How far the composer's ring and near shadow reach outside its box, the room a scroll box leaves them.
+pub const HALO_WIDTH: f32 = 4.;
+
+/// A scroll box that holds a composer as wide as itself: room for what lies outside the composer's box.
+///
+/// A scroll box clips what it holds to its own bounds. Around a composer as wide as itself, it cut what lies outside the
+/// box down to the corners. The box takes that reach as padding and gives it back as a negative margin, so
+/// its clip holds it and the composer keeps its place. Leave the box's width to its parent's stretch: a full width
+/// would ignore the margins and narrow the composer.
+///
+/// The room holds the ring, not the whole soft shadow (`composer_shadow` reaches about 50px), so use a scroll box only
+/// while the composer must scroll: the clip still cuts the shadow's far part into a square.
+pub fn halo_room(scroll: Stateful<Div>) -> Stateful<Div> {
+    scroll.p(px(HALO_WIDTH)).m(px(-HALO_WIDTH))
+}
+
+/// The composer's fill: the board's Composer surface, white or
+/// #323236, at the window's transparency (`frost::Look::surface`): 94% on Frost, see-through on Glass, solid on Opaque.
+pub fn composer_fill(palette: Palette) -> Hsla {
+    crate::frost::Look::now(&palette).surface
+}
+
+/// The composer's soft shadow, the board's: a 1px drop and a 6px one.
+pub fn composer_shadow(palette: Palette) -> Vec<BoxShadow> {
+    let (near, far) = if palette.dark { (0.15, 0.18) } else { (0.05, 0.06) };
+    let drop = |alpha: f32, y: f32, blur: f32| BoxShadow {
+        color: black().opacity(alpha),
+        offset: point(px(0.), px(y)),
+        blur_radius: px(blur),
+        spread_radius: px(0.),
+        inset: false,
+    };
+    vec![drop(near, 1., 2.), drop(far, 6., 16.)]
+}
+
+/// The composer's ring: the board's hairline at rest; focused, or with files dragged over the window, a neutral ink a
+/// few steps stronger. No hue and no glow: the toolbar's pill and Stop's arc say what the session does.
+pub fn composer_ring(focused: bool, palette: Palette) -> Hsla {
+    let alpha = if focused { 0.2 } else { 0.06 };
+    if palette.dark {
+        white().opacity(alpha)
+    } else {
+        black().opacity(alpha)
+    }
+}
+
+/// The composer's frame: the box (`composer_shell`), with its ring.
+pub fn composer_frame(box_: Div, focused: bool, palette: Palette) -> Div {
+    div()
+        .relative()
+        .w_full()
+        .child(box_.border_color(composer_ring(focused, palette)))
+}
+
+/// The top corners of the tray over the box.
+const TRAY_RADIUS: f32 = 12.;
+
+/// The tray over the composer's box: messages already sent that wait for the turn (a chat's queue, a Code session's
+/// "On queue"). The message being written stays in the box, with its stacked replies. It sits 12px in from the box's sides on
+/// the box's own surface, a shade darker, and its foot meets the box's top edge. It draws no ring of its own: a second
+/// outline over the box's ring and shadow read as a stray border, so the shade alone sets it apart.
+pub fn composer_tray(frosted: bool, palette: Palette) -> Div {
+    let fill = composer_fill(palette);
+    let surface = if frosted {
+        crate::art_glass::frost(TRAY_RADIUS, fill, None).into_any_element()
+    } else {
+        crate::glass::glass(TRAY_RADIUS, fill, None).into_any_element()
+    };
+    // The surface runs on under the tray's foot and is cut there, so its foot has square corners.
+    let ground = div()
+        .absolute()
+        .inset_0()
+        .rounded_t(px(TRAY_RADIUS))
+        .overflow_hidden()
+        .child(
+            div()
+                .absolute()
+                .top_0()
+                .left_0()
+                .right_0()
+                .bottom(px(-TRAY_RADIUS))
+                .child(surface),
+        )
+        // The shade rounds its own top corners: GPUI clips children to a rectangle and ignores the ground's radii.
+        .child(div().absolute().inset_0().rounded_t(px(TRAY_RADIUS)).bg(palette.hover));
+    v_flex()
+        .relative()
+        .mx(px(12.))
+        .pb(px(6.))
+        .rounded_t(px(TRAY_RADIUS))
+        .child(ground)
+}
+
+/// Shared shell geometry, with the board's plain surface: its fill and its soft shadow. The surface is anchored
+/// independently of content padding. On a new session's art (`frosted`) the fill lies on the art's frost
+/// (`backdrop::frost`); elsewhere on a blur of what is under it (`glass.rs`).
+pub fn composer_shell(frosted: bool, palette: Palette) -> Div {
+    let fill = composer_fill(palette);
+    let surface = composer_surface().debug_selector(|| "composer-surface".into());
+    let surface = if frosted {
+        surface.child(crate::art_glass::frost(RADIUS, fill, None))
+    } else {
+        surface.child(crate::glass::glass(RADIUS, fill, None))
+    };
+    v_flex()
+        .relative()
+        .min_w_0()
+        .w_full()
+        .rounded(px(RADIUS))
+        .border_1()
+        .shadow(composer_shadow(palette))
+        .child(surface)
+}
+
+/// Where the composer's glass or frost lies: over the shell's whole box, border included, with the shell's corners.
+/// An absolute child is laid out in its parent's padding box, 1px inside the border, so `inset_0` would leave the
+/// surface's 16px corners rounder than the border's 15px inner curve: at each corner a sliver of what lies under the
+/// box (the art) showed between the two. The surface draws no ring of its own: the shell's border
+/// (`composer_frame`) is the one ring, and GPUI paints it after the children, over the surface's edge.
+pub fn composer_surface() -> Div {
+    div().absolute().inset(px(-1.))
+}
+
+/// How far the line's buttons sit over its foot: the text area keeps 8px under its last line, so a 28px button 5px up
+/// shares that line's middle.
+pub const LINE_TOOL_LIFT: f32 = 5.;
+
+/// The composer's one line: attach, the text, then the buttons that act on it. The text grows upward; the buttons
+/// stay on its last line.
+pub fn composer_line() -> Div {
+    h_flex()
+        .debug_selector(|| "composer-line".into())
+        .w_full()
+        .items_end()
+        .gap(px(4.))
+        .py(px(3.))
+        .px(px(8.))
+}
+
+/// The line's text: one line tall at rest (the text area's own 8px above and under a 21.75px line).
+pub fn composer_line_input(textarea: Textarea) -> Div {
+    div()
+        .debug_selector(|| "composer-input".into())
+        .flex()
+        .flex_col()
+        .flex_1()
+        .min_w_0()
+        // The text gives way to the buttons in a narrow box: its own width never pushes them out.
+        .overflow_hidden()
+        .text_size(px(14.5))
+        .line_height(relative(1.5))
+        // The entire visible writing area must receive the textarea's mouse events.
+        .child(textarea.flex_grow_1())
+}
+
+/// The line's buttons, beside the text's last line.
+pub fn composer_line_tools() -> Div {
+    h_flex().flex_none().gap(px(4.)).pb(px(LINE_TOOL_LIFT))
+}
+
+/// The classic composer's text (Settings › Appearance › Minimal composer off): 16px in and 14px down, as the Nexus
+/// app's, and 62px tall at least, so the toolbar under it sits where the Nexus app's does.
+pub fn classic_input(textarea: Textarea) -> Div {
+    div()
+        .debug_selector(|| "composer-input".into())
+        .flex()
+        .flex_col()
+        .min_h(px(62.))
+        .px(px(6.))
+        .pt(px(6.))
+        .text_size(px(14.5))
+        .line_height(relative(1.5))
+        // The entire visible writing area must receive the textarea's mouse events.
+        .child(textarea.flex_grow_1())
+}
+
+/// The classic composer's toolbar under its text: attach and the chips on the left, dictation and send on the right.
+pub fn classic_toolbar() -> Div {
+    h_flex()
+        .debug_selector(|| "composer-toolbar".into())
+        .min_h(px(28.))
+        .pt(px(14.))
+        .pr(px(12.))
+        .pb(px(10.))
+        .pl(px(16.))
+        .gap(px(8.))
+}
+
+/// Attach (`.composer-attach`): a 28px ring with a plus; filled while its menu is open.
+pub fn attach_ring(id: impl Into<ElementId>, open: bool, palette: Palette) -> Stateful<Div> {
+    div()
+        .id(id)
+        .size(px(28.))
+        .flex_none()
+        .rounded_full()
+        .flex()
+        .items_center()
+        .justify_center()
+        .border_1()
+        .border_color(palette.control_ring(open))
+        .text_color(if open { palette.foreground } else { palette.icon })
+        .when(open, |button| button.bg(palette.control_fill(true)))
+        .cursor_pointer()
+        .hover(|style| {
+            style
+                .bg(palette.control_fill(false))
+                .border_color(palette.control_ring(true))
+                .text_color(palette.foreground)
+        })
+        .active(|style| style.bg(palette.control_fill(true)))
+        .child(
+            div()
+                .debug_selector(|| "composer-attach-icon".into())
+                .child(Icon::new(Lucide::Plus).size(px(16.))),
+        )
+}
+
+/// Send (`.composer-send`): a 28px filled circle with an arrow, faded while there is nothing to send.
+pub fn send_circle(id: impl Into<ElementId>, enabled: bool, palette: Palette) -> Stateful<Div> {
+    div()
+        .id(id)
+        .size(px(28.))
+        .ml(px(4.))
+        .flex_none()
+        .rounded_full()
+        .flex()
+        .items_center()
+        .justify_center()
+        .bg(palette.primary)
+        .when(!enabled, |button| button.opacity(0.4))
+        .when(enabled, |button| {
+            button
+                .cursor_pointer()
+                .hover(|style| style.opacity(0.88))
+                .active(|style| style.opacity(0.72))
+        })
+        .child(
+            Icon::new(Lucide::ArrowUp)
+                .size(px(16.))
+                .text_color(palette.primary_foreground),
+        )
+}
+
+/// A hairline 28px pill beside Send while a turn runs, with its glyph and label.
+pub fn queue_pill(id: impl Into<ElementId>, icon: Lucide, label: SharedString, palette: Palette) -> Stateful<Div> {
+    h_flex()
+        .id(id)
+        .h(px(28.))
+        .ml(px(4.))
+        .pl(px(10.))
+        .pr(px(12.))
+        .gap(px(6.))
+        .flex_none()
+        .rounded_full()
+        .border_1()
+        .border_color(palette.border)
+        .text_size(px(13.))
+        .font_weight(FontWeight::MEDIUM)
+        .cursor_pointer()
+        .hover(|style| style.bg(palette.raised))
+        .active(|style| style.opacity(0.72))
+        .child(Icon::new(icon).size(px(14.)))
+        .child(label)
+}
+
+/// Stop: a 28px ring with a square, and an arc in `tone` turning on it while the work goes on (still when `still`).
+/// With `marks`, a turning arc is left to the chat dock's marks view (`composer_marks.rs`), and only its place drawn.
+pub fn stop_ring(
+    id: &'static str,
+    tone: Hsla,
+    still: bool,
+    marks: Option<&Rc<crate::composer_marks::Marks>>,
+    palette: Palette,
+) -> Stateful<Div> {
+    // The ring's own box (the border is drawn inside it), so the arc lies on the hairline, not beside it.
+    let arc = svg()
+        .path(crate::assets::STOP_ARC)
+        .absolute()
+        .top(px(-1.))
+        .left(px(-1.))
+        .size(px(28.))
+        .text_color(tone);
+    let arc = if still {
+        arc.into_any_element()
+    } else if let Some(marks) = marks {
+        let place = div().absolute().top(px(-1.)).left(px(-1.)).size(px(28.));
+        marks
+            .place(crate::composer_marks::Mark::Arc, tone, place)
+            .into_any_element()
+    } else {
+        arc.with_animation(
+            "stop-arc",
+            Animation::new(crate::composer_marks::ARC_TURN)
+                .repeat()
+                .with_max_fps(crate::motion::LOOP_FPS),
+            |arc, delta| arc.with_transformation(Transformation::rotate(percentage(delta))),
+        )
+        .into_any_element()
+    };
+    div()
+        .id(id)
+        .group(id)
+        .relative()
+        .size(px(28.))
+        .ml(px(4.))
+        .flex_none()
+        .rounded_full()
+        .flex()
+        .items_center()
+        .justify_center()
+        .border_1()
+        .border_color(palette.control_ring(false))
+        .cursor_pointer()
+        .hover(|style| {
+            style
+                .bg(palette.control_fill(false))
+                .border_color(palette.control_ring(true))
+        })
+        .active(|style| style.bg(palette.control_fill(true)))
+        .child(arc)
+        .child(
+            div()
+                .size(px(9.))
+                .rounded(px(2.))
+                .bg(palette.foreground)
+                .opacity(0.85)
+                .group_hover(id, |style| style.opacity(1.)),
+        )
+}
+
+/// The note under the composer's field (a failed send, a budget, a bad attachment), with the link that may end it
+/// (dictation's). A person can select and copy the note, to paste into a report or a search.
+pub fn composer_note_line(note: SharedString, link: Option<impl IntoElement>, palette: Palette) -> Div {
+    h_flex()
+        .flex_wrap()
+        .gap(px(6.))
+        .pt(px(10.))
+        .px(px(16.))
+        .text_size(px(13.5))
+        .text_color(palette.muted)
+        .child(crate::message_text::MessageText::new("composer-note", note))
+        .children(link)
+}
+
+/// `.composer-drop`: what a drop does, over a composer's box while files are dragged over the window, and what it
+/// takes ([`drop_hint`]). It fades in (`motion::fade_in`). The session's and the side chat's composers draw the same one.
+pub fn drop_overlay(label: impl Into<SharedString>, hint: SharedString, palette: Palette) -> impl IntoElement {
+    let overlay = v_flex()
+        .absolute()
+        .inset_0()
+        .rounded(px(RADIUS))
+        .border_1()
+        .border_color(palette.foreground)
+        .bg(palette.raised.opacity(0.92))
+        .items_center()
+        .justify_center()
+        .gap(px(2.))
+        .child(
+            div()
+                .text_size(px(13.5))
+                .text_color(palette.foreground)
+                .child(label.into()),
+        )
+        .child(div().text_size(px(12.)).text_color(palette.muted).child(hint));
+    crate::motion::fade_in(overlay, "composer-drop")
+}
+
+/// A button that comes and goes in a composer's toolbar (Stop, Queue, Send): it opens and closes in width
+/// (`motion::reveal_width`), so Stop slides in where Send slides out. While it leaves it takes no clicks.
+pub fn toolbar_slot(id: &'static str, shown: bool, button: impl IntoElement) -> impl IntoElement {
+    let button = if shown {
+        button.into_any_element()
+    } else {
+        div()
+            .relative()
+            .child(button)
+            .child(div().id("leaving").absolute().inset_0().occlude())
+            .into_any_element()
+    };
+    crate::motion::reveal_width(id, shown, Some(button))
+}
+
+/// Cmd+Enter: the keys that send a Code session's message into its running turn (and a chat's next message now).
+pub fn queue_keys() -> &'static str {
+    if cfg!(target_os = "macos") {
+        "⌘↩"
+    } else {
+        "Ctrl+Enter"
+    }
+}

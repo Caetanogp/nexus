@@ -56,6 +56,8 @@ async fn newly_paired_phone_opens_idle_history_without_another_event() {
     let b = register(&direct, &b_key, "phone paired after idle").await;
     let copy_path = format!("/v1/threads/{}/keys?device={b}&version=1", target.sync_id);
     approve(&direct, (&a, &a_key), &b, &b_key).await;
+    // Made through another connection: it reaches the runner's directory within `DIRECTORY_FRESH`.
+    backend.directory_changed();
     assert!(
         direct.get(&copy_path).await.is_err(),
         "pairing alone did not run the desktop worker"
@@ -175,6 +177,8 @@ async fn a_phone_approved_later_gets_every_idle_sessions_keys_at_the_next_pass()
     let b_key = DeviceKey::generate();
     let b = register(&direct, &b_key, "phone approved later").await;
     approve(&direct, (&a, &a_key), &b, &b_key).await;
+    // Made through another connection: it reaches the runner's directory within `DIRECTORY_FRESH`.
+    backend.directory_changed();
     // A directory read finds the phone, as the presence loop's does every 15 seconds and an approval here at once.
     assert!(backend.admission_sender(b.clone()).await.expect("directory"));
     let report = wb.sync_sessions_once().await;

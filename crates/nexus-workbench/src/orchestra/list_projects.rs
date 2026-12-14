@@ -19,7 +19,9 @@ pub(super) fn definition() -> Value {
                         return. Other limits such as depth, spend and worktrees can still refuse a start. The person \
                         can unarchive a project in the app to make it visible here. With cross-project subsessions off, \
                         only this session's project is listed. This session's own project is not listed when it is \
-                        archived, but start_session without project still runs there.",
+                        archived, but start_session without project still runs there. A project whose folder is not \
+                        a git repository has repos: the folder names of the repositories in it, which start_session \
+                        takes as repo.",
         "inputSchema": {
             "type": "object",
             "properties": {

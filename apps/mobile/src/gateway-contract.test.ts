@@ -12,7 +12,7 @@ import { docsSource } from "./docs";
  * method of `@nexus/kit`'s two clients (`auth.tsx` makes them), and `kit-internal/src/contract.test.ts` holds every method of
  * those to the contract. This test holds the rest of the chain, which nothing else runs (the app's typecheck is not in
  * CI, only its logic tests are):
- * - the app sends no request except the two it is known to: the kit's `fetch` option, and Nexus UI's docs;
+ * - the app uses only the request sites listed below;
  * - every method it calls on a client is one the kit's client has, so a method renamed in the kit fails here.
  */
 
@@ -50,12 +50,14 @@ const lacking = (members: { object: Held; name: string }[]) => members.filter(({
 const sources = (readdirSync(SRC, { recursive: true }) as string[]).filter((file) => /\.tsx?$/.test(file) && !/\.(test|d)\.tsx?$/.test(file)).sort();
 
 describe("the phone app's calls to Gateway against openapi.json", () => {
-  it("sends no request of its own but the kit's fetch option and Nexus UI's docs", () => {
+  it("keeps direct requests at the known request sites", () => {
     expect(requestSitesIn(SRC)).toEqual({
       // `watching` in `auth.tsx` wraps the clients' `fetch` to report a 401: the request is the kit's, passed on as it came.
       "auth.tsx": ["fetch"],
       // `docs.tsx` reads Nexus UI's Markdown docs from its origin: a page of the site, not a Gateway operation.
       "app/(app)/(main)/docs.tsx": ["fetch"],
+      // Check the storage URL from the Kit before opening a file in the browser.
+      "cloud-session-file-section.tsx": ["fetch"],
       // `dictation.tsx` opens the speech-to-text socket whose address the Gateway's `VoiceToken` gives: not a Gateway operation.
       "dictation.tsx": ["socket"],
       // `cloud-socket.ts` opens the cloud machine's stream at the address and with the headers the kit's

@@ -82,10 +82,15 @@ function Screens() {
       <Stack.Protected guard={!core && GUEST_ENABLED}>
         <Stack.Screen name="guest" options={{ animation: "none" }} />
       </Stack.Protected>
-      <Stack.Protected guard={__DEV__}>
-        <Stack.Screen name="dev/code-control" />
-        <Stack.Screen name="dev/connect" />
-      </Stack.Protected>
+      {/* `__DEV__ &&`, not only the guard: a production bundle then holds not even these names (its `dev/` routes are
+          left out by scripts/route-blocklist.js). */}
+      {__DEV__ && (
+        <Stack.Protected guard={__DEV__}>
+          <Stack.Screen name="dev/code-control" />
+          <Stack.Screen name="dev/connect" />
+          <Stack.Screen name="dev/key-sign-in" />
+        </Stack.Protected>
+      )}
     </Stack>
   );
 }

@@ -85,11 +85,13 @@ fn fixture() -> Value {
         device: computer.id.into(),
         computer: Some(binding.computer_id.clone()),
         sig: computer_sig,
+        ..Auth::default()
     });
     let phone_auth = Message::Auth(Auth {
         device: phone.id.into(),
         computer: None,
         sig: phone_sig,
+        ..Auth::default()
     });
     let auth_json = |transport: &mut Transport, from: &str, bytes: &[u8], message: &Message| {
         let mut value = sealed(transport, from, message);
@@ -109,6 +111,7 @@ fn fixture() -> Value {
                 capabilities: vec!["changes".into(), "projects".into(), "settings".into(), "start".into()],
                 direct: vec!["ws://192.168.1.20:49152/v1/link".into()],
                 server_time: "2026-12-04T10:00:00.000Z".into(),
+                ..Hello::default()
             }),
         ),
         sealed(&mut phone_side, "phone", &Message::Ping { t: 1_796_400_000_000 }),

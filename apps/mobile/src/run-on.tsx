@@ -2,6 +2,7 @@ import { router } from "expo-router";
 import { useState } from "react";
 import { Alert, Keyboard, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import { useCore, useStored } from "./auth";
+import type { CloudAttachment } from "./cloud-attachments";
 import { computerState, issueText, issueWords, STATE_WORDS } from "./computer-status";
 import { useComputers } from "./computers";
 import { keepCloudDraft, keepRunOnContinuation, transferDraft } from "./connection-intent";
@@ -12,7 +13,14 @@ import { font, text, useTheme } from "./theme";
 import { useCloud } from "./cloud-store";
 
 /** Run on is available only before a session starts. Existing sessions keep their origin. */
-export function RunOn({ computerId, draft = "", onLeaveChat, canRunOnComputer = true, disabled = false }: { computerId?: string; draft?: string; onLeaveChat?: () => void; canRunOnComputer?: boolean; disabled?: boolean }) {
+export function RunOn({ computerId, draft = "", attachments, onLeaveChat, canRunOnComputer = true, disabled = false }: {
+  computerId?: string;
+  draft?: string;
+  attachments?: () => readonly CloudAttachment[];
+  onLeaveChat?: () => void;
+  canRunOnComputer?: boolean;
+  disabled?: boolean;
+}) {
   const theme = useTheme();
   const core = useCore();
   const kept = useStored<string>("choice", "run-on");
@@ -42,8 +50,8 @@ export function RunOn({ computerId, draft = "", onLeaveChat, canRunOnComputer = 
       <ScrollView style={styles.options} keyboardShouldPersistTaps="handled">
         <SheetRow label={`${computerId ? "" : "✓ "}Chat`} onPress={() => choose()} />
         {cloud.availability === "ready" ? <SheetRow label="Cloud" onPress={() => {
-          if (!canRunOnComputer) { Alert.alert("Cloud sessions accept text", "Remove attachments before choosing Cloud. Your message will stay here."); return; }
-          keepCloudDraft(core, draft, onLeaveChat);
+          if (disabled) return;
+          keepCloudDraft(core, { text: draft, attachments: attachments?.() ?? [], started: onLeaveChat });
           setOpen(false);
           haptic("selection");
           router.push("/cloud-sessions/new");

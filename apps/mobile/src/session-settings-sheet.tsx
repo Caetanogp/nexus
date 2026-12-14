@@ -1,24 +1,44 @@
+import { useEffect } from "react";
 import { ScrollView, useWindowDimensions } from "react-native";
 import { TRANSCRIPT_VIEWS, type TranscriptView } from "./code-timeline";
+import type { HiddenAuthor } from "./hidden-authors";
+import { WHAT_IS_SENT_CONTENT, type ReportTarget } from "./report";
+import { ReportChoices, useContentReport } from "./report-sheet";
+import { useToast } from "./toast";
 import type { ComputerSession, ComputerState } from "./computer-session";
 import { replacesComputerEffort, requestedSettings, validSettings } from "./computer-session";
 import { haptic } from "./haptics";
 import { SessionDetails } from "./native-session-header";
 import { COMPUTER_EFFORT, RemoteChoice, RemoteEfforts, RemoteModels, SettingsAction, SettingsNote, effortLabel } from "./remote-settings-ui";
 import { SessionHandoffView } from "./session-handoff-view";
-import { Sheet, SheetTitle } from "./sheet";
+import { Sheet, SheetRow, SheetTitle } from "./sheet";
 import { SessionChanges, SessionTerminal } from "./session-workbench";
 import type { TerminalCommand } from "./read-only-workbench";
 
-export type SessionSettingsPage = "summary" | "handoff" | "model" | "effort" | "payer" | "transcript" | "changes" | "terminal";
-export function SessionSettingsSheet({ page, onPage, onClose, session, state, error, title, origin, project, agent, transcriptView, onTranscriptView, workbench, terminal, running, handoff }: {
+export type SessionSettingsPage = "summary" | "handoff" | "model" | "effort" | "payer" | "transcript" | "changes" | "terminal" | "report";
+export function SessionSettingsSheet({ page, onPage, onClose, session, state, error, title, origin, project, agent, transcriptView, onTranscriptView, workbench, terminal, running, handoff, report }: {
   page: SessionSettingsPage | null; onPage: (page: SessionSettingsPage) => void; onClose: () => void;
   session?: ComputerSession; state?: ComputerState; error?: string; title: string; origin: string; project?: string; agent?: string | null;
   transcriptView: TranscriptView; onTranscriptView: (view: TranscriptView) => void;
   workbench?: boolean; terminal?: readonly TerminalCommand[]; running?: boolean; handoff?: { prompt: string; onOpen: (threadId: string) => void };
-
+  /** A teammate's session: Report it, and hide its author (App Review 1.2, `team-sessions.ts`). Never on your own. */
+  report?: { target: ReportTarget; hide?: HiddenAuthor };
 }) {
   const { height } = useWindowDimensions();
+  const reporting = useContentReport();
+  const toast = useToast();
+  const resetReport = reporting.reset;
+  useEffect(() => { if (page !== "report") resetReport(); }, [page, resetReport]);
+  if (page === "report" && report) {
+    return <Sheet visible onClose={onClose}>
+      <ReportChoices heading="Report this session" what={WHAT_IS_SENT_CONTENT} busy={reporting.busy} problem={reporting.problem}
+        onPick={(reason) => reporting.report(report.target, reason, () => {
+          onClose();
+          toast({ text: "Reported. Thanks for telling us.", icon: "flag" });
+        })}
+        onCancel={() => onPage("summary")} />
+    </Sheet>;
+  }
   const settings = state?.settings;
   const edit = state?.edit;
   const displayed = settings?.pending ? requestedSettings(settings) : edit;
@@ -72,6 +92,14 @@ export function SessionSettingsSheet({ page, onPage, onClose, session, state, er
             detail="Summarize earlier turns and keep your draft" disabled={running || !awake || !supports || busy || !!settings.pending}
             onPress={() => void session?.compact()} />
         ) : null}
+      </> : null}
+      {report ? <>
+        <SheetRow label="Report" tone="danger" onPress={() => { haptic("tap"); onPage("report"); }} />
+        {report.hide ? <SheetRow label="Hide content from this person" tone="danger" onPress={() => {
+          const { target, hide } = report;
+          onClose();
+          reporting.block(target, hide!);
+        }} /> : null}
       </> : null}
     </> : page === "handoff" && session && state && handoff ? (
       <SessionHandoffView session={session} state={state} initialPrompt={handoff.prompt} awake={awake} onOpen={handoff.onOpen} />

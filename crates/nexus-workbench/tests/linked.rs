@@ -131,7 +131,8 @@ async fn a_codex_child_of_a_claude_lead_on_gateway_takes_codexs_default_model_an
 }
 
 #[tokio::test]
-async fn on_the_persons_plan_a_child_of_either_agent_runs_on_its_own_login_and_never_moves_the_active_one() {
+async fn on_the_persons_plan_a_child_of_another_agent_runs_on_that_agents_chosen_account_and_never_moves_the_active_one()
+ {
     let accounts_root = std::env::temp_dir().join(format!("nexus-workbench-linked-accounts-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&accounts_root);
     let home = accounts_root.join("home-claude");
@@ -159,7 +160,8 @@ async fn on_the_persons_plan_a_child_of_either_agent_runs_on_its_own_login_and_n
     assert_eq!(lead.account.as_deref(), Some(extra.as_str()));
     // The person picks Claude Code's own login for new sessions; the crew stays on the lead's account.
     s.workbench.use_account(None);
-    // The other agent on the person's plan too: on its own login, never the lead's Claude account.
+    // The other agent on the person's plan too: on its account chosen in Settings (none yet: its own login), never
+    // the lead's Claude account.
     let codex = finished_child(&s, &lead.id, child(SessionAgent::Codex, "Review it")).await;
     assert_eq!((codex.agent, codex.via), (SessionAgent::Codex, Via::Subscription));
     assert_eq!(codex.account, None);
@@ -191,7 +193,14 @@ async fn on_the_persons_plan_a_child_of_either_agent_runs_on_its_own_login_and_n
         },
     )
     .await;
-    assert_eq!(codex_lead.account, Some(codex_account));
+    assert_eq!(codex_lead.account, Some(codex_account.clone()));
+    // A Codex child of the Claude lead starts on the Codex account chosen in Settings, not Codex's own login.
+    let chosen = finished_child(&s, &lead.id, child(SessionAgent::Codex, "Review it again")).await;
+    assert_eq!(chosen.account.as_deref(), Some(codex_account.as_str()));
+    let launch = launches_of(&s, &chosen.id).pop().unwrap_or_else(|| panic!("a launch"));
+    assert_eq!(launch.account_dir, Some(accounts.join("codex").join(&codex_account)));
+    assert_eq!(s.workbench.active_account(), None, "nor does it move the Claude one");
+    // Claude's chosen account is its own login here, so a Claude child of the Codex lead runs there.
     let claude = finished_child(&s, &codex_lead.id, child(SessionAgent::Claude, "Review it")).await;
     assert_eq!(
         (claude.agent, claude.via, claude.account),
@@ -778,8 +787,6 @@ async fn e6_mode_clamp_on_resume() {
                 assert!(launch.args.iter().any(|arg| arg == "model_reasoning_effort=\"low\""));
             }
             // Not among the agents this test runs.
-            #[cfg(feature = "cursor")]
-            SessionAgent::Cursor => unreachable!("not among the agents this test runs"),
             #[cfg(feature = "opencode")]
             SessionAgent::Opencode => unreachable!("not among the agents this test runs"),
             #[cfg(feature = "grok")]

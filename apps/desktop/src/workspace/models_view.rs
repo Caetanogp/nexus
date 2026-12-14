@@ -10,6 +10,7 @@ use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
+use super::model_menu::{maker_mark, provider_model_maker};
 use super::{Place, View, Workspace, glyph};
 use crate::catalog::{self, CatalogModel, CatalogProvider};
 use crate::model::{maker_name, older_ids};
@@ -75,7 +76,7 @@ impl Workspace {
         }
         self.reset_chat(cx);
         self.set_view(View::Models, cx);
-        self.open_chat.set_title("Models".into());
+        self.open_chat.edit_head(cx, |head| head.set_title("Models".into()));
         // The catalog comes with the model list; the Providers tab also reads the providers.
         account_gateway.list_models();
         account_gateway.list_providers();
@@ -257,6 +258,10 @@ impl Workspace {
                                     h_flex()
                                         .min_w(px(0.))
                                         .gap(px(8.))
+                                        .when_some(
+                                            provider_model_maker(Some(&model.id), Some(&model.maker)),
+                                            |row, maker| row.child(maker_mark(&maker, 14., palette)),
+                                        )
                                         .child(div().truncate().text_color(palette.strong).child(model.name.clone()))
                                         .children(status.map(|status| {
                                             div()

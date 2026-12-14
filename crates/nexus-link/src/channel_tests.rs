@@ -66,33 +66,42 @@ async fn a_trusted_phone_links_and_messages_go_both_ways() {
         "dev_phone",
         &phone_sign,
         ("dev_computer", computer_key),
+        Vec::new(),
+        None,
     );
     let (computer, phone) = tokio::join!(computer, phone);
     let (mut computer, mut phone) = (computer.expect("computer side"), phone.expect("phone side"));
     assert_eq!(computer.device, "dev_phone");
     assert_eq!(phone.device, "dev_computer");
+    let doc = |message: Message| serde_json::to_value(message).expect("json");
     let big = "x".repeat(200_000);
     phone
+        .link
         .outbox
-        .send(Message::Unwatch { thread_id: big.clone() })
+        .send(Out::Doc(doc(Message::Unwatch { thread_id: big.clone() })))
         .await
         .expect("send");
     assert_eq!(
-        computer.inbox.recv().await,
-        Some(Message::Unwatch { thread_id: big }),
+        computer.link.inbox.recv().await,
+        Some(doc(Message::Unwatch { thread_id: big })),
         "a message over one chunk joins back"
     );
     computer
+        .link
         .outbox
-        .send(Message::error(Some("r".into()), "nope", Some("No.")))
+        .send(Out::Doc(doc(Message::error(Some("r".into()), "nope", Some("No.")))))
         .await
         .expect("send");
     assert_eq!(
-        phone.inbox.recv().await,
-        Some(Message::error(Some("r".into()), "nope", Some("No.")))
+        phone.link.inbox.recv().await,
+        Some(doc(Message::error(Some("r".into()), "nope", Some("No."))))
     );
-    drop(phone.outbox);
-    assert_eq!(computer.inbox.recv().await, None, "the phone closing ends the link");
+    drop(phone.link.outbox);
+    assert_eq!(
+        computer.link.inbox.recv().await,
+        None,
+        "the phone closing ends the link"
+    );
 }
 
 #[tokio::test]
@@ -113,6 +122,8 @@ async fn an_unknown_phone_is_refused() {
         "dev_phone",
         &phone_sign,
         ("dev_computer", computer_key),
+        Vec::new(),
+        None,
     );
     let (computer, phone) = tokio::join!(computer, phone);
     assert_eq!(computer.err(), Some(Failure::Auth));
@@ -149,6 +160,7 @@ async fn an_unauthenticated_peer_receives_nothing() {
         device: "dev_phone".into(),
         computer: None,
         sig: auth::b64(&stranger_sign(&auth::auth_message(Side::Phone, &hash))),
+        ..Auth::default()
     });
     assert!(send_message(&mut peer_socket, &mut transport, &claim).await);
     assert_eq!(computer.await.expect("task"), Some(Failure::Auth));
@@ -180,6 +192,8 @@ async fn a_phone_refuses_a_computer_with_another_key_or_another_binding() {
         "dev_phone",
         &phone_sign,
         ("dev_computer", other_key),
+        Vec::new(),
+        None,
     );
     let (_, phone) = tokio::join!(computer, phone);
     assert_eq!(phone.err(), Some(Failure::Auth));
@@ -202,6 +216,8 @@ async fn a_phone_refuses_a_computer_with_another_key_or_another_binding() {
         "dev_phone",
         &phone_sign,
         ("dev_computer", computer_key),
+        Vec::new(),
+        None,
     );
     let (computer, phone) = tokio::join!(computer, phone);
     assert!(

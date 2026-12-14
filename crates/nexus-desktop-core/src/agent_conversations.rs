@@ -149,6 +149,17 @@ pub fn archive_path(id: &str) -> Option<String> {
     action_path(id, "archive")
 }
 
+/// `POST /agent/conversations/{id}/compact`: fold the conversation's older turns into a summary now.
+pub fn compact_path(id: &str) -> Option<String> {
+    action_path(id, "compact")
+}
+
+/// Whether a conversation's body says its last automatic compaction failed: `"compaction": "failed"`. A body without
+/// the field (a server before it) and any other value say no.
+pub fn compaction_failed(body: &Value) -> bool {
+    body.get("compaction").and_then(Value::as_str) == Some("failed")
+}
+
 /// Whether an archive's answer takes the row out of the list: done, or 404 (gone already, or archive is off). Any
 /// other answer keeps it.
 pub fn archive_dropped(status: u16) -> bool {
@@ -491,7 +502,7 @@ mod tests {
         seen.observe(&first, Some("c1"));
         assert!(first.iter().all(|row| !seen.unread(row, Some("c1"))));
 
-        // A reply lands in c2 (an errand, or Slack) and in the open c1: only c2 has the dot.
+        // A reply lands in c2 (from Slack) and in the open c1: only c2 has the dot.
         let later = vec![
             row("c2", "Two", "2026-11-27T11:00:00Z"),
             row("c1", "One", "2026-11-27T10:30:00Z"),
@@ -541,6 +552,23 @@ mod tests {
         assert!(!seen.dot(&server, Some("c1")), "never the open one");
         let local = row("c1", "One", "2026-11-27T11:00:00Z");
         assert!(seen.dot(&local, None), "an older API: the mark kept here");
+    }
+
+    #[test]
+    fn the_compact_path_checks_the_id() {
+        assert_eq!(compact_path("c1").as_deref(), Some("/agent/conversations/c1/compact"));
+        for bad in ["", "..", ".", "a/b", "a b"] {
+            assert_eq!(compact_path(bad), None, "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn a_conversation_says_its_compaction_failed_only_with_the_field_set_to_failed() {
+        assert!(compaction_failed(&json!({"compaction": "failed", "turns": []})));
+        assert!(!compaction_failed(&json!({"turns": []})), "absent: an older server");
+        assert!(!compaction_failed(&json!({"compaction": "later"})), "an unknown value");
+        assert!(!compaction_failed(&json!({"compaction": null})));
+        assert!(!compaction_failed(&json!({"compaction": true})));
     }
 
     #[test]

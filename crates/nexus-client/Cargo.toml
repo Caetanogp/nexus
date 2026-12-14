@@ -15,8 +15,7 @@ autotests = false
 default = []
 # The synchronous client (`blocking::Client`), for the CLI. The async client (`Client`) is always built.
 blocking = ["reqwest/blocking"]
-# The Nexus MCP server's core (`mcp`), for `nexus mcp` and Nexus for desktop. It embeds the crate's copies of the contract
-# and the MCP tool list (`contract/`).
+# The Nexus MCP server's core, for `nexus mcp` and Nexus for desktop. It embeds the MCP contract and tool list.
 mcp = []
 # The machine runner's engine (`runner`): the WebSocket to Gateway, and one dispatch-script run per job. The runner's
 # messages (`runner::protocol`) are always built: they need only serde, so Gateway can share them.

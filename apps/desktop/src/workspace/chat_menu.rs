@@ -33,7 +33,7 @@ impl Workspace {
     /// The title's chevron opens the chat menu; a double click renames. Find is Ctrl F, the menu and the palette; the
     /// Browser is a tab of the right panel (Ctrl Shift B), so the bar keeps only Share and the panel toggle.
     pub(super) fn render_chat_title(&self, palette: Palette, cx: &mut Context<Self>) -> impl IntoElement {
-        let saved = matches!(self.view, View::Chat) && self.open_chat.id().is_some();
+        let saved = matches!(self.view, View::Chat) && self.open_chat.head(cx).id().is_some();
         let open = self.overlay.chat_menu().is_some();
         let title = match self.rename.as_ref().and_then(|open| open.chat_title()) {
             Some(form) if saved => div()
@@ -86,7 +86,7 @@ impl Workspace {
                                 .truncate()
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(palette.foreground)
-                                .child(self.open_chat.title().clone()),
+                                .child(self.open_chat.head(cx).title().clone()),
                         )
                         .child(glyph(Lucide::ChevronDown, palette.faint).size(px(14.)).flex_none())
                         .menu_trigger(
@@ -109,7 +109,7 @@ impl Workspace {
                 .truncate()
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(palette.foreground)
-                .child(self.open_chat.title().clone())
+                .child(self.open_chat.head(cx).title().clone())
                 .into_any_element(),
         };
         // Share shows on a saved chat with messages; while an answer streams it stays in place, dimmed, so nothing
@@ -124,7 +124,7 @@ impl Workspace {
             .text_size(px(13.))
             .child(title)
             .child(div().flex_1())
-            .when(saved && !self.open_chat.entries().is_empty(), |row| {
+            .when(saved && !self.open_chat.entries(cx).is_empty(), |row| {
                 row.child(
                     div()
                         .id("chat-share-button")
@@ -182,7 +182,7 @@ impl Workspace {
                 .child(glyph(icon, if danger { palette.destructive } else { palette.icon }).size(px(16.)))
                 .child(div().flex_1().child(label))
         };
-        let has_messages = !self.open_chat.entries().is_empty();
+        let has_messages = !self.open_chat.entries(cx).is_empty();
         let mut body = menu_box("chat-menu", 240., palette)
             .rounded(px(10.))
             .text_size(px(13.))
@@ -230,7 +230,7 @@ impl Workspace {
                                 .font_weight(FontWeight::MEDIUM)
                                 .hover(|style| style.opacity(0.9))
                                 .on_click(cx.listener(|this, _, window, cx| {
-                                    if let Some(id) = this.open_chat.id().map(String::from) {
+                                    if let Some(id) = this.open_chat.head(cx).id().map(String::from) {
                                         this.delete_chat(id, window, cx);
                                     }
                                 })),
@@ -272,12 +272,12 @@ impl Workspace {
                 .child(
                     item(
                         "chat-archive",
-                        if self.open_chat.archived() {
+                        if self.open_chat.head(cx).archived() {
                             Lucide::ArchiveRestore
                         } else {
                             Lucide::Archive
                         },
-                        if self.open_chat.archived() {
+                        if self.open_chat.head(cx).archived() {
                             "Restore from the archive"
                         } else {
                             "Archive"
@@ -285,8 +285,8 @@ impl Workspace {
                         false,
                     )
                     .on_click(cx.listener(|this, _, _, cx| {
-                        if let Some(id) = this.open_chat.id().map(String::from) {
-                            this.set_chat_archived(id, !this.open_chat.archived(), cx);
+                        if let Some(id) = this.open_chat.head(cx).id().map(String::from) {
+                            this.set_chat_archived(id, !this.open_chat.head(cx).archived(), cx);
                         }
                     })),
                 )
@@ -310,8 +310,8 @@ impl Workspace {
         )
     }
 
-    fn chat_path(&self) -> Option<String> {
-        self.open_chat.id().map(chat_path)
+    fn chat_path(&self, cx: &App) -> Option<String> {
+        self.open_chat.head(cx).id().map(chat_path)
     }
 
     /// Gateway's Markdown export, onto the clipboard or into a file the person picks.
@@ -319,11 +319,11 @@ impl Workspace {
         let Some(account_gateway) = self.account_gateway() else {
             return;
         };
-        let Some(path) = self.chat_path() else { return };
+        let Some(path) = self.chat_path(cx) else { return };
         if download {
             self.overlay.close_chat_menu();
         }
-        let name = markdown_filename(self.open_chat.title());
+        let name = markdown_filename(self.open_chat.head(cx).title());
         let request = account_gateway.text(format!("{path}/export.md"));
         cx.spawn(async move |this, cx| {
             let answer = request.await;
@@ -366,7 +366,7 @@ impl Workspace {
         self.overlay.close_chat_menu();
         self.rename = Some(RenameSlot::open(
             RenameTarget::ChatTitle,
-            self.open_chat.title().to_string(),
+            self.open_chat.head(cx).title().to_string(),
             window,
             cx,
         ));
@@ -378,16 +378,16 @@ impl Workspace {
         let Some(account_gateway) = self.account_gateway() else {
             return;
         };
-        let before = self
-            .open_chat
-            .is(&id)
-            .then(|| self.open_chat.set_title(title.clone().into()));
-        self.chat_sessions.rename(&id, &title);
+        let before = self.open_chat.head(cx).is(&id).then(|| {
+            self.open_chat
+                .edit_head(cx, |head| head.set_title(title.clone().into()))
+        });
+        self.chat_sessions.edit(cx, |sessions| sessions.rename(&id, &title));
         let request = account_gateway.request(Verb::Patch, chat_path(&id), Some(json!({ "title": title })));
         fetch(cx, request, move |this, answer, cx| {
             if let Err(error) = answer {
                 if let Some(before) = before {
-                    this.open_chat.set_title(before);
+                    this.open_chat.edit_head(cx, |head| head.set_title(before));
                 }
                 this.notice = Some(format!("Couldn't rename it: {error}").into());
             }
@@ -403,18 +403,18 @@ impl Workspace {
         };
         self.overlay.close_chat_menu();
         self.overlay.close_row_menu();
-        let open = self.open_chat.is(&id);
+        let open = self.open_chat.head(cx).is(&id);
         if open {
-            self.open_chat.set_archived(archived);
+            self.open_chat.edit_head(cx, |head| head.set_archived(archived));
         }
         if archived {
-            self.chat_sessions.remove(&id);
+            self.chat_sessions.edit(cx, |sessions| sessions.remove(&id));
         }
         let request = account_gateway.request(Verb::Patch, chat_path(&id), Some(json!({ "archived": archived })));
         fetch(cx, request, move |this, answer, cx| {
             if let Err(error) = answer {
                 if open {
-                    this.open_chat.set_archived(!archived);
+                    this.open_chat.edit_head(cx, |head| head.set_archived(!archived));
                 }
                 this.notice = Some(format!("Couldn't change it: {error}").into());
             }
@@ -428,10 +428,10 @@ impl Workspace {
         let Some(account_gateway) = self.account_gateway() else {
             return;
         };
-        self.cancel_chat(&id);
+        self.cancel_chat(&id, cx);
         self.overlay.close_chat_menu();
         self.overlay.close_row_menu();
-        self.chat_sessions.remove(&id);
+        self.chat_sessions.edit(cx, |sessions| sessions.remove(&id));
         let request = account_gateway.request(Verb::Delete, chat_path(&id), None);
         fetch(cx, request, |this, answer, cx| {
             if let Err(error) = answer {
@@ -439,7 +439,7 @@ impl Workspace {
             }
             this.refresh_chat_lists(cx);
         });
-        if self.open_chat.is(&id) {
+        if self.open_chat.head(cx).is(&id) {
             self.start_new_session(window, cx);
         }
         cx.notify();

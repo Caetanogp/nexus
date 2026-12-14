@@ -54,7 +54,7 @@ fn switch(workspace: &Entity<Workspace>, id: &str, cx: &mut VisualTestContext) {
     });
 }
 
-/// Stack a reply to a passage: a row over the composer's text (`stacked_replies.rs`).
+/// Stack a reply to a passage: a row at the top of the composer's box (`stacked_replies.rs`).
 fn stack_reply(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) {
     workspace.update_in(cx, |workspace, window, cx| {
         workspace.begin_reply(
@@ -72,10 +72,10 @@ fn stack_reply(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) {
     });
 }
 
-/// The composer's height after one frame.
+/// The composer's height after one frame: the tray over the box (the queues), the box, and the strip under it.
 fn drawn_height(cx: &mut VisualTestContext) -> Pixels {
     cx.update(|window, cx| window.draw(cx).clear(cx));
-    cx.debug_bounds("composer-surface")
+    cx.debug_bounds("composer-stack")
         .expect("the composer is drawn")
         .size
         .height

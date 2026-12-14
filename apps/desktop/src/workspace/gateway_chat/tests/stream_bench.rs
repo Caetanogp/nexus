@@ -55,8 +55,8 @@ fn stream_history_benchmark(cx: &mut TestAppContext) {
                     }
                 })
                 .collect();
-            workspace.open_chat.set_entries(entries);
-            workspace.open_chat.set_next_id(HISTORY);
+            workspace.open_chat.set_entries(entries, cx);
+            workspace.open_chat.set_next_id(HISTORY, cx);
         });
         // Parse the stored answers before the clock starts.
         cx.run_until_parked();
@@ -70,13 +70,13 @@ fn stream_history_benchmark(cx: &mut TestAppContext) {
             cx.run_until_parked();
         }
         let elapsed_ms = start.elapsed().as_secs_f64() * 1000.;
-        workspace.read_with(cx, |workspace, _| {
-            assert_eq!(workspace.open_chat.entries().len(), HISTORY + 2);
+        workspace.read_with(cx, |workspace, cx| {
+            assert_eq!(workspace.open_chat.entries(cx).len(), HISTORY + 2);
             assert_eq!(
-                workspace.open_chat.entries().last().expect("answer").streamed,
+                workspace.open_chat.entries(cx).last().expect("answer").streamed,
                 final_text
             );
-            for entry in workspace.open_chat.entries()[..HISTORY]
+            for entry in workspace.open_chat.entries(cx)[..HISTORY]
                 .iter()
                 .filter(|entry| entry.id % 2 == 0)
             {

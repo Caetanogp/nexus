@@ -357,6 +357,48 @@ fn folding_a_branch_hides_its_descendants_but_keeps_its_row() {
 }
 
 #[test]
+fn commands_leave_the_agent_tree_for_their_own_section_and_name_a_sub_agent_owner() {
+    use super::model::{command_owner, commands_of, live_commands};
+    let bash = |seq, id: &str, command: &str, parent: Option<&str>| {
+        event(
+            seq,
+            WbEvent::Tool {
+                id: id.into(),
+                name: "Bash".into(),
+                input: json!({"command": command, "run_in_background": true}),
+                parent: parent.map(str::to_string),
+            },
+        )
+    };
+    let crew = fold_crew(
+        &[
+            tool(1, "builder", None),
+            bash(2, "lead-sh", "cargo test", None),
+            bash(3, "sub-sh", "pnpm dev --port 5173", Some("builder")),
+        ],
+        SessionAgent::Claude,
+    );
+    let rows = visible_rows(&crew, true, None);
+    assert!(
+        rows.agents
+            .iter()
+            .all(|node| node.kind != nexus_workbench::crew_fold::AgentKind::Shell)
+    );
+    let commands = live_commands(&crew);
+    assert_eq!(commands.len(), 2);
+    // The one that serves a port comes first, though it started later.
+    assert!(super::model::port_of(commands[0]).is_some());
+    assert_eq!(rows.commands.len(), 2);
+    assert_eq!(
+        command_owner(&crew, commands[0]).map(|node| node.id.as_str()),
+        Some("builder")
+    );
+    assert!(command_owner(&crew, commands[1]).is_none());
+    assert_eq!(commands_of(&crew, crew.resolve("builder").unwrap()), 1);
+    assert_eq!(commands_of(&crew, crew.lead()), 1);
+}
+
+#[test]
 fn commands_past_the_cut_fold_but_the_cursor_keeps_its_own() {
     use super::model::{COMMANDS_SHOWN, shown_commands};
     let nodes: Vec<_> = (0..COMMANDS_SHOWN + 3)

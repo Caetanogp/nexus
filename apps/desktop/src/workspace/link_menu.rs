@@ -8,7 +8,7 @@ use gpui_kit::*;
 use nexus_workbench::link_menu::{LinkMenu, Preview, Session};
 use std::sync::Arc;
 
-pub(super) type LinkHandler = Arc<dyn Fn(&SharedString, &ClickEvent, &mut Window, &mut App) + Send + Sync>;
+pub(super) use crate::ui::external_link::LinkHandler;
 pub(super) struct LinkPopup {
     menu: Entity<PopupMenu>,
     position: Point<Pixels>,
@@ -128,7 +128,7 @@ impl Workspace {
         }));
         cx.notify();
     }
-    /// A file chip's menu (`file_chips.rs`): Open in Files, Open in app, Reveal in file manager, Copy path. The app and
+    /// A file chip's menu (`file_chips.rs`): Open in Files, Open in default app, Reveal in file manager, Copy path. The app and
     /// the file manager are this computer's, so a server's session has only Files and the path.
     pub(super) fn open_file_menu(
         &mut self,
@@ -156,15 +156,13 @@ impl Workspace {
                     this.open_in_files(reference.path, reference.line, window, cx)
                 });
             }));
-            menu = menu.item(
-                PopupMenuItem::new("Open in app")
-                    .disabled(!openable)
-                    .on_click(move |_, _, cx| {
-                        if let Some(folder) = &app_folder {
-                            let _ = app.update(cx, |this, cx| this.open_reference_in_app(folder, &to_app, cx));
-                        }
-                    }),
-            );
+            menu = menu.item(PopupMenuItem::new("Open in default app").disabled(!openable).on_click(
+                move |_, _, cx| {
+                    if let Some(folder) = &app_folder {
+                        let _ = app.update(cx, |this, cx| this.open_reference_in_app(folder, &to_app, cx));
+                    }
+                },
+            ));
             if folder.is_some() {
                 menu = menu.item(PopupMenuItem::new("Reveal in file manager").on_click(move |_, _, cx| {
                     let _ = reveal.update(cx, |this, cx| this.reveal_reference(&to_reveal, cx));

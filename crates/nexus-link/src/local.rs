@@ -114,6 +114,8 @@ enum Line {
     Gone {
         peer: u64,
     },
+    /// The OS is about to sleep (LINK.md, Reliability): the host says `bye{computer_sleeping}` to its phones.
+    Sleep,
     /// A process that answers requests wants the host's lock: a run hosting hands it over.
     Yield,
 }
@@ -136,6 +138,7 @@ struct Run {
 pub struct Hub {
     runs: Mutex<HashMap<u64, Run>>,
     next: Mutex<u64>,
+    sleep: tokio::sync::Notify,
     wanted: tokio::sync::Notify,
 }
 
@@ -177,6 +180,11 @@ impl Hub {
     /// Waits until a process that answers requests wants this host's lock ([`want`]).
     pub async fn wanted(&self) {
         self.wanted.notified().await;
+    }
+
+    /// Waits for a will-sleep notice ([`will_sleep`]).
+    pub async fn sleep_noticed(&self) {
+        self.sleep.notified().await;
     }
 
     /// Tells every run that the phone on link `peer` is gone.
@@ -248,6 +256,7 @@ impl Hub {
                 }
                 // The next line waits until this one is on the phone's link.
                 Line::Send { peer, message } => reply(peer, message).await,
+                Line::Sleep => self.sleep.notify_waiters(),
                 Line::Yield => self.wanted.notify_waiters(),
                 Line::Deliver { .. } | Line::Gone { .. } => {}
             }
@@ -274,6 +283,22 @@ async fn read_line<R: tokio::io::AsyncBufRead + Unpin>(reader: &mut R) -> Option
             return Some(line);
         }
     }
+}
+
+/// Tells the link host in `dir` that the OS is about to sleep, and waits until it took the notice. Fails when no host
+/// serves there.
+#[cfg(unix)]
+pub async fn will_sleep(dir: &Path) -> io::Result<()> {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let mut stream = tokio::net::UnixStream::connect(dir.join(SOCKET_FILE)).await?;
+    let mut bytes = serde_json::to_vec(&Line::Sleep).map_err(io::Error::other)?;
+    bytes.push(b'\n');
+    stream.write_all(&bytes).await?;
+    stream.shutdown().await?;
+    // The host checks who connected when it accepts, so the socket stays open until it has read the line and closed.
+    let mut rest = [0u8; 64];
+    while stream.read(&mut rest).await? > 0 {}
+    Ok(())
 }
 
 /// A run's side: what the host hands it, and a way to answer.
@@ -348,7 +373,7 @@ pub async fn attach(dir: &Path, threads: Vec<String>) -> io::Result<Attachment> 
                 Line::Gone { peer } => {
                     let _ = ended.try_send(peer);
                 }
-                Line::Attach { .. } | Line::Send { .. } | Line::Yield => {}
+                Line::Attach { .. } | Line::Send { .. } | Line::Sleep | Line::Yield => {}
             }
         }
     });
@@ -388,6 +413,13 @@ mod tests {
         let mut bytes = [0u8; 8];
         let _ = getrandom::fill(&mut bytes);
         bytes.iter().map(|b| format!("{b:02x}")).collect()
+    }
+
+    #[test]
+    fn a_sleep_line_reads_back() {
+        let json = serde_json::to_string(&Line::Sleep).expect("json");
+        assert_eq!(json, r#"{"type":"sleep"}"#);
+        assert!(matches!(serde_json::from_str::<Line>(&json), Ok(Line::Sleep)));
     }
 
     #[test]
@@ -444,6 +476,16 @@ mod tests {
         assert_eq!(replies.recv().await, Some((7, Message::Pong { t: 1 })));
         hub.gone(7);
         assert_eq!(run.gone.recv().await, Some(7));
+        let noticed = tokio::spawn({
+            let hub = hub.clone();
+            async move { hub.sleep_noticed().await }
+        });
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        will_sleep(&dir).await.expect("the host takes the notice");
+        tokio::time::timeout(std::time::Duration::from_secs(5), noticed)
+            .await
+            .expect("the will-sleep notice reaches the host")
+            .expect("task");
         let wanted = tokio::spawn({
             let hub = hub.clone();
             async move { hub.wanted().await }

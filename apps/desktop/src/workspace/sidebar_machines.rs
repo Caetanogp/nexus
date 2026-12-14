@@ -274,25 +274,43 @@ impl Workspace {
             .text_color(palette.secondary)
             .cursor_pointer()
             .hover(|style| style.bg(palette.hover).text_color(palette.foreground))
-            .on_click(sb.on(move |sb, _, _, cx| {
-                if !sb.folded_projects.remove(&id) {
-                    sb.folded_projects.insert(id.clone());
-                }
-                cx.notify();
-            }))
+            // It folds as a project does (`Sidebar::fold_project`): its rows close and open over `motion::UI_LONG`.
+            .on_click({
+                let id = id.clone();
+                sb.on(move |sb, _, _, cx| {
+                    let folded = sb.folded_projects.contains(&id);
+                    sb.fold_project(&id, !folded, cx);
+                })
+            })
             .child(cloud_glyph(palette))
             .child(div().flex_1().min_w(px(0.)).truncate().child(project.name))
             .child(super::sidebar::hint(project.machines.len().to_string(), palette));
-        let rows: Vec<AnyElement> = if folded {
-            Vec::new()
-        } else {
+        let expansion = sb
+            .project_fold_motion
+            .get(&id)
+            .copied()
+            .unwrap_or_else(|| super::folder_motion::Transition::settled(if folded { 0. } else { 1. }));
+        let height = project.machines.len() as f32 * ROW;
+        let rows: Vec<AnyElement> = if expansion.visible() {
             project
                 .machines
                 .into_iter()
                 .map(|machine| self.cloud_row(machine, 24., palette, cx).into_any_element())
                 .collect()
+        } else {
+            Vec::new()
         };
-        v_flex().child(head).children(rows).into_any_element()
+        let rows = expansion.draw(
+            div().flex_none().child(v_flex().flex_none().children(rows)),
+            format!("cloud-repo-rows-{}", project.key),
+            move |frame, value| {
+                frame
+                    .h(px(height * value))
+                    .opacity(value)
+                    .when(value < 1., |frame| frame.overflow_hidden())
+            },
+        );
+        v_flex().child(head).child(rows).into_any_element()
     }
 
     /// The cloud machines that need the person: not asleep, and offline, failed or reconnecting. Their state shows

@@ -3,19 +3,25 @@ name: crates
 
 on:
   pull_request:
-    paths: ["crates/**", "Cargo.toml", "Cargo.lock", "rust-toolchain.toml", "rustfmt.toml", "deny.toml", ".cargo/**", "build/**", ".github/workflows/crates.yml"]
+  merge_group:
+    types: [checks_requested]
   push:
     branches: [main]
-    paths: ["crates/**", "Cargo.toml", "Cargo.lock", "rust-toolchain.toml", "rustfmt.toml", "deny.toml", ".cargo/**", "build/**", ".github/workflows/crates.yml"]
+    paths: ["crates/**", "Cargo.toml", "apps/*/Cargo.toml", "Cargo.lock", "rust-toolchain.toml", "rustfmt.toml", "deny.toml", ".cargo/**", "build/**", ".github/workflows/crates.yml", ".github/scripts/ci_changed.py"]
 
 permissions:
   contents: read
 
+# A pull request run cancels the one it replaces. A run on main never does: a release needs a finished green run
+# on the exact commit, so each push to main gets its own group.
 concurrency:
-  group: crates-${{ github.ref }}
-  cancel-in-progress: true
+  group: crates-${{ github.event_name == 'push' && github.sha || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
+  # The paths whose change runs this workflow, the same as push's `paths:` above. Read by the changes job.
+  CI_PATHS: >-
+    crates/** Cargo.toml apps/*/Cargo.toml Cargo.lock rust-toolchain.toml rustfmt.toml deny.toml .cargo/** build/** .github/workflows/crates.yml .github/scripts/ci_changed.py
   CARGO_TERM_COLOR: always
   # No debuginfo: with it, the test binaries filled the runner's disk and the linker died with SIGBUS (signal 7).
   CARGO_PROFILE_DEV_DEBUG: 0
@@ -23,11 +29,35 @@ env:
   CRATES: --workspace --exclude nexus-desktop-gpui --exclude nexus-cli
 
 jobs:
+  # Whether this change touches CI_PATHS. The required checks must report on every pull request and merge group, so
+  # those events have no `paths:` filter: this job decides, and a skipped job counts as passed. A push to main keeps
+  # its `paths:` filter and always runs. A failed changes job runs the checks (outputs.run is then empty).
+  changes:
+    runs-on: ${{ (github.event_name == 'push' || github.event_name == 'merge_group' || (contains(fromJSON(vars.NEXUS_DEV_LOGINS || '[]'), github.event.pull_request.user.login) && contains(fromJSON(vars.NEXUS_DEV_LOGINS || '[]'), github.triggering_actor))) && vars.RUNNER_OPEN_L || 'ubuntu-latest' }}
+    timeout-minutes: 5
+    outputs:
+      run: ${{ steps.paths.outputs.run }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          # A pull request's merge commit and its first parent, the base branch. A merge group fetches its base.
+          fetch-depth: 2
+          persist-credentials: false
+      - id: paths
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE: ${{ github.event.merge_group.base_sha || 'HEAD^1' }}
+        run: |
+          if [[ "$EVENT" == push ]]; then echo "run=true" >> "$GITHUB_OUTPUT"; exit 0; fi
+          python3 .github/scripts/ci_changed.py "$BASE"
+
   crates:
-    # Boat (RUNNER_OPEN_L) for a push to main, or a pull request whose author and whoever started the run are both
-    # in NEXUS_DEV_LOGINS. Everything else, and either variable unset: ubuntu-latest. This picks a machine; it is not a
-    # security boundary.
-    runs-on: ${{ (github.event_name == 'push' || (contains(fromJSON(vars.NEXUS_DEV_LOGINS || '[]'), github.event.pull_request.user.login) && contains(fromJSON(vars.NEXUS_DEV_LOGINS || '[]'), github.triggering_actor))) && vars.RUNNER_OPEN_L || 'ubuntu-latest' }}
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.run != 'false' }}
+    # Boat (RUNNER_OPEN_L) for a push to main or a merge group (reviewed code, as on main), or a pull request whose
+    # author and whoever started the run are both in NEXUS_DEV_LOGINS. Everything else, and either variable unset:
+    # ubuntu-latest. This picks a machine; it is not a security boundary.
+    runs-on: ${{ (github.event_name == 'push' || github.event_name == 'merge_group' || (contains(fromJSON(vars.NEXUS_DEV_LOGINS || '[]'), github.event.pull_request.user.login) && contains(fromJSON(vars.NEXUS_DEV_LOGINS || '[]'), github.triggering_actor))) && vars.RUNNER_OPEN_L || 'ubuntu-latest' }}
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
@@ -46,12 +76,28 @@ jobs:
       - uses: taiki-e/install-action@f7e5d7c961414b23f5b25b2da9294395d08513ad # v2.87.26
         with:
           tool: cargo-nextest@0.9.146,cargo-deny@0.20.2
+      # CEF's distribution goes outside target/, as in desktop.yml: since nexus-desktop-web is a crate here, this job
+      # builds cef-dll-sys too, and rust-cache deletes the files of a saved target/cef. A run on that cache then failed
+      # with no archive.json.
+      - name: CEF outside target
+        run: echo "CEF_PATH=${{ runner.temp }}/cef" >> "$GITHUB_ENV"
       # Caches ~/.cargo and target/. Saves on main only, so pull requests from forks only read it.
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: cargo fmt
         run: cargo fmt --all -- --check
+      # CI builds every crate with rust-toolchain.toml's toolchain only, so that is the one rust-version a crate can claim.
+      - name: rust-version equals rust-toolchain.toml
+        run: |
+          channel="$(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml)"
+          wrong="$(cargo metadata --locked --no-deps --format-version 1 \
+            | jq -r --arg want "$channel" '.packages[] | select(.rust_version != $want) | "\(.name): \(.rust_version // "none")"')"
+          if [[ -n "$wrong" ]]; then
+            echo "::error::Every crate's rust-version must be $channel, rust-toolchain.toml's channel. Set rust-version.workspace = true:"
+            echo "$wrong"
+            exit 1
+          fi
       # --all-features turns on each crate's test fakes. crates/clippy.toml bans Command::new where it matters.
       - name: cargo clippy
         run: cargo clippy --locked $CRATES --all-targets --all-features -- -D warnings

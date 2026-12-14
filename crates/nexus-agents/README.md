@@ -1,6 +1,6 @@
 # nexus-agents
 
-`nexus-agents` names the coding agents Nexus launches: Claude Code, Codex, Antigravity, Cursor and OpenCode.
+`nexus-agents` names the coding agents Nexus launches: Claude Code, Codex, Antigravity, OpenCode and Grok.
 Each agent is a type of its own. The closed `Agent` enum names them in ids, serde and dispatch.
 Each agent's `AgentEntry` holds its plain facts: its id, its command, how it installs and how it signs in.
 

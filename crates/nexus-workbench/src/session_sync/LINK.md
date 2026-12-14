@@ -118,10 +118,11 @@ JSON document. Reassemble chunks into one JSON object; max 16 MiB per object. Un
 compatibility); unknown fields → ignore.
 
 - `hello` (computer → phone, right after auth):
-  `{"type":"hello","name","generation","capabilities":[…],"direct":["ws://…/v1/link"],"serverTime":"<RFC3339>"}`
+  `{"type":"hello","name","generation","capabilities":[…],"direct":["ws://…/v1/link"],"serverTime":"<RFC3339>"}`,
+  and `"directTls":{"cert","urls":["wss://…/v1/link"]}` while `direct` is non-empty (section 10.9)
 - `ping` / `pong` `{"type":"ping","t":<ms>}` → `{"type":"pong","t":<same>}`. Either side pings after 15 s without
   receiving anything; 45 s of silence = dead → close and reconnect (phone) / drop the peer (computer). These are the
-  only heartbeats. They never reach Gateway's database.
+  only heartbeats. They never reach Gateway's database. Section 10.3 shortens them to 10 s and 30 s.
 - Computer requests (projects, branches, start, settings, changes, compact, handoff, describe…):
   `{"type":"request","id":"<uuid>","request":<the same JSON the phone seals today for /v1/computers/{id}/requests>}`
   → `{"type":"reply","id","reply":<the same JSON the computer seals today as the reply>}`.
@@ -179,12 +180,147 @@ and falls back to the mailbox only for computers that don't speak the link.
 
 WebRTC/ICE/STUN/TURN hole punching, PC-controls-PC, push notifications.
 
+## 10. Reliability (feature `resume`)
+
+Both sides must offer the feature to use it; with either side lacking it, sections 4–5 apply unchanged.
+
+### 10.1 Negotiation and sessions
+
+- Phone `auth` adds `"features":["resume"]` and, when it is reconnecting to a computer it was linked to,
+  `"resume":{"session":"<id>","n":<highest message number it processed from the computer>}`.
+- Computer `hello` adds `"features":["resume"]`, `"session":"<id>"` (base64url, 16 random bytes, new per link
+  session) and `"resumed":true|false`. When `resumed` is true it also has `"n":<highest number it processed from the
+  phone>` and `session` equals the one asked for.
+- The computer keeps a link session for 120 s after its link drops (watches, unacked messages, numbering), at most 4
+  sessions per phone device (oldest evicted). A session is resumable only by the same phone device (proven by `auth`),
+  only within those 120 s, and only if the computer's buffer still holds every message after the phone's `n`.
+
+### 10.2 Numbering and acks
+
+- Every message except `auth`, `hello`, `ping`, `pong`, `ack` and `bye` carries `"n"`: 1, 2, 3… per direction per
+  link session (a resumed session continues the numbering).
+- A receiver processes messages in order. `n` ≤ the last processed: duplicate (from replay), drop it silently.
+  `n` > last + 1: a gap, which is a protocol error — close (code 4000) and resume.
+- `{"type":"ack","n":<highest processed>}`: sent once 32 numbered messages are unacked or 250 ms after the first
+  unacked one arrives, and before a graceful close. The sender then drops every buffered message ≤ `n`.
+- Each side buffers what it sent and has not had acked: at most 1024 messages or 8 MiB. Past that the session is marked
+  not resumable (keep running; the next reconnect just won't resume).
+- On `resumed:true`, each side first re-sends its buffered messages after the other side's `n`, in order, then
+  continues. On `resumed:false` (or no feature): drop buffers; the phone re-sends `watch` for each open session with its
+  last seq, and a command that had no `command.state` becomes "unconfirmed" and keeps its id (the computer's
+  never-run-twice reservation dedupes a resend).
+
+### 10.3 Liveness (replaces section 5's 15 s / 45 s)
+
+- Either side sends `ping` when it has sent nothing for 10 s; 30 s with nothing received means the link is dead.
+- Phone: one reconnect supervisor per computer. Backoff 1 s, ×2, max 30 s, jitter ×[0.5, 1.0]; reset only after a
+  link has stayed up 60 s. HTTP 429/503 with `Retry-After` from Gateway: wait that long plus 0–5 s of jitter.
+- Phone, on a network change: ping the current link with a 3 s timeout and at the same time dial a replacement (with
+  `resume`). A replacement that opens takes over even if the current link answered: the computer moves a resumed session
+  to its newest link and closes the one before with `replaced`, so closing the replacement would leave the phone on a
+  link the computer already let go. With no replacement, keep the current link if it answered and close it if not. The
+  phone ignores a `replaced` on the link being replaced while its own replacement is in flight. The same holds for the
+  move from the relay to a direct address.
+- Computer's Gateway host connection: same backoff and `Retry-After` rules.
+
+### 10.4 Status and reasons
+
+- `{"type":"bye","reason":"<code>"}` is sent (authenticated, inside the link) right before an intentional close.
+  Reasons: `replaced` (a newer link from this phone took over), `revoked` (this phone was removed), `remote_control_off`,
+  `policy`, `computer_sleeping` (sent on the OS will-sleep notice), `shutting_down`, `signed_out`.
+- WebSocket close codes from the computer as a fallback: 4000 protocol, 4001 replaced, 4002 revoked,
+  4003 remote_control_off, 4004 policy, 4005 computer_sleeping, 4006 shutting_down. Relay codes keep their meaning
+  (1000 `replaced` = another link host took over the computer, 1008 access ended, 1012 Gateway restart, 1013 host did
+  not open in time). The phone trusts `bye` over a close code (the relay could forge a close code, not a `bye`).
+- `computer_sleeping` and `shutting_down` end the link session, not only the link: the phone's next link starts a new
+  session (`resumed:false`), re-sends its watches from their last seq, and keeps a command with no `command.state` as
+  unconfirmed. This is on purpose. A shutdown or a hand-over to another host process takes the session with it. A
+  sleep mostly outlasts the 120 s a session is kept, and the computer cannot time the keep across a sleep (a monotonic
+  clock stops while macOS sleeps, so a kept session would look fresh after hours).
+- Computer link host state, shown on the desktop's Remote control panel, in `nexus devices serve`, and in the
+  `nexus claude` / `nexus codex` footer: `off`, `connecting`, `ready` (relay up and/or direct listening; number of
+  linked phones), or `error` with a reason: `signed_out`, `revoked`, `replaced`, `network`, `proxy`, `gateway_restart`,
+  `remote_control_off`, `policy`.
+- Phone, per computer: `direct`, `relay`, `connecting`, `asleep`, `offline`, or `error` with a plain-language reason.
+
+### 10.5 Keep awake
+
+- While Remote control is on and any agent turn is running on the computer, block idle sleep (macOS IOKit power
+  assertion, Linux systemd-inhibit, Windows PowerSetRequest) — reuse the desktop's existing keep-awake code.
+- Setting "Keep this computer awake while Remote control is on" (default off; on laptops only while on power).
+- Neither blocks a sleep the person asks for. On the OS will-sleep notice, send `bye{computer_sleeping}` to linked
+  phones.
+
+### 10.6 Proxy
+
+- The computer's relay connection follows `HTTPS_PROXY` / `https_proxy` / `HTTP_PROXY` / `http_proxy` and `NO_PROXY` /
+  `no_proxy` via an HTTP CONNECT tunnel (optional `user:pass@` basic auth in the proxy URL). The direct LAN path never
+  uses a proxy.
+
+### 10.7 Fixture
+
+- The computer side writes `packages/kit/src/link/resume-v1.fixture.json`: a plaintext transcript (the JSON messages,
+  before Noise) of: link 1 with numbered messages and acks, a drop with unacked messages both ways, link 2 with
+  `auth.resume` → `hello.resumed:true` → both replays → continued numbering; and a failed resume (`resumed:false`).
+  The phone side replays it against its implementation.
+
+### 10.8 Review decisions (apply to v1 itself)
+
+- **Gateway origin** (prologue, relay proof): the browser's origin: lowercase scheme and host, no userinfo, no path,
+  and the scheme's default port dropped (`https://GW.example:443/api` → `https://gw.example`; `http://127.0.0.1:8080`
+  stays). Shared cases in `packages/kit/src/link/origin-v1.fixture.json` (`[{"input","origin"}]`), tested on both
+  sides.
+- **Errors name their watch**: `{"type":"error","id"?,"threadId"?,"code","message"}`. Every error about a watch carries
+  `threadId` (`unknown_thread`, `content_stays`, a watch that has to end). The phone removes that watch and falls back
+  to Gateway's stream for the thread; for `unknown_thread` it first re-sends the watch after 5 s, up to 3 times (a
+  `nexus claude` run may be re-attaching to the host).
+- **Replies always route**: every `reply.reply` carries `requestId` and `computerId` copied from the request whenever
+  the request's `id` is readable, including refusals. The phone, on the link, accepts a reply missing them (the link
+  already matched it by `id`) but still rejects one where they are present and wrong.
+- **Auth order**: the computer reads and verifies the phone's `auth` before it sends its own. (No wire change: the
+  phone already sends its `auth` right after message 2 without waiting.)
+- **Direct path and Gateway**: the direct path carries traffic without Gateway, but identity re-checks of a linked
+  phone (every 60 s) need the directory. If Gateway is unreachable, the computer keeps using the last verified
+  directory for up to 10 min, then fails closed (drops the link, refuses new handshakes). Section 3 says this.
+- **Backpressure**: nothing the computer sends on a link may be dropped silently. Sends wait for room in a bounded
+  outbox; if a watch has to end anyway it sends an `error` with `threadId` first.
+- **Direct listener** runs only while Remote control is on.
+
+### 10.9 Direct path over TLS (Android)
+
+Android release builds refuse cleartext `ws://`, and Android has no rule that allows it for private addresses only
+(iOS has `NSAllowsLocalNetworking`). So the direct listener also speaks TLS, and Android dials it with the
+certificate pinned. TLS adds no trust: the Noise handshake and `auth` inside still authenticate both ends exactly as
+before. It only satisfies Android's rule.
+
+- **One port, both kinds.** The direct listener reads the first byte of each accepted connection without consuming it.
+  `0x16` (a TLS handshake record) → TLS server handshake, then the WebSocket upgrade on `/v1/link` inside it. Anything
+  else → the plain WebSocket upgrade, unchanged. The half-open gate, the per-address rate and `AUTH_DEADLINE` cover
+  the TLS handshake as well (one deadline from accept to an accepted link). TLS 1.2 and 1.3, ALPN `http/1.1`.
+- **Certificate.** One self-signed certificate per computer: ECDSA P-256 with SHA-256, subject CN `Nexus direct
+  link`, no names, validity 2026-01-01 to 2126-01-01. Created on first use and kept in the computer's link folder:
+  `direct-tls.key` (PKCS#8 DER, mode 0600) and `direct-tls.crt` (DER). A pair that is missing, unreadable, or whose
+  key does not match the certificate is replaced by a new one. Never committed to tests: tests create their own.
+- **Pin.** `base64url(SHA-256(certificate DER))`, no padding.
+- **`hello.directTls`**: `{"cert":"<pin>","urls":["wss://192.168.1.20:49200/v1/link", …]}`. The same addresses and
+  port as `direct`, with the scheme `wss`, in the same order. Present only while `direct` is non-empty. `direct`
+  keeps its `ws://` URLs unchanged for phones that don't read `directTls`. The pin comes inside the authenticated link,
+  so it is as trustworthy as the computer's identity.
+- **Android phone.** Dials only `directTls` URLs, with the pin: its TLS client accepts exactly the leaf certificate
+  whose SHA-256 equals the pin, and ignores names, dates and the chain. Any other certificate ends that attempt; it
+  never falls back to `ws://`. Link-local IPv6 URLs (with a `%25` zone) are skipped. It remembers `{url, cert}` per
+  computer; a remembered entry with no `cert` is not dialled. A computer whose `hello` has no `directTls` (an older
+  one) stays on the relay.
+- **iOS phone.** Unchanged: `ws://` from `direct`.
+
 ## This repository
 
 `crates/nexus-link` is the wire: the Noise handshake (`noise.rs`), the signed texts (`auth.rs`), the framing
 (`frame.rs`), the messages (`message.rs`), one link over a WebSocket (`channel.rs`), the Gateway host connection
-(`gateway.rs`), the direct listener (`direct.rs`) and the host lock and run socket (`local.rs`).
+(`gateway.rs`), the direct listener (`direct.rs`), its TLS certificate and pin (`direct_tls.rs`, section 10.9) and the
+host lock and run socket (`local.rs`).
 `tests/vectors.rs` checks the cacophony vector, and `tests/fixture.rs` writes and checks the shared fixture.
+`tests/direct_tls.rs` dials a loopback direct listener over TLS with the certificate pinned, and plain, on one port.
 
 `crates/nexus-workbench/src/device_link/` is the computer's side.
 The host answers a thread only when its `Computer` owns it: the desktop app and `nexus devices serve` own every session
@@ -211,8 +347,50 @@ The device link and its host read a cached directory (`session_sync/gateway/cach
 It stands 10 minutes, and a device it does not know reads it again.
 While a phone is linked, the directory is read again at least once a minute, and each linked phone is checked again
 against it, so a phone revoked elsewhere is dropped within a minute.
-The mailbox never uses that cache: each read of commands or requests, each key preparation and each presence verifies
-a directory read from Gateway, so a revocation takes effect at the next read.
+The mailbox does not keep that cache 10 minutes: each read of commands or requests, each key preparation and each
+presence verifies a directory read from Gateway at most 5 seconds before. A revocation takes effect within 5 seconds.
+Callers that ask at once share one read, so an active session does not read the device list on every upload.
+Pairing reads it now.
 The organization's settings, which carry the content policy, stand one minute.
 
 `legacy_mailbox` is `Config::legacy_mailbox`; `NEXUS_LEGACY_MAILBOX=0` turns the mailbox loops off.
+
+### Reliability here
+
+`nexus-link/src/session.rs` is section 10's sessions: `Core` numbers, acks, buffers and replays with no I/O, and
+`Sessions` runs each session in a task between the app and whichever link carries it now. The app's sends wait: the session takes
+its next message only while a link carries it and once the last is on that link, so through a drop a watch waits for
+the resume instead of filling the buffer, and a `command.state` or `reply` is never lost. A link that resumes joins
+its kept session, so the session's watches and pending commands go on; a phone without `resume` gets a session with no
+numbers that ends with its link. `channel.rs` carries JSON documents and close codes; it pings after 10 s without
+sending and drops a link silent for 30 s, for every phone (an older phone answers the pings, so it is never dropped
+early). `tests/resume_fixture.rs` writes and checks `packages/kit/src/link/resume-v1.fixture.json` and replays it
+against `Sessions`.
+
+`gateway.rs` reports the relay's state to the host (`Relay`), backs off 1 s ×2 to 30 s with jitter ×[0.5, 1.0],
+resets after 60 s up, and waits out a 429 or 503's `Retry-After` plus 0–5 s. A dial refused with 401 is `signed_out`,
+403 `revoked`, a proxy's refusal `proxy`; a relay close 1000 is `replaced`, 1008 `revoked`, 1012 `gateway_restart`, any
+other loss `network`. `dial.rs` tunnels through the environment's proxy with HTTP CONNECT; the direct listener never
+dials.
+
+`direct.rs` peeks at each connection's first byte and runs the TLS handshake for `0x16`, the plain upgrade otherwise,
+all inside one `AUTH_DEADLINE`. `direct_tls.rs` keeps the certificate pair (`direct-tls.key`, `direct-tls.crt`) in the
+link folder, makes it with `rcgen` on first use, and replaces a pair that is missing, unreadable or mismatched. The
+host loads it when the direct listener starts and fills `hello.directTls` from the listener's URLs and the pin
+(`device_link/host.rs`, `Host::hello`). A pair that cannot be read or made leaves the listener plain-only, with no
+`directTls`.
+
+The host says `bye` before each close it chooses: `signed_out` when the account changes or signs out, `revoked` when the
+directory no longer trusts this computer or a linked phone, `remote_control_off` and `policy` when the switch or the
+content policy turns Remote control off, `computer_sleeping` on the OS will-sleep notice, and `shutting_down` when it
+stops. It writes its state to `host.state` in its link folder when it changes (`device_link/state.rs`); readers in
+other processes read `off` while no host holds the folder's lock. `control::Settings::link` carries it to the desktop's
+Remote control panel, `nexus devices serve` prints each change, and a `nexus claude` or `nexus codex` run prints it in
+its footer (and as `link` in its JSON summary).
+
+The desktop app's keep-awake worker (`apps/desktop/src/keep_awake.rs`) holds idle sleep while Remote control is on and
+an agent turn runs here, and the whole time Remote control is on when Settings › Keep awake says so (on a laptop, only
+on power). On macOS the app sends the will-sleep notice to the link host through its socket
+(`crates/nexus-desktop-services/src/will_sleep.rs`, `local::will_sleep`). Linux and Windows have no will-sleep hook yet, and
+`nexus devices serve` neither holds the computer awake nor watches for sleep: its phones learn of a sleep from the
+link's silence.

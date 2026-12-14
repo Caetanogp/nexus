@@ -1,25 +1,27 @@
 //! A setup check: Gateway made this cloud machine to check a project's setup on a clean machine. `cloud.json` then has
-//! `"check": { "projectId", "version", "script" }`: the project, the setup version it checks (null: the primary
-//! repository's own `.agents/setup`), and that version's script. The machine's own setup ([`crate::cloud`]) clones the
-//! project's repositories and runs the script in place of `.agents/setup`. The host tells Gateway how it went, with the
-//! machine's own Nexus token:
+//! `"check": { "projectId", "version", "script" }`: the project, the setup version it checks (null: the project has
+//! no saved script), and that version's script. The machine's own setup ([`crate::cloud`]) clones the project's
+//! repositories and runs the script in the project's folder, or the Nexus default when there is none. The host tells
+//! Gateway how it went, with the machine's own Nexus token:
 //!
 //! `POST /v1/projects/{projectId}/setup/status` with `{ "machineId", "version", "status", "commit"?, "failedStep"? }`.
 //!
 //! `verifying` when it starts, then `ok` with the primary's commit, or `failed` with the step that failed, in plain
-//! words. A failed clone has no commit. A project with no setup script at all fails too, so the person sees what to
-//! add. Gateway deletes the machine once it has the answer.
+//! words. A failed clone has no commit. A setup is never required: a project with no saved script runs the default,
+//! and a ready setup is `ok`. Gateway deletes the machine once it has the answer.
 
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
 use nexus_client::Client;
+use nexus_workbench::cloud_setup::{FailureReport, ReportOutput};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::cloud::{CloudFile, Sources};
 use crate::files::Credentials;
+use crate::secrets::{Redactor, UNAVAILABLE, Unavailable, UploadSecrets};
 use crate::server::Server;
 
 /// `cloud.json`'s `check`.
@@ -46,19 +48,19 @@ pub struct Outcome {
     pub ok: bool,
     pub commit: Option<String>,
     pub step: Option<String>,
+    output: Option<Arc<ReportOutput>>,
 }
 
 /// Where the setup stands, as the check reads it.
 pub enum Seen<'a> {
     Running,
-    /// Ready, in `folder`; `scripted` when a setup script ran (the saved one, or the repository's own).
+    /// Ready, in `folder`: the saved script, or the Nexus default, ran.
     Ready {
         folder: &'a Path,
-        scripted: bool,
     },
-    /// Failed with `reason`; `folder` when the clone stands, so what failed was the script.
+    /// Failed with a report. The folder is present when the clone stands.
     Failed {
-        reason: &'a str,
+        report: &'a FailureReport,
         folder: Option<&'a Path>,
     },
     /// Gateway gave no access to the repository.
@@ -69,38 +71,26 @@ pub enum Seen<'a> {
 pub fn outcome(seen: Seen, repo: &str, commit: &dyn Fn(&Path) -> Option<String>) -> Option<Outcome> {
     Some(match seen {
         Seen::Running => return None,
-        Seen::Ready { folder, scripted: true } => Outcome {
+        Seen::Ready { folder } => Outcome {
             ok: true,
             commit: commit(folder),
             step: None,
+            output: None,
         },
-        Seen::Ready {
-            folder,
-            scripted: false,
-        } => Outcome {
+        Seen::Failed { report, folder } => Outcome {
             ok: false,
-            commit: commit(folder),
-            step: Some(format!(
-                "No setup script: add .agents/setup to {repo}, or save a setup for the project"
-            )),
-        },
-        Seen::Failed {
-            reason,
-            folder: Some(folder),
-        } => Outcome {
-            ok: false,
-            commit: commit(folder),
-            step: Some(format!("Running the setup script: {reason}")),
-        },
-        Seen::Failed { reason, folder: None } => Outcome {
-            ok: false,
-            commit: None,
-            step: Some(format!("Cloning {repo}: {reason}")),
+            commit: folder.and_then(commit),
+            step: Some(match folder {
+                Some(_) => format!("Running the setup script: {}", report.reason),
+                None => format!("Cloning {repo}: {}", report.reason),
+            }),
+            output: report.output.clone(),
         },
         Seen::Withdrawn => Outcome {
             ok: false,
             commit: None,
             step: Some(format!("Cloning {repo}: Nexus could not get access to the repository")),
+            output: None,
         },
     })
 }
@@ -148,7 +138,13 @@ fn head(folder: &Path) -> Option<String> {
 
 /// Runs the check's reports while the machine's setup runs: `verifying` first, then how it ended. Returns at once when
 /// `file` names no check.
-pub async fn watch(server: Arc<Server>, sources: Sources, file: CloudFile, repo: String) {
+pub(crate) async fn watch(
+    server: Arc<Server>,
+    sources: Sources,
+    file: CloudFile,
+    repo: String,
+    secrets: UploadSecrets,
+) {
     let Some(check) = file.check.clone() else {
         return;
     };
@@ -157,24 +153,21 @@ pub async fn watch(server: Arc<Server>, sources: Sources, file: CloudFile, repo:
     loop {
         let view = server.api.cloud_setup();
         let folder = server.api.cloud_setup_folder();
-        let script = check.script.is_some()
-            || folder
-                .as_ref()
-                .is_some_and(|(folder, _)| folder.join(".agents/setup").is_file());
+        let failure = server.api.cloud_setup_failure_report();
         let seen = match view.state {
             "ready" => match &folder {
-                Some((folder, _)) => Seen::Ready {
-                    folder,
-                    scripted: script,
-                },
+                Some((folder, _)) => Seen::Ready { folder },
                 None => Seen::Running,
             },
-            "failed" => Seen::Failed {
-                reason: view.reason.as_deref().unwrap_or("The setup failed"),
-                folder: folder
-                    .as_ref()
-                    .filter(|(_, kept)| *kept)
-                    .map(|(folder, _)| folder.as_path()),
+            "failed" => match &failure {
+                Some(report) => Seen::Failed {
+                    report,
+                    folder: folder
+                        .as_ref()
+                        .filter(|(_, kept)| *kept)
+                        .map(|(folder, _)| folder.as_path()),
+                },
+                None => Seen::Running,
             },
             // Idle once claimed: Gateway withdrew the repository's access.
             "idle" if said_verifying => Seen::Withdrawn,
@@ -182,11 +175,11 @@ pub async fn watch(server: Arc<Server>, sources: Sources, file: CloudFile, repo:
         };
         match outcome(seen, &repo, &head) {
             Some(outcome) => {
-                send(&sources, &file, &check, Some(&outcome)).await;
+                send(&sources, &file, &check, Some(&outcome), &secrets).await;
                 return;
             }
             None if !said_verifying => {
-                send(&sources, &file, &check, None).await;
+                send(&sources, &file, &check, None, &secrets).await;
                 said_verifying = true;
             }
             None => {}
@@ -199,7 +192,13 @@ pub async fn watch(server: Arc<Server>, sources: Sources, file: CloudFile, repo:
 }
 
 /// Sends a report, a few times when Gateway does not answer. Gateway's refusal is only logged.
-async fn send(sources: &Sources, file: &CloudFile, check: &CheckFile, outcome: Option<&Outcome>) {
+async fn send(
+    sources: &Sources,
+    file: &CloudFile,
+    check: &CheckFile,
+    outcome: Option<&Outcome>,
+    secrets: &UploadSecrets,
+) {
     let Some(credentials) = Credentials::load(&sources.credentials) else {
         eprintln!("nexus-host: a setup check without the machine's Nexus key; no report");
         return;
@@ -213,11 +212,31 @@ async fn send(sources: &Sources, file: &CloudFile, check: &CheckFile, outcome: O
         &gateway,
         Some(credentials.token.clone()),
     ));
-    let body = body(&file.machine_id, check, outcome);
+    secrets.values.remember([credentials.token.as_str()]);
+    send_report(&client, &file.machine_id, check, outcome, secrets).await;
+}
+
+async fn send_report(
+    client: &Client,
+    machine_id: &str,
+    check: &CheckFile,
+    outcome: Option<&Outcome>,
+    secrets: &UploadSecrets,
+) {
     for attempt in 0..5u32 {
+        let Ok(redactor) = secrets.snapshot().await else {
+            eprintln!("nexus-host: setup report withheld. {UNAVAILABLE}");
+            return;
+        };
+        let report = outcome.cloned();
+        let Ok(Ok(report)) = tokio::task::spawn_blocking(move || redact_report(report, &redactor)).await else {
+            eprintln!("nexus-host: setup report withheld. {UNAVAILABLE}");
+            return;
+        };
+        let body = body(machine_id, check, report.as_ref());
         // Inline, so scripts/api-requirement.mjs reads the operation (`POST /v1/projects/{}/setup/status`).
         match client
-            .post(&format!("/v1/projects/{}/setup/status", check.project_id), body.clone())
+            .post(&format!("/v1/projects/{}/setup/status", check.project_id), body)
             .await
         {
             Ok(_) => return,
@@ -233,9 +252,71 @@ async fn send(sources: &Sources, file: &CloudFile, check: &CheckFile, outcome: O
     }
 }
 
+fn redact_report(mut report: Option<Outcome>, redactor: &Redactor) -> Result<Option<Outcome>, Unavailable> {
+    redactor.require_available()?;
+    if let Some(outcome) = &mut report
+        && let Some(step) = &mut outcome.step
+    {
+        redactor.content(step)?;
+        if let Some(output) = outcome.output.take() {
+            let (mut stderr, mut stdout) = (output.stderr.clone(), output.stdout.clone());
+            redactor.content(&mut stderr)?;
+            redactor.content(&mut stdout)?;
+            *step = one_line(step);
+            for stream in [&stderr, &stdout] {
+                let remaining = MAX_STEP.saturating_sub(step.chars().count() + 1);
+                let tail: String = stream
+                    .split_whitespace()
+                    .rev()
+                    .flat_map(|word| word.chars().rev().chain(std::iter::once(' ')))
+                    .take(remaining)
+                    .collect::<Vec<_>>()
+                    .into_iter()
+                    .rev()
+                    .collect();
+                if !tail.trim_start().is_empty() {
+                    step.push(' ');
+                    step.push_str(tail.trim_start());
+                }
+            }
+        }
+    }
+    Ok(report)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn setup_status_redacts_captured_output_before_bounding_the_step() {
+        const TOKEN: &str = "fake-setup-token-with-spaces   kept";
+        let directory = tempfile::tempdir().expect("host folder");
+        let secrets = UploadSecrets::for_test(directory.path());
+        crate::files::save_private(
+            &directory.path().join(nexus_credentials::AGENT_ENV_FILE),
+            &format!("GH_TOKEN={TOKEN}\n"),
+        )
+        .expect("credential file");
+        let (url, seen) = crate::test_http::gateway(1, |_, _| json!({})).await;
+        let client = Client::new(crate::gateway::client_options(&url, None));
+        let prefix = "x".repeat(199);
+        let step = format!("{prefix}{TOKEN}");
+        let outcome = Outcome {
+            ok: false,
+            commit: None,
+            step: Some(step.clone()),
+            output: None,
+        };
+
+        send_report(&client, "cm_1", &check(), Some(&outcome), &secrets).await;
+
+        let [(route, bytes)] = seen.await.expect("requests").try_into().expect("one request");
+        assert_eq!(route, "POST /v1/projects/prj_1/setup/status");
+        let body: Value = serde_json::from_slice(&bytes).expect("report JSON");
+        assert_eq!(body["failedStep"], format!("{prefix}[redacted]"));
+        assert_eq!(outcome.step.as_deref(), Some(step.as_str()));
+    }
 
     fn check() -> CheckFile {
         CheckFile {
@@ -245,18 +326,26 @@ mod tests {
         }
     }
 
+    /// A ready setup is `ok`, with or without a saved script: with none, the Nexus default ran.
     #[test]
-    fn a_ready_setup_with_a_script_is_ok_on_its_commit() {
+    fn a_ready_setup_is_ok_on_its_commit_without_a_saved_script() {
         let commit = |_: &Path| Some("abcdef1".to_string());
         let ready = outcome(
             Seen::Ready {
                 folder: Path::new("/home/user/web"),
-                scripted: true,
             },
             "acme/web",
             &commit,
         );
         let ready = ready.unwrap_or_else(|| panic!("ended"));
+        let unsaved = CheckFile {
+            version: None,
+            ..check()
+        };
+        assert_eq!(
+            body("cm_1", &unsaved, Some(&ready)),
+            json!({ "machineId": "cm_1", "version": null, "status": "ok", "commit": "abcdef1" })
+        );
         assert_eq!(
             body("cm_1", &check(), Some(&ready)),
             json!({ "machineId": "cm_1", "version": 2, "status": "ok", "commit": "abcdef1" })
@@ -267,24 +356,12 @@ mod tests {
     fn each_failure_names_its_step() {
         let commit = |_: &Path| Some("abcdef1".to_string());
         let folder = Path::new("/home/user/web");
-        let none = outcome(
-            Seen::Ready {
-                folder,
-                scripted: false,
-            },
-            "acme/web",
-            &commit,
-        );
-        let none = none.unwrap_or_else(|| panic!("ended"));
-        assert!(!none.ok);
-        assert!(
-            none.step
-                .as_deref()
-                .is_some_and(|step| step.starts_with("No setup script"))
-        );
         let script = outcome(
             Seen::Failed {
-                reason: ".agents/setup failed\nnpm ERR! missing",
+                report: &FailureReport {
+                    reason: "The project's setup script could not run as its own user: sudo is missing".into(),
+                    output: None,
+                },
                 folder: Some(folder),
             },
             "acme/web",
@@ -296,11 +373,14 @@ mod tests {
         assert_eq!(sent["commit"], "abcdef1");
         assert_eq!(
             sent["failedStep"],
-            "Running the setup script: .agents/setup failed npm ERR! missing"
+            "Running the setup script: The project's setup script could not run as its own user: sudo is missing"
         );
         let clone = outcome(
             Seen::Failed {
-                reason: "Repository not found.",
+                report: &FailureReport {
+                    reason: "Repository not found.".into(),
+                    output: None,
+                },
                 folder: None,
             },
             "acme/web",
@@ -312,6 +392,61 @@ mod tests {
         assert!(outcome(Seen::Running, "acme/web", &commit).is_none());
         let withdrawn = outcome(Seen::Withdrawn, "acme/web", &commit).unwrap_or_else(|| panic!("ended"));
         assert_eq!(withdrawn.commit, None);
+    }
+
+    #[tokio::test]
+    async fn setup_report_keeps_stderr_after_long_stdout() {
+        const TOKEN: &str = "fake-setup-diagnostic-token";
+        let dir = tempfile::tempdir().expect("host folder");
+        let secrets = UploadSecrets::for_test(dir.path());
+        secrets.values.remember([TOKEN]);
+        let failure = FailureReport {
+            reason: "The project's setup script failed".into(),
+            output: Some(Arc::new(ReportOutput {
+                stdout: format!("{}\nlast stdout line", "npm progress\n".repeat(1_000)),
+                stderr: format!(
+                    "{}\nnpm ERR! missing script: {TOKEN}",
+                    "npm stderr progress\n".repeat(100)
+                ),
+            })),
+        };
+        let report = outcome(
+            Seen::Failed {
+                report: &failure,
+                folder: Some(Path::new("/project")),
+            },
+            "test/project",
+            &|_| None,
+        );
+        let (url, requests) = crate::test_http::gateway(1, |_, _| json!({})).await;
+        let client = Client::new(crate::gateway::client_options(&url, None));
+        send_report(&client, "cm_1", &check(), report.as_ref(), &secrets).await;
+
+        let [(_, bytes)] = requests.await.expect("requests").try_into().expect("one request");
+        let sent: Value = serde_json::from_slice(&bytes).expect("report JSON");
+        let step = sent["failedStep"].as_str().expect("failure step");
+        assert!(step.ends_with("npm ERR! missing script: [redacted]"));
+        assert!(!step.contains(TOKEN));
+        assert!(step.chars().count() <= MAX_STEP);
+    }
+
+    #[test]
+    fn clone_failure_report_keeps_its_reason() {
+        let setup = nexus_workbench::cloud_setup::Setup::default();
+        setup.fail("Repository not found.".into());
+        let failure = setup.failure_report().expect("clone failure");
+        let report = outcome(
+            Seen::Failed {
+                report: &failure,
+                folder: None,
+            },
+            "test/project",
+            &|_| None,
+        );
+        assert_eq!(
+            body("cm_1", &check(), report.as_ref())["failedStep"],
+            "Cloning test/project: Repository not found."
+        );
     }
 
     #[test]

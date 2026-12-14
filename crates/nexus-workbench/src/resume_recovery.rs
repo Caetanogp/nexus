@@ -16,7 +16,7 @@ use futures::future::BoxFuture;
 use crate::driver::Say;
 use crate::event::{SessionAgent, ThreadStatus, WbEvent};
 use crate::store::ThreadRecord;
-use crate::{Result, Workbench};
+use crate::{Result, StartTurn, Workbench};
 
 /// What the log says when the session went on from Nexus's copy.
 pub const UNRESUMED: &str =
@@ -31,15 +31,21 @@ const REOPENED: &str = "Your saved copy of this conversation could not be opened
 pub(crate) struct Resend {
     say: Say,
     seq: i64,
-    person: bool,
+    turn: StartTurn,
 }
 
 impl Resend {
     /// The launch's message, when the launch resumes a conversation Claude Code may no longer have. `say` is the
     /// message as the person sent it, before notes for the resumed conversation were put in front of it.
-    pub(crate) fn keep(agent: SessionAgent, resumes: bool, say: Option<Say>, seq: i64, person: bool) -> Option<Resend> {
+    pub(crate) fn keep(
+        agent: SessionAgent,
+        resumes: bool,
+        say: Option<Say>,
+        seq: i64,
+        turn: StartTurn,
+    ) -> Option<Resend> {
         let say = say.filter(|_| resumes && agent == SessionAgent::Claude)?;
-        matches!(say, Say::User { .. } | Say::Steer { .. }).then_some(Resend { say, seq, person })
+        matches!(say, Say::User { .. } | Say::Steer { .. }).then_some(Resend { say, seq, turn })
     }
 
     /// The message's number (its `User` event).
@@ -47,13 +53,17 @@ impl Resend {
         self.seq
     }
 
+    pub(crate) fn is_idle_result(&self) -> bool {
+        self.turn == StartTurn::IdleResult
+    }
+
     /// The message for the fresh conversation: what was said before it first, as a fork from an earlier turn has it.
-    fn seeded(self, seed: Option<String>) -> (Say, i64, bool) {
-        let Resend { mut say, seq, person } = self;
+    fn seeded(self, seed: Option<String>) -> (Say, i64, StartTurn) {
+        let Resend { mut say, seq, turn } = self;
         if let (Some(seed), Say::User { text, .. } | Say::Steer { text, .. }) = (seed, &mut say) {
             *text = format!("{seed}{text}");
         }
-        (say, seq, person)
+        (say, seq, turn)
     }
 }
 
@@ -84,11 +94,14 @@ impl Workbench {
     ) -> BoxFuture<'static, ()> {
         let this = self.clone();
         Box::pin(async move {
-            let (say, seq, person) = resend.seeded(seed);
+            let (say, seq, turn) = resend.seeded(seed);
             let started = match this.record(&thread_id) {
-                Ok(record) => this.start(record, say, seq, person, None).await,
+                Ok(record) => this.start(record, say, seq, turn, None).await,
                 Err(error) => Err(error),
             };
+            if turn == StartTurn::IdleResult && !matches!(started, Ok(true)) {
+                this.cancel_result_resume(&thread_id, seq);
+            }
             if let Err(text) = started {
                 eprintln!("nexus-workbench: {thread_id}: {text}");
                 let shown = this.append(&thread_id, WbEvent::Error { text, detail: None });
@@ -115,20 +128,20 @@ mod tests {
 
     #[test]
     fn keeps_only_a_claude_resumes_message() {
-        assert!(Resend::keep(SessionAgent::Claude, true, Some(say("hi")), 3, true).is_some());
-        assert!(Resend::keep(SessionAgent::Claude, false, Some(say("hi")), 3, true).is_none());
-        assert!(Resend::keep(SessionAgent::Codex, true, Some(say("hi")), 3, true).is_none());
-        assert!(Resend::keep(SessionAgent::Claude, true, None, 3, true).is_none());
+        assert!(Resend::keep(SessionAgent::Claude, true, Some(say("hi")), 3, StartTurn::Person).is_some());
+        assert!(Resend::keep(SessionAgent::Claude, false, Some(say("hi")), 3, StartTurn::Person).is_none());
+        assert!(Resend::keep(SessionAgent::Codex, true, Some(say("hi")), 3, StartTurn::Person).is_none());
+        assert!(Resend::keep(SessionAgent::Claude, true, None, 3, StartTurn::Person).is_none());
     }
 
     #[test]
     fn the_resent_message_carries_the_conversation_first() {
-        let resend = Resend::keep(SessionAgent::Claude, true, Some(say("next")), 7, true);
-        let (said, seq, person) = resend
+        let resend = Resend::keep(SessionAgent::Claude, true, Some(say("next")), 7, StartTurn::Person);
+        let (said, seq, turn) = resend
             .map(|resend| resend.seeded(Some("<conversation/>\n\n".into())))
             .unwrap_or_else(|| panic!("kept"));
         assert!(matches!(said, Say::Steer { text, .. } if text == "<conversation/>\n\nnext"));
-        assert_eq!((seq, person), (7, true));
+        assert!(seq == 7 && turn == StartTurn::Person);
     }
 
     #[test]

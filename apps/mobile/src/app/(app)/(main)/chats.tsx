@@ -9,8 +9,9 @@ import { useAuth, useCore, useStored } from "@/auth";
 import { ChatMenu } from "@/chat-menu";
 import type { DrawerOrganization } from "@/drawer-organization";
 import { CONFIRM_HREF, confirmLabel, UNCONFIRMED_TEXT } from "@/code-sessions";
+import { useCloudRowActions } from "@/cloud-row-menu";
 import { cloudHref, STALE, type CloudListRow } from "@/cloud-sessions";
-import { allEntries, drawerAgents, entrySections, filterDrawerSessions, stateWord, type DrawerEntry, type RowState } from "@/drawer-groups";
+import { allEntries, drawerAgents, entrySections, filterCloudSessions, filterDrawerSessions, stateWord, type DrawerEntry } from "@/drawer-groups";
 import { useCloud } from "@/cloud-store";
 import { Glass } from "@/glass";
 import { haptic } from "@/haptics";
@@ -38,10 +39,9 @@ const AGENT_MARKS = new Map<string, string>([
 const AFTER_ROW_MENU_MS = Platform.OS === "ios" ? 400 : 250;
 
 /** A row's second line: what it does now, and when it last moved ("Working · 3 minutes ago", "Yesterday"). */
-const when = (state: RowState, at: string) => {
+const when = (word: string | null, at: string) => {
   const age = spokenAgo(at);
   const ago = /^\d/.test(age) ? `${age} ago` : age;
-  const word = stateWord(state);
   return word ? `${word} · ${ago}` : ago.charAt(0).toUpperCase() + ago.slice(1);
 };
 
@@ -68,12 +68,14 @@ export default function Sessions() {
   const [menu, setMenu] = useState<{ chat: ChatSessionSummary; start: "rename" | "delete" } | null>(null);
   const [searching, setSearching] = useState(false);
   const cloud = useCloud(core, focused);
+  const cloudActions = useCloudRowActions(pins);
   useFocusEffect(useCallback(() => { history.refresh(); }, [history.refresh]));
-  const agents = drawerAgents(history.sessions);
-  // Cloud sessions are always the person's own, so Mine shows them too; they name no agent, so a filter leaves them out.
+  const agents = drawerAgents(history.sessions, cloud.rows);
   const sections = useMemo(() => {
-    const sessions = agent ? filterDrawerSessions(history.sessions, `agent: ${agent}`) : history.sessions;
-    return entrySections(allEntries(sessions, history.titles, agent ? [] : cloud.rows));
+    const sessions = filterDrawerSessions(history.sessions, agent ?? "");
+    // Cloud sessions belong to the signed-in person, so they appear in both Mine and All.
+    const cloudSessions = filterCloudSessions(cloud.rows, agent ?? "");
+    return entrySections(allEntries(sessions, history.titles, cloudSessions));
   }, [history.sessions, history.titles, cloud.rows, agent]);
   const open = (href: Href) => {
     haptic("tap");
@@ -112,23 +114,37 @@ export default function Sessions() {
   const filtered = scope === "mine" || agent !== null;
   const choose = (next: () => void) => { haptic("selection"); next(); setOptions(false); };
 
-  if (searching) return <SearchPanel recentSessions={history.sessions} recentTitles={history.titles} recentError={history.error} onClose={() => setSearching(false)} onNavigate={open} />;
+  if (searching) return <SearchPanel recentSessions={history.sessions} recentTitles={history.titles} recentError={history.error} cloudRows={cloud.rows} onClose={() => setSearching(false)} onNavigate={open} />;
 
   const row = (entry: DrawerEntry) => {
     if (entry.kind === "cloud") {
-      // A subsession sits under its root, one icon column in, and says what it is in place of "Cloud" (P-154).
+      const children = entry.children;
+      // A subsession sits under its root, one icon column in, and says what it is in place of "Cloud" (P-154). Its
+      // long press and swipe are a chat row's, for a cloud session (`cloud-row-menu.tsx`).
       const cloudRow = (row: CloudListRow, child: boolean) => {
-        const second = [when(row.state, row.updatedAt), child ? null : row.project].filter(Boolean).join(" · ");
+        const word = row.starting ? "Starting" : stateWord(row.state);
+        const second = [when(word, row.updatedAt), child ? null : row.project].filter(Boolean).join(" · ");
+        const actions = cloudActions.actions(row, child ? [] : children);
+        const swipe = cloudActions.swipe(row, { pin: { color: theme.swipeMore }, archive: { color: theme.swipeArchive } });
         return (
-          <View key={row.key} style={child ? styles.child : undefined}>
-            <NavRow
-              leading={<NavIcon name="agents" />}
-              label={row.title}
-              detail={second}
-              trailing={row.state === "idle" ? undefined : <SessionMark state={row.state} />}
-              onPress={() => { haptic("tap"); router.push(cloudHref(row)); }}
-              accessibilityLabel={[row.title, child ? "Subsession" : "Cloud", second].filter(Boolean).join(", ")}
-            />
+          <View key={row.key} style={[child ? styles.child : undefined, { backgroundColor: theme.grouped }]}>
+            <SwipeActions actions={swipe}>
+              <View style={{ backgroundColor: theme.grouped }}>
+                <RowMenu title={row.title} actions={actions}>{(onLongPress) => (
+                  <NavRow
+                    leading={<NavIcon name="agents" />}
+                    label={row.title}
+                    detail={second}
+                    trailing={row.state === "idle" ? undefined : <SessionMark state={row.state} />}
+                    onPress={() => { haptic("tap"); router.push(cloudHref(row)); }}
+                    onLongPress={onLongPress}
+                    accessibilityLabel={[row.title, child ? "Subsession" : "Cloud", second].filter(Boolean).join(", ")}
+                    accessibilityActions={actions.map(({ key, label }) => ({ name: key, label }))}
+                    onAccessibilityAction={({ nativeEvent }) => actions.find(({ key }) => key === nativeEvent.actionName)?.onPress()}
+                  />
+                )}</RowMenu>
+              </View>
+            </SwipeActions>
           </View>
         );
       };
@@ -136,7 +152,7 @@ export default function Sessions() {
     }
     const item = entry.session;
     const title = sessionTitle(item, history.titles);
-    const second = when(entry.state, item.updatedAt);
+    const second = when(stateWord(entry.state), item.updatedAt);
     const pin = pinAction(item);
     const chat = item.source === "chat" ? item.chat : null;
     const swipe: SwipeAction[] = [
@@ -194,7 +210,11 @@ export default function Sessions() {
       contentInsetAdjustmentBehavior="automatic"
       refreshing={history.loading && history.sessions.length > 0}
       onRefresh={() => { history.refresh(); cloud.refresh(); }}
-      onEndReached={() => { if (!history.error) history.loadMore(); }}
+      onEndReached={() => {
+        if (!history.error) history.loadMore();
+        // Cloud rows mix into the list by date: its end reads the next older page of both.
+        if (cloud.hasMore && !cloud.error) cloud.loadMore();
+      }}
       onEndReachedThreshold={0.5}
       stickySectionHeadersEnabled={false}
       style={{ backgroundColor: theme.grouped }}
@@ -221,9 +241,13 @@ export default function Sessions() {
           ) : null}
         </View>
       }
-      ListFooterComponent={history.more ? (
-        <Pressable disabled={history.loading} onPress={() => { haptic("tap"); history.loadMore(); }} style={styles.more} accessibilityRole="button" accessibilityLabel="Load earlier sessions">
-          {history.loading ? <ActivityIndicator color={theme.muted} /> : <Text style={[styles.moreText, { color: theme.muted }]}>Load earlier</Text>}
+      ListFooterComponent={history.more || cloud.hasMore ? (
+        <Pressable disabled={history.loading || cloud.loadingMore} onPress={() => {
+          haptic("tap");
+          if (history.more) history.loadMore();
+          if (cloud.hasMore) cloud.loadMore();
+        }} style={styles.more} accessibilityRole="button" accessibilityLabel="Load earlier sessions">
+          {history.loading || cloud.loadingMore ? <ActivityIndicator color={theme.muted} /> : <Text style={[styles.moreText, { color: theme.muted }]}>Load earlier</Text>}
         </Pressable>
       ) : undefined}
       ListEmptyComponent={history.loading ? <ActivityIndicator color={theme.muted} /> : (
@@ -271,6 +295,7 @@ export default function Sessions() {
     </Sheet>
     <ChatMenu chat={menu?.chat ?? null} start={menu?.start} onClose={() => setMenu(null)} onChanged={history.refresh} onRemoved={history.refresh}
       onError={() => { history.refresh(); toast({ text: "Couldn’t do that.", haptic: "error" }); }} />
+    {cloudActions.sheets}
   </>;
 }
 

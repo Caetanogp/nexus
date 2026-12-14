@@ -70,6 +70,9 @@ struct FakeBackend {
     /// The archive calls made, and whether the next one fails.
     archive_calls: Mutex<Vec<(String, bool)>>,
     archive_failure: AtomicBool,
+    /// Each thread made private, with how many uploads were tried before it, and whether the next one fails.
+    private_calls: Mutex<Vec<(String, usize)>>,
+    private_failure: AtomicBool,
 }
 impl FakeBackend {
     fn new(user: &str) -> Arc<Self> {
@@ -107,6 +110,8 @@ impl FakeBackend {
             archives: Mutex::new(None),
             archive_calls: Mutex::new(Vec::new()),
             archive_failure: AtomicBool::new(false),
+            private_calls: Mutex::new(Vec::new()),
+            private_failure: AtomicBool::new(false),
         })
     }
     async fn delay(&self) {
@@ -277,6 +282,17 @@ impl Backend for FakeBackend {
         }
         if let Some(archives) = self.archives.lock().expect("archives").as_mut() {
             archives.insert(thread.to_string(), archived);
+        }
+        Box::pin(async { Ok(()) })
+    }
+    fn set_private(&self, thread: &str) -> BoxFuture<'_, Result<()>> {
+        let tried = self.attempts().len();
+        self.private_calls
+            .lock()
+            .expect("calls")
+            .push((thread.to_string(), tried));
+        if self.private_failure.swap(false, Ordering::SeqCst) {
+            return Box::pin(async { Err("offline private".into()) });
         }
         Box::pin(async { Ok(()) })
     }
@@ -464,6 +480,12 @@ impl Fixture {
             .expect("thread");
         self.wb.register_session_sync(id, Some(&self.backend.identity));
     }
+    fn side_chat(&self, id: &str) {
+        let mut side = record(id, &self.backend.identity.scope);
+        side.summary.side_chat = true;
+        self.wb.store().insert_thread(&side).expect("side chat");
+        self.wb.register_session_sync(id, Some(&self.backend.identity));
+    }
     fn event(&self, id: &str, text: &str) {
         self.wb
             .store()
@@ -474,6 +496,7 @@ impl Fixture {
                     text: text.into(),
                     images: vec![],
                     from: None,
+                    inbox_ids: vec![],
                 },
             )
             .expect("event");
@@ -680,6 +703,7 @@ pub(super) fn record(id: &str, scope: &str) -> ThreadRecord {
             waits_on: vec![],
             pending_results: 0,
             start_choices: vec![],
+            action_requests: vec![],
             halt: None,
             crew_paused: false,
             crew_tripped: false,
@@ -729,6 +753,92 @@ async fn encrypted_copy_opens_on_a_separate_test_reader_without_plaintext_leaks(
     assert!(open(&batch.thread, &wrong).is_err());
     assert!(f.wb.sync_sessions_once().await.failures.is_empty());
     assert_eq!(f.backend.attempts().len(), 1);
+}
+#[tokio::test]
+async fn a_side_chat_turns_private_before_its_first_upload_and_a_session_does_not() {
+    let f = Fixture::new();
+    f.thread("session");
+    f.event("session", "shared with the team");
+    f.side_chat("side");
+    f.event("side", "only mine");
+    let report = f.wb.sync_sessions_once().await;
+    assert!(report.failures.is_empty(), "{:?}", report.failures);
+    let side = f
+        .backend
+        .attempts()
+        .into_iter()
+        .find(|batch| open(&batch.thread, &batch.events[0]).is_ok_and(|o| o.event_json.contains("only mine")))
+        .expect("side chat uploaded")
+        .thread;
+    let calls = f.backend.private_calls.lock().expect("calls").clone();
+    assert_eq!(calls.len(), 1, "{calls:?}");
+    assert_eq!(calls[0].0, side);
+    // Made private before its own upload: at most the session's upload came first.
+    assert!(calls[0].1 <= 1, "{calls:?}");
+    assert!(
+        f.backend
+            .attempts()
+            .iter()
+            .take(calls[0].1)
+            .all(|batch| batch.thread != side)
+    );
+}
+#[tokio::test]
+async fn a_side_chat_that_cannot_turn_private_uploads_nothing_until_it_can() {
+    let f = Fixture::new();
+    f.side_chat("side");
+    f.event("side", "only mine");
+    f.backend.private_failure.store(true, Ordering::SeqCst);
+    assert!(!f.wb.sync_sessions_once().await.failures.is_empty());
+    assert!(f.backend.attempts().is_empty());
+    let report = f.reopen().sync_sessions_once().await;
+    assert!(report.failures.is_empty(), "{:?}", report.failures);
+    assert_eq!(f.backend.attempts().len(), 1);
+    let calls = f.backend.private_calls.lock().expect("calls").clone();
+    assert_eq!(calls.iter().map(|call| call.1).collect::<Vec<_>>(), [0, 0]);
+}
+#[tokio::test]
+async fn a_listed_side_chat_turns_private_once_and_a_session_never() {
+    let f = Fixture::new();
+    f.thread("session");
+    f.event("session", "shared with the team");
+    f.side_chat("side");
+    f.event("side", "only mine");
+    assert!(f.wb.sync_sessions_once().await.failures.is_empty());
+    let listed: HashMap<String, bool> = f
+        .backend
+        .attempts()
+        .into_iter()
+        .map(|batch| (batch.thread, false))
+        .collect();
+    *f.backend.archives.lock().expect("archives") = Some(listed);
+    let side = f.backend.private_calls.lock().expect("calls")[0].0.clone();
+    f.backend.private_calls.lock().expect("calls").clear();
+    f.backend.private_failure.store(true, Ordering::SeqCst);
+    f.wb.sync_archives_once().await;
+    f.wb.sync_archives_once().await;
+    f.wb.sync_archives_once().await;
+    let calls: Vec<String> = f
+        .backend
+        .private_calls
+        .lock()
+        .expect("calls")
+        .iter()
+        .map(|call| call.0.clone())
+        .collect();
+    // The first try failed, the second made it private, the third had nothing left to do.
+    assert_eq!(calls, [side.clone(), side]);
+}
+#[tokio::test]
+async fn a_side_chat_whose_content_never_leaves_turns_private_after_its_first_upload() {
+    let f = Fixture::new();
+    *f.backend.policy.lock().expect("policy") = ContentPolicy::NeverLeaves;
+    f.side_chat("side");
+    f.event("side", "only mine");
+    let report = f.wb.sync_sessions_once().await;
+    assert!(report.failures.is_empty(), "{:?}", report.failures);
+    let calls = f.backend.private_calls.lock().expect("calls").clone();
+    assert_eq!(calls, [(f.backend.attempts()[0].thread.clone(), 1)]);
 }
 #[tokio::test]
 async fn a_device_that_joins_gets_every_idle_threads_keys_at_once() {

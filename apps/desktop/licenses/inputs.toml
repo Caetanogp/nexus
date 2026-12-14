@@ -60,33 +60,58 @@ license_file = "licenses/fonts/KaTeX-OFL.txt"
 [[assets]]
 name = "simple-icons 16.35 marks (assets/marks/)"
 license = "CC0-1.0"
-notice = """The drawings are CC0-1.0. Each mark is a trademark of its owner. CC0 does not cover the trademark, and its use
-here does not mean that the owner sponsors or endorses this product. See NOTICE."""
+notice = """The drawings are CC0-1.0. Each mark is a trademark of its owner. CC0 does not cover the trademark.
+The Anthropic mark names the Claude agent and Anthropic models in direct model slots and in the catalog.
+Google's Gemini mark also identifies the Antigravity agent.
+Use of these marks does not mean that their owners sponsor or endorse this product. See NOTICE."""
 # simple-icons 16.35.0's LICENSE.md, byte for byte.
 license_file = "licenses/third-party/simple-icons-LICENSE.md"
 
 [[assets]]
-name = "Z.ai mark from lobe-icons, @lobehub/icons-static-svg (assets/marks/)"
+name = "Z.ai mark from lobe-icons, @lobehub/icons-static-svg"
 license = "MIT"
-notice = """The drawing is MIT. The Z.ai mark is a trademark of its owner, and the MIT license does not cover it."""
+notice = """Z.ai mark (assets/marks/zai.svg)
+
+The drawing paths are unaltered. The SVG file omits titles and presentation attributes.
+The MIT license covers only the drawing. The mark is a trademark of its owner."""
 # lobehub/lobe-icons' LICENSE (the static-svg package ships none), byte for byte.
 license_file = "licenses/third-party/lobe-icons-LICENSE"
+
+[[assets]]
+name = "OpenCode logo (assets/marks/opencode-light.svg, opencode-dark.svg)"
+license = "trademark of Anomaly, no license"
+notice = """The drawings are the official light and dark logos from OpenCode's brand kit, unaltered.
+Drawn as OpenCode's brand page asks: https://opencode.ai/brand
+The logo names the agent. Its use here does not mean Anomaly sponsors or endorses this product."""
+
+[[assets]]
+name = "Grok logomark and SpaceXAI symbol (assets/marks/grok-on-light.svg, grok-on-dark.svg, spacexai-on-light.svg, spacexai-on-dark.svg)"
+license = "trademark of SpaceX Super Intelligence LLC, no license"
+notice = """Trademarks of SpaceX Super Intelligence LLC, the developer of Grok.
+The drawings are the official files from its brand kit, unaltered.
+The Grok logomark names the Grok agent.
+The SpaceXAI symbol names xAI's models in direct model slots and in the catalog.
+The brand guidelines at https://spacexsi.com/legal/brand-guidelines allow use of the marks to refer accurately
+to xAI and its services, unaltered.
+xAI's consumer terms also mention permission for logo use.
+This repository has not recorded a separate permission.
+Their use here does not mean SpaceX Super Intelligence LLC sponsors or endorses this product."""
 
 [[assets]]
 name = "OpenAI mark, from OpenAI's brand kit (assets/marks/openai.svg)"
 # No open-source license covers it. Legal approved it on 2026-11-26: unchanged, uniform rescale only.
 license = "trademark of OpenAI, no license"
 notice = """A trademark of OpenAI, drawn from OpenAI's brand kit and rescaled. No license covers it, including this project's.
-It names the company that made a model, and its use here does not mean that OpenAI sponsors or endorses
-this product."""
+The mark names the Codex agent and OpenAI models in direct model slots and in the catalog.
+Use of the mark does not mean that OpenAI sponsors or endorses this product."""
 
 [[assets]]
-name = "Material Icon Theme 5.40.0 file and folder icons and their associations (assets/file_icons/, src/file_icons/table.rs)"
+name = "Material Icon Theme 5.40.0 file and folder icons and their associations (assets/file_icons/, crates/nexus-desktop-ui/src/file_icons/table.rs)"
 license = "MIT"
 license_file = "licenses/third-party/material-icon-theme-LICENSE"
 
 [[assets]]
-name = "VS Code's built-in language file names and extensions (src/file_icons/table.rs)"
+name = "VS Code's built-in language file names and extensions (crates/nexus-desktop-ui/src/file_icons/table.rs)"
 license = "MIT"
 license_file = "licenses/third-party/vscode-LICENSE"
 
@@ -110,8 +135,8 @@ license_file = "licenses/third-party/zui-LICENSE-APACHE"
 name = "Zeron motion code"
 license = "MIT"
 source = "https://github.com/zeronsh/zeron (LICENSE at 8fe624f842e3)"
-paths = ["src/workspace/launch_motion.rs", "src/motion.rs", "src/motion/*.rs", "src/workspace/glass.rs",
-         "src/workspace/floating_dock.rs"]
+paths = ["src/workspace/launch_motion.rs", "crates/nexus-desktop-ui/src/motion.rs", "crates/nexus-desktop-ui/src/motion/*.rs",
+         "src/workspace/glass.rs", "src/workspace/floating_dock.rs"]
 license_file = "licenses/third-party/zeron-LICENSE"
 
 [outputs]

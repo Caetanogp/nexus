@@ -21,7 +21,7 @@ use std::time::Duration;
 use serde_json::{Value, json};
 
 use crate::url::enc;
-use crate::{Client, CoreError, Error, Method, Result};
+use crate::{Client, CoreError, Error, Method, Result, agent_routes, computers, sessions::valid_id};
 
 /// The header a connector change names its native session in (`cs_…`).
 pub const SESSION_HEADER: &str = "x-nexus-cloud-session";
@@ -223,7 +223,8 @@ impl Fence {
     }
 }
 
-/// A session id as Gateway takes one in the header: `cs_` and 1 to 64 letters, digits, `_` and `-`.
+/// A session id as Gateway takes one in the header: `cs_` and 1 to 64 letters, digits, `_` and `-`. Ids in a path
+/// follow [`crate::sessions::valid_id`].
 pub fn valid_session(id: &str) -> bool {
     id.strip_prefix("cs_").is_some_and(|tail| {
         (1..=64).contains(&tail.len())
@@ -263,15 +264,13 @@ impl Runner {
         if let Some(seen) = seen {
             body["seenToken"] = json!(seen);
         }
-        let taken = client
-            .post(&format!("/v1/sessions/{}/runner", enc(session)), body)
-            .await?;
+        let taken = client.post(&computers::session_runner(session), body).await?;
         let token = token_of(&taken)?;
         Ok(Runner {
             client: client.clone(),
             runner_id: runner_id.to_string(),
             fence: Fence::new(session, token),
-            renew_path: format!("/v1/sessions/{}/runner/renew", enc(session)),
+            renew_path: computers::session_runner_renew(session),
         })
     }
 
@@ -285,7 +284,7 @@ impl Runner {
         let token = token_of(&taken)?;
         let session = taken["sessionId"]
             .as_str()
-            .filter(|session| valid_session(session))
+            .filter(|session| valid_id(session))
             .ok_or_else(|| {
                 Error::from(crate::Transport::Other(
                     "Nexus Gateway took the machine's session but named no session".into(),
@@ -305,7 +304,7 @@ impl Runner {
     pub async fn take_or_resume(client: &Client, session: &str, runner_id: &str) -> Result<Runner> {
         match Runner::take(client, session, runner_id, None).await {
             Err(error) if conflict_token(&error).is_some() => {
-                let read = client.get(&format!("/v1/sessions/{}", enc(session))).await?;
+                let read = client.get(&agent_routes::session(session)).await?;
                 let holder = read["runner"]["runnerId"].as_str().unwrap_or_default();
                 let current = read["fencingToken"].as_i64();
                 match current {

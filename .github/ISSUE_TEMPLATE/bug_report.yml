@@ -1,11 +1,16 @@
 name: Bug report
-description: Something does not work as it should.
+description: Something does not work as it should, or the app crashes or freezes.
 labels: ["bug", "needs-triage"]
 body:
   - type: markdown
     attributes:
       value: |
-        Thanks for the report. Do not use this form for security problems. See SECURITY.md.
+        Thanks for the report. Before you start:
+
+        - [Search the open issues](https://github.com/nexus-xyz/nexus/issues). If your bug is there, add a 👍 to it instead.
+        - Check that you run the [latest release](https://github.com/nexus-xyz/nexus/releases/latest). The bug may be fixed already.
+        - For a security problem, do not use this form. [Report it in private](https://github.com/nexus-xyz/nexus/security/advisories/new), as [SECURITY.md](https://github.com/nexus-xyz/nexus/blob/main/SECURITY.md) says.
+        - For a question, ask in [Discussions](https://github.com/nexus-xyz/nexus/discussions/categories/q-a).
   - type: dropdown
     id: product
     attributes:
@@ -24,13 +29,14 @@ body:
     id: what-happened
     attributes:
       label: What happened
-      description: Say what you did, what you expected, and what happened instead.
+      description: Say what you did, what you expected, and what happened instead. A screenshot or a short video helps.
     validations:
       required: true
   - type: textarea
     id: steps
     attributes:
       label: Steps to reproduce
+      description: Start from a fresh start of the app, if you can.
       placeholder: |
         1. Open ...
         2. Click ...
@@ -41,16 +47,39 @@ body:
     id: version
     attributes:
       label: Version
-      description: Find it in the app's About page, or run `nexus --version`. Give the commit if you built from source.
+      description: >-
+        Desktop app: open Settings, then Desktop app. Command line: run `nexus --version`.
+        Give the commit if you built from source.
+      placeholder: "0.11.4"
+    validations:
+      required: true
+  - type: dropdown
+    id: install
+    attributes:
+      label: How you installed it
+      options:
+        - Package from the download page (nexus.inc/download)
+        - Desktop install command (install.sh or install.ps1)
+        - Command line install command
+        - Phone app from TestFlight or an internal build
+        - Built from source
+        - Other
     validations:
       required: true
   - type: input
     id: os
     attributes:
-      label: OS and version
-      description: For example macOS 15.2, Ubuntu 24.04 (Wayland), Windows 11 23H2, iOS 18.1 or Android 15.
+      label: OS, version and architecture
+      description: On macOS or Linux, `uname -mrs` gives the kernel and the architecture. Add the OS name and version.
+      placeholder: macOS 15.2 arm64, Ubuntu 24.04 x86_64 (Wayland), Windows 11 23H2 x64, iOS 18.1 or Android 15
     validations:
       required: true
+  - type: input
+    id: agent
+    attributes:
+      label: Agent and model
+      description: Optional. If the bug is in a session, name the agent and the model.
+      placeholder: Claude Code, Codex, Grok, OpenCode or Antigravity, and the model
   - type: input
     id: gpu
     attributes:
@@ -59,12 +88,8 @@ body:
   - type: textarea
     id: logs
     attributes:
-      label: Logs or screenshots
-      description: Remove tokens and private data before you paste.
+      label: Logs
+      description: >-
+        Optional. The desktop app writes its log to stderr. Start it from a terminal with `NEXUS_LOG=debug` set,
+        and copy the lines around the problem. Remove tokens, keys and private data before you paste.
       render: shell
-  - type: checkboxes
-    id: source
-    attributes:
-      label: Built from source?
-      options:
-        - label: I built this from source.

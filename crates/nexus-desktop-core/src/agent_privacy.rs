@@ -26,7 +26,7 @@ pub const NEVER_TRAINS: &str = "Nexus never trains models on your data.";
 /// The Pause dialog's words.
 pub const PAUSE_TITLE: &str = "Pause the Assistant?";
 pub const PAUSE_BODY: &str =
-    "Every errand, watch, brief and message stops at once. Nothing is deleted. Writes already made stay made.";
+    "Every task, watch, brief and message stops at once. Nothing is deleted. Writes already made stay made.";
 /// The Revoke all access dialog's title; its body is [`revoke_text`].
 pub const REVOKE_TITLE: &str = "Revoke all access?";
 /// What the view says once the pause changed.

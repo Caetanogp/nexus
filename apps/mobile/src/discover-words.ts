@@ -1,5 +1,4 @@
 import { DISCOVER_NEWS, connectorName, unlocksOf, type Connection, type ConnectorSummary, type DiscoverNews, type DiscoverNewsAction } from "@nexus/kit";
-import { ERRANDS_ON } from "./agent-errands";
 import { askNexusHref } from "./assistant-handoff";
 
 /**
@@ -62,7 +61,7 @@ export function newsTarget(action: DiscoverNewsAction, uiLink?: (path: string) =
   if (action.kind === "ask") return { href: askNexusHref(action.line) };
   if (action.view === "chat") return { href: "/agent" };
   if (action.view === "memory") return { href: "/assistant-memory" };
-  if (action.view === "errands") return ERRANDS_ON ? { href: "/errands" } : undefined;
+  if (action.view === "errands") return undefined;
   return uiLink ? { url: uiLink("/agent?view=approvals") } : undefined;
 }
 

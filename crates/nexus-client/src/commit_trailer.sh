@@ -8,16 +8,6 @@ nexus_commit_trailer() {
   trailer="$1"
   message="$2"
   [ -n "$trailer" ] && [ -f "$message" ] || return 0
-  # Only the repositories of the nexus-xyz organization: the remote a push goes to, as git resolves it, not every
-  # remote, so a fork with nexus-xyz as its upstream stays unmarked. Its URL as git expands it (insteadOf), on any
-  # host name, so an SSH alias of github.com counts.
-  branch=$(git symbolic-ref --quiet --short HEAD 2>/dev/null)
-  remote=$(git config --get "branch.$branch.pushRemote" 2>/dev/null || git config --get remote.pushDefault 2>/dev/null ||
-    git config --get "branch.$branch.remote" 2>/dev/null || echo origin)
-  case "$(git remote get-url --push "$remote" 2>/dev/null)" in
-    *[:/][Nn][Ee][Xx][Uu][Ss]-[Xx][Yy][Zz]/*) ;;
-    *) return 0 ;;
-  esac
   # Only new work: not a merge, and not a commit that a rebase, a cherry-pick or a revert replays.
   case "${GIT_REFLOG_ACTION-}" in
     merge* | pull* | rebase* | cherry-pick* | revert*) return 0 ;;

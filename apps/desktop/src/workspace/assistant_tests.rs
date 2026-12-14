@@ -34,7 +34,7 @@ fn make(window: &mut Window, cx: &mut Context<Workspace>, backend: &BackendProbe
     workspace.auth = Auth::SignedIn;
     workspace.code_scope = Some(format!("{}|org-a", backend.url));
     workspace.side.open = false;
-    workspace.navigation_place_sink = Some(Rc::new(RefCell::new(vec![])));
+    workspace.journal.place_sink = Some(Rc::new(RefCell::new(vec![])));
     let account = account(false);
     workspace.accept_navigation_identity(&account, cx);
     workspace.org_scope.put_account(Some(account), cx);
@@ -69,7 +69,18 @@ fn last_ask(backend: &BackendProbe) -> (String, futures::channel::mpsc::Unbounde
     let Call::Ask { body } = call else {
         panic!("an ask: {call:?}")
     };
-    (body.clone(), answer.clone())
+    (plain_ask(body.clone()), answer.clone())
+}
+
+/// The ask's body without the fields the Mac's thread adds to its asks for its text cards (`pages/agent/text_card.rs`).
+/// They are never there off the Mac.
+fn plain_ask(body: String) -> String {
+    const MAC: &str = r#","surface":"desktop","texts":true"#;
+    assert!(
+        !body.contains(MAC) || nexus_desktop_core::agent_texts::TEXTS,
+        "text cards on the Mac only: {body}"
+    );
+    body.replace(MAC, "")
 }
 
 fn asks(backend: &BackendProbe) -> usize {
@@ -199,6 +210,12 @@ fn the_palette_hands_typed_text_off_to_the_assistant(cx: &mut TestAppContext) {
         assert!(matches!(workspace.view, View::Page(PageId::Agent)));
     });
     assert_eq!(last_ask(&backend).0, r#"{"message":"dinner","stream":true}"#);
+    // The Mac's thread asks for text cards, and only the Mac's.
+    let raw = match backend.agent_calls.lock().expect("agent calls").last() {
+        Some((Call::Ask { body }, _)) => body.contains(r#""texts":true"#),
+        _ => false,
+    };
+    assert_eq!(raw, nexus_desktop_core::agent_texts::TEXTS);
     assert_eq!(asks(&backend), 1);
 
     // Cmd+J while the field has text does the same.
@@ -633,8 +650,6 @@ fn the_palette_matches_the_assistants_settings(cx: &mut TestAppContext) {
             ("passwords", "Nexus › Passwords and payments", PageId::AgentVault),
             ("memory", "Nexus › Memory", PageId::AgentMemory),
             ("discover", "Nexus › Discover", PageId::AgentDiscover),
-            ("errands", "Nexus › Errands", PageId::AgentErrands),
-            ("projects", "Nexus › Projects", PageId::AgentErrands),
         ] {
             workspace.palette_typed(typed.into(), cx);
             let rows = workspace.palette_rows(cx);
@@ -678,8 +693,8 @@ fn a_switch_lands_on_the_same_assistant_view_and_back_returns(cx: &mut TestAppCo
     let (workspace, cx) = fixture(cx, &backend);
     workspace.update_in(cx, |workspace, window, cx| {
         workspace.accounts.orgs = vec![other_org("org-a", "Acme", false), other_org("me", "Personal", true)];
-        workspace.open_assistant(PageId::AgentErrands, None, window, cx);
-        assert!(matches!(workspace.view, View::Page(PageId::AgentErrands)));
+        workspace.open_assistant(PageId::AgentMemory, window, cx);
+        assert!(matches!(workspace.view, View::Page(PageId::AgentMemory)));
 
         // The switch leaves for Personal: the view is remembered, and the old account's late answer lands nothing.
         workspace.before_switch(cx);
@@ -689,9 +704,9 @@ fn a_switch_lands_on_the_same_assistant_view_and_back_returns(cx: &mut TestAppCo
         personal.org = "me".into();
         workspace.org_scope.put_account(Some(personal), cx);
         assert!(workspace.land_after_switch(window, cx));
-        assert!(matches!(workspace.view, View::Page(PageId::AgentErrands)));
+        assert!(matches!(workspace.view, View::Page(PageId::AgentMemory)));
         let (back, view) = workspace.accounts.back_target().expect("a way back");
-        assert_eq!((back.id.as_str(), view), ("org-a", PageId::AgentErrands));
+        assert_eq!((back.id.as_str(), view), ("org-a", PageId::AgentMemory));
 
         // Anywhere else, ⌘[ is the history's.
         workspace.open_inbox(window, cx);
@@ -716,7 +731,6 @@ fn the_switcher_shows_each_accounts_assistant(cx: &mut TestAppContext) {
             needs_you,
             unread: 0,
             paused: false,
-            off: false,
             at: now - ago,
         };
         workspace.accounts.set_peek("other", peek(true, 3_600_000));

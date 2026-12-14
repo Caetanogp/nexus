@@ -1,5 +1,6 @@
 //! The link host's routing and sends. A CLI run hosting the link answers only its own thread: a message for another
-//! run's thread reaches that run, though the CLI's shared session log holds both. Sends wait for room on the link.
+//! run's thread reaches that run, though the CLI's shared session log holds both. Sends wait for room in the phone's
+//! session and on its link.
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -8,8 +9,10 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use futures::future::BoxFuture;
+use nexus_link::channel::{Accepted, Link, Out};
 use nexus_link::local::Delivery;
-use nexus_link::message::{Command, CommandState, Message, Watch};
+use nexus_link::message::{Auth, Command, CommandState, Message, Watch};
+use nexus_link::session::{Outbox, Sessions};
 use serde_json::json;
 use tokio::sync::{mpsc, watch};
 
@@ -125,8 +128,28 @@ fn state() -> State {
             runner_device_id: Some("dev_computer".into()),
             generation: 1,
         },
+        switch: true,
         enabled: true,
+        untrusted: false,
     }
+}
+
+/// A phone's session on a link whose outbox holds `room` messages: the app's way to it, and what the link carries.
+fn session(room: usize) -> (Outbox, mpsc::Receiver<Out>, mpsc::Sender<serde_json::Value>) {
+    let (to_computer, inbox) = mpsc::channel(16);
+    let (outbox, from_computer) = mpsc::channel(room);
+    let accepted = Accepted {
+        device: "dev_phone".into(),
+        auth: Auth {
+            device: "dev_phone".into(),
+            ..Auth::default()
+        },
+        link: Link { inbox, outbox },
+    };
+    let app = Arc::new(Sessions::default())
+        .attach(accepted, nexus_link::message::Hello::default())
+        .expect("a session");
+    (app.outbox, from_computer, to_computer)
 }
 
 async fn delivered(deliveries: &mut mpsc::Receiver<Delivery>) -> Delivery {
@@ -136,11 +159,19 @@ async fn delivered(deliveries: &mut mpsc::Receiver<Delivery>) -> Delivery {
         .expect("the host is up")
 }
 
-async fn answered(phone: &mut mpsc::Receiver<Message>) -> Message {
-    tokio::time::timeout(Duration::from_secs(10), phone.recv())
-        .await
-        .expect("in time")
-        .expect("the link is up")
+/// The next message the computer sent on the link, past its `hello`.
+async fn answered(phone: &mut mpsc::Receiver<Out>) -> Message {
+    loop {
+        let out = tokio::time::timeout(Duration::from_secs(10), phone.recv())
+            .await
+            .expect("in time")
+            .expect("the link is up");
+        match out {
+            Out::Doc(doc) if doc["type"] == "hello" => continue,
+            Out::Doc(doc) => return serde_json::from_value(doc).expect("a message"),
+            other => panic!("a document: {other:?}"),
+        }
+    }
 }
 
 fn workbench() -> Workbench {
@@ -235,7 +266,7 @@ async fn a_cli_host_hands_another_runs_thread_to_that_run() {
     }
 
     let state = state();
-    let (outbox, mut phone) = mpsc::channel(4);
+    let (outbox, mut phone, _to_computer) = session(4);
     let mut watches = HashMap::new();
     let command = Message::Command(Command {
         id: uuid::Uuid::new_v4().to_string(),
@@ -316,10 +347,11 @@ async fn a_cli_host_hands_another_runs_thread_to_that_run() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// A watch's sends wait for room on a link whose outbox is far smaller than the backlog: all of it arrives, in order.
+/// A watch's sends wait for room in the session and on a link whose outbox is far smaller than the backlog: all of it
+/// arrives, in order.
 #[tokio::test]
 async fn a_backlog_larger_than_the_outbox_waits_and_arrives_whole() {
-    let (outbox, mut phone) = mpsc::channel(1);
+    let (outbox, mut phone, _to_computer) = session(1);
     let send = super::peer::link_send(outbox);
     const BACKLOG: i64 = 300;
     let sending = tokio::spawn(async move {
@@ -340,10 +372,10 @@ async fn a_backlog_larger_than_the_outbox_waits_and_arrives_whole() {
 /// The `command.state`s a synchronous callback reports go out in order, each after the last, never dropped.
 #[tokio::test]
 async fn command_states_go_out_in_order_and_whole() {
-    let (outbox, mut phone) = mpsc::channel(1);
+    let (outbox, mut phone, _to_computer) = session(1);
     let states = super::in_order(move |message| {
         let outbox = outbox.clone();
-        async move { outbox.send(message).await.is_ok() }
+        async move { outbox.send(message).await }
     });
     for t in 0..100 {
         states.send(Message::Pong { t }).expect("queued");
@@ -351,4 +383,40 @@ async fn command_states_go_out_in_order_and_whole() {
     for t in 0..100 {
         assert_eq!(answered(&mut phone).await, Message::Pong { t });
     }
+}
+
+/// The `hello` names the direct path twice: `direct` as it always was, and `directTls` with the certificate's pin and the
+/// same addresses over `wss`, only while there is a direct path and the listener serves TLS.
+#[tokio::test]
+async fn the_hello_names_the_direct_path_over_tls_beside_the_plain_one() {
+    let run = ThreadRun {
+        wb: workbench(),
+        performer: Arc::new(Agent::default()),
+        local: "local-a".into(),
+        sync_id: "thread-a".into(),
+        computer: PathBuf::from("/nonexistent/computer.sqlite3"),
+    };
+    let host = Host::new(Arc::new(run));
+    let state = state();
+    let pin = "q83vEjRWeJCrze8SNFZ4kKvN7xI0VniQq83vEjRWeJA";
+    let direct = vec![
+        "ws://192.168.1.20:49200/v1/link".to_string(),
+        "ws://[fd00::5]:49200/v1/link".to_string(),
+    ];
+
+    host.serving(direct.clone(), Some(pin.into()));
+    let hello = serde_json::to_value(Message::Hello(host.hello(&state))).expect("json");
+    assert_eq!(hello["direct"], json!(direct), "direct is unchanged");
+    assert_eq!(
+        hello["directTls"],
+        json!({"cert": pin, "urls": ["wss://192.168.1.20:49200/v1/link", "wss://[fd00::5]:49200/v1/link"]})
+    );
+
+    host.serving(Vec::new(), Some(pin.into()));
+    let hello = serde_json::to_value(Message::Hello(host.hello(&state))).expect("json");
+    assert!(hello.get("directTls").is_none(), "no direct path, no directTls");
+
+    host.serving(direct, None);
+    let hello = serde_json::to_value(Message::Hello(host.hello(&state))).expect("json");
+    assert!(hello.get("directTls").is_none(), "no TLS, no directTls");
 }

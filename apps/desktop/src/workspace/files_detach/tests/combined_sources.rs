@@ -49,8 +49,8 @@ fn accept_source(
                 workspace.gateway_account_authority = Some(proof.clone());
                 workspace.org_scope.put_account(Some(account.clone()), cx);
                 install_source(workspace, &source.source(), rpc);
-                workspace.files_fixture_runs = None;
-                workspace.browser_detach_runs = None;
+                workspace.returns.files_runs = None;
+                workspace.returns.browser_runs = None;
                 assert!(
                     workspace.runs(THREAD).is_none(),
                     "fresh runtime readiness must not grant ownership"
@@ -159,21 +159,23 @@ fn equal_ids_in_different_stores_return_files_and_browser_to_two_distinct_pendin
         assert!(workspace.org_scope.account(cx).is_none() && workspace.code.is_none());
         assert!(
             workspace
-                .files_return
+                .returns
+                .files
                 .as_ref()
                 .is_some_and(|ticket| ticket.key == files_key)
         );
-        assert!(workspace.browser_return.is_none());
+        assert!(workspace.returns.browser.is_none());
     });
     b.read_with(cx, |workspace, cx| {
         assert!(workspace.org_scope.account(cx).is_none() && workspace.code.is_none());
         assert!(
             workspace
-                .browser_return
+                .returns
+                .browser
                 .as_ref()
                 .is_some_and(|ticket| ticket.key == browser_key)
         );
-        assert!(workspace.files_return.is_none());
+        assert!(workspace.returns.files.is_none());
     });
     let mut a_visual = VisualTestContext::from_window(a_window, &cx.cx);
     let mut b_visual = VisualTestContext::from_window(b_window, &cx.cx);
@@ -205,7 +207,7 @@ fn equal_ids_in_different_stores_return_files_and_browser_to_two_distinct_pendin
     }));
     assert!(
         b.read_with(&mut b_visual, |workspace, cx| workspace.org_scope.account(cx).is_none()
-            && workspace.browser_return.is_some()),
+            && workspace.returns.browser.is_some()),
         "source A readiness cannot adopt source B's Browser"
     );
     assert!(page_probe.alive() && page_probe.parked());

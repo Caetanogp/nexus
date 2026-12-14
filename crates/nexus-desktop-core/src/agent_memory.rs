@@ -17,7 +17,8 @@ pub struct Source {
     /// `conversation`, `told`, `added` or `imported`.
     pub kind: String,
     pub surface: Option<String>,
-    /// The errand whose thread it came from: its id and goal.
+    /// Older notes name the retired errand whose thread they came from: its id and goal. It is read and written back
+    /// only so the export keeps it; nothing shows it.
     pub errand: Option<(String, String)>,
     /// An imported note's `from` (`chatgpt`, `file`, …) and the import's id, for its Undo.
     pub import: Option<(String, String)>,
@@ -131,7 +132,7 @@ pub fn audience(note: &Note) -> (String, &'static str) {
     (label, "Used only in the channel where you said it.")
 }
 
-/// Where a note came from, in words: "You added it", "Errand: Dinner on Friday", "From a conversation in Slack".
+/// Where a note came from, in words: "You added it", "From a conversation in Slack".
 pub fn source_text(note: &Note) -> Option<String> {
     let source = note.source.as_ref()?;
     if source.kind == "added" {
@@ -143,9 +144,6 @@ pub fn source_text(note: &Note) -> Option<String> {
             "Imported from {}",
             crate::agent_memory_import::origin_label(from)
         ));
-    }
-    if let Some((_, goal)) = &source.errand {
-        return Some(format!("Errand: {goal}"));
     }
     let what = if source.kind == "told" {
         "You told it"
@@ -278,17 +276,15 @@ pub struct MemoryLine {
 /// One memory file.
 #[derive(Debug, Clone, PartialEq)]
 pub struct MemoryFile {
-    /// Unique among the files: `people.md`, or `errands/<slug>.md`.
+    /// Unique among the files: `people.md`.
     pub path: String,
-    /// The name the list shows: `people.md`, or `<slug>.md` for an errand.
+    /// The name the list shows: `people.md`.
     pub name: String,
-    /// The heading: "People", or the errand's goal.
+    /// The heading: "People".
     pub title: String,
     pub lines: Vec<MemoryLine>,
     /// When a note of the file was last made or edited (ISO 8601).
     pub changed_at: String,
-    /// The errand's id and goal, on an errand's own file.
-    pub errand: Option<(String, String)>,
 }
 
 fn kind_title(kind: &str) -> &'static str {
@@ -301,50 +297,10 @@ fn kind_title(kind: &str) -> &'static str {
     }
 }
 
-/// A file name from an errand's goal: lowercase ASCII words joined by `-`, at most 40 characters.
-pub fn errand_slug(goal: &str) -> String {
-    let mut slug = String::new();
-    for ch in goal.chars().flat_map(fold_accent) {
-        if ch.is_ascii_alphanumeric() {
-            slug.push(ch.to_ascii_lowercase());
-        } else if !slug.ends_with('-') {
-            slug.push('-');
-        }
-    }
-    let slug: String = slug.trim_matches('-').chars().take(40).collect();
-    let slug = slug.trim_end_matches('-').to_string();
-    if slug.is_empty() { "errand".into() } else { slug }
-}
-
-/// A Latin letter without its accent, as NFKD and dropping the marks does for the common ones.
-fn fold_accent(ch: char) -> Vec<char> {
-    let base = match ch {
-        'à'..='å' | 'ā' => 'a',
-        'À'..='Å' | 'Ā' => 'A',
-        'ç' => 'c',
-        'Ç' => 'C',
-        'è'..='ë' | 'ē' => 'e',
-        'È'..='Ë' | 'Ē' => 'E',
-        'ì'..='ï' => 'i',
-        'Ì'..='Ï' => 'I',
-        'ñ' => 'n',
-        'Ñ' => 'N',
-        'ò'..='ö' | 'ō' => 'o',
-        'Ò'..='Ö' | 'Ō' => 'O',
-        'ù'..='ü' | 'ū' => 'u',
-        'Ù'..='Ü' | 'Ū' => 'U',
-        'ý' | 'ÿ' => 'y',
-        'Ý' => 'Y',
-        other => other,
-    };
-    vec![base]
-}
-
-/// The files of `notes` (newest first, as the view sends them): the kinds in their order, then `notes.md`, then one
-/// file per errand, the newest errand first. A file with no lines is left out. Lines keep the notes' order.
+/// The files of `notes` (newest first, as the view sends them): the kinds in their order, then `notes.md`. A file
+/// with no lines is left out. Lines keep the notes' order.
 pub fn memory_files(notes: &[Note]) -> Vec<MemoryFile> {
     let mut kinds: Vec<MemoryFile> = Vec::new();
-    let mut errands: Vec<MemoryFile> = Vec::new();
     for (at, note) in notes.iter().enumerate() {
         let lines: Vec<MemoryLine> = note_lines(&note.text)
             .into_iter()
@@ -358,46 +314,18 @@ pub fn memory_files(notes: &[Note]) -> Vec<MemoryFile> {
             Some(edited) if *edited > note.created_at => edited.clone(),
             _ => note.created_at.clone(),
         };
-        let file = match note.source.as_ref().and_then(|source| source.errand.clone()) {
-            Some((id, goal)) => match errands
-                .iter()
-                .position(|file| file.errand.as_ref().map(|e| &e.0) == Some(&id))
-            {
-                Some(found) => &mut errands[found],
-                None => {
-                    let mut slug = errand_slug(&goal);
-                    let mut n = 2;
-                    while errands.iter().any(|file| file.name == format!("{slug}.md")) {
-                        slug = format!("{}-{n}", errand_slug(&goal));
-                        n += 1;
-                    }
-                    errands.push(MemoryFile {
-                        path: format!("errands/{slug}.md"),
-                        name: format!("{slug}.md"),
-                        title: goal.clone(),
-                        lines: Vec::new(),
-                        changed_at: changed_at.clone(),
-                        errand: Some((id, goal)),
-                    });
-                    errands.last_mut().expect("just pushed")
-                }
-            },
+        let kind = note.kind.clone().unwrap_or_else(|| "notes".into());
+        let file = match kinds.iter().position(|file| file.path == format!("{kind}.md")) {
+            Some(found) => &mut kinds[found],
             None => {
-                let kind = note.kind.clone().unwrap_or_else(|| "notes".into());
-                match kinds.iter().position(|file| file.path == format!("{kind}.md")) {
-                    Some(found) => &mut kinds[found],
-                    None => {
-                        kinds.push(MemoryFile {
-                            path: format!("{kind}.md"),
-                            name: format!("{kind}.md"),
-                            title: kind_title(&kind).into(),
-                            lines: Vec::new(),
-                            changed_at: changed_at.clone(),
-                            errand: None,
-                        });
-                        kinds.last_mut().expect("just pushed")
-                    }
-                }
+                kinds.push(MemoryFile {
+                    path: format!("{kind}.md"),
+                    name: format!("{kind}.md"),
+                    title: kind_title(&kind).into(),
+                    lines: Vec::new(),
+                    changed_at: changed_at.clone(),
+                });
+                kinds.last_mut().expect("just pushed")
             }
         };
         file.lines.extend(lines);
@@ -412,7 +340,6 @@ pub fn memory_files(notes: &[Note]) -> Vec<MemoryFile> {
             .unwrap_or(NOTE_KINDS.len())
     };
     kinds.sort_by_key(order);
-    kinds.extend(errands);
     kinds
 }
 
@@ -732,10 +659,7 @@ mod tests {
             })
         );
         assert_eq!(memory_view_of(&json!({ "notes": [] })), None, "no saved model");
-        assert_eq!(
-            source_text(&view.notes[0]).as_deref(),
-            Some("Errand: Northwind Labs SOW")
-        );
+        assert_eq!(source_text(&view.notes[0]).as_deref(), Some("You told it in Nexus"));
         assert_eq!(source_text(&view.notes[1]).as_deref(), Some("You added it"));
         assert_eq!(
             source_text(&view.notes[2]).as_deref(),
@@ -760,25 +684,16 @@ mod tests {
     }
 
     #[test]
-    fn files_go_by_kind_then_notes_then_one_per_errand() {
+    fn files_go_by_kind_then_notes() {
         let view = memory_view_of(&body()).expect("reads");
         let files = memory_files(&view.notes);
         assert_eq!(
             files.iter().map(|file| file.path.as_str()).collect::<Vec<_>>(),
-            [
-                "people.md",
-                "preferences.md",
-                "notes.md",
-                "errands/northwind-labs-sow.md"
-            ]
+            ["people.md", "preferences.md", "notes.md"]
         );
-        assert_eq!(files[0].lines.len(), 2);
+        assert_eq!(files[0].lines.len(), 4, "an older note from an errand goes by its kind");
         assert_eq!(files[0].changed_at, "2026-11-05T10:00:00Z", "the edit counts");
-        assert_eq!(files[3].name, "northwind-labs-sow.md");
-        assert_eq!(files[3].errand, Some(("i7".into(), "Northwind Labs SOW".into())));
         assert_eq!(facts_text(fact_count(&files)), "6 facts");
-        assert_eq!(errand_slug("Café für Ana!"), "cafe-fur-ana");
-        assert_eq!(errand_slug("!!!"), "errand");
         assert_eq!(without_line(&view.notes[0], 0).as_deref(), Some("nudge after 3 days"));
         assert_eq!(without_line(&view.notes[1], 0), None);
     }
@@ -801,12 +716,17 @@ mod tests {
         let view = memory_view_of(&body()).expect("reads");
         let files = memory_markdown_files(&view);
         assert_eq!(files[0].0, "people.md");
-        assert!(files[0].1.starts_with(
-            "# People\n\n- Ana R. (Slack channel · From a conversation in Slack · 2026-10-01 · edited 2026-11-05)"
-        ));
+        assert!(files[0].1.starts_with("# People\n\n- Priya N.: slow to reply"));
+        assert!(
+            files[0]
+                .1
+                .contains("- Ana R. (Slack channel · From a conversation in Slack · 2026-10-01 · edited 2026-11-05)")
+        );
         let json = memory_json(&view, "acme", "2026-11-17T10:00:00Z");
         let read: Value = serde_json::from_str(&json).expect("json");
         assert_eq!(read["organization"], "acme");
+        // An older note keeps where it came from in the export.
+        assert_eq!(read["notes"][0]["source"]["errand"]["id"], "i7");
         assert_eq!(memory_view_of(&read).map(|again| again.notes.len()), Some(4));
         let at = ZipTime {
             year: 2026,
@@ -820,7 +740,7 @@ mod tests {
         assert_eq!(&zip[..4], &[0x50, 0x4b, 0x03, 0x04]);
         let end = &zip[zip.len() - 22..];
         assert_eq!(&end[..4], &[0x50, 0x4b, 0x05, 0x06]);
-        assert_eq!(u16::from_le_bytes([end[10], end[11]]), 5, "four files and memory.json");
+        assert_eq!(u16::from_le_bytes([end[10], end[11]]), 4, "three files and memory.json");
         assert_eq!(crc32(b"123456789"), 0xcbf4_3926);
         let empty = MemoryView {
             notes: Vec::new(),

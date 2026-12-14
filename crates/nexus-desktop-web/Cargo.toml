@@ -1,0 +1,73 @@
+# The desktop app's web views: pages rendered in CEF off screen, in a host process (`apps/desktop/ARCHITECTURE.md`,
+# step 4). The first feature crate. It uses only the ui and services crates. Every dependency at the app's versions.
+[package]
+name = "nexus-desktop-web"
+description = "Nexus Desktop's web views: CEF pages drawn as GPUI elements, and the web host process."
+version = "0.1.0"
+edition = "2024"
+rust-version.workspace = true
+publish = false
+license = "MIT"
+build = "build.rs"
+
+[features]
+# The app's tests: stand-in pages with no host (`retention::fixture_page`, `WebView`'s sent input). `cfg(test)` is set
+# only for this crate's own tests.
+test-support = []
+
+[dependencies]
+gpui-kit = { version = "=0.9.0", features = ["tree-sitter-languages"] }
+nexus-browser = { path = "../nexus-browser" }
+nexus-desktop-ui = { path = "../nexus-desktop-ui" }
+nexus-desktop-services = { path = "../nexus-desktop-services" }
+# Pages render in CEF, Chromium's embedding framework, off screen: Chromium paints each frame into a buffer that GPUI
+# draws as an image. Prototype: no Chromium sandbox yet.
+cef = { version = "=156.3.0", default-features = false }
+# A page's frame as a GPUI image: GPUI's own versions.
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
+serde_json = { version = "=1.0.157", features = ["preserve_order"] }
+serde = { version = "1", features = ["derive"] }
+futures = "=0.3.34"
+base64 = "=0.22.1"
+# Page snapshots are named by a hash of their address (`snapshot.rs`).
+sha2 = "=0.11.1"
+smallvec = "1"
+# CPU frames: the web host and the app map each page's frame file (`cpu.rs`).
+memmap2 = "=0.9.12"
+anyhow = "=1.0.104"
+log = { version = "=0.4.35", features = ["std"] }
+url = "=2.5.9"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+# CEF's framework and the web host's `NSApplication` on macOS (`mac.rs`): the versions the cef crate uses.
+# `NEXUS_WEB_SELFTEST=surface` (`selftest.rs`): an IOSurface-backed BGRA pixel buffer GPUI draws as a surface, with the
+# versions GPUI's Metal renderer uses.
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6.3"
+objc2-app-kit = { version = "0.3.2", features = ["NSApplication", "NSResponder", "NSRunningApplication", "NSSound", "NSSpeechSynthesizer", "NSWorkspace"] }
+objc2-foundation = "0.3.2"
+objc2-core-foundation = { version = "0.3.2", default-features = false, features = ["std", "CFDictionary", "CFNumber", "CFString"] }
+objc2-core-video = { version = "0.3.2", default-features = false, features = ["std", "CVBase", "CVBuffer", "CVImageBuffer", "CVPixelBuffer", "CVReturn"] }
+
+# Pages' frames on the GPU (`frames/`, `dmabuf.rs`): a dma-buf imported with Vulkan (ash, the version wgpu 30 uses) and
+# copied into a wgpu texture on the device of GPUI's renderer, which draws it (`SharedTexture`, from the patched copy in
+# `vendor/`).
+[target.'cfg(target_os = "linux")'.dependencies]
+ash = "0.38"
+gpui-wgpu = { package = "gpui-pre-wgpu", version = "=0.3.11", default-features = false }
+
+# GPUI's D3D11 renderer on Windows (the patched copy in `vendor/`), for a texture drawn as a surface (`SharedTexture`),
+# and the `windows` crate with the version and features GPUI's Windows crate already uses. Only the surface self-test
+# uses them for now (`d3d11_selftest.rs`).
+[target.'cfg(windows)'.dependencies]
+gpui-windows = { package = "gpui-pre-windows", version = "=0.3.11", default-features = false }
+windows = { version = "0.62", features = ["Win32_Graphics_Direct3D11", "Win32_Graphics_Dxgi_Common"] }
+
+[dev-dependencies]
+# GPUI's test platform (`TestAppContext`), for the tests that render a web view.
+gpui-pre = { version = "=0.3.11", features = ["test-support"] }
+
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+gpui-apple = { package = "gpui-pre-apple", version = "=0.3.11", features = ["font-kit"] }

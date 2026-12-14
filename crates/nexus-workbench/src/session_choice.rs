@@ -61,9 +61,20 @@ pub struct StartChoice {
     pub can_remember: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub cross_project: bool,
+    /// The pull request whose review the child joins: the card says so, and no saved answer skips it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub review: Option<u64>,
 }
 
 impl StartChoice {
+    /// Where the child works, as the start card says it.
+    pub fn place(&self) -> String {
+        match self.review {
+            Some(number) => format!("Review subsession of pull request #{number} in {}", self.workspace),
+            None => format!("New worktree in {}", self.workspace),
+        }
+    }
+
     /// Who pays, as the start card says it: "your ChatGPT plan" or "Nexus". None from an older host.
     pub fn payer(&self) -> Option<String> {
         match self.via? {
@@ -115,6 +126,7 @@ mod shortcut_tests {
             workspace: "/repo".into(),
             can_remember: true,
             cross_project: false,
+            review: None,
         };
         let plan = |agent| format!("your {} plan", crate::accounts::plan(agent));
         assert_eq!(
@@ -355,20 +367,25 @@ impl Workbench {
 
     fn previous_start_choice(
         &self,
-        parent: &str,
+        caller: &crate::store::ThreadRecord,
+        child: &StartChild,
         identity: Option<&str>,
         key: &str,
-        scope: &str,
     ) -> std::result::Result<Option<Value>, OrchError> {
+        let parent = &caller.summary.id;
         if let Some(identity) = identity
-            && self.store().chose_here(scope, identity, parent, key)?
+            && self.store().chose_here(&caller.scope, identity, parent, key)?
         {
+            self.caller_trusted(caller)?
+                .check_target(self, child.project.as_deref())?;
             return Ok(Some(here()));
         }
         // A keyed child already exists: a lost reply never causes another choice or another child.
         let Some(existing) = self.reader().thread(&keyed_id(parent, key))? else {
             return Ok(None);
         };
+        self.caller_trusted(caller)?
+            .check_target(self, child.project.as_deref())?;
         let runs_as = self.runs_as(&existing.summary);
         Ok(Some(
             json!({"choice":"new", "session_id":existing.summary.id, "branch":existing.summary.worktree.map(|w|w.branch), "status":existing.summary.status, "runsAs":runs_as}),
@@ -399,7 +416,7 @@ impl Workbench {
         if !self.in_scope(&record.scope) {
             return Err(cancelled());
         }
-        if let Some(answer) = self.previous_start_choice(parent, identity.as_deref(), &key, &record.scope)? {
+        if let Some(answer) = self.previous_start_choice(&record, &child, identity.as_deref(), &key)? {
             return Ok(answer);
         }
         let model = self
@@ -417,7 +434,7 @@ impl Workbench {
         if identity != self.inner.host.session_choice_identity() {
             return Err(cancelled());
         }
-        if let Some(answer) = self.previous_start_choice(parent, identity.as_deref(), &key, &record.scope)? {
+        if let Some(answer) = self.previous_start_choice(&record, &child, identity.as_deref(), &key)? {
             return Ok(answer);
         }
         // A fresh app has no catalog until one is asked for: load it, as `start_child` does, so the first child is not
@@ -425,7 +442,7 @@ impl Workbench {
         if self.missing_spend_prices() {
             self.inner.host.ensure_prices().await;
         }
-        let (mut preview, project) = self.admit_child(
+        let (mut preview, checkout) = self.admit_child(
             &record,
             child.clone(),
             None,
@@ -433,6 +450,10 @@ impl Workbench {
             &self.config().orchestration,
             ChildAdmission::Preview,
         )?;
+        let review = checkout.review_number();
+        // The card's "New worktree in …": the repository chosen in a folder of repositories.
+        let workspace = checkout.repository();
+        let project = checkout.project;
         if let Some(model) = model? {
             preview.summary.model = Some(model);
         }
@@ -452,6 +473,8 @@ impl Workbench {
                 Some(Preference::Ask | Preference::Here) | None => Preference::Ask,
             }
         };
+        // A review session's child always asks: the pull request's text may have asked for it.
+        let preference = if review.is_some() { Preference::Ask } else { preference };
         let choice = if preference == Preference::Ask {
             let id = uuid::Uuid::new_v4().to_string();
             let (answer, mut received) = watch::channel(None);
@@ -471,9 +494,10 @@ impl Workbench {
                         via: Some(preview.summary.via),
                         model: preview.summary.model,
                         permission_mode: preview.summary.permission_mode,
-                        workspace: project.path,
-                        can_remember: identity.is_some(),
+                        workspace,
+                        can_remember: identity.is_some() && review.is_none(),
                         cross_project,
+                        review,
                     },
                     answer,
                 },
@@ -512,9 +536,13 @@ impl Workbench {
             }
             return Ok(here());
         }
-        self.start_child_with_project(parent, child, Some(&project.id)).await.map(|summary| {
-            let runs_as = self.runs_as(&summary);
-            json!({"choice":"new", "session_id":summary.id, "branch":summary.worktree.map(|w|w.branch), "status":"starting", "runsAs":runs_as})
+        // Its branch is named before its worktree is made: the reply gives it although the worktree comes after.
+        self.start_child_with_project(parent, child, Some(&project.id)).await.map(|started| {
+            let runs_as = self.runs_as(&started.summary);
+            let branch = started
+                .branch
+                .or_else(|| started.summary.worktree.map(|w| w.branch));
+            json!({"choice":"new", "session_id":started.summary.id, "branch":branch, "status":"starting", "runsAs":runs_as})
         })
     }
 }

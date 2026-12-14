@@ -114,43 +114,6 @@
     },
     {
       "access": {
-        "agent": "cursor",
-        "name": "Cursor",
-        "install": "curl https://cursor.com/install -fsS | bash",
-        "route": "subscription",
-        "from": "default",
-        "routes": [
-          {
-            "route": "gateway",
-            "access": null,
-            "available": false,
-            "reason": "Cursor runs only on your Cursor plan through Nexus for now"
-          },
-          {
-            "route": "subscription",
-            "access": "subscription",
-            "available": true,
-            "plan": "Cursor",
-            "vendor": "Cursor",
-            "login": "cursor-agent login",
-            "loginStatus": "cursor-agent status"
-          }
-        ]
-      },
-      "executable": "cursor-agent",
-      "cliLauncher": true,
-      "configuredProvider": null,
-      "logout": "cursor-agent logout",
-      "resume": "--resume",
-      "capabilities": {
-        "gateway": null,
-        "usageReporting": null,
-        "sessionLog": false,
-        "promptArgument": false
-      }
-    },
-    {
-      "access": {
         "agent": "opencode",
         "name": "OpenCode",
         "install": "curl -fsSL https://opencode.ai/install | bash",

@@ -5,7 +5,7 @@ import { ActivityIndicator, Alert, StyleSheet, View } from "react-native";
 import { useAuth, useCore } from "@/auth";
 import { CONFIRM_HREF, confirmLabel, UNCONFIRMED_TEXT } from "@/code-sessions";
 import { ConnectButton, ConnectHeader } from "@/connect-controls";
-import { computerState, issueText, LIST_REMOVAL_UNSUPPORTED, onlineText, removals, REMOVE_AND_REVOKE, REMOVE_FROM_LIST, removeFromListText, removeText, STATE_DETAIL, STATE_WORDS } from "@/computer-status";
+import { computerState, issueText, linkStateText, linkStateWords, LIST_REMOVAL_UNSUPPORTED, onlineText, removals, REMOVE_AND_REVOKE, REMOVE_FROM_LIST, removeFromListText, removeText, STATE_DETAIL, STATE_WORDS } from "@/computer-status";
 import { listRemovalAvailable, removeComputer, removeFromList, useComputers } from "@/computers";
 import { haptic } from "@/haptics";
 import { Footnote, Page, Row, Section } from "@/list";
@@ -156,11 +156,14 @@ export default function Computers() {
           {computers.computers.map((computer) => {
             const state = computerState(computer, computers.awake(computer));
             const actions = menu(computer, computer);
+            // Its device link, once this phone opened one: online on the same network or through Nexus, asleep, or why not.
+            const link = state === "off" ? undefined : computers.link(computer.computerId);
+            const linkDetail = link && link.kind !== "direct" && link.kind !== "relay" && link.kind !== "connecting" ? linkStateText(link, computer.name) : undefined;
             return <RowMenu key={computer.computerId} title={computer.name} actions={actions}>{(onLongPress) => <Row
               label={computer.name}
               icon="computer"
-              value={STATE_WORDS[state]}
-              detail={STATE_DETAIL[state]}
+              value={link ? linkStateWords(link) : STATE_WORDS[state]}
+              detail={linkDetail ?? STATE_DETAIL[link?.kind === "direct" || link?.kind === "relay" ? "online" : state]}
               accessory={removing === computer.computerId ? <ActivityIndicator color={theme.muted} /> : undefined}
               href={{ pathname: "/session/[id]", params: { id: "new", computer: computer.computerId } }}
               onLongPress={onLongPress}

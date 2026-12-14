@@ -34,7 +34,7 @@ impl SessionFile {
         let text = |key: &str| value.get(key).and_then(Value::as_str).map(str::to_string);
         let path = text("path").filter(|path| !path.is_empty())?;
         Some(SessionFile {
-            id: text("id").filter(|id| super::gateway::valid_id(id))?,
+            id: text("id").filter(|id| super::gateway::valid_machine_id(id))?,
             path,
             size: value.get("size").and_then(Value::as_u64).unwrap_or_default(),
             content_type: text("contentType").unwrap_or_else(|| "application/octet-stream".into()),

@@ -237,57 +237,90 @@ impl ProjectPage {
         match status {
             SetupStatus::Failed => {
                 let step = setup.failed_step.clone();
-                let bold = match &step {
-                    Some(step) => format!("Version {current} failed at {step}."),
-                    None => format!("Version {current} failed."),
-                };
                 let keeps = match &kept {
                     Some(kept) => format!("Cloud sessions keep using {kept}."),
                     None => "Cloud sessions run without a checked setup.".to_string(),
                 };
-                let prompt = fix_prompt(&name, setup.script.as_deref(), step.as_deref());
-                let mut buttons = Vec::new();
-                if admin {
+                // No script at all: no secret fixes that, so the fix is to write one. A member has Propose a change
+                // above.
+                if found_no_script(setup.script.as_deref(), step.as_deref()) {
+                    let buttons = admin.then(|| {
+                        actions(vec![
+                            primary_small(
+                                "project-setup-write",
+                                Some(Lucide::Pencil),
+                                "Write a setup",
+                                can_write,
+                                palette,
+                            )
+                            .when(can_write, |write| {
+                                write.on_click(
+                                    cx.listener(|this, _, window, cx| this.edit_setup(String::new(), window, cx)),
+                                )
+                            })
+                            .into_any_element(),
+                        ])
+                    });
+                    column = column.child(failure(
+                        "project-setup-failed",
+                        "The check found no setup script.",
+                        format!(
+                            "{keeps} Write a setup to install what sessions need, or add .agents/setup to the project's first repository."
+                        ),
+                        buttons,
+                        palette,
+                    ));
+                } else {
+                    let bold = match &step {
+                        Some(step) => format!("Version {current} failed at {step}."),
+                        None => format!("Version {current} failed."),
+                    };
+                    let prompt = fix_prompt(&name, setup.script.as_deref(), step.as_deref());
+                    let mut buttons = Vec::new();
+                    if admin {
+                        buttons.push(
+                            small_button(
+                                "project-setup-add-secret",
+                                Some(Lucide::KeyRound),
+                                "Add a secret",
+                                false,
+                                writes_on,
+                                palette,
+                            )
+                            .when(writes_on, |add| {
+                                add.on_click(cx.listener(|this, _, window, cx| {
+                                    this.open_tab(Tab::Secrets, cx);
+                                    this.add_secret(window, cx);
+                                }))
+                            })
+                            .into_any_element(),
+                        );
+                    }
                     buttons.push(
                         small_button(
-                            "project-setup-add-secret",
-                            Some(Lucide::KeyRound),
-                            "Add a secret",
+                            "project-setup-fix",
+                            Some(Lucide::MessageCircle),
+                            "Fix it in a session",
                             false,
-                            writes_on,
+                            true,
                             palette,
                         )
-                        .when(writes_on, |add| {
-                            add.on_click(cx.listener(|this, _, window, cx| {
-                                this.open_tab(Tab::Secrets, cx);
-                                this.add_secret(window, cx);
-                            }))
-                        })
+                        .on_click(cx.listener(move |this, _, window, cx| this.session(prompt.clone(), window, cx)))
                         .into_any_element(),
                     );
-                }
-                buttons.push(
-                    small_button(
-                        "project-setup-fix",
-                        Some(Lucide::MessageCircle),
-                        "Fix it in a session",
-                        false,
-                        true,
+                    if admin {
+                        // A failed script is the one most often edited: Edit stays at hand.
+                        buttons.push(edit.into_any_element());
+                        buttons.push(check_again("project-setup-check").into_any_element());
+                    }
+                    column = column.child(failure(
+                        "project-setup-failed",
+                        bold,
+                        format!("{keeps} A missing secret is the usual cause."),
+                        Some(actions(buttons)),
                         palette,
-                    )
-                    .on_click(cx.listener(move |this, _, window, cx| this.session(prompt.clone(), window, cx)))
-                    .into_any_element(),
-                );
-                if admin {
-                    buttons.push(check_again("project-setup-check").into_any_element());
+                    ));
                 }
-                column = column.child(failure(
-                    "project-setup-failed",
-                    bold,
-                    format!("{keeps} A missing secret is the usual cause."),
-                    Some(actions(buttons)),
-                    palette,
-                ));
             }
             SetupStatus::Verifying => {
                 let elapsed = setup.updated_at.as_deref().map(elapsed).unwrap_or_default();
@@ -551,6 +584,17 @@ fn propose_prompt(project: &str, script: Option<&str>) -> String {
     )
 }
 
+/// How a check's failed step begins when it found no script at all: no saved one, and no `.agents/setup` in the
+/// project's first repository (nexus-host `setup_check.rs` words it so).
+const NO_SCRIPT_STEP: &str = "No setup script";
+
+/// Whether a failed check found no script to run: the project has none saved, and the step says the repository has
+/// none either. A secret fixes nothing then; writing a setup does.
+fn found_no_script(script: Option<&str>, step: Option<&str>) -> bool {
+    script.is_none_or(|script| script.trim().is_empty())
+        && step.is_some_and(|step| step.trim_start().starts_with(NO_SCRIPT_STEP))
+}
+
 /// The prompt of Fix it in a session: the script and the step that failed.
 fn fix_prompt(project: &str, script: Option<&str>, step: Option<&str>) -> String {
     let step = step.map_or_else(|| "a step".to_string(), |step| format!("`{step}`"));
@@ -568,5 +612,23 @@ mod tests {
         assert!(prompt.contains("failed at `pnpm db:migrate`"));
         assert!(prompt.contains("pnpm i\npnpm db:migrate"));
         assert!(super::propose_prompt("Web App", None).contains("no setup script yet"));
+    }
+
+    #[test]
+    fn a_check_that_found_no_script_asks_for_one() {
+        let none = "No setup script: add .agents/setup to acme/web, or save a setup for the project";
+        assert!(super::found_no_script(None, Some(none)));
+        assert!(super::found_no_script(Some("  \n"), Some(none)));
+        // A saved script that failed, or another step, is fixed in the script or with a secret.
+        assert!(!super::found_no_script(Some("pnpm i"), Some(none)));
+        assert!(!super::found_no_script(
+            None,
+            Some("Running the setup script: .agents/setup failed")
+        ));
+        assert!(!super::found_no_script(
+            None,
+            Some("Cloning acme/web: Repository not found.")
+        ));
+        assert!(!super::found_no_script(None, None));
     }
 }

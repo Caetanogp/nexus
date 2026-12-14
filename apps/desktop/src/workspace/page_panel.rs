@@ -19,17 +19,20 @@ use gpui_kit::component::text::TextViewState;
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
+use nexus_desktop_core::sharing::Audience;
 use serde_json::json;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use super::artifact_media::{self, ArtifactMedia};
+use super::artifact_slots::{Landing, Switch};
 use super::glass::FloatingGround;
 use super::page_canvas::{self, Ask, Kind, Message};
 use super::page_comment_anchors::Anchor;
 use super::page_comment_card::{self as comment_card, CardAt, CardEvent, CardOn, PageCommentCard};
 use super::page_comments::{self as comments_rail, PageCommentsRail, RailEvent};
 use super::page_loading::{self, PageLoading};
+use super::page_share::{PageShare, PageShareEvent, SharedPage, Sharer, Tab};
 use super::side_pane::Tool;
 use super::{Place, Workspace, transcript};
 use crate::gateway::{ChatText, PageFrame, Verb};
@@ -91,6 +94,10 @@ pub(super) struct PagePanel {
     comments_seen: Option<String>,
     /// The thread whose pin the pointer is over, and the pin's top right: its preview shows there.
     pin_preview: Option<(String, (f32, f32))>,
+    /// The Share popover (`page_share.rs`) once opened, kept while the page shows so Share's icon keeps the general
+    /// access it read; and whether it shows.
+    share: Option<(Entity<PageShare>, Subscription)>,
+    share_shown: bool,
     _title: Option<Subscription>,
 }
 
@@ -126,6 +133,8 @@ struct PageSource {
     /// The page by its Nexus UI address, and whether the app opened it on its own: the open-in-full-view-once rule.
     key: String,
     auto: bool,
+    /// The version of the same page shown before it (`page@version`): its last picture shows while this one opens.
+    previous_key: Option<String>,
 }
 
 /// How long a page may take to load before it counts as failed, unless it drew.
@@ -182,6 +191,25 @@ fn shown_version(key: Option<&str>) -> Option<u32> {
     key?.rsplit_once('@')?.1.parse().ok()
 }
 
+/// What another version of the open page keeps of its comments: the same list (its threads, and Nexus's conversations
+/// still running), the card open on it, and whether the list shows. Nothing reloads, and nothing the reader typed goes.
+#[derive(Default)]
+struct KeptComments {
+    list: Option<(Entity<PageCommentsRail>, Subscription)>,
+    card: Option<(Entity<PageCommentCard>, Subscription)>,
+    shown: bool,
+}
+
+impl KeptComments {
+    fn take(panel: &mut PagePanel) -> Self {
+        KeptComments {
+            list: panel.comments.take(),
+            card: panel.card.take(),
+            shown: panel.comments_shown,
+        }
+    }
+}
+
 /// Whether the document's own `<title>` becomes the header's: only when Gateway named none, and never the blank
 /// document the page opens on while its startup script goes in place.
 fn takes_document_title(named: bool, title: &str) -> bool {
@@ -228,6 +256,8 @@ impl PagePanel {
             comment_mode: false,
             comments_seen: None,
             pin_preview: None,
+            share: None,
+            share_shown: false,
             _title: None,
         }
     }
@@ -280,6 +310,35 @@ pub(super) struct KeptPage {
     at: Instant,
 }
 
+/// A scope's artifact while another scope shows (`artifact_slots.rs`).
+pub(super) struct Parked {
+    artifact: ParkedArtifact,
+    /// The Code page seen (`CodeState::code_page_seen`) as the scope left it: its cards read "Opened" against it.
+    seen: Option<(String, i64)>,
+}
+
+/// How a parked artifact shows again. Only what is cheap to hold stays loaded: a page is a page in the web engine, so
+/// it goes to the kept pages ([`KEPT_PAGES`]) and opens again from there, or from Gateway once they let it go.
+enum ParkedArtifact {
+    /// A shared chat's text.
+    Live(Box<PagePanel>),
+    /// A version of a page, and the card that opened it.
+    Version {
+        id: String,
+        version: u32,
+        block: Option<(String, u32)>,
+    },
+    /// An image or a video a session's answer saved, by its path.
+    Media(String),
+    /// A page whose address arrived after the person left its scope.
+    Frame {
+        frame: PageFrame,
+        block: Option<(String, u32)>,
+    },
+    /// A shared chat whose text arrived after the person left its scope.
+    Text(ChatText),
+}
+
 /// The loading outline, under the page while it opens and over it once it shows (to fade out over it).
 fn loading_layers<T: Clone>(loading: Option<&T>, shown: bool) -> (Option<T>, Option<T>) {
     match loading {
@@ -317,7 +376,7 @@ impl Workspace {
             .get(path)
             .filter(|media| !matches!(media, crate::code_media::Media::Loading))
             .cloned();
-        let siblings = artifact_media::media_paths(&self.session_artifacts());
+        let siblings = artifact_media::media_paths(&self.session_artifacts(cx));
         self.keep_shown_page(cx);
         self.page = Some(PagePanel::showing_media(ArtifactMedia::new(path, siblings)));
         self.side.page_replaced();
@@ -385,6 +444,34 @@ impl Workspace {
         full.is_file().then_some(full)
     }
 
+    /// ‹ in an open artifact's header: back to the Library page in the Artifacts tab (`artifact_list.rs`), its row
+    /// marked. A page stays loaded for a while, so opening it again is quick (`keep_shown_page`).
+    pub(super) fn show_artifact_list(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(row) = self.page.as_ref().and_then(|panel| panel.opened_row.clone()) {
+            self.library.last_read = Some(row);
+        }
+        self.keep_shown_page(cx);
+        self.page = None;
+        // The tab stays, on the page, though the session made nothing.
+        self.mark_artifacts_page(cx);
+        self.side.page_returned(false);
+        cx.notify();
+    }
+
+    /// Where `path`, one of the session's images or videos, is on this computer, for its line's ⋯ on the Artifacts
+    /// tab's Library page (`artifact_list.rs`). Looked up as the menu opens, not as the page draws.
+    pub(super) fn media_file(&self, path: &str) -> Option<std::path::PathBuf> {
+        let super::View::Code(view) = &self.view else {
+            return None;
+        };
+        let media = view
+            .media
+            .get(path)
+            .cloned()
+            .unwrap_or(crate::code_media::Media::Loading);
+        self.answer_file(path, &media)
+    }
+
     /// The image or video the Artifacts tab shows, if it shows one.
     pub(super) fn artifact_media(&self) -> Option<&ArtifactMedia> {
         self.page.as_ref()?.media()
@@ -396,7 +483,7 @@ impl Workspace {
         let Some(shown) = self.artifact_media().map(|shown| shown.path().to_string()) else {
             return;
         };
-        let paths = artifact_media::media_paths(&self.session_artifacts());
+        let paths = artifact_media::media_paths(&self.session_artifacts(cx));
         if let Some(path) = artifact_media::media_neighbor(&paths, &shown, forward) {
             self.open_answer_media(&path, window, cx);
         }
@@ -436,6 +523,141 @@ impl Workspace {
         self.artifact_media().is_some_and(ArtifactMedia::ready)
     }
 
+    /// The screen shows `scope` now (`artifact_slots.rs`'s key): the shown artifact parks under the scope it was
+    /// for, and `scope`'s own comes back, so every session keeps its own Artifacts tab.
+    pub(super) fn switch_artifacts(&mut self, scope: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let (from, back) = match self.side.artifacts.switch(scope) {
+            Switch::Same | Switch::Keep => return,
+            Switch::Swap { from, back } => (from, back),
+        };
+        let seen = self.code_state.code_page_seen.take();
+        if let Some(from) = from
+            && let Some(artifact) = self.park_shown(cx)
+        {
+            self.side.artifacts.park(from, Parked { artifact, seen });
+        }
+        // `park_shown` took the page: a scope that had none shows none.
+        self.page = None;
+        if let Some(parked) = back {
+            self.restore_parked(parked, window, cx);
+        }
+        // What comes back is not new: the Workbench does not open on it.
+        self.side.page_returned(self.page.is_some());
+        cx.notify();
+    }
+
+    /// Take the shown artifact off screen as it parks.
+    fn park_shown(&mut self, cx: &mut Context<Self>) -> Option<ParkedArtifact> {
+        let panel = self.page.take()?;
+        if let Content::Media(media) = &panel.content {
+            return Some(ParkedArtifact::Media(media.path().to_string()));
+        }
+        if matches!(panel.content, Content::Text(..)) {
+            return Some(ParkedArtifact::Live(Box::new(panel)));
+        }
+        let (id, version) = panel.version_key.as_deref()?.rsplit_once('@')?;
+        let (id, version) = (id.to_string(), version.parse().ok()?);
+        let block = panel.block.clone();
+        // Loaded, it stays so a while: going back shows it at once.
+        self.page = Some(panel);
+        self.keep_shown_page(cx);
+        Some(ParkedArtifact::Version { id, version, block })
+    }
+
+    /// Show again what a scope showed when the person left it.
+    fn restore_parked(&mut self, parked: Parked, window: &mut Window, cx: &mut Context<Self>) {
+        self.code_state.code_page_seen = parked.seen;
+        match parked.artifact {
+            ParkedArtifact::Live(panel) => {
+                self.page = Some(*panel);
+                self.find_page_item(cx);
+            }
+            ParkedArtifact::Version { id, version, block } => {
+                self.page_open.block = block;
+                self.page_open.auto = false;
+                if self.show_kept_page(&format!("{id}@{version}"), cx) {
+                    return;
+                }
+                let Some(account_gateway) = self.account_gateway() else {
+                    self.page_open.block = None;
+                    return;
+                };
+                let path = self.page_path(&id, cx);
+                self.side
+                    .artifacts
+                    .request(path.clone(), true, self.page_open.block.clone());
+                account_gateway.frame_page_version(id, version, path);
+            }
+            ParkedArtifact::Media(path) => self.open_answer_media(&path, window, cx),
+            ParkedArtifact::Frame { frame, block } => {
+                self.page_open.block = block;
+                self.page_open.auto = false;
+                self.open_page(frame, window, cx);
+            }
+            ParkedArtifact::Text(chat) => self.open_chat_text(chat, cx),
+        }
+    }
+
+    /// A page's address arrived: it shows, or parks for the scope that asked for it when the person left it.
+    pub(super) fn page_framed(&mut self, frame: PageFrame, window: &mut Window, cx: &mut Context<Self>) {
+        match self.side.artifacts.land(&frame.path) {
+            Landing::Unasked => self.open_page(frame, window, cx),
+            Landing::Here { restore, block } => {
+                self.page_open.block = block;
+                self.open_page(frame, window, cx);
+                if restore {
+                    self.side.page_returned(self.page.is_some());
+                }
+            }
+            Landing::Elsewhere { scope, block } => {
+                // The answer is for a scope the person left: what is opening here is not it.
+                self.page_open.auto = false;
+                self.library.opening = None;
+                self.park_arrival(scope, ParkedArtifact::Frame { frame, block });
+            }
+        }
+    }
+
+    /// A shared chat's text arrived: as [`Workspace::page_framed`].
+    pub(super) fn chat_text_arrived(&mut self, chat: ChatText, cx: &mut Context<Self>) {
+        match self.side.artifacts.land(&chat.path) {
+            Landing::Unasked | Landing::Here { .. } => self.open_chat_text(chat, cx),
+            Landing::Elsewhere { scope, .. } => {
+                self.library.opening = None;
+                self.park_arrival(scope, ParkedArtifact::Text(chat));
+            }
+        }
+    }
+
+    fn park_arrival(&mut self, scope: String, artifact: ParkedArtifact) {
+        self.side.artifacts.park(scope, Parked { artifact, seen: None });
+    }
+
+    /// The shown scope asks Gateway for the artifact at Nexus UI's `path`, for the card [`Workspace::page_opening`]
+    /// names: its answer is that scope's, wherever the person is then. The path is passed through, for the request.
+    pub(super) fn artifact_requested(&mut self, path: String) -> String {
+        self.side
+            .artifacts
+            .request(path.clone(), false, self.page_open.block.clone());
+        path
+    }
+
+    /// Gateway did not open the artifact asked for last.
+    pub(super) fn artifact_failed(&mut self) {
+        self.side.artifacts.cancel();
+    }
+
+    /// The shown artifact's title, for tests.
+    #[cfg(test)]
+    pub(super) fn shown_artifact_title(&self) -> Option<&str> {
+        self.page.as_ref().map(|panel| panel.title.as_ref())
+    }
+
+    /// Library's Open in session: the page on screen goes with the person to the session.
+    pub(super) fn carry_artifact(&mut self) {
+        self.side.artifacts.carry();
+    }
+
     /// Keep the shown page loaded, hidden, if it is a version of a page; the oldest past [`KEPT_PAGES`] closes.
     pub(super) fn keep_shown_page(&mut self, cx: &mut Context<Self>) {
         let Some(mut panel) = self.page.take() else {
@@ -449,8 +671,9 @@ impl Workspace {
             return;
         }
         panel.loading = None;
-        // A card is for the page on screen.
+        // A card and the Share popover are for the page on screen.
         panel.card = None;
+        panel.share_shown = false;
         self.kept_pages.retain(|kept| kept.key != key);
         self.kept_pages.push(KeptPage {
             key,
@@ -474,7 +697,8 @@ impl Workspace {
     /// Close every kept page: they are another sign-in's.
     pub(super) fn drop_kept_pages(&mut self) {
         self.kept_pages.clear();
-        self.page_versions.clear();
+        self.side.artifacts.clear();
+        self.page_open.versions.clear();
     }
 
     /// Note the version `key` (`page@version`) names as one the stepper can reach.
@@ -482,7 +706,7 @@ impl Workspace {
         if let Some((page, version)) = key.and_then(|key| key.rsplit_once('@'))
             && let Ok(version) = version.parse()
         {
-            self.page_versions.saw(page, version);
+            self.page_open.versions.saw(page, version);
         }
     }
 
@@ -495,11 +719,11 @@ impl Workspace {
         let KeptPage { mut panel, .. } = self.kept_pages.remove(at);
         self.saw_page_version(Some(key));
         self.keep_shown_page(cx);
-        if let Some(block) = self.page_opening.take() {
+        if let Some(block) = self.page_open.block.take() {
             panel.block = Some(block);
         }
-        self.page_opening_auto = false;
-        self.library_opening = None;
+        self.page_open.auto = false;
+        self.library.opening = None;
         // The version is as it was; its comments may not be.
         if let Some((rail, _)) = &panel.comments {
             rail.update(cx, |rail, cx| rail.reload(cx));
@@ -516,8 +740,7 @@ impl Workspace {
     /// Show `frame` in the Workbench's Artifacts tab, replacing what was there.
     pub(super) fn open_page(&mut self, frame: PageFrame, window: &mut Window, cx: &mut Context<Self>) {
         if !self.accepts_automatic_page(&frame.path, window.is_window_active()) {
-            self.page_opening_auto = false;
-            self.page_opening = None;
+            self.page_open.stop();
             cx.notify();
             return;
         }
@@ -535,11 +758,15 @@ impl Workspace {
             .map(|(page, _)| page.to_string());
         // Another version of the page on screen opens where the reader is, so a version the agent writes keeps the
         // zoom, the pan or the slide.
-        let kept_view = self
+        let same_page = self
             .page
-            .as_ref()
-            .filter(|shown| page_id.is_some() && shown.page_id == page_id)
-            .and_then(|shown| shown.view.clone());
+            .as_mut()
+            .filter(|shown| page_id.is_some() && shown.page_id == page_id);
+        let kept_view = same_page.as_ref().and_then(|shown| shown.view.clone());
+        // Its last picture shows while the new version opens, in place of the loading outline.
+        let previous_key = same_page.as_ref().and_then(|shown| shown.version_key.clone());
+        // The comments stay as the reader had them: the same list, the card open on it, and Nexus's conversations.
+        let kept = same_page.map(KeptComments::take).unwrap_or_default();
         let source = PageSource {
             host: page_host(&frame.url),
             url: kept_view
@@ -555,14 +782,24 @@ impl Workspace {
             } else {
                 frame.path.clone()
             },
-            auto: std::mem::take(&mut self.page_opening_auto),
+            auto: std::mem::take(&mut self.page_open.auto),
+            previous_key,
         };
         self.saw_page_version(frame.version_key.as_deref());
         let (view, loading, title) = self.page_view(&source, window, cx);
         let link = (!frame.path.is_empty()).then(|| format!("{}{}", self.gateway.site_url(), frame.path));
-        let comments = page_id
-            .clone()
-            .and_then(|page| self.page_comments_rail(page, shown_version(frame.version_key.as_deref()), window, cx));
+        let version = shown_version(frame.version_key.as_deref());
+        let KeptComments { list, card, shown } = kept;
+        let comments = match list {
+            Some((rail, heard)) => {
+                rail.update(cx, |rail, cx| rail.set_version(version, cx));
+                Some((rail, heard))
+            }
+            None => page_id
+                .clone()
+                .and_then(|page| self.page_comments_rail(page, version, window, cx)),
+        };
+        let comments_shown = shown && comments.is_some();
         self.keep_shown_page(cx);
         let named = frame.title.as_deref().is_some_and(|title| !title.trim().is_empty());
         let comment_mode = comments.is_some() && page_id.as_deref().is_some_and(crate::paths::comment_mode);
@@ -571,11 +808,11 @@ impl Workspace {
             title: frame.title.filter(|_| named).unwrap_or_else(|| "Page".into()).into(),
             link,
             content: Content::Web(view),
-            block: self.page_opening.take(),
+            block: self.page_open.block.take(),
             version_key: frame.version_key,
             page_id,
             view: kept_view,
-            opened_row: self.library_opening.take(),
+            opened_row: self.library.opening.take(),
             item: None,
             shared: false,
             board_pending: None,
@@ -587,15 +824,23 @@ impl Workspace {
             source: Some(source),
             retried: false,
             comments,
-            comments_shown: false,
+            comments_shown,
             selection: None,
-            card: None,
+            card,
             comment_mode,
             comments_seen,
             pin_preview: None,
+            share: None,
+            share_shown: false,
             _title: Some(title),
         });
         self.note_session_page();
+        if let Some(panel) = &self.page
+            && let Some((rail, _)) = &panel.comments
+        {
+            let (rail, title) = (rail.clone(), panel.title.to_string());
+            self.hand_comments_agent(rail, title, cx);
+        }
         self.find_page_item(cx);
         self.side.page_replaced();
         crate::measure::page_mark("view");
@@ -617,6 +862,10 @@ impl Workspace {
             // The version as it last looked shows while it opens; a new version has no picture yet.
             if let Some(key) = &page.version_key {
                 view.keep_snapshot(key, cx);
+            }
+            // A version it never showed: the one before it shows instead, so the page does not blank out.
+            if let Some(previous) = page.previous_key.as_deref().filter(|_| !view.has_placeholder()) {
+                view.show_snapshot_of(previous);
             }
             view
         });
@@ -896,7 +1145,7 @@ impl Workspace {
             version_key: None,
             page_id: None,
             view: None,
-            opened_row: self.library_opening.take(),
+            opened_row: self.library.opening.take(),
             item: None,
             shared: false,
             board_pending: None,
@@ -914,6 +1163,8 @@ impl Workspace {
             comment_mode: false,
             comments_seen: None,
             pin_preview: None,
+            share: None,
+            share_shown: false,
             _title: None,
         });
         self.find_page_item(cx);
@@ -933,8 +1184,9 @@ impl Workspace {
         let gateway = self.account_gateway()?;
         let rail = cx.new(|cx| PageCommentsRail::new(gateway, page_id, version, window, cx));
         let heard = cx.subscribe_in(&rail, window, |this, rail, event: &RailEvent, window, cx| {
-            if let RailEvent::Asked { session, instruction } = event {
-                return this.open_board_chat(session.clone(), instruction.clone(), cx);
+            // Nexus's answer wrote a newer version: it opens in place, with the comments as they were.
+            if let RailEvent::Wrote(page) = event {
+                return this.open_page_block(page, true, cx);
             }
             if let RailEvent::Open(id) = event {
                 return this.open_comment_card(CardOn::Thread(id.clone()), CardAt::List, window, cx);
@@ -1016,14 +1268,20 @@ impl Workspace {
             return Vec::new();
         };
         let rail = rail.read(cx);
-        let mut scripts = vec![page_canvas::comment_mode(panel.comment_mode && rail.available())];
-        scripts.extend(rail.page_scripts());
+        let mode = panel.comment_mode && rail.available();
+        let mut scripts = vec![page_canvas::comment_mode(mode)];
+        scripts.extend(rail.page_scripts(mode));
         scripts
     }
 
     /// A message about comments from the open page: a pin placed or dropped on a canvas, a thread's pin or passage
     /// clicked, or a doc's selection.
     fn page_comment_message(&mut self, message: Message, window: &mut Window, cx: &mut Context<Self>) {
+        // A design's own Comment tool (C) places a pin with the mode off: the person is commenting, so the mode comes
+        // on and the pins show.
+        if matches!(message, Message::Pin { .. }) && self.page.as_ref().is_some_and(|panel| !panel.comment_mode) {
+            self.toggle_page_comment_mode(cx);
+        }
         let Some(panel) = &mut self.page else { return };
         let Some(rail) = panel.comments.as_ref().map(|(rail, _)| rail.clone()) else {
             return;
@@ -1260,6 +1518,154 @@ impl Workspace {
         self.page.as_ref().is_some_and(|panel| panel.shared)
     }
 
+    /// The open page's id when it is yours: Share and Export are for it.
+    pub(super) fn page_owned(&self) -> Option<&str> {
+        self.page_item()?.owned_page.as_deref()
+    }
+
+    /// The general access the Share popover read for the open page, for Share's icon; none until it read it.
+    pub(super) fn page_share_general(&self, cx: &App) -> Option<Option<Audience>> {
+        let (share, _) = self.page.as_ref()?.share.as_ref()?;
+        share.read(cx).general()
+    }
+
+    /// Open the Share popover under Share, on `tab`, for a page of yours. It reads who has access each time it opens.
+    pub(super) fn open_page_share(&mut self, tab: Tab, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(gateway) = self.account_gateway() else {
+            return;
+        };
+        let Some(id) = self.page_owned().map(str::to_string) else {
+            return;
+        };
+        let Some(sharer) = self.org_scope.account(cx).map(|account| Sharer {
+            name: account.name.clone(),
+            email: account.email.clone(),
+            org: if account.org_name.is_empty() {
+                "your organization".into()
+            } else {
+                account.org_name.clone()
+            },
+            personal: account.personal,
+            role: account.role.clone(),
+        }) else {
+            return;
+        };
+        let version = self.page_shown_version();
+        let Some(panel) = &mut self.page else { return };
+        let open = panel.share.as_ref().map(|(share, _)| share.clone());
+        let share = match open {
+            Some(share) => {
+                share.update(cx, |share, cx| {
+                    share.show(tab, cx);
+                    if !share.busy {
+                        share.load(cx);
+                    }
+                });
+                share
+            }
+            None => {
+                let page = SharedPage {
+                    id,
+                    title: panel.title.clone(),
+                    version,
+                    link: panel.link.clone(),
+                };
+                let share = cx.new(|cx| PageShare::new(gateway, page, sharer, tab, window, cx));
+                let closed = cx.subscribe_in(
+                    &share,
+                    window,
+                    |this, _, event: &PageShareEvent, window, cx| match event {
+                        PageShareEvent::Close => this.close_page_share(window, cx),
+                    },
+                );
+                panel.share = Some((share.clone(), closed));
+                share
+            }
+        };
+        panel.share_shown = true;
+        let focus = share.read(cx).focus.clone();
+        window.focus(&focus, cx);
+        cx.notify();
+    }
+
+    /// Close the Share popover: Esc, Close, or a click outside it.
+    pub(super) fn close_page_share(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(panel) = &mut self.page else { return };
+        if !std::mem::take(&mut panel.share_shown) {
+            return;
+        }
+        window.focus(&self.focus, cx);
+        cx.notify();
+    }
+
+    /// Where the open page's source is: your page's version on screen, or a share's text.
+    pub(super) fn page_source_path(&self) -> Option<String> {
+        if let Some(page) = self.page_owned() {
+            let version = self
+                .page_shown_version()
+                .map_or_else(|| "latest".to_string(), |version| version.to_string());
+            return Some(nexus_client::library::page_source(page, version));
+        }
+        self.page_item()?
+            .artifact_id()
+            .map(nexus_client::library::artifact_markdown)
+    }
+
+    /// The title menu's Copy source.
+    pub(super) fn copy_page_source(&mut self, cx: &mut Context<Self>) {
+        let (Some(gateway), Some(path)) = (self.account_gateway(), self.page_source_path()) else {
+            return;
+        };
+        let request = gateway.text(path);
+        cx.spawn(async move |this, cx| {
+            let answer = request.await;
+            this.update(cx, |this, cx| {
+                this.notice = Some(match answer {
+                    Ok(source) => {
+                        cx.write_to_clipboard(ClipboardItem::new_string(source));
+                        "Source copied.".into()
+                    }
+                    Err(error) => format!("Couldn't copy the source: {error}").into(),
+                });
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Remix, on a page shared with you: Gateway copies the version it shows into a page of yours and opens a chat on
+    /// the copy, and the app goes there. The bar under the header says it runs, or why it could not.
+    pub(super) fn remix_page(&mut self, cx: &mut Context<Self>) {
+        let Some(account_gateway) = self.account_gateway() else {
+            return;
+        };
+        let Some(id) = self.page_item().and_then(Row::artifact_id).map(str::to_string) else {
+            return;
+        };
+        let Some(panel) = &mut self.page else { return };
+        if panel.board_busy.is_some() {
+            return;
+        }
+        panel.board_error = None;
+        panel.board_busy = Some("Making your copy…".into());
+        let request = account_gateway.request(Verb::Post, nexus_client::library::artifact_remix(&id), None);
+        fetch(cx, request, move |this, answer, cx| {
+            let session = answer.and_then(|answer| {
+                SessionSummary::from_json(&answer["session"])
+                    .ok_or_else(|| "Gateway sent no chat for the copy.".to_string())
+            });
+            if let Some(panel) = this.page.as_mut().filter(|panel| panel.board_busy.is_some()) {
+                panel.board_busy = None;
+                panel.board_error = session.as_ref().err().cloned();
+            }
+            if let Ok(session) = session {
+                this.open_board_chat(session, None, cx);
+            }
+        });
+        cx.notify();
+    }
+
     /// A session's card or switcher opened the open page: remember that session for the Library's Open in session.
     fn note_session_page(&mut self) {
         let Some(id) = self
@@ -1393,16 +1799,15 @@ impl Workspace {
                 panel.board_error = asked.as_ref().err().cloned();
             }
             if let Ok((session, instruction)) = asked {
-                this.open_board_chat(session, instruction, cx);
+                this.open_board_chat(session, Some(instruction), cx);
             }
         });
         cx.notify();
     }
 
-    /// Go to the chat Gateway opened, for a board ask or a comment's Ask Nexus, and send its instruction as the first
-    /// message, as Nexus UI's hand-off does. The chat is new, so there is nothing to read first. The page stays beside
-    /// it, out of full view, so both show.
-    fn open_board_chat(&mut self, session: SessionSummary, instruction: String, cx: &mut Context<Self>) {
+    /// Open the new chat beside the page. A board ask sends its instruction as the first message.
+    /// A remix opens its chat without sending a message.
+    fn open_board_chat(&mut self, session: SessionSummary, instruction: Option<String>, cx: &mut Context<Self>) {
         let Some(account_gateway) = self.account_gateway() else {
             return;
         };
@@ -1410,8 +1815,11 @@ impl Workspace {
         self.visit(Place::Chat(Some(session.clone())), cx);
         self.reset_chat(cx);
         self.moving = None;
-        self.open_chat.show(Some(session.id), session.title.into());
-        self.ask(instruction, Default::default(), cx);
+        self.open_chat
+            .edit_head(cx, |head| head.show(Some(session.id), session.title.into()));
+        if let Some(instruction) = instruction {
+            self.ask(instruction, Default::default(), cx);
+        }
         account_gateway.list_sessions();
     }
 
@@ -1551,20 +1959,64 @@ impl Workspace {
     ) -> Option<AnyElement> {
         let panel = self.page.as_ref()?;
         let narrow = pane_width < super::page_header::SHARE_LABEL_MIN_WIDTH;
+        let share = self.render_page_share_popover(panel, header, pane_width, cx);
         let header = self.render_page_header(panel.title.clone(), header, narrow, palette, cx);
         let board_bar = self.render_board_bar(panel, palette, cx);
         Some(
-            v_flex()
+            div()
+                .relative()
                 .size_full()
-                .child(header)
-                .children(board_bar)
-                .child(self.with_comments(
-                    panel,
-                    pane_width,
-                    self.render_page_content(panel, palette, cx),
-                    palette,
-                    cx,
-                ))
+                .child(
+                    v_flex()
+                        .size_full()
+                        .child(header)
+                        .children(board_bar)
+                        .child(self.with_comments(
+                            panel,
+                            pane_width,
+                            self.render_page_content(panel, palette, cx),
+                            palette,
+                            cx,
+                        )),
+                )
+                .children(share)
+                .into_any_element(),
+        )
+    }
+
+    /// The Share popover under the header, at its right, over a backdrop that closes it on a click anywhere else in
+    /// the tab. The backdrop only catches the click: the page under it does not get it.
+    fn render_page_share_popover(
+        &self,
+        panel: &PagePanel,
+        header: f32,
+        pane_width: f32,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let (share, _) = panel.share.as_ref().filter(|_| panel.share_shown)?;
+        let inset = 8.;
+        let width = super::page_share_view::WIDTH.min(pane_width - 2. * inset).max(0.);
+        Some(
+            div()
+                .id("page-share-backdrop")
+                .absolute()
+                .inset_0()
+                .occlude()
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, _, window, cx| this.close_page_share(window, cx)),
+                )
+                .child(
+                    div()
+                        .absolute()
+                        .top(px(header + 4.))
+                        .bottom(px(inset))
+                        .right(px(inset))
+                        .w(px(width))
+                        .flex()
+                        .flex_col()
+                        .child(share.clone()),
+                )
                 .into_any_element(),
         )
     }
@@ -1767,6 +2219,72 @@ mod card_e2e_tests;
 #[cfg(test)]
 #[path = "page_comment_composer_e2e_tests.rs"]
 mod composer_e2e_tests;
+
+#[cfg(test)]
+#[path = "page_comment_side_e2e_tests.rs"]
+mod side_e2e_tests;
+
+/// What runs Nexus for the open page's comments on this computer (`page_comments_nexus.rs`): the session the page was
+/// opened from, this computer's commands, and how a session for the page starts when no session opened it.
+impl Workspace {
+    /// Hand the comments list `rail` of the open page (`title`) what runs Nexus for it.
+    fn hand_comments_agent(&mut self, rail: Entity<PageCommentsRail>, title: String, cx: &mut Context<Self>) {
+        let agent = self.comments_agent(title);
+        rail.update(cx, |rail, cx| rail.set_agent(agent, cx));
+    }
+
+    fn comments_agent(&self, title: String) -> Option<super::page_comments::LocalAgent> {
+        let origin = match self.page_origin() {
+            Some(super::Place::Code(id)) => self.runs(id).map(|runs| (id.clone(), runs)),
+            _ => None,
+        };
+        let here = self.runner.clone().map(super::runs::Runs::Here);
+        if origin.is_none() && here.is_none() {
+            return None;
+        }
+        Some(super::page_comments::LocalAgent {
+            title,
+            origin,
+            here,
+            start: self.page_session_start(),
+        })
+    }
+
+    /// `wb_thread_create`'s arguments, without its text, for a session that holds a page's comment threads: in the
+    /// empty workspace when there is one, else in the project New session shows, with its choices.
+    fn page_session_start(&self) -> Option<serde_json::Value> {
+        let here = |id: &str| {
+            self.projects
+                .iter()
+                .find(|project| project.id == id && project.machine.is_none())
+        };
+        let project = self
+            .projects
+            .iter()
+            .find(|project| project.empty_workspace && project.machine.is_none())
+            .or_else(|| self.code_form.project.as_deref().and_then(here))
+            .or_else(|| self.projects.iter().find(|project| project.machine.is_none()))?;
+        let new = self.new_session(project.id.clone(), String::new(), Default::default());
+        let args = nexus_workbench::api::CreateArgs {
+            request_id: None,
+            project_id: new.project_id,
+            agent: new.agent.as_str().to_string(),
+            model: new.model,
+            permission_mode: new.permission_mode,
+            effort: new.effort.map(|effort| effort.as_str().to_string()),
+            via: new.via.as_str().to_string(),
+            // A side chat does not open on a saved local provider's session.
+            provider: None,
+            text: String::new(),
+            images: vec![],
+            files: vec![],
+            worktree: None,
+            orchestration: None,
+            name: None,
+        };
+        serde_json::to_value(args).ok()
+    }
+}
 
 #[cfg(test)]
 #[path = "page_comment_mode_e2e_tests.rs"]

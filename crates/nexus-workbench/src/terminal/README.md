@@ -32,6 +32,9 @@ Agents must not leave commands running that nobody needs.
 When a turn completes and no other turn follows, Nexus checks the session's commands.
 It sends one notice naming each agent-written command that still runs under agent control.
 Commands that are watched or marked `keep_running` are not named.
+Nexus skips a sub-agent's command while the sub-agent runs.
+After the sub-agent ends, a later notice can name the command and the sub-agent that started it.
+Codex children set a parent too. A child that ends after its parent's turn starts no new parent turn. The notice names its command at the next completed turn.
 Each command is named at most once, so the reminder cannot loop.
 After the person's Stop or a failed turn, no reminder is sent: the person decides.
 A command's background children end when it exits, and every command stops when its session is deleted.

@@ -6,20 +6,37 @@
 //!
 //! No I/O and no screen code here.
 
+use crate::branch_changes::{ChangedFile, DiffStat};
 use crate::event::SessionAgent;
 use crate::linked::results::{RESULTS_HEADER, ResultStatus};
+use crate::turn_files::FileStatus;
 
 #[cfg(test)]
 mod tests;
 
-/// One linked session's report in a batch.
+/// One linked session's report in a batch. Everything after `text` is read from what newer cores add to a frame
+/// ([`crate::linked::results::SessionResult::frame`]): absent (None, empty) in an older one.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReadResult {
     pub session_id: String,
     pub title: String,
     pub agent: SessionAgent,
     pub status: ResultStatus,
+    /// Its last message.
     pub text: String,
+    /// A report it sent on its own (`report_to_parent`), not the end of a turn.
+    pub report: bool,
+    pub branch: Option<String>,
+    /// What its branch was made from.
+    pub base: Option<String>,
+    /// What its branch changed against `base`, in all.
+    pub stat: Option<DiffStat>,
+    /// Its Tests line.
+    pub tests: Option<String>,
+    /// The changed files the frame lists, at most what fits its list.
+    pub files: Vec<ChangedFile>,
+    /// How many more files changed than `files` lists.
+    pub more_files: u32,
 }
 
 impl ReadResult {
@@ -101,22 +118,101 @@ fn frame(text: &str) -> Option<(ReadResult, &str)> {
     };
     let rest = rest.strip_prefix(" seq=\"")?;
     let (seq, rest) = value(rest)?;
+    // A report's is negative: its queue id, negated.
+    let seq = seq.strip_prefix('-').unwrap_or(seq);
     let digits = seq.bytes().all(|byte| byte.is_ascii_digit());
     if seq.is_empty() || seq.starts_with('0') || !digits {
         return None;
     }
-    let rest = rest.strip_prefix('>')?;
-    let end = rest.find(['<', '>'])?;
-    let (body, rest) = rest.split_at(end);
-    let rest = rest.strip_prefix("</nexus-session-result>")?;
-    let result = ReadResult {
+    // The attributes added after the first five, each optional; one this reader does not know is skipped.
+    let mut result = ReadResult {
         session_id: decode(session_id),
         title: decode(title),
         agent,
         status,
-        text: decode(body),
+        text: String::new(),
+        report: false,
+        branch: None,
+        base: None,
+        stat: None,
+        tests: None,
+        files: Vec::new(),
+        more_files: 0,
     };
+    let mut rest = rest;
+    let mut stat = DiffStat::default();
+    let mut counted = false;
+    while let Some(after) = rest.strip_prefix(' ') {
+        let (name, after) = after.split_once("=\"")?;
+        if name.is_empty() || !name.bytes().all(|byte| byte.is_ascii_lowercase() || byte == b'_') {
+            return None;
+        }
+        let (raw, after) = value(after)?;
+        let number = || raw.parse::<u32>().ok();
+        match name {
+            "report" => result.report = raw == "true",
+            "branch" => result.branch = Some(decode(raw)),
+            "base" => result.base = Some(decode(raw)),
+            "tests" => result.tests = Some(decode(raw)),
+            "files" => (stat.files, counted) = (number()?, true),
+            "added" => stat.added = number()?,
+            "removed" => stat.removed = number()?,
+            "uncommitted" => stat.uncommitted = raw == "true",
+            _ => {}
+        }
+        rest = after;
+    }
+    result.stat = counted.then_some(stat);
+    let rest = rest.strip_prefix('>')?;
+    let end = rest.find(['<', '>'])?;
+    let (body, rest) = rest.split_at(end);
+    let (body, rest) = match rest.strip_prefix(FILES_OPEN) {
+        // The list of files follows the message, on a line of its own.
+        Some(list) => {
+            let end = list.find(['<', '>'])?;
+            let (list, after) = list.split_at(end);
+            let after = after.strip_prefix(FILES_CLOSE)?;
+            (result.files, result.more_files) = file_lines(list)?;
+            (body.strip_suffix('\n').unwrap_or(body), after)
+        }
+        None => (body, rest),
+    };
+    let rest = rest.strip_prefix("</nexus-session-result>")?;
+    result.text = decode(body);
     Some((result, rest))
+}
+
+const FILES_OPEN: &str = "<nexus-session-files>";
+const FILES_CLOSE: &str = "</nexus-session-files>";
+
+/// The lines of a frame's file list (`M +30 -10 src/a.rs`), and the count of its last `and N more files` line.
+fn file_lines(list: &str) -> Option<(Vec<ChangedFile>, u32)> {
+    let mut files = Vec::new();
+    let mut more = 0;
+    for line in list.lines().filter(|line| !line.is_empty()) {
+        if let Some(count) = line.strip_prefix("and ") {
+            more = count.split(' ').next()?.parse().ok()?;
+            continue;
+        }
+        let mut parts = line.splitn(4, ' ');
+        let status = match parts.next()? {
+            "A" => FileStatus::Added,
+            "M" => FileStatus::Modified,
+            "D" => FileStatus::Deleted,
+            "R" => FileStatus::Renamed,
+            _ => return None,
+        };
+        let added = parts.next()?.strip_prefix('+')?.parse().ok()?;
+        let removed = parts.next()?.strip_prefix('-')?.parse().ok()?;
+        let path = decode(parts.next()?);
+        files.push(ChangedFile {
+            path,
+            added,
+            removed,
+            status,
+        });
+    }
+    Some((files, more))
 }
 
 /// An attribute's value up to its closing quote, holding no `<` or `>`, and what follows the quote.

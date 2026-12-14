@@ -12,6 +12,7 @@ use super::view::{failure, rich};
 use super::{Dialog, ProjectPage};
 use crate::models::project_part_writes::SecretSave;
 use crate::models::project_parts_parse::secret_name_ok;
+use crate::models::project_repo_base::typed_base;
 use crate::palette::Palette;
 
 impl ProjectPage {
@@ -23,16 +24,19 @@ impl ProjectPage {
     ) -> Option<AnyElement> {
         let dialog = self.dialog.as_ref()?;
         let project = self.name(cx);
-        let (save, writes_on) = {
+        let (save, base_save, writes_on) = {
             let mode = self.mode.read(cx);
             let page = self.gateway_id().and_then(|id| mode.page(id));
             (
                 page.map(|page| page.writes.secret_save.clone()).unwrap_or_default(),
+                page.map(|page| page.writes.base_save.clone()).unwrap_or_default(),
                 mode.writes_on(),
             )
         };
-        // A saved secret closes its dialog.
-        if save == SecretSave::Saved && matches!(dialog, Dialog::AddSecret { .. } | Dialog::Replace { .. }) {
+        // A saved secret or base closes its dialog.
+        if (save == SecretSave::Saved && matches!(dialog, Dialog::AddSecret { .. } | Dialog::Replace { .. }))
+            || (base_save == SecretSave::Saved && matches!(dialog, Dialog::Base { .. }))
+        {
             cx.defer_in(window, |this, _, cx| this.close_dialog(cx));
         }
         let saving = save == SecretSave::Saving;
@@ -173,6 +177,61 @@ impl ProjectPage {
                     cx.listener(move |this, _, _, cx| this.change_member(member.clone(), None, who.clone(), cx)),
                     cx,
                 )
+            }
+            Dialog::RemoveRepo(repo) => {
+                let gone = repo.clone();
+                confirm(
+                    format!("Remove {} from {project}?", repo.full_name),
+                    format!(
+                        "New sessions in {project} won't have it. Copies already cloned on each computer stay. The project's setup is checked again."
+                    ),
+                    "Remove",
+                    writes_on,
+                    palette,
+                    cx.listener(move |this, _, _, cx| this.remove_repo(gone.clone(), cx)),
+                    cx,
+                )
+            }
+            Dialog::Base { repo, branch } => {
+                let typed = typed_base(&branch.read(cx).value());
+                let ready = typed.is_ok();
+                let failed = match &base_save {
+                    SecretSave::Failed(line) => Some(line.clone()),
+                    _ => None,
+                };
+                let saving = base_save == SecretSave::Saving;
+                let mut body = v_flex().child(label("Branch")).child(field(
+                    branch,
+                    typed.is_err() || failed.is_some(),
+                    true,
+                    palette,
+                ));
+                if let Err(why) = typed {
+                    body = body.child(hint(why, palette));
+                }
+                if let Some(line) = failed {
+                    body = body.child(div().mt(px(12.)).child(failed_line(&line, palette)));
+                }
+                vec![
+                    title_row(
+                        "project-base-dialog-close",
+                        format!("Base branch of {}", repo.full_name),
+                        !saving,
+                        palette,
+                        cx.listener(|this, _, _, cx| this.close_dialog(cx)),
+                    )
+                    .into_any_element(),
+                    dialog_body(body, palette),
+                    footer(
+                        Some("Cloud machines clone it at this branch. Leave it empty for the default branch."),
+                        "Save",
+                        ready && writes_on && !saving,
+                        false,
+                        palette,
+                        cx.listener(|this, _, _, cx| this.save_base(cx)),
+                        cx,
+                    ),
+                ]
             }
         };
         Some(dialog_shell(

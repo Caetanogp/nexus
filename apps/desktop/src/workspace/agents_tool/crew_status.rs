@@ -625,7 +625,7 @@ impl Workspace {
         let foot_words = if more > 0 {
             more_line(more)
         } else {
-            "Open Background tasks".to_string()
+            "Open Overview".to_string()
         };
         let foot = h_flex()
             .id("crew-line-foot")

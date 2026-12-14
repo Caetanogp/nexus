@@ -111,22 +111,22 @@ pub(super) fn greeting(name: &str) -> [String; 2] {
 
 impl Workspace {
     /// The chat the panel shows, for its next window (`panel.rs`): `None` on a new chat.
-    pub(crate) fn panel_chat(&self) -> Option<SessionSummary> {
-        let id = self.open_chat.id().map(String::from)?;
+    pub(crate) fn panel_chat(&self, cx: &App) -> Option<SessionSummary> {
+        let id = self.open_chat.head(cx).id().map(String::from)?;
         Some(SessionSummary {
             id,
-            title: self.open_chat.title().to_string(),
+            title: self.open_chat.head(cx).title().to_string(),
             day: None,
             at_ms: None,
         })
     }
 
     /// The chat this app window shows, for the panel's Move here: none on any other page, or in the panel.
-    pub(crate) fn shown_chat(&self) -> Option<SessionSummary> {
+    pub(crate) fn shown_chat(&self, cx: &App) -> Option<SessionSummary> {
         if self.panel || !matches!(self.view, View::Chat) {
             return None;
         }
-        self.panel_chat()
+        self.panel_chat(cx)
     }
 
     /// Watch the app windows for the chat they show: Move here offers it. Only a
@@ -155,17 +155,18 @@ impl Workspace {
     }
 
     /// The chat Move here offers: the app window's, unless the panel shows it already or an answer is coming in.
-    fn movable(&self) -> Option<&SessionSummary> {
+    fn movable(&self, cx: &App) -> Option<&SessionSummary> {
         movable(
             self.main_chat.as_ref(),
-            self.open_chat.id(),
+            self.open_chat.head(cx).id(),
             self.chat_turns.asking.is_some(),
         )
     }
 
     /// Move here continues the app window's chat in the panel.
     fn move_here(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(chat) = self.movable().cloned() {
+        if let Some(chat) = self.movable(cx).cloned() {
+            super::chat_voice::end(self, window, cx);
             self.open(&chat, window, cx);
             self.moving = Some(chat.id);
         }
@@ -183,7 +184,7 @@ impl Workspace {
         if !self.panel {
             return None;
         }
-        let chat = self.movable()?;
+        let chat = self.movable(cx)?;
         Some(
             h_flex()
                 .id("panel-move")
@@ -230,16 +231,22 @@ impl Workspace {
     pub(crate) fn panel_opened(&mut self, resume: Option<SessionSummary>, window: &mut Window, cx: &mut Context<Self>) {
         self.watch_main_chat(cx);
         match resume {
-            // The sign-in may come back after the window opens: the chat opens then (`shell.rs`).
-            Some(chat) => self.go_tray(super::shell::TrayPlace::Session(chat), window, cx),
+            // The sign-in may come back after the window opens: the chat opens then (`dispatch.rs`).
+            Some(chat) => self.go_tray(super::dispatch::TrayPlace::Session(chat), window, cx),
             None => self.focus_composer(window, cx),
         }
+    }
+
+    /// The panel closes: a voice call in it ends, and its card lands in the chat and is kept for the next window.
+    pub(crate) fn panel_closing(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        super::chat_voice::end(self, window, cx);
     }
 
     /// The panel's New chat (⋮, Ctrl+N, the tray's New Chat): out of Settings, on a new chat.
     pub(crate) fn panel_new_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.overlay.close_panel_menu();
         self.panel_settings = None;
+        super::chat_voice::end(self, window, cx);
         // A question on its way keeps its chat.
         if self.chat_turns.asking.is_none() {
             self.new_chat(window, cx);
@@ -248,7 +255,8 @@ impl Workspace {
     }
 
     /// The panel's Settings (⋮, Ctrl+, or the tray's Settings).
-    pub(crate) fn open_panel_settings(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn open_panel_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        super::chat_voice::end(self, window, cx);
         self.overlay.close_panel_menu();
         self.overlay.close_org_menu();
         if self.panel_settings.is_none() {
@@ -268,7 +276,7 @@ impl Workspace {
 
     /// Open in the app window: the panel's chat continues in the app window, and the panel closes.
     pub(super) fn open_in_app(&mut self, cx: &mut Context<Self>) {
-        crate::panel::open_in_app(self.panel_chat(), cx);
+        crate::panel::open_in_app(self.panel_chat(cx), cx);
     }
 
     /// Fill the composer and place the caret after the prompt.
@@ -291,9 +299,13 @@ impl Workspace {
         self.composer.edit(cx, |composer, _| composer.focused = focused);
         let body = match self.auth {
             _ if self.panel_settings.is_some() => self.render_panel_settings(palette, cx).into_any_element(),
+            // A voice call shows in place of the chat, the panel's full height under its head (`chat_voice.rs`).
+            Auth::SignedIn if let Some(pane) = super::chat_voice::pane(self, cx) => {
+                div().size_full().child(pane).into_any_element()
+            }
             Auth::SignedIn
                 if matches!(self.view, View::Chat)
-                    && self.open_chat.entries().is_empty()
+                    && self.open_chat.entries(cx).is_empty()
                     && !self.chat_open.loading =>
             {
                 self.render_panel_empty(palette, cx).into_any_element()
@@ -328,7 +340,13 @@ impl Workspace {
             .bg(palette.background)
             .text_color(palette.foreground)
             .child(self.render_panel_head(palette, cx))
-            .child(v_flex().flex_1().min_h(px(0.)).child(body))
+            .child(
+                v_flex()
+                    .debug_selector(|| "panel-body".into())
+                    .flex_1()
+                    .min_h(px(0.))
+                    .child(body),
+            )
             .when(self.overlay.attach_menu() || self.overlay.mic_menu(), |root| {
                 // A click outside the open "+" or microphone menu closes it, as in the app window.
                 root.child(

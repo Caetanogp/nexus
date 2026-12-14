@@ -1,5 +1,6 @@
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Pressable, StyleSheet, Text, View } from "react-native";
-import { CONSENT, consentText, withdrawable } from "@/ai-consent";
+import { CONSENT, consentText, providerName, withdrawable } from "@/ai-consent";
 import { SITE_PAGES } from "@/links";
 import { open } from "@/markdown";
 import { Sheet, SheetRow } from "@/sheet";
@@ -37,6 +38,44 @@ export function ConsentSheet({ names, onAnswer }: { names: string[] | null; onAn
       <SheetRow label="Don't Allow" tone="muted" onPress={() => onAnswer(false)} />
     </Sheet>
   );
+}
+
+type Providers = { listProviders(): Promise<{ data: { id: string; name: string }[] }> };
+
+/**
+ * The question as a screen asks it: `ask` opens `sheet` naming `providers` in the Gateway's names, and answers with
+ * the person's choice. Leaving the screen declines.
+ */
+export function useConsentQuestion(core: Providers) {
+  const [question, setQuestion] = useState<{ names: string[]; answer: (allow: boolean) => void } | null>(null);
+  const pending = useRef<((allow: boolean) => void) | undefined>(undefined);
+  const alive = useRef(true);
+  useEffect(() => {
+    alive.current = true;
+    return () => {
+      alive.current = false;
+      pending.current?.(false);
+    };
+  }, []);
+  const ask = useCallback(async (providers: string[]) => {
+    const listed = providers.length ? await core.listProviders().then((r) => r.data, () => []) : [];
+    if (!alive.current) return false;
+    return new Promise<boolean>((answer) => {
+      pending.current = answer;
+      setQuestion({ names: providers.map((id) => providerName(id, listed)), answer });
+    });
+  }, [core]);
+  const sheet = (
+    <ConsentSheet
+      names={question?.names ?? null}
+      onAnswer={(allow) => {
+        question?.answer(allow);
+        pending.current = undefined;
+        setQuestion(null);
+      }}
+    />
+  );
+  return { ask, sheet };
 }
 
 const styles = StyleSheet.create({

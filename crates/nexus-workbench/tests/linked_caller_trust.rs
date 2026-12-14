@@ -1,14 +1,13 @@
-//! Caller trust checks for subsessions and schedules. Reviews keep their limits even in a trusted project.
+//! Caller trust checks for subsessions and schedules. A review session starts local subsessions on its own pull
+//! request and nothing else. A trusted project's worktree with different settings can still start and schedule sessions.
 
 mod support;
 
-use std::path::Path;
-
-use nexus_workbench::event::{SessionAgent, ThreadSummary};
+use nexus_workbench::event::{PermissionMode, SessionAgent, ThreadSummary};
 use nexus_workbench::linked::cloud::ChildTransport;
 use nexus_workbench::schedules::When;
 use nexus_workbench::schedules::agents::AgentSchedule;
-use nexus_workbench::{Limits, OrchCode};
+use nexus_workbench::{HandOff, Limits, OrchCode, OrchError};
 use support::cross::*;
 use support::*;
 
@@ -185,74 +184,110 @@ async fn a_session_in_a_worktree_whose_settings_differ_still_starts_and_schedule
     done(s).await;
 }
 
-fn setup_reviews(name: &str) -> Setup {
-    setup_with(name, Limits::default(), true, |config| {
-        let fixture = config
-            .worktrees
-            .as_deref()
-            .and_then(Path::parent)
-            .expect("fixture root")
-            .to_path_buf();
-        nexus_workbench::Config {
-            reviews: Some(fixture.join("reviews")),
-            ..config
-        }
-    })
+use support::review::*;
+
+const REVIEW_PROJECT: &str = "A review session can only start subsessions in its own project.";
+
+/// What a review session may not start or schedule, and why.
+async fn review_refused(s: &Setup, lead: &ThreadSummary, case: &str) {
+    let other = trusted_repo(s, &case.replace(' ', "-"));
+    for start in [
+        into(&other.id, "Review elsewhere"),
+        into(&other.path, "Review elsewhere"),
+    ] {
+        let (code, message) = refused(s, &lead.id, start).await;
+        assert_eq!(code, OrchCode::ProjectUntrusted, "{case}: {message}");
+        assert_eq!(message, REVIEW_PROJECT, "{case}");
+    }
+    review_refusal(
+        s.workbench
+            .start_child_on(
+                &lead.id,
+                child(SessionAgent::Claude, "Review in the cloud"),
+                ChildTransport::Gateway,
+            )
+            .await,
+        "A review session can't start cloud subsessions",
+    );
+    review_refusal(
+        s.workbench.schedule_for(&lead.id, schedule()).await,
+        "A review session can't add schedules",
+    );
+    review_refusal(
+        s.workbench
+            .hand_off(
+                &lead.id,
+                HandOff {
+                    agent: SessionAgent::Claude,
+                    prompt: "Take over this review".into(),
+                    title: None,
+                    model: None,
+                    effort: None,
+                },
+            )
+            .await,
+        "A review session can't hand off",
+    );
+    assert!(!thread(&s.workbench, &lead.id).archived, "{case}");
+    assert_eq!(s.workbench.schedules().map(|list| list.len()), Ok(0), "{case}");
+    assert!(
+        s.workbench.cloud_children(&lead.id).expect("cloud children").is_empty(),
+        "{case}"
+    );
+    assert!(
+        s.workbench
+            .list_children(&lead.id)
+            .map(|children| children.sessions.is_empty())
+            .unwrap_or(false),
+        "{case}"
+    );
 }
 
-async fn review_session(s: &Setup, project_id: &str) -> ThreadSummary {
-    let project = s.workbench.project(project_id).expect("review project");
-    let repo = Path::new(&project.path);
-    let origin = s.root.join("origin.git");
-    let origin_path = origin.to_str().expect("origin path");
-    git(&s.root, &["clone", "--bare", "--quiet", &project.path, origin_path]);
-    git(&origin, &["update-ref", "refs/pull/17/head", "HEAD"]);
-    git(repo, &["remote", "add", "origin", origin_path]);
-    let mut new = new_root(project_id, "Review this change");
-    new.worktree = Some(nexus_workbench::NewWorktree {
-        review: Some(nexus_workbench::NewReview {
-            number: 17,
-            url: "https://github.com/example/repository/pull/17".into(),
-            base: "main".into(),
-            tool_path: std::env::var("PATH").unwrap_or_default(),
-        }),
-        ..Default::default()
-    });
-    root(s, new).await
+fn review_refusal<T>(result: Result<T, OrchError>, expected: &str) {
+    let error = result.err().expect("review refusal");
+    assert_eq!(error.code, OrchCode::ProjectUntrusted);
+    assert!(error.message.contains(expected), "{}", error.message);
 }
-
-const REVIEW_REASON: &str = "reviews someone else's pull request";
 
 #[tokio::test]
-async fn a_review_session_starts_and_schedules_nothing_in_a_trusted_project() {
-    let s = setup_reviews("caller-review");
-    let lead = review_session(&s, &s.project).await;
+async fn a_review_session_starts_only_on_its_own_pull_request() {
+    let s = setup_reviews("caller-review", Limits::default(), true);
+    let lead = review_session(&s, &s.project, PermissionMode::AcceptEdits).await;
     assert!(lead.worktree.as_ref().and_then(|w| w.review.as_ref()).is_some());
-    refused_everywhere(&s, &lead, "review").await;
-    refused_for(&s, &lead, "review", REVIEW_REASON).await;
+    review_refused(&s, &lead, "review").await;
     done(s).await;
 }
 
 #[tokio::test]
-async fn a_review_refusal_wins_when_the_project_has_no_trust_answer() {
-    let s = setup_reviews("caller-unanswered-review");
+async fn a_review_session_in_a_project_never_answered_starts_nothing() {
+    let s = setup_reviews("caller-unanswered-review", Limits::default(), true);
     let project = repo(&s, "unanswered");
-    let lead = review_session(&s, &project.id).await;
-    refused_for(&s, &lead, "unanswered review", REVIEW_REASON).await;
+    let lead = review_session(&s, &project.id, PermissionMode::AcceptEdits).await;
+    let (code, message) = refused(&s, &lead.id, child(SessionAgent::Claude, "Review here")).await;
+    assert_eq!(code, OrchCode::ProjectUntrusted);
+    assert!(message.contains("needs a trust decision"), "{message}");
     done(s).await;
 }
 
 #[tokio::test]
-async fn a_fork_of_a_review_still_refuses_to_start_and_schedule_sessions() {
-    let s = setup_reviews("caller-review-fork");
-    let lead = review_session(&s, &s.project).await;
+async fn a_fork_of_a_review_is_still_a_review_session() {
+    let s = setup_reviews("caller-review-fork", Limits::default(), true);
+    let lead = review_session(&s, &s.project, PermissionMode::AcceptEdits).await;
     s.workbench.changes(&lead.id, None).await.expect("review checkpoint");
     let fork = s.workbench.fork_thread(&lead.id, None).await.expect("fork review");
     assert_eq!(
         fork.worktree.as_ref().and_then(|w| w.review.as_ref()),
         lead.worktree.as_ref().and_then(|w| w.review.as_ref())
     );
-    refused_everywhere(&s, &fork, "review fork").await;
-    refused_for(&s, &fork, "review fork", REVIEW_REASON).await;
+    review_refused(&s, &fork, "review fork").await;
+    let child = finished_child(&s, &fork.id, child(SessionAgent::Claude, "Review the fork")).await;
+    assert_eq!(
+        child
+            .worktree
+            .as_ref()
+            .and_then(|w| w.review.as_ref())
+            .map(|r| r.number),
+        Some(17)
+    );
     done(s).await;
 }

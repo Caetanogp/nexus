@@ -1375,6 +1375,8 @@ pub struct Window {
     long_press_timer: Option<Task<()>>,
     long_press_capture: Option<EntityId>,
     pub(crate) refreshing: bool,
+    /// Nexus: this whole frame draws every view again (`refresh` before it began), unlike a redrawn view's subtree.
+    pub(crate) refreshing_frame: bool,
     pub(crate) activation_observers: SingleSubscriberSet<AnyObserver>,
     pub(crate) focus: Option<FocusId>,
     focus_enabled: bool,
@@ -2523,6 +2525,7 @@ impl Window {
             long_press_timer: None,
             long_press_capture: None,
             refreshing: false,
+            refreshing_frame: false,
             activation_observers: SingleSubscriberSet::new(),
             focus: None,
             focus_enabled: true,
@@ -2703,6 +2706,13 @@ impl Window {
     /// view inside it changed.
     pub fn is_refreshing(&self) -> bool {
         self.refreshing
+    }
+
+    /// Nexus: whether `view` draws again this frame because it, or a view inside it, changed. Read it while drawing; a
+    /// parent uses it to draw a child cached only on a frame where the child did not change (the composer, whose
+    /// height follows its content).
+    pub fn is_view_dirty(&self, view: EntityId) -> bool {
+        self.dirty_views.contains(&view)
     }
 
     /// Mark the window as dirty, scheduling it to be redrawn on the next frame.
@@ -3790,6 +3800,8 @@ impl Window {
         if self.platform_window.prepare_frame() {
             self.refresh();
         }
+        // Nexus: `reuse_in_parent_draw` tells this from a redrawn view's subtree.
+        self.refreshing_frame = self.refreshing;
         self.invalidate_entities();
         cx.entities.clear_accessed();
         debug_assert!(self.rendered_entity_stack.is_empty());
@@ -4665,8 +4677,10 @@ impl Window {
 
     /// Obtain the current element opacity. This method should only be called during the
     /// prepaint phase of element drawing.
+    ///
+    /// Nexus: public, so a mark painted by another view over an element can wear that element's opacity.
     #[inline]
-    pub(crate) fn element_opacity(&self) -> f32 {
+    pub fn element_opacity(&self) -> f32 {
         self.invalidator.debug_assert_paint_or_prepaint();
         self.element_opacity
     }
@@ -7550,6 +7564,15 @@ impl Window {
     /// Debug representation of the last frame's accessibility information.
     pub fn debug_a11y_tree_json(&self) -> Option<String> {
         self.a11y.debug_tree_json()
+    }
+
+    /// Nexus: builds the accessibility tree from the next frame on, as if assistive technology had connected, so
+    /// [`Self::debug_a11y_tree_json`] has a tree with no screen reader running. The platform adapter still gets
+    /// updates only once it is active itself (`update_if_active`).
+    pub fn force_a11y_active(&mut self) {
+        if self.a11y.force_active() {
+            self.refresh();
+        }
     }
 
     /// Register a listener for an accessibility action on a specific node.

@@ -173,6 +173,45 @@ pub struct Review {
     pub body: String,
     pub submitted_at: Option<String>,
 }
+/// The latest run of each check, in the order GitHub first lists them. The rollup keeps every run of a check: a
+/// re-run, or one that a newer run cancelled. Only the latest run per workflow and name counts, as `gh pr checks`
+/// and GitHub's checks list show; an older cancelled run is not a failure. A check with no name is kept as it is.
+fn latest_runs(rollup: &[Value]) -> Vec<&Value> {
+    let key = |check: &Value| {
+        let name = check["name"]
+            .as_str()
+            .or_else(|| check["context"].as_str())
+            .unwrap_or_default();
+        (!name.is_empty()).then(|| {
+            (
+                check["workflowName"].as_str().unwrap_or_default().to_owned(),
+                name.to_owned(),
+            )
+        })
+    };
+    let started = |check: &Value| {
+        check["startedAt"]
+            .as_str()
+            .or_else(|| check["completedAt"].as_str())
+            .unwrap_or_default()
+            .to_owned()
+    };
+    let mut latest: Vec<&Value> = Vec::new();
+    for check in rollup {
+        let Some(id) = key(check) else {
+            latest.push(check);
+            continue;
+        };
+        match latest.iter_mut().find(|kept| key(kept).as_ref() == Some(&id)) {
+            // Equal or missing times: the later entry wins, as GitHub appends newer runs.
+            Some(kept) if started(check) >= started(kept) => *kept = check,
+            Some(_) => {}
+            None => latest.push(check),
+        }
+    }
+    latest
+}
+
 pub fn parse(value: Value) -> Result<PullRequestStatus, String> {
     let text = |key: &str| {
         value[key]
@@ -181,10 +220,8 @@ pub fn parse(value: Value) -> Result<PullRequestStatus, String> {
             .map(String::from)
             .ok_or_else(|| format!("GitHub did not report {key}."))
     };
-    let checks = value["statusCheckRollup"]
-        .as_array()
+    let checks = latest_runs(value["statusCheckRollup"].as_array().map_or(&[][..], Vec::as_slice))
         .into_iter()
-        .flatten()
         .map(|check| {
             let raw = check["conclusion"]
                 .as_str()
@@ -295,6 +332,44 @@ mod tests {
         assert_eq!(result.checks[1].name, "deploy");
         assert_eq!(result.mergeable, "UNKNOWN");
         assert!(result.reviews.is_empty() && result.review_decision.is_none());
+    }
+    #[test]
+    fn counts_only_the_latest_run_of_each_check() {
+        let run = |workflow: &str, name: &str, started: &str, conclusion: &str| json!({"__typename":"CheckRun","workflowName":workflow,"name":name,"startedAt":started,"status":"COMPLETED","conclusion":conclusion});
+        let result = parse(json!({"number":42,"title":"Sample","url":"https://github.com/example/repo/pull/42","state":"OPEN","isDraft":false,"statusCheckRollup":[
+            // A run that a newer one cancelled, then a skipped one, then the run that passed: one passing check.
+            run("Review", "Review the PR", "2026-12-08T15:46:40Z", "CANCELLED"),
+            run("Review", "Review the PR", "2026-12-08T15:46:45Z", "SKIPPED"),
+            run("Review", "Review the PR", "2026-12-08T15:46:58Z", "SUCCESS"),
+            // A newer failure after an older success still fails, whatever the list order.
+            run("CI", "tests", "2026-12-08T15:50:00Z", "FAILURE"),
+            run("CI", "tests", "2026-12-08T15:40:00Z", "SUCCESS"),
+            // The same name in two workflows is two checks.
+            run("Gate A", "Evaluate", "2026-12-08T15:46:00Z", "SUCCESS"),
+            run("Gate B", "Evaluate", "2026-12-08T15:47:00Z", "SUCCESS"),
+            // A legacy status has no workflow or time, and checks with no name are never merged.
+            {"context":"deploy","state":"SUCCESS"},
+            {"status":"COMPLETED","conclusion":"FAILURE"},
+            {"status":"COMPLETED","conclusion":"SUCCESS"}
+        ]}))
+        .expect("status");
+        let seen: Vec<_> = result
+            .checks
+            .iter()
+            .map(|check| (check.name.as_str(), check.state.as_str()))
+            .collect();
+        assert_eq!(
+            seen,
+            [
+                ("Review the PR", "success"),
+                ("tests", "failure"),
+                ("Evaluate", "success"),
+                ("Evaluate", "success"),
+                ("deploy", "success"),
+                ("GitHub check", "failure"),
+                ("GitHub check", "success"),
+            ]
+        );
     }
     #[test]
     fn reads_each_reviewers_latest_review_and_the_mergeability() {

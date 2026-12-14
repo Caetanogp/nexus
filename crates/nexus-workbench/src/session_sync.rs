@@ -36,6 +36,12 @@ pub(crate) const MAX_EVENTS: usize = 32;
 pub(crate) const MAX_PLAINTEXT: usize = 256 * 1024;
 pub(crate) const MAX_BATCH_BYTES: usize = 512 * 1024;
 const MAX_THREADS: usize = 16;
+/// The run loop uploads a thread whose agent is in a turn at most this often. Each batch reads the thread and this
+/// device's key copy, and posts the events: a busy session upload on every pass sent Gateway about 180 of each a
+/// minute. The first events after a quiet spell, a full batch and a deletion go at once. So do a thread's events once
+/// its agent stops (a turn's end, an approval, a question), and a CLI run's notices and approvals: the person may be
+/// waiting for them.
+pub(crate) const UPLOAD_GAP: Duration = Duration::from_secs(10);
 const KEY_REFRESH_INTERVAL: Duration = Duration::from_secs(15);
 pub(crate) const MAX_IDLE_THREADS: usize = 2;
 
@@ -96,6 +102,11 @@ pub(crate) struct Coordinator {
     /// still lacks, the most recently updated first. Each pass takes as many as it has room for.
     holders_seen: Option<(Identity, u64)>,
     backfill: std::collections::VecDeque<String>,
+    /// The synced side chats this process made private in Gateway. One uploaded before side chats turned private
+    /// first turns private once here (`sync_archives_once`).
+    made_private: HashSet<String>,
+    /// When each thread last uploaded events, for [`UPLOAD_GAP`].
+    uploaded: HashMap<String, Instant>,
 }
 
 #[derive(Clone)]
@@ -244,6 +255,12 @@ impl Workbench {
     /// One pass with bounded batches. Per-thread locks order deletion; independent threads progress concurrently.
     /// Hosts may drive this explicitly or call `run_session_sync`. No network runs for an in-memory store.
     pub async fn sync_sessions_once(&self) -> Report {
+        self.sync_sessions(false).await
+    }
+
+    /// [`Workbench::sync_sessions_once`]. `paced`: the run loop's pass, where a thread whose agent is in a turn waits
+    /// [`UPLOAD_GAP`] after its last upload, unless that batch was full.
+    async fn sync_sessions(&self, paced: bool) -> Report {
         let mut report = Report::default();
         if !self.persistent() {
             return report;
@@ -316,6 +333,9 @@ impl Workbench {
             let active: HashSet<_> = targets.iter().map(|target| target.sync_id.as_str()).collect();
             coordinator.retry.retain(|sync_id, _| active.contains(sync_id.as_str()));
         }
+        coordinator
+            .uploaded
+            .retain(|_, at| now.duration_since(*at) < UPLOAD_GAP);
         let targets = targets
             .into_iter()
             .filter(|target| {
@@ -323,6 +343,12 @@ impl Workbench {
                     .retry
                     .get(&target.sync_id)
                     .is_none_or(|(_, due)| *due <= now)
+            })
+            .filter(|target| {
+                !paced
+                    || target.deleted
+                    || !coordinator.uploaded.contains_key(&target.sync_id)
+                    || !self.mid_turn(&target.local)
             })
             .take(MAX_THREADS)
             .collect::<Vec<_>>();
@@ -338,6 +364,12 @@ impl Workbench {
             match outcome {
                 Ok(confirmed) => {
                     coordinator.retry.remove(&target.sync_id);
+                    // A full batch may leave more behind: the next pass takes it at once.
+                    if confirmed > 0 && confirmed < MAX_EVENTS {
+                        coordinator.uploaded.insert(target.sync_id.clone(), Instant::now());
+                    } else {
+                        coordinator.uploaded.remove(&target.sync_id);
+                    }
                     // Only an upload proves the key step works again; a deletion or an empty pass needs no key.
                     if confirmed > 0 {
                         coordinator.approver_wait = None;
@@ -392,7 +424,12 @@ impl Workbench {
                     _ = ticks.tick() => {},
                     () = self.inner.session_sync_wake.notified() => {},
                 }
-                self.sync_sessions_once().await;
+                // A CLI run's notice or approval goes up at once, whatever the gap.
+                let urgent = self
+                    .inner
+                    .session_sync_urgent
+                    .swap(false, std::sync::atomic::Ordering::SeqCst);
+                self.sync_sessions(!urgent).await;
             }
         };
         let wakes = Wakes::default();
@@ -544,6 +581,12 @@ impl Workbench {
                 .unwrap_or(false)
     }
 
+    /// Whether `thread`'s agent is in a turn: more of its events come soon, and the person waits for none of them yet.
+    fn mid_turn(&self, thread: &str) -> bool {
+        self.record(thread)
+            .is_ok_and(|record| record.summary.status == crate::event::ThreadStatus::Running)
+    }
+
     async fn sync_thread(&self, backend: &dyn Backend, target: &Target) -> SyncResult<usize> {
         let lock = self.session_sync_lock(&target.local);
         let _running = lock.lock().await;
@@ -618,6 +661,12 @@ impl Workbench {
         if policy != batch.policy {
             return Err(FailureKind::PolicyChanged);
         }
+        // A side chat is only its opener's: Gateway stores it private before any of its content. Under `NeverLeaves`
+        // no key was stored, so Gateway knows the thread only after its first append; it turns private right after.
+        let side_chat = local(self.record(&target.local))?.summary.side_chat;
+        if side_chat && batch.policy != ContentPolicy::NeverLeaves {
+            remote(backend.set_private(&target.sync_id)).await?;
+        }
         let through = match remote(backend.append(batch.clone())).await {
             Err(FailureKind::KeyRotated) => {
                 // Gateway refuses a whole upload and stores none of it, so its new events are certainly not stored.
@@ -633,6 +682,9 @@ impl Workbench {
             }
             other => other?,
         };
+        if side_chat && batch.policy == ContentPolicy::NeverLeaves {
+            remote(backend.set_private(&target.sync_id)).await?;
+        }
         if !self.sync_current(backend) {
             return Err(FailureKind::IdentityChanged);
         }

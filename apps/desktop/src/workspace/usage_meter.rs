@@ -17,13 +17,15 @@ use nexus_workbench::plans::{Limit, PlanUsage};
 
 use super::code_dock::menu_box;
 use super::code_title::code_meter::share;
-use super::sidebar_budget;
 use super::{View, Workspace};
+use super::{session_accounts, sidebar_budget};
 use crate::palette::Palette;
 use crate::ui::format::{compact_caps, usd_rounded_cents};
 
 /// The popover's width: a limit's reset line fits on one row.
 const WIDTH: f32 = 300.;
+/// With the session's accounts: a work email beside its chip, and two bars with their reset times under it.
+const ACCOUNTS_WIDTH: f32 = 320.;
 
 /// How far the popover travels as it opens: up, rising from a gauge under it; down, dropping from one over it.
 const RISE: f32 = 4.;
@@ -79,6 +81,50 @@ pub(super) fn no_signed_in_note(source: Source) -> String {
 }
 
 impl Workspace {
+    /// The open session's plan accounts (`session_accounts.rs`), when two or more on this computer pay for it. None
+    /// for a session on another machine, on a saved provider or on an API key.
+    pub(super) fn session_accounts(&self) -> Option<session_accounts::Accounts<'_>> {
+        let session = self.code_session()?;
+        if session.machine.is_some() || session.saved_provider || session.via != Via::Subscription {
+            return None;
+        }
+        let folders = harness(session.agent).accounts()?;
+        let picked = session.account.as_deref();
+        // The live agent's account; the saved one when no agent runs. They differ while a pick waits.
+        let running = session
+            .connection
+            .as_ref()
+            .map_or(picked, |connection| connection.selected_account.as_deref());
+        session_accounts::accounts(
+            self.plan_probe.plans()?,
+            session.agent,
+            running,
+            picked,
+            folders.moves_running_session,
+        )
+    }
+
+    /// The account the open session moves to at its next turn, while a pick waits: its name.
+    pub(super) fn waiting_account(&self) -> Option<String> {
+        self.session_accounts()?.waiting()
+    }
+
+    /// The open session runs on `account` (`""`: the agent's own login) from its next turn (`wb_thread_update`). The
+    /// rows follow the session's summary when the workbench answers; a refusal shows as the composer's note.
+    pub(super) fn pick_session_account(&mut self, account: String, cx: &mut Context<Self>) {
+        let Some(id) = self.code_session().map(|session| session.id.clone()) else {
+            return;
+        };
+        if let Some(runs) = self.runs(&id) {
+            runs.update_session(nexus_workbench::api::UpdateArgs {
+                thread_id: id,
+                account: Some(account),
+                ..Default::default()
+            });
+        }
+        cx.notify();
+    }
+
     pub(super) fn toggle_usage_meter(&mut self, cx: &mut Context<Self>) {
         self.toggle_overlay(Overlay::UsageMeter);
         if self.overlay.usage_meter() {
@@ -93,7 +139,13 @@ impl Workspace {
         let phase = crate::motion::presence("usage-meter", self.overlay.usage_meter(), cx)?;
         let (source, read, _) = self.composer_plan()?;
         let now = crate::code::now_ms();
-        let mut card = menu_box("usage-meter", WIDTH, palette)
+        // An open session whose plan has two or more accounts here lists them, each with its limits, and takes a pick
+        // (`session_accounts.rs`). Otherwise the one plan shows, as before.
+        let accounts = matches!(source, Source::Plan(_))
+            .then(|| self.session_accounts())
+            .flatten();
+        let width = if accounts.is_some() { ACCOUNTS_WIDTH } else { WIDTH };
+        let mut card = menu_box("usage-meter", width, palette)
             .p(px(12.))
             .gap(px(12.))
             .text_size(px(13.))
@@ -105,7 +157,10 @@ impl Workspace {
             }));
         card = match source {
             Source::Nexus => card.child(self.nexus_budget(palette, cx)),
-            Source::Plan(_) => card.child(plan_body(source, read, now, palette)),
+            Source::Plan(_) => match &accounts {
+                Some(accounts) => card.child(session_accounts::render(accounts, now, palette, cx)),
+                None => card.child(plan_body(source, read, now, palette)),
+            },
         };
         card = card.children(self.session_facts(source, palette));
         let page = if source == Source::Nexus {
@@ -113,20 +168,32 @@ impl Workspace {
         } else {
             (crate::pages::PageId::Subscriptions, "Plans in Settings")
         };
+        let link = |id: &'static str, text: &'static str| {
+            div()
+                .id(id)
+                .text_size(px(12.))
+                .text_color(palette.muted)
+                .cursor_pointer()
+                .hover(|style| style.text_color(palette.foreground))
+                .child(text)
+        };
+        let manage = accounts.is_some().then(|| {
+            link("usage-meter-accounts", "Add or manage accounts…").on_click(cx.listener(|this, _, window, cx| {
+                this.overlay.close_usage_meter();
+                this.open_settings(super::SettingsSection::Page(crate::pages::PageId::Agents), window, cx);
+            }))
+        });
         card = card.child(
-            h_flex().justify_end().child(
-                div()
-                    .id("usage-meter-settings")
-                    .text_size(px(12.))
-                    .text_color(palette.muted)
-                    .cursor_pointer()
-                    .hover(|style| style.text_color(palette.foreground))
-                    .on_click(cx.listener(move |this, _, window, cx| {
+            h_flex()
+                .justify_end()
+                .when(manage.is_some(), |row| row.justify_between())
+                .children(manage)
+                .child(
+                    link("usage-meter-settings", page.1).on_click(cx.listener(move |this, _, window, cx| {
                         this.overlay.close_usage_meter();
                         this.open_native(page.0, window, cx);
-                    }))
-                    .child(page.1),
-            ),
+                    })),
+                ),
         );
         // Under Home's large composer it drops from the gauge; over a session's it rises from it (as `stash.rs`).
         let below = matches!(self.view, View::NewCode);
@@ -388,12 +455,12 @@ fn bar(used: f32, low: bool, palette: Palette) -> Div {
     )
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "grok"))]
 mod tests {
     use nexus_workbench::allowance::Source;
-    use nexus_workbench::event::{RuntimeAccount, SessionAgent, SessionConnection, Via};
+    use nexus_workbench::event::{RuntimeAccount, SessionConnection, Via};
 
-    use super::{PlanRead, composer_plan_source};
+    use super::composer_plan_source;
 
     #[test]
     fn checks_the_plan_reader_only_when_a_provider_plan_pays() {
@@ -404,24 +471,15 @@ mod tests {
             }),
             ..SessionConnection::default()
         };
-        for agent in [
-            SessionAgent::Cursor,
-            #[cfg(feature = "grok")]
-            crate::agents::grok_for_test(),
-        ] {
-            assert!(matches!(
-                composer_plan_source(agent, Via::Subscription, None),
-                Some((Source::Plan(payer), read)) if payer == agent
-                    && match agent {
-                        SessionAgent::Cursor => matches!(read, Some(PlanRead::NotReported(SessionAgent::Cursor))),
-                        _ => read.is_none(),
-                    }
-            ));
-            assert!(matches!(
-                composer_plan_source(agent, Via::Nexus, None),
-                Some((Source::Nexus, None))
-            ));
-            assert!(composer_plan_source(agent, Via::Subscription, Some(&api_key)).is_none());
-        }
+        let agent = crate::agents::grok_for_test();
+        assert!(matches!(
+            composer_plan_source(agent, Via::Subscription, None),
+            Some((Source::Plan(payer), None)) if payer == agent
+        ));
+        assert!(matches!(
+            composer_plan_source(agent, Via::Nexus, None),
+            Some((Source::Nexus, None))
+        ));
+        assert!(composer_plan_source(agent, Via::Subscription, Some(&api_key)).is_none());
     }
 }

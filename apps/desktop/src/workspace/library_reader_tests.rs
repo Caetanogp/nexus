@@ -89,8 +89,11 @@ fn a_row_fills_the_main_view_under_the_artifacts_header(cx: &mut TestAppContext)
         cx.debug_bounds("library-back").is_some(),
         "the header leads with ‹ Artifacts"
     );
-    assert!(cx.debug_bounds("page-title").is_some(), "the header names the page");
-    assert!(cx.debug_bounds("page-actions").is_some(), "⋯ holds the page's actions");
+    assert!(
+        cx.debug_bounds("page-title").is_some(),
+        "the header names the page, and its menu holds the page's actions"
+    );
+    assert!(cx.debug_bounds("page-actions").is_none(), "one row, as Claude's: no ⋯");
     assert!(
         cx.debug_bounds("page-full-view").is_none(),
         "the page already fills the main view: no Full view"

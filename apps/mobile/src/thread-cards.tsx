@@ -1,11 +1,7 @@
-import type { AgentClient, AgentErrand } from "@nexus/kit";
-import { router } from "expo-router";
-import { useEffect, useState } from "react";
+import { useEffect } from "react";
 import { Pressable, StyleSheet, Text, View } from "react-native";
-import Reanimated, { cancelAnimation, useAnimatedStyle, useReducedMotion, useSharedValue, withRepeat, withTiming } from "react-native-reanimated";
-import type { ErrandCardView, SessionCardView } from "@/assistant-cards";
-import { errandHref } from "@/drawer-places";
-import { ErrandShape } from "@/errand-shape";
+import Reanimated, { cancelAnimation, Easing, useAnimatedStyle, useReducedMotion, useSharedValue, withRepeat, withTiming } from "react-native-reanimated";
+import type { SessionCardView } from "@/assistant-cards";
 import { haptic } from "@/haptics";
 import { Icon } from "@/icon";
 import { open } from "@/markdown";
@@ -19,8 +15,6 @@ import { font, type Theme } from "@/theme";
  * - The step line: while Nexus thinks, the tool that runs now, such as "Searching Linear". It pulses, and holds still
  *   under Reduce Motion.
  * - Quick replies: at most three pills under the answer that asks. A tap sends the words as the person's message.
- * - The errand link card: under "I opened an errand for this.", the errand's state by shape, its name and one line.
- *   The whole card opens the errand's own thread.
  * - The session link card: the terminal tile, the title, the state by shape with a detail and the repository. A page of
  *   Nexus opens in Safari (`open`, through `web-links.ts`); a desktop draft says to open it in Nexus for desktop.
  *
@@ -70,44 +64,9 @@ export function QuickReplies({ replies, theme, onPick }: { replies: readonly str
   );
 }
 
-/** The state of an errand in its tile: the dot or the turning arc, a check when done, a cross in red when it failed. */
-function ErrandMark({ status, theme }: { status: AgentErrand["status"]; theme: Theme }) {
-  if (status === "done") return <Icon name="check" size={12} color={theme.foreground} />;
-  if (status === "failed") return <Icon name="close" size={12} color={theme.danger} />;
-  return <ErrandShape status={status} color={theme.foreground} />;
-}
-
-/** The errand link card (A1·5): the whole card opens the errand's own thread. */
-export function ErrandCard({ card, theme }: { card: ErrandCardView; theme: Theme }) {
-  return (
-    <Pressable
-      style={({ pressed }) => [styles.card, { backgroundColor: pressed ? theme.fill : theme.card, borderColor: theme.border }]}
-      onPress={() => {
-        haptic("tap");
-        router.push(errandHref(card.id));
-      }}
-      accessibilityRole="link"
-      accessibilityLabel={card.label}
-    >
-      <View style={[styles.tile, { backgroundColor: theme.fill }]} accessibilityElementsHidden importantForAccessibility="no-hide-descendants">
-        <ErrandMark status={card.status} theme={theme} />
-      </View>
-      <View style={styles.words}>
-        <Text style={[styles.title, { color: theme.foreground }]} numberOfLines={1}>
-          {card.name}
-        </Text>
-        <Text style={[styles.line, { color: card.status === "failed" ? theme.danger : theme.muted }]} numberOfLines={2}>
-          {card.line}
-        </Text>
-      </View>
-      <Icon name="forward" size={12} color={theme.tertiary} />
-    </Pressable>
-  );
-}
-
 /** A session's state by shape: a still ring while it waits to open, the arc while it runs, a check, a cross, a square. */
 function SessionMark({ state, theme }: { state: SessionCardView["state"]; theme: Theme }) {
-  if (state === "running") return <ErrandShape status="running" color={theme.muted} />;
+  if (state === "running") return <TurningArc color={theme.muted} />;
   if (state === "done") return <Icon name="check" size={11} color={theme.muted} />;
   if (state === "failed") return <Icon name="close" size={11} color={theme.danger} />;
   if (state === "stopped") return <Icon name="stop" size={9} color={theme.muted} />;
@@ -162,32 +121,23 @@ export function SessionCard({ card, theme }: { card: SessionCardView; theme: The
   );
 }
 
-/**
- * The person's errands as they are now, by id, for the thread's errand cards. It reads only while `wanted` (the
- * thread has an errand card), and again when `revision` changes. A failure keeps the map as it was: each card then
- * shows the state its notice carried.
- */
-export function useErrandStates(agent: AgentClient, wanted: boolean, revision: number): ReadonlyMap<string, AgentErrand> {
-  const [states, setStates] = useState<ReadonlyMap<string, AgentErrand>>(new Map());
+/** The arc that turns once a second while a session runs. Under Reduce Motion it holds still. */
+function TurningArc({ color }: { color: string }) {
+  const reduce = useReducedMotion();
+  const turn = useSharedValue(0);
   useEffect(() => {
-    if (!wanted) return;
-    const controller = new AbortController();
-    agent.errands(controller.signal).then(
-      (read) => {
-        if (controller.signal.aborted || read.kind !== "list") return;
-        const rows = [...read.errands, ...(read.history ?? [])];
-        if (rows.length) setStates(new Map(rows.map((row) => [row.id, row])));
-      },
-      () => undefined,
-    );
-    return () => controller.abort();
-  }, [agent, wanted, revision]);
-  return states;
+    if (reduce) return;
+    turn.value = withRepeat(withTiming(1, { duration: 1000, easing: Easing.linear }), -1, false);
+    return () => cancelAnimation(turn);
+  }, [turn, reduce]);
+  const style = useAnimatedStyle(() => ({ transform: [{ rotate: `${turn.value * 360}deg` }] }));
+  return <Reanimated.View style={[styles.arc, { borderColor: color, borderTopColor: "transparent" }, style]} accessibilityElementsHidden importantForAccessibility="no-hide-descendants" />;
 }
 
 // The phone board's link card (A1·5, A2·A): 280 pt wide, 10 by 12 pt padding, 14 pt round, a hairline; a 30 pt tile
 // 9 pt round, 10 pt from the words (15/20 over 12.5/17), and a chevron. A quick reply is a 32 pt pill with a hairline.
 const styles = StyleSheet.create({
+  arc: { width: 8, height: 8, borderRadius: 4, borderWidth: 1.5 },
   step: { minHeight: 40, justifyContent: "center", paddingHorizontal: 4 },
   stepText: { fontSize: 15, lineHeight: 20, fontFamily: font.regular },
   replies: { flexDirection: "row", flexWrap: "wrap", gap: 6, marginTop: 6 },

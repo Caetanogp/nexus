@@ -11,6 +11,54 @@ fn says_when_the_watch_last_read_the_pull_request() {
     assert!(checked(now - 30 * 86_400_000, now).starts_with("Checked on "));
 }
 
+#[test]
+fn a_conflict_warns_and_a_pending_review_waits() {
+    assert_eq!(note_icon("Conflicts with its base branch"), Lucide::TriangleAlert);
+    assert_eq!(note_icon("Waiting for a review"), Lucide::Clock);
+    assert_eq!(
+        open_label(nexus_workbench::source_host::Host::GitLab),
+        "Open merge request"
+    );
+}
+
+#[gpui_kit::test]
+fn the_open_action_is_a_button_apart_from_the_status_lines(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let pull = pull_request::parse(serde_json::json!({
+        "number": 1274, "title": "fix(desktop): a new project no longer takes the folders that share its repositories",
+        "url": "https://github.com/example/repo/pull/1274", "state": "OPEN", "isDraft": false,
+        "mergeable": "MERGEABLE", "reviewDecision": "REVIEW_REQUIRED", "latestReviews": [],
+        "statusCheckRollup": [{"name": "tests", "status": "COMPLETED", "conclusion": "SUCCESS"}]
+    }))
+    .unwrap();
+    let summary = Summary::of(&pull);
+    assert_eq!(summary.notes, ["Waiting for a review"]);
+    let (_, cx) = cx.add_window_view(|_, _| Preview {
+        watch: PullWatch {
+            status: Some(pull),
+            read_at: Some(code::now_ms()),
+            ..PullWatch::default()
+        },
+        summary,
+        palette: Palette::for_choice(crate::palette::ThemeChoice::Dark, WindowAppearance::Dark),
+    });
+    cx.run_until_parked();
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    let status = cx.debug_bounds("session-peek-pull-status").expect("status lines");
+    let footer = cx.debug_bounds("session-peek-pull-footer").expect("footer");
+    let button = cx.debug_bounds("session-peek-open-pull").expect("open button");
+    // The kit's control height, not a 18px text line like the status above it.
+    assert_eq!(button.size.height, px(crate::pages::ui::CONTROL_HEIGHT));
+    assert!(
+        button.top() >= status.bottom(),
+        "the action sits under the status lines"
+    );
+    assert!(
+        button.right() <= footer.right() && button.left() > footer.left(),
+        "it sits at the footer's end"
+    );
+}
+
 struct Preview {
     watch: PullWatch,
     summary: Summary,
@@ -20,7 +68,7 @@ struct Preview {
 impl Render for Preview {
     fn render(&mut self, window: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         // A sidebar row truncates its text. The card must explicitly restore wrapping.
-        div().whitespace_nowrap().child(super::super::session_peek::frame(
+        let card = div().whitespace_nowrap().child(super::super::session_peek::frame(
             v_flex()
                 .w_full()
                 .p(px(12.))
@@ -28,7 +76,20 @@ impl Render for Preview {
             true,
             self.palette,
             window,
-        ))
+        ));
+        // The card floats over the open session, as the sidebar draws it: a scroller sits behind it.
+        div()
+            .relative()
+            .size_full()
+            .child(
+                div()
+                    .id("behind")
+                    .absolute()
+                    .inset_0()
+                    .overflow_y_scroll()
+                    .child(div().h(px(4000.)).debug_selector(|| "behind-content".into())),
+            )
+            .child(deferred(anchored().position(point(px(0.), px(0.))).child(card)).with_priority(1))
     }
 }
 
@@ -69,6 +130,7 @@ fn pull_previews_wrap_inside_the_card_and_scroll_without_clipping(cx: &mut TestA
         );
     }
     let before = cx.debug_bounds("session-peek-review-0").unwrap();
+    let behind = cx.debug_bounds("behind-content").unwrap();
     cx.simulate_mouse_move(card.center(), None, Modifiers::none());
     cx.simulate_event(ScrollEvent {
         position: card.center(),
@@ -83,4 +145,6 @@ fn pull_previews_wrap_inside_the_card_and_scroll_without_clipping(cx: &mut TestA
         cx.debug_bounds("session-peek-review-0")
             .is_none_or(|after| after.top() < before.top())
     );
+    // The wheel scrolls the card alone, not the session under it.
+    assert_eq!(cx.debug_bounds("behind-content").unwrap(), behind);
 }

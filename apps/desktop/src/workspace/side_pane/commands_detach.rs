@@ -178,13 +178,13 @@ impl Workspace {
             return false;
         }
         self.commands_matches_key(key, cx)
-            || self.commands_return.as_ref().is_some_and(|ticket| ticket.key == *key)
-            || self.browser_return.as_ref().is_some_and(|ticket| {
+            || self.returns.commands.as_ref().is_some_and(|ticket| ticket.key == *key)
+            || self.returns.browser.as_ref().is_some_and(|ticket| {
                 ticket.key.identity == key.identity
                     && ticket.key.source == key.source
                     && ticket.key.session == key.session
             })
-            || self.files_return.as_ref().is_some_and(|ticket| {
+            || self.returns.files.as_ref().is_some_and(|ticket| {
                 ticket.key.identity == key.identity
                     && ticket.key.source == key.source
                     && ticket.key.session == key.session
@@ -226,8 +226,8 @@ impl Workspace {
         self.code_state.run_fixtures.insert(session.into(), runs.clone());
         self.code_state.run_fixtures.insert(other.into(), runs.clone());
         self.code_state.run_fixtures.insert(project.into(), runs.clone());
-        self.files_fixture_runs = Some(runs.clone());
-        self.browser_detach_runs = Some(runs.clone());
+        self.returns.files_runs = Some(runs.clone());
+        self.returns.browser_runs = Some(runs.clone());
         self.side.side_chat_fixture_runs = Some(runs);
     }
 }

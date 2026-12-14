@@ -76,6 +76,7 @@ fn the_launcher_starts_claudes_server_without_credentials() {
         "ns_1",
         "https://gw",
         "nx_tok",
+        None,
         Default::default(),
         &[],
     );
@@ -156,6 +157,7 @@ fn opencode_launcher_keeps_the_fence_on_builtin_nexus_only() {
         "ns_1",
         "https://gw",
         "nx_tok",
+        None,
         Default::default(),
         &fence,
     );

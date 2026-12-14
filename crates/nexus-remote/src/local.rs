@@ -245,6 +245,7 @@ impl Link for LocalService {
                 token: self.token()?,
                 version: self.version.clone(),
                 keep: None,
+                protects_running_version: false,
                 sign_in: Some(sign_in),
             })
         })

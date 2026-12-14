@@ -200,10 +200,7 @@ const TIER_LINES: [(Place, &str); 17] = [
     (Place::Kinds(&["draft"]), "Draft replies, itineraries and carts"),
     (Place::Kinds(&["remind", "list"]), "Remind you; keep lists"),
     (Place::Kinds(&["track"]), "Track packages and flights"),
-    (
-        Place::Kinds(&["answer"]),
-        "Answer people it already works with on your errand",
-    ),
+    (Place::Kinds(&["answer"]), "Answer people it already works with for you"),
     (Place::Kinds(&["send"]), "Send or reply to someone"),
     (Place::Kinds(&["book"]), "Book a table, a ride or a meeting"),
     (Place::Kinds(&["spend"]), "Spend up to $"),

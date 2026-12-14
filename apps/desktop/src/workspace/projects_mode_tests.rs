@@ -221,6 +221,7 @@ fn every_part_builds_in_both_modes(cx: &mut TestAppContext) {
             let default = super::DefaultRow {
                 checked: false,
                 blocked: None,
+                open_setup: None,
                 pick: std::rc::Rc::new(|_, _| {}),
             };
             assert!(cloud_default_row(workspace.project_cloud(cx), Some(default), palette).is_some());

@@ -1,6 +1,6 @@
 //! Compaction of the Assistant's long conversations for a native shell: the agent API's `GET` and `PUT
 //! /agent/compaction` read strictly, and the markers a conversation's `displayTurns` carry, as Nexus UI's
-//! `agent-compaction.ts`. Nexus GPUI draws them (`apps/desktop/src/agent.rs`, `pages/agent.rs`).
+//! `agent-compaction.ts`. Nexus GPUI draws them (`crates/nexus-desktop-models/src/agent.rs`, `pages/agent.rs`).
 //!
 //! - When a conversation gets long, the agent API folds the older turns into one summary turn: a marker. It is only in
 //!   `displayTurns`. The plain `turns` list the shell reads leaves it out, and still holds every folded turn.

@@ -1,0 +1,38 @@
+# The desktop app's models: state without a view, one owner per domain (`apps/desktop/ARCHITECTURE.md`, step 4).
+# Uses only the services crate below it. Every dependency at the app's versions.
+[package]
+name = "nexus-desktop-models"
+description = "Nexus Desktop's models: projects, bots, Code session data and their stores, with no views."
+version = "0.1.0"
+edition = "2024"
+rust-version.workspace = true
+publish = false
+license = "MIT"
+
+[features]
+# Grok on the person's subscription, for `plan_book`'s Grok tests. The app turns it on with its own `grok` feature.
+grok = ["nexus-workbench/grok"]
+# The app's tests read a few model states that only tests need (`ProjectsMode::probing`, ...). `cfg(test)` is set
+# only for this crate's own tests.
+test-support = ["nexus-desktop-services/test-support"]
+
+[dependencies]
+gpui-kit = { version = "=0.9.0", features = ["tree-sitter-languages"] }
+nexus-client = { path = "../nexus-client", features = ["mcp"] }
+nexus-workbench = { path = "../nexus-workbench", features = ["opencode"] }
+nexus-desktop-core = { path = "../nexus-desktop-core" }
+nexus-desktop-services = { path = "../nexus-desktop-services" }
+nexus-desktop-ui = { path = "../nexus-desktop-ui" }
+serde_json = { version = "=1.0.157", features = ["preserve_order"] }
+serde = { version = "1", features = ["derive"] }
+futures = "=0.3.34"
+chrono = { version = "=0.4.45", default-features = false, features = ["clock", "std"] }
+uuid = { version = "=1.28.0", features = ["v4"] }
+
+[dev-dependencies]
+# A sent file's bytes in the attached-files tests (`attached_files.rs`), the services crate's version.
+base64 = "=0.22.1"
+# GPUI's test platform (`TestAppContext`) for the bots model's tests.
+gpui-pre = { version = "=0.3.11", features = ["test-support"] }
+nexus-desktop-services = { path = "../nexus-desktop-services", features = ["test-support"] }
+tempfile = "=3.27.0"

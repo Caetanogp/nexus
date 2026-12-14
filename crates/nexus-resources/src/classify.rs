@@ -28,7 +28,6 @@ const HARNESSES: &[&str] = &[
     "agy",
     "antigravity",
     "grok",
-    "cursor-agent",
     "amp",
     "droid",
     "qwen",

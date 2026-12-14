@@ -77,6 +77,7 @@ fn tool(id: &str, output: Option<&str>) -> crate::code::Block {
             input: serde_json::json!({}),
             output: output.map(|text| crate::code::ToolOutput {
                 handoff: None,
+                subsession: None,
                 text: text.into(),
                 error: false,
                 truncated: false,

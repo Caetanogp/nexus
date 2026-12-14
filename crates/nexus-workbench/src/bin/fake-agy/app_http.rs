@@ -35,6 +35,12 @@ impl App {
     }
 
     pub(super) fn request(&self, method: &str, params: Value) -> Value {
+        let reply = self.request_rpc(method, params);
+        assert!(reply.get("error").is_none(), "{reply}");
+        reply["result"].clone()
+    }
+
+    pub(super) fn request_rpc(&self, method: &str, params: Value) -> Value {
         let url = self.server["url"].as_str().expect("server URL");
         assert!(url.starts_with("http://127.0.0.1:"));
         let mut request = self.client.post(url).header("Content-Type", "application/json");
@@ -56,9 +62,7 @@ impl App {
                 .await
                 .expect("MCP body")
         });
-        let reply: Value = serde_json::from_str(&reply).expect("MCP reply");
-        assert!(reply.get("error").is_none(), "{reply}");
-        reply["result"].clone()
+        serde_json::from_str(&reply).expect("MCP reply")
     }
 }
 

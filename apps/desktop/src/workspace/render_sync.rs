@@ -4,7 +4,7 @@
 //! where anything in the window changed: a caret blink in the composer, a streamed answer that notifies only the main
 //! area, a hover or a fold that notifies only the sidebar. On those frames nothing the Workspace owns changed, and its
 //! `sync_*` calls would find nothing to do. They run when the Workspace was notified since its last frame (its
-//! `observe_self`), and when the window draws every view again (`Window::is_refreshing`: focus, size, activation, a
+//! observation of itself), and when the window draws every view again (`Window::is_refreshing`: focus, size, activation, a
 //! drag's end, a setting that calls `refresh_windows`). The few that also follow state outside the Workspace, which
 //! changes without notifying it, still run on every frame; `render` says which.
 //!
@@ -18,7 +18,7 @@ pub(super) struct RenderSync {
     changed: bool,
     /// The Workbench's open and maximized at the last frame: when they change, the transcript's width does.
     pub(super) side_layout: (bool, bool),
-    /// The Workspace's `observe_self` that calls `changed`.
+    /// The Workspace's observation of itself that calls `changed`, and brings the composer's draft and placeholder up to date.
     _observer: Option<Subscription>,
 }
 

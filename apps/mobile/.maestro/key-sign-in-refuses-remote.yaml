@@ -1,0 +1,17 @@
+# Debug builds only: the API-key test sign-in refuses a Gateway that is not on this machine, and stays signed out.
+# Needs no Gateway, so it runs with the other flows. The signed-in flow is in test-gateway/.
+appId: ${APP_ID}
+---
+# action: app.launch-signed-out
+- launchApp:
+    clearState: true
+- extendedWaitUntil:
+    visible: "Sign in to Nexus"
+    timeout: 300000
+
+# action: auth.key-sign-in-refused
+- openLink: nexus://dev/key-sign-in?gateway=https%3A%2F%2Fgateway.example.com&key=nxk_cccccccccc
+- extendedWaitUntil:
+    visible: "Only a test Gateway on this machine.*"
+    timeout: 30000
+- assertNotVisible: "Sign in to Nexus"

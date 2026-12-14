@@ -1,0 +1,24 @@
+# The Code session crate: the shared crates' rules (crates/clippy.toml) and the app's store rules (apps/desktop/clippy.toml).
+# Clippy reads only the nearest clippy.toml, so this file repeats both lists. Keep it in step with them.
+
+[[disallowed-methods]]
+path = "std::process::Command::new"
+reason = "use nexus_workbench::process::command: no console window on Windows"
+
+[[disallowed-methods]]
+path = "tokio::process::Command::new"
+reason = "use nexus_workbench::process::async_command: no console window on Windows"
+
+# A writing open of the Code sessions' store migrates its schema, so it waits for the write lock that a running session
+# holds (up to 5 s). Readers open it with crate::local_store, which opens for reads only. Only the runner writes.
+[[disallowed-methods]]
+path = "nexus_workbench::store::Store::open"
+reason = "a writing open waits for a running session's write lock: read with crate::local_store::open_in"
+
+[[disallowed-methods]]
+path = "nexus_workbench::reader::open_in"
+reason = "a writing open waits for a running session's write lock: read with crate::local_store::open_in"
+
+[[disallowed-methods]]
+path = "nexus_workbench::reader::summaries_in"
+reason = "a writing open waits for a running session's write lock: read with crate::local_store::open_in"

@@ -42,7 +42,12 @@ pub(super) enum GitCall {
     /// Commit everything as `message`, then push when `push`; an empty message with `push` only pushes.
     Commit { message: String, push: bool },
     /// Commit as `title`, push and open (or update) the session's pull request.
-    PullRequest { title: String, body: String },
+    PullRequest {
+        title: String,
+        body: String,
+        /// The Nexus footer, when the person turned it on.
+        footer: Option<nexus_workbench::attribution::PrFooter>,
+    },
     /// Check out another local branch.
     Switch { branch: String },
     /// Make a branch at the current commit and check it out.
@@ -80,8 +85,8 @@ impl GitCall {
                 GitCall::Commit { message, push } => {
                     api.commit(&thread, repo, &message, push).await.map(GitAnswer::Git)
                 }
-                GitCall::PullRequest { title, body } => api
-                    .pull_request(&thread, &title, &body)
+                GitCall::PullRequest { title, body, footer } => api
+                    .pull_request(&thread, &title, &body, footer.as_ref())
                     .await
                     .map(|_| GitAnswer::Opened),
                 GitCall::Switch { branch } => api.switch_branch(&thread, repo, &branch).await.map(GitAnswer::Git),

@@ -28,7 +28,6 @@ export const DISCOVER_IDEAS: readonly DiscoverIdea[] = [
   { id: "tidy-inbox", title: "Tidy my inbox", line: "Summarize my unread Gmail threads", connector: "gmail" },
   { id: "draft-reply", title: "Draft a reply", line: "Draft a polite reply that moves our Thursday meeting to Friday" },
   { id: "my-issues", title: "Catch up on work", line: "List my open Linear issues", connector: "linear" },
-  { id: "my-pulls", title: "Check my reviews", line: "List my open pull requests on GitHub", connector: "github" },
   { id: "find-doc", title: "Find a doc", line: "Find the Notion page about onboarding", connector: "notion" },
   { id: "my-spend", title: "Check my AI spend", line: "How much did I spend on AI last week?" },
   { id: "what-it-knows", title: "Ask what it knows", line: "What do you remember about me?" },

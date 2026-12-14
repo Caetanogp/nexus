@@ -109,11 +109,15 @@ impl Workspace {
         self.chat_turns.asking = None;
         self.chat_queue.queues = Queues::default();
         self.chat_queue.sent = None;
-        if let Some(entry) = self.open_chat.entries_mut().last_mut().filter(|entry| entry.streaming) {
+        let stopped = self.open_chat.edit_entries(cx, |entries, _| {
+            let entry = entries.last_mut().filter(|entry| entry.streaming)?;
             entry.streaming = false;
             entry.writing_page = false;
             entry.searching_web = false;
             entry.stopped = true;
+            Some(())
+        });
+        if stopped.is_some() {
             cx.notify();
         }
     }
@@ -149,19 +153,20 @@ impl Workspace {
         let run = Run {
             key,
             turn: self.chat_turns.turn,
-            id: self.open_chat.id().map(String::from),
-            title: self.open_chat.title().clone(),
-            entries: self.open_chat.entries().iter().map(Message::capture).collect(),
+            id: self.open_chat.head(cx).id().map(String::from),
+            title: self.open_chat.head(cx).title().clone(),
+            entries: self.open_chat.entries(cx).iter().map(Message::capture).collect(),
             model: self.model.clone(),
             session_web_search: choices.web_search,
             web_search_flag: self.choices.web_search,
             panel: self.panel,
             choices,
-            archived: self.open_chat.archived(),
+            archived: self.open_chat.head(cx).archived(),
             running: true,
             accepted: false,
             queue_key: self
                 .open_chat
+                .head(cx)
                 .id()
                 .map(String::from)
                 .unwrap_or_else(|| format!("pending-chat:{key}")),
@@ -361,7 +366,11 @@ impl Workspace {
                 state
                     .runs
                     .values()
-                    .filter(|run| run.id.as_ref().is_some_and(|id| self.chat_sessions.find(id).is_none()))
+                    .filter(|run| {
+                        run.id
+                            .as_ref()
+                            .is_some_and(|id| self.chat_sessions.state(cx).find(id).is_none())
+                    })
                     .filter_map(|run| {
                         run.id.as_ref().map(|id| crate::model::SessionSummary {
                             id: id.clone(),
@@ -376,31 +385,38 @@ impl Workspace {
         // What the sidebar and the tray show, and the message count, to tell a streamed delta (the main area alone
         // draws again) from a change. A new message, a new or renamed session, or a finished turn draws everything.
         let shown_before = (
-            self.chat_sessions.list().len(),
-            self.open_chat.id().map(String::from),
+            self.chat_sessions.state(cx).list().len(),
+            self.open_chat.head(cx).id().map(String::from),
             self.chat_turns.asking,
-            self.open_chat.title().clone(),
-            self.open_chat.entries().len(),
+            self.open_chat.head(cx).title().clone(),
+            self.open_chat.entries(cx).len(),
         );
         let mut streamed = run
             .as_ref()
             .is_some_and(|run| run.finished.is_none() && run.restore_edit.is_none())
             && rewrite.is_none();
-        for summary in named {
-            self.chat_sessions.add_if_new(summary);
+        // One change for every chat the run named; a delta that names none sends no change.
+        if !named.is_empty() {
+            self.chat_sessions.edit(cx, |sessions| {
+                for summary in named {
+                    sessions.add_if_new(summary);
+                }
+            });
         }
         self.chat_queue.queues = queues;
-        self.open_chat.taken_up_to(next_entry);
+        self.open_chat.taken_up_to(next_entry, cx);
         if let Some(run) = run.filter(|_| matches!(self.view, View::Chat)) {
-            let old_id = self.open_chat.id().map(String::from);
-            self.open_chat.show(run.id.clone(), run.title);
+            let old_id = self.open_chat.head(cx).id().map(String::from);
+            self.open_chat.edit_head(cx, |head| {
+                head.show(run.id.clone(), run.title);
+                head.set_archived(run.archived);
+            });
             self.chat_turns.asking = run.running.then_some(run.turn);
             self.chat_turns.turn = run.turn;
             self.model = run.model;
             self.choices.team = Some(run.choices.team.unwrap_or_default());
             self.choices.web_search = run.web_search_flag;
             self.choices.session_web_search = Some(run.session_web_search);
-            self.open_chat.set_archived(run.archived);
             self.chat_queue.sent = run.sent;
             self.chat_edits.edit_sent = run.edit;
             self.chat_open.loading = false;
@@ -412,8 +428,8 @@ impl Workspace {
             if shown.streamed {
                 self.measure_delta(run.turn);
             }
-            if old_id.as_deref() != self.open_chat.id() {
-                if let Some(id) = self.open_chat.id().map(String::from) {
+            if old_id.as_deref() != self.open_chat.head(cx).id() {
+                if let Some(id) = self.open_chat.head(cx).id().map(String::from) {
                     self.file_new_chat(&id);
                 }
             }
@@ -431,7 +447,7 @@ impl Workspace {
                     account.list_sessions();
                     account.load_pays();
                 }
-                if let Some(id) = self.open_chat.id().map(String::from) {
+                if let Some(id) = self.open_chat.head(cx).id().map(String::from) {
                     self.read_chat(id.clone());
                     if success && let Some(account) = self.account_gateway() {
                         account.suggest(id);
@@ -445,6 +461,8 @@ impl Workspace {
                 // The count covers the frame that draws the answer.
                 window.on_next_frame(|window, _| window.on_next_frame(|_, _| crate::measure::renders::reply_ended()));
                 self.measure_answered(turn, success, window, cx);
+                // A spoken turn waiting on this answer hears it (`chat_voice.rs`).
+                super::super::chat_voice::answer_ended(self, turn, cx);
             }
             if let Some(edit) = run.restore_edit {
                 binding
@@ -467,18 +485,20 @@ impl Workspace {
             self.chat_run.projected = None;
             streamed = false;
         }
-        if streamed
-            && shown_before
-                == (
-                    self.chat_sessions.list().len(),
-                    self.open_chat.id().map(String::from),
+        // A spoken turn in the chat hears its answer once it ends (`session_voice.rs`).
+        super::super::session_voice::follow_chat(self, cx);
+        // A streamed token changed only the entries, which tell the transcript themselves (`transcript/view.rs`).
+        // GPUI draws the transcript's parents with it, the main area included. Anything else draws the whole window.
+        if !streamed
+            || shown_before
+                != (
+                    self.chat_sessions.state(cx).list().len(),
+                    self.open_chat.head(cx).id().map(String::from),
                     self.chat_turns.asking,
-                    self.open_chat.title().clone(),
-                    self.open_chat.entries().len(),
+                    self.open_chat.head(cx).title().clone(),
+                    self.open_chat.entries(cx).len(),
                 )
         {
-            self.notify_main(cx);
-        } else {
             cx.notify();
         }
     }
@@ -521,9 +541,11 @@ impl Workspace {
                 entry.touch();
             }
         }
-        for (entry, data) in self.open_chat.entries_mut().iter_mut().zip(&run.entries) {
-            data.apply(entry, cx);
-        }
+        self.open_chat.edit_entries(cx, |entries, cx| {
+            for (entry, data) in entries.iter_mut().zip(&run.entries) {
+                data.apply(entry, cx);
+            }
+        });
         let durable = !run.running
             && run.restore_edit.is_none()
             && run.finished.is_none()

@@ -5,32 +5,41 @@ import { ActivityIndicator, KeyboardAvoidingView, Platform, Pressable, SectionLi
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { ago, spokenAgo } from "@/ago";
 import { useCore } from "@/auth";
+import { cloudHref, type CloudListRow } from "@/cloud-sessions";
 import { TextInput } from "@/controls";
 import { sessionDetail, sessionHref, sessionKey, sessionTitle, useSessionHistory, type UnifiedSession } from "@/session-history";
+import { searchCloudRows, sessionSearchMatcher } from "@/session-search";
 import type { TitleState } from "@/code-sessions";
 import { rowState, stateWord } from "@/drawer-groups";
 import { haptic } from "@/haptics";
 import { Icon } from "@/icon";
-import { NavLabel, NavRow, NavSection, SessionMark } from "@/nav-row";
+import { NavIcon, NavLabel, NavRow, NavSection, SessionMark } from "@/nav-row";
 import { ACCESSIBILITY_FONT_SCALE } from "@/text-size";
 import { font, text, useTheme, type Theme } from "@/theme";
 
 const PAUSE_MS = 250;
 
-type Item = { kind: "recent"; session: UnifiedSession } | { kind: "result"; result: SearchResult };
+type Item = { kind: "recent"; session: UnifiedSession } | { kind: "result"; result: SearchResult } | { kind: "cloud"; row: CloudListRow };
 type Group = { title: string; data: Item[] };
+
+function itemKey(item: Item): string {
+  if (item.kind === "recent") return `recent:${sessionKey(item.session)}`;
+  if (item.kind === "cloud") return item.row.key;
+  return `${item.result.type}:${item.result.id}:${item.result.messageId ?? ""}`;
+}
 
 /**
  * Search in the drawer finds sessions, and only sessions: the field at the top with Cancel, then your recent sessions
  * until you type. Typed words go to the Gateway's session search (`/v1/search?types=chats`, as Nexus UI's palette)
  * after a short pause, the previous request cancelled, and the computer sessions this phone opened match by their
- * loaded titles. Settings has its own search, in Settings.
+ * loaded titles. Cloud sessions match the titles and projects already held by the list.
  */
-export function SearchPanel({ initialQuery = "", recentSessions, recentTitles, recentError, onClose, onNavigate }: {
+export function SearchPanel({ initialQuery = "", recentSessions, recentTitles, recentError, cloudRows, onClose, onNavigate }: {
   initialQuery?: string;
   recentSessions?: UnifiedSession[];
   recentTitles?: Record<string, TitleState>;
   recentError?: string;
+  cloudRows: readonly CloudListRow[];
   onClose: () => void;
   onNavigate: (href: Href) => void;
 }) {
@@ -76,20 +85,25 @@ export function SearchPanel({ initialQuery = "", recentSessions, recentTitles, r
     };
   }, [query, core]);
 
-  // Sessions only: the Gateway's that match, then the computer sessions this phone opened whose titles match.
   const sections = useMemo<Group[]>(() => {
-    const words = query.trim().toLowerCase();
-    if (!words) {
+    const matches = sessionSearchMatcher(query);
+    if (!matches) {
       return recent.length ? [{ title: "Recents", data: recent.map((session) => ({ kind: "recent", session })) }] : [];
     }
     const found = (groups ?? []).flatMap((g) => g.results).filter((result) => result.entity === "session");
     const sessions: Group = { title: "Sessions", data: found.map((result) => ({ kind: "result", result })) };
-    const native: Group = { title: "Computer sessions · opened titles", data: recent.filter((s) => s.source === "synced" && titles[s.id]?.state === "open" && words.split(/\s+/).every((w) => `${sessionTitle(s, titles)} ${sessionDetail(s, titles)}`.toLowerCase().includes(w))).map((session) => ({ kind: "recent", session })) };
-    return [sessions, native].filter((s) => s.data.length > 0);
-  }, [groups, query, recent, titles]);
+    const native: Group = {
+      title: "Computer sessions · opened titles",
+      data: recent.filter((s) => s.source === "synced" && titles[s.id]?.state === "open" && matches(sessionTitle(s, titles), sessionDetail(s, titles)))
+        .map((session) => ({ kind: "recent", session })),
+    };
+    const cloud: Group = { title: "Cloud sessions", data: searchCloudRows(cloudRows, query).map((row) => ({ kind: "cloud", row })) };
+    return [sessions, native, cloud].filter((s) => s.data.length > 0);
+  }, [cloudRows, groups, query, recent, titles]);
 
   const go = (item: Item) => {
     if (item.kind === "recent") return onNavigate(sessionHref(item.session));
+    if (item.kind === "cloud") return onNavigate(cloudHref(item.row));
     onNavigate({ pathname: "/session/[id]", params: { id: item.result.id } });
   };
 
@@ -123,15 +137,28 @@ export function SearchPanel({ initialQuery = "", recentSessions, recentTitles, r
         style={styles.list}
         contentContainerStyle={{ paddingBottom: insets.bottom + 16 }}
         sections={sections}
-        keyExtractor={(item) => item.kind === "recent" ? `recent:${sessionKey(item.session)}` : `${item.result.type}:${item.result.id}:${item.result.messageId ?? ""}`}
+        keyExtractor={itemKey}
         keyboardShouldPersistTaps="handled"
         keyboardDismissMode="on-drag"
         stickySectionHeadersEnabled={false}
         ListHeaderComponent={<View>{error || recentError || (!recentSessions && history.error) ? <Text style={[styles.note, { color: theme.danger }]}>{error ?? recentError ?? history.error}</Text> : null}{query.trim() ? <Text style={[styles.note, { color: theme.muted }]}>Computer search covers loaded titles opened on this phone.</Text> : null}</View>}
         ListEmptyComponent={empty ? <Text style={[styles.note, styles.center, { color: theme.muted }]}>{empty}</Text> : undefined}
         renderSectionHeader={({ section }) => <NavSection>{section.title}</NavSection>}
-        renderItem={({ item }) =>
-          item.kind === "recent" ? (
+        renderItem={({ item }) => {
+          if (item.kind === "cloud") {
+            const { row } = item;
+            const detail = row.project ? `Cloud · ${row.project}` : "Cloud";
+            return (
+              <NavRow
+                leading={<NavIcon name="agents" />}
+                label={row.title}
+                detail={detail}
+                onPress={() => go(item)}
+                accessibilityLabel={`${row.title}, ${detail}`}
+              />
+            );
+          }
+          return item.kind === "recent" ? (
             <NavRow leading={<SessionMark state={rowState(item.session, titles)} />} label={sessionTitle(item.session, titles)} detail={sessionDetail(item.session, titles)} meta={ago(item.session.updatedAt)} stateWord={stateWord(rowState(item.session, titles))} onPress={() => go(item)} accessibilityLabel={`${sessionTitle(item.session, titles)}, ${sessionDetail(item.session, titles)}, ${spokenAgo(item.session.updatedAt)}`} />
           ) : (
             <NavRow
@@ -153,8 +180,8 @@ export function SearchPanel({ initialQuery = "", recentSessions, recentTitles, r
               onPress={() => go(item)}
               accessibilityLabel={[item.result.title || "Untitled", item.result.snippet?.text ?? item.result.subtitle].filter(Boolean).join(", ")}
             />
-          )
-        }
+          );
+        }}
       />
     </KeyboardAvoidingView>
   );

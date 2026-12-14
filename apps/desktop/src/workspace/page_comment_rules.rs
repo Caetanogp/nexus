@@ -43,6 +43,12 @@ pub struct Comment {
     /// The chat Ask Nexus opened, on the reply it posted for the person who asked.
     #[serde(default)]
     pub chat_session_id: Option<String>,
+    /// Nexus's own answer, which this computer holds and Gateway never sends (`page_comment_answers.rs`).
+    #[serde(skip)]
+    pub nexus: bool,
+    /// Nexus's answer is not in yet: the reply shows that it works.
+    #[serde(skip)]
+    pub working: bool,
 }
 
 /// A page's comments, oldest first, and whether you own the page: then you may resolve and delete any.
@@ -142,9 +148,9 @@ pub fn can_resolve(thread: &Thread, owner: bool) -> bool {
     owner || thread.root.mine
 }
 
-/// Whether you may delete `comment`: you wrote it, or the page is yours.
+/// Whether you may delete `comment`: you wrote it, or the page is yours. Nexus's answer is not on Gateway to delete.
 pub fn can_delete(comment: &Comment, owner: bool) -> bool {
-    owner || comment.mine
+    !comment.nexus && (owner || comment.mine)
 }
 
 /// Whether Ask Nexus shows on `thread`: only the page's owner may ask, and only on an open thread.
@@ -161,14 +167,18 @@ pub fn author(comment: &Comment) -> String {
     }
 }
 
-/// Whether Nexus posted `comment`: the reply Ask Nexus leaves in the thread, under the name of the person who asked.
+/// Whether Nexus posted `comment`: the reply Ask Nexus leaves in the thread, under the name of the person who asked, or
+/// Nexus's answer.
 pub fn by_nexus(comment: &Comment) -> bool {
-    comment.chat_session_id.is_some()
+    comment.nexus || comment.chat_session_id.is_some()
 }
 
-/// The name a comment shows under in a thread: Nexus's reply is "Nexus · via" the person who asked.
+/// The name a comment shows under in a thread: Nexus's answer is "Nexus", and the reply Ask Nexus leaves is "Nexus ·
+/// via" the person who asked.
 pub fn byline(comment: &Comment) -> String {
-    if by_nexus(comment) {
+    if comment.nexus {
+        "Nexus".into()
+    } else if by_nexus(comment) {
         format!("Nexus · via {}", author(comment))
     } else {
         author(comment)

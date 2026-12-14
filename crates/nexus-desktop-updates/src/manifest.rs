@@ -103,19 +103,19 @@ mod tests {
     #[test]
     fn reads_the_release_scripts_manifest() {
         let body = r#"{
-          "version": "v0.2.0-internal.3",
-          "notes": "Nexus 0.2.0-internal.3 (internal)",
+          "version": "v0.2.0-beta.3",
+          "notes": "Nexus 0.2.0-beta.3 (beta)",
           "pub_date": "2026-11-06T00:00:00Z",
-          "channel": "internal",
+          "channel": "beta",
           "platforms": {
-            "linux-x86_64-tarball": {"url": "https://downloads.nexus.inc/desktop/internal/0.2.0-internal.3/a.tar.xz", "signature": "c2ln"}
+            "linux-x86_64-tarball": {"url": "https://downloads.nexus.inc/desktop-oss/beta/0.2.0-beta.3/a.tar.xz", "signature": "c2ln"}
           },
           "downloads": {
-            "linux-x86_64-tarball": {"url": "https://downloads.nexus.inc/desktop/internal/0.2.0-internal.3/a.tar.xz", "sha256": "00", "size": 1}
+            "linux-x86_64-tarball": {"url": "https://downloads.nexus.inc/desktop-oss/beta/0.2.0-beta.3/a.tar.xz", "sha256": "00", "size": 1}
           }
         }"#;
         let manifest = Manifest::parse(body).expect("manifest");
-        assert_eq!(manifest.version, "0.2.0-internal.3");
+        assert_eq!(manifest.version, "0.2.0-beta.3");
         assert_eq!(
             manifest.platform("linux-x86_64-tarball").expect("linux").signature,
             "c2ln"
@@ -144,6 +144,7 @@ mod tests {
     #[test]
     fn names_each_platforms_package() {
         assert_eq!(package_key("darwin-aarch64").as_deref(), Some("darwin-aarch64-dmg"));
+        assert_eq!(package_key("darwin-x86_64").as_deref(), Some("darwin-x86_64-dmg"));
         assert_eq!(package_key("windows-x86_64").as_deref(), Some("windows-x86_64-exe"));
         assert_eq!(package_key("linux-x86_64").as_deref(), Some("linux-x86_64-tarball"));
         assert_eq!(package_key("freebsd-x86_64"), None);

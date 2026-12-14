@@ -14,9 +14,12 @@
 //! - `crash`: exits with code 3 at once.
 //! - `orphan`: starts a process that outlives it (`sleep 30`, its pid in `orphan.pid` in its folder), then exits with
 //!   code 3; with `holdout`, that process keeps the agent's output open, as a shell it started can; with `detach`
-//!   too, it also leaves the agent's process group (as a process that called `setsid` does), out of the stop's reach.
+//!   too, it also leaves the agent's process group (as a process that called `setsid` does), out of the group's reach;
+//!   its run's mark (`NEXUS_RUN`) still ends it.
 //! - `keepchild`: starts a process that lives as long as it does, as an MCP server or a background shell would
-//!   (`sleep 600`, in its process group), and writes its own pid and that process's to `keepchild.pids` in its folder.
+//!   (`sleep 600`, in its process group), and writes its own pid and that process's to `keepchild.pids` in its folder;
+//!   with `detach`, that process leads a process group of its own (as Codex starts MCP servers), and with `session`
+//!   a session of its own (`setsid`, as OpenCode does).
 //! - `env`: says where its model calls go (`ANTHROPIC_BASE_URL`).
 //! - `tokens`: says whether `CLAUDE_CODE_OAUTH_TOKEN` and `GH_TOKEN` are set in its environment, never their values.
 //! - `bgtask`: reports background work as Claude Code 2.1.287 does: a shell that ends by itself and a sub-agent that is
@@ -86,6 +89,7 @@
 //! `$CLAUDE_CONFIG_DIR/projects/<working folder as a name>/<session id>.jsonl`, and `--resume` needs that file.
 //!
 //! `FAKE_CLAUDE_FAIL_START`: exits with code 1 before it reads anything, as a Claude Code that can't start does.
+//! `FAKE_CLAUDE_INIT_ONLY`: emits initialization and leaves prompts unacknowledged.
 //!
 //! `/rename <name>` renames the session with no model turn, as Claude Code 2.1.312 does: the line comes back, then a
 //! `session_title_changed`, a `<synthetic>` assistant message ("Session renamed to: <name>") and a result with
@@ -561,6 +565,7 @@ fn main() {
                     );
                 }
             }
+            Some("user") if std::env::var_os("FAKE_CLAUDE_INIT_ONLY").is_some() => {}
             Some("user") => {
                 let text = message
                     .pointer("/message/content")
@@ -624,11 +629,17 @@ fn main() {
                     .next()
                     .unwrap_or(&text)
                     .to_string();
+                // The words this fake acts on; the replay echoes the message as sent.
+                let sent = text;
+                let text = mcp::without_frame_extras(&sent);
                 if text.contains("crash") {
                     std::process::exit(3);
                 }
-                if replays {
-                    replay(&text);
+                if replays
+                    && !(sent.starts_with(nexus_workbench::linked::results::RESULTS_HEADER)
+                        && std::env::var_os("FAKE_CLAUDE_NO_RESULT_BATCH_ECHO").is_some())
+                {
+                    replay(&sent);
                 }
                 if text.contains("orphan") {
                     // A test stand-in, never shipped: it needs no console rule (clippy.toml).
@@ -652,14 +663,26 @@ fn main() {
                     std::process::exit(3);
                 }
                 if text.contains("keepchild") {
+                    // With `session`, the child leads a session of its own (as OpenCode starts an MCP server);
+                    // with `detach`, a process group of its own (as Codex does).
+                    let session = text.contains("session");
                     // A test stand-in, never shipped: it needs no console rule (clippy.toml).
                     #[allow(clippy::disallowed_methods)]
-                    let spawned = std::process::Command::new("sleep")
+                    let mut command = std::process::Command::new(if session { "setsid" } else { "sleep" });
+                    if session {
+                        command.arg("sleep");
+                    }
+                    command
                         .arg("600")
                         .stdin(std::process::Stdio::null())
                         .stdout(std::process::Stdio::null())
-                        .stderr(std::process::Stdio::null())
-                        .spawn();
+                        .stderr(std::process::Stdio::null());
+                    #[cfg(unix)]
+                    if text.contains("detach") {
+                        use std::os::unix::process::CommandExt;
+                        command.process_group(0);
+                    }
+                    let spawned = command.spawn();
                     if let Ok(child) = spawned {
                         let pids = format!("{} {}", std::process::id(), child.id());
                         let _ = std::fs::write("keepchild.pids", pids);
@@ -806,6 +829,36 @@ fn main() {
                     system(
                         json!({"subtype": "task_notification", "task_id": "cmd1", "run_id": "run-c1", "tool_use_id": "toolu_fg1",
                         "status": "completed", "summary": "Command \"make\" completed", "output_file": ""}),
+                    );
+                }
+                if text == "review in background" {
+                    let parent = format!("toolu_review_{count}");
+                    let call = format!("toolu_review_terminal_{count}");
+                    out(
+                        json!({"type": "assistant", "parent_tool_use_id": null, "session_id": session,
+                        "message": {"id": format!("review-{count}"), "content": [{"type": "tool_use",
+                        "id": parent, "name": "Agent", "input": {"description": "Review PR",
+                        "prompt": "Review the pull request", "run_in_background": true}}]}}),
+                    );
+                    out(
+                        json!({"type": "system", "subtype": "task_started", "task_id": "review-agent",
+                        "tool_use_id": parent, "task_type": "local_agent", "is_backgrounded": true,
+                        "description": "Review PR"}),
+                    );
+                    let mut server = mcp::Server::claude(&args).expect("shared terminal server");
+                    let called = server.call(
+                        "terminal_run",
+                        json!({"command": "sleep 603", "request_id": "review-terminal"}),
+                    );
+                    out(
+                        json!({"type": "assistant", "parent_tool_use_id": parent, "session_id": session,
+                        "message": {"id": format!("review-terminal-{count}"), "content": [{"type": "tool_use",
+                        "id": call, "name": "mcp__nexus_app__terminal_run", "input": called.args}]}}),
+                    );
+                    out(
+                        json!({"type": "user", "parent_tool_use_id": parent, "session_id": session,
+                        "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": call,
+                        "content": [{"type": "text", "text": called.text}], "is_error": called.is_error}]}}),
                     );
                 }
                 if text.contains("team") {
@@ -1004,7 +1057,7 @@ fn main() {
                     interrupted = queue_probe(&rx, &session, replays);
                 }
                 // `slow nostep`: a message that arrived mid-turn, answered as the next turn.
-                let mut deferred: Option<String> = None;
+                let mut deferred = Vec::new();
                 if text.contains("tool") {
                     requests += 1;
                     let tool_id = format!("toolu_{count}");
@@ -1172,7 +1225,14 @@ fn main() {
                                     .and_then(Value::as_str)
                                     .unwrap_or_default();
                                 if text.contains("nostep") {
-                                    deferred = Some(heard.to_string());
+                                    let pair = text.contains("watch-pair");
+                                    if !pair {
+                                        deferred.clear();
+                                    }
+                                    deferred.push(heard.to_string());
+                                    if pair && deferred.len() < 2 {
+                                        continue;
+                                    }
                                     // `hold`: the turn works on until it is stopped, still owing the message.
                                     if text.contains("hold") {
                                         continue;
@@ -1217,6 +1277,13 @@ fn main() {
                                 );
                                 interrupted = true;
                                 break;
+                            }
+                            Ok(notice) if replays && notice.get("type").and_then(Value::as_str) == Some("user") => {
+                                if let Some(text) = notice.pointer("/message/content").and_then(Value::as_str)
+                                    && text.starts_with("The watched command ")
+                                {
+                                    replay(text);
+                                }
                             }
                             Err(mpsc::RecvTimeoutError::Disconnected) => break,
                             _ => {}
@@ -1382,12 +1449,36 @@ fn main() {
                         "result": reply, "session_id": session, "modelUsage": {model.clone(): {"contextWindow": 200000}}}),
                     );
                 }
-                if let Some(heard) = deferred {
-                    if replays {
+                let combined = text.contains("watch-combine") && !deferred.is_empty();
+                if combined && replays {
+                    for heard in &deferred {
+                        replay(heard);
+                    }
+                }
+                let deferred = if combined { vec![deferred.join("\n")] } else { deferred };
+                for (index, heard) in deferred.into_iter().enumerate() {
+                    let late_echo = text.contains("echo-after-open");
+                    if replays && !combined && !late_echo {
                         replay(&heard);
                     }
+                    if text.contains("watch-probe") {
+                        let dir = std::env::var("FAKE_CLAUDE_DIR").expect("watch probe directory");
+                        let gate = std::path::Path::new(&dir).join(format!("watch-answer-{index}"));
+                        let deadline = Instant::now() + Duration::from_secs(15);
+                        while !gate.exists() && Instant::now() < deadline {
+                            std::thread::sleep(Duration::from_millis(10));
+                        }
+                        assert!(gate.exists(), "no release for watch answer {index}");
+                    }
+                    if late_echo {
+                        out(json!({"type": "stream_event", "parent_tool_use_id": null,
+                            "event": {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": "Working"}}}));
+                        if replays {
+                            replay(&heard);
+                        }
+                    }
                     out(
-                        json!({"type": "assistant", "parent_tool_use_id": null, "message": {"id": format!("{message_id}-next"), "content": [{"type": "text", "text": format!("Heard next turn: {heard}")}]}}),
+                        json!({"type": "assistant", "parent_tool_use_id": null, "message": {"id": format!("{message_id}-next-{index}"), "content": [{"type": "text", "text": format!("Heard next turn: {heard}")}]}}),
                     );
                     total_cost += 0.01;
                     out(

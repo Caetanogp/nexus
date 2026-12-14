@@ -1,0 +1,49 @@
+# The desktop app's widgets, tokens, appearance and other view helpers (`apps/desktop/ARCHITECTURE.md`, step 4). It
+# holds no app state and never calls Gateway. The app installs where its saved choices live (`saved::install`).
+# Every dependency at the app's versions.
+[package]
+name = "nexus-desktop-ui"
+description = "Nexus Desktop's widgets, tokens, appearance and view helpers, with no app state."
+version = "0.1.0"
+edition = "2024"
+rust-version.workspace = true
+publish = false
+license = "MIT"
+
+[dependencies]
+# Logos and maker marks shrunk once to device pixels (`logo.rs`).
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
+smallvec = "1"
+gpui-kit = { version = "=0.9.0", features = ["tree-sitter-languages"] }
+nexus-desktop-core = { path = "../nexus-desktop-core" }
+nexus-remote = { path = "../nexus-remote" }
+nexus-workbench = { path = "../nexus-workbench" }
+chrono = { version = "=0.4.45", default-features = false, features = ["clock", "std"] }
+log = { version = "=0.4.35", features = ["std"] }
+regex = "=1.13.1"
+# The interface's translations (`i18n.rs`, `apps/desktop/locales/app.yml`): the version gpui-kit's components use.
+rust-i18n = "=4.2.4"
+serde_json = { version = "=1.0.157", features = ["preserve_order"] }
+sha2 = "=0.11.1"
+sys-locale = "=0.3.2"
+unicode-normalization = "=0.1.26"
+url = "=2.5.9"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6.3"
+objc2-app-kit = { version = "0.3.2", features = ["NSApplication", "NSResponder", "NSRunningApplication", "NSWorkspace"] }
+objc2-quartz-core = { version = "0.3.2", default-features = false, features = ["std", "CAMediaTimingFunction"] }
+raw-window-handle = "0.6"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+gtk = "=0.18.2"
+gpui-linux = { package = "gpui-pre-linux", version = "=0.3.11", default-features = false }
+
+[features]
+# The app's tests: no reads of this machine's settings (`frost.rs`, `appearance.rs`). `cfg(test)` is set only for
+# this crate's own tests.
+test-support = []
+
+[dev-dependencies]
+gpui-pre = { version = "=0.3.11", features = ["test-support"] }
+

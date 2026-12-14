@@ -156,6 +156,7 @@ impl Workspace {
                 .child(
                     v_flex()
                         .id("sidebar-budget")
+                        .debug_selector(|| "sidebar-budget".into())
                         .gap(px(8.))
                         .px(px(12.))
                         .py(px(10.))

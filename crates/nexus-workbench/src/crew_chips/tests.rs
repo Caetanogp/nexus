@@ -56,11 +56,11 @@ fn tells_the_root_to_send_a_message_and_a_session_below_it_to_write_to_the_root(
     assert_eq!(chips_of(&paused, "lead"), ["Paused · send a message to continue"]);
     assert_eq!(
         chips_of(&paused, "a"),
-        ["Paused · write to the top session «lead title» to continue"]
+        ["Paused · write to the session you started, «lead title», to continue"]
     );
     assert_eq!(
         chips_of(&paused, "b"),
-        ["Paused · write to the top session «lead title» to continue"]
+        ["Paused · write to the session you started, «lead title», to continue"]
     );
     let spent = crew(|id, facts| {
         if id == "lead" || id == "b" {
@@ -74,7 +74,7 @@ fn tells_the_root_to_send_a_message_and_a_session_below_it_to_write_to_the_root(
     );
     assert_eq!(
         chips_of(&spent, "b"),
-        ["Spend cap reached · write to the top session «lead title» to continue"]
+        ["Spend cap reached · write to the session you started, «lead title», to continue"]
     );
 }
 
@@ -191,6 +191,54 @@ fn finds_the_root_and_survives_a_loop() {
     let tree = crews(&rows);
     tree.root("b");
     assert!(tree.running("lead") == 0);
+}
+
+#[test]
+fn stop_reaches_the_whole_tree_of_an_idle_parent_and_only_the_subsessions_of_a_busy_one() {
+    let facts = |status| Facts {
+        status: Some(status),
+        ..Facts::default()
+    };
+    for status in [ThreadStatus::Idle, ThreadStatus::Interrupted, ThreadStatus::Error] {
+        assert_eq!(crew_stop(&facts(status), 2), Some(CrewStop::Tree), "{status:?}");
+    }
+    for status in [ThreadStatus::Running, ThreadStatus::Starting, ThreadStatus::Approval] {
+        assert_eq!(crew_stop(&facts(status), 1), Some(CrewStop::Subsessions), "{status:?}");
+    }
+    assert_eq!(crew_stop(&facts(ThreadStatus::Running), 0), None, "nothing below works");
+    assert_eq!(crew_stop(&facts(ThreadStatus::Idle), 0), None);
+}
+
+#[test]
+fn a_busy_parents_stop_names_the_children_that_work_themselves_or_below() {
+    // lead > a > b: b works, so a is stopped (and b with it).
+    let rows = crew(|id, facts| {
+        if id == "b" {
+            facts.status = Some(ThreadStatus::Running);
+        }
+    });
+    assert_eq!(crews(&rows).working_children("lead"), ["a"]);
+    assert_eq!(crews(&rows).working_children("a"), ["b"]);
+    let rows = crew(|id, facts| {
+        if id == "a" {
+            facts.in_background = true;
+        }
+    });
+    assert_eq!(crews(&rows).working_children("lead"), ["a"]);
+    // Every child done: nothing to stop.
+    assert!(crews(&crew(|_, _| {})).working_children("lead").is_empty());
+}
+
+#[test]
+fn archive_with_subsessions_takes_every_session_below() {
+    let rows = crew(|_, _| {});
+    let mut below = crews(&rows).below("lead");
+    below.sort();
+    assert_eq!(below, ["a", "b"]);
+    assert!(crews(&rows).below("alone").is_empty());
+    assert!(archive_with_subsessions(false, 2));
+    assert!(!archive_with_subsessions(false, 0), "no subsession left to archive");
+    assert!(!archive_with_subsessions(true, 2), "archived already");
 }
 
 #[test]

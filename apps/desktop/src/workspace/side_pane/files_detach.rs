@@ -13,6 +13,8 @@ impl super::SidePane {
             if keep_owned {
                 if let Some(key) = key {
                     detach::park(&key, files.entity_id(), state, cx);
+                } else {
+                    self.project_editor.park(state);
                 }
             }
         }
@@ -95,7 +97,8 @@ impl Workspace {
         }
         let state = detach::take_saved(owner, returning_only, cx)?;
         let guard = detach::guard(owner, cx)?;
-        let files = cx.new(|cx| Files::restore(origin.place(), state, guard, window, cx));
+        let account = self.account_gateway();
+        let files = cx.new(|cx| Files::for_workspace(origin.place(), state, guard, account, window, cx));
         if !detach::attached(owner, &files, window, cx) {
             files.update(cx, |files, cx| files.retire(cx));
             return None;
@@ -143,6 +146,9 @@ impl Workspace {
         self.sync_side(window, cx);
         self.side.open = true;
         self.side.tool = Tool::Files;
+        if self.ide_active() {
+            self.side.maximized = false;
+        }
         if self.side.files.is_none() {
             self.restore_returned_files(key, window, cx);
         }
@@ -165,13 +171,13 @@ impl Workspace {
             return false;
         }
         self.browser_matches_key(key, cx)
-            || self.browser_return.as_ref().is_some_and(|ticket| ticket.key == *key)
-            || self.files_return.as_ref().is_some_and(|ticket| {
+            || self.returns.browser.as_ref().is_some_and(|ticket| ticket.key == *key)
+            || self.returns.files.as_ref().is_some_and(|ticket| {
                 ticket.key.identity == key.identity
                     && ticket.key.source == key.source
                     && ticket.key.session == key.session
             })
-            || self.commands_return.as_ref().is_some_and(|ticket| {
+            || self.returns.commands.as_ref().is_some_and(|ticket| {
                 ticket.key.identity == key.identity
                     && ticket.key.source == key.source
                     && ticket.key.session == key.session
@@ -186,13 +192,13 @@ impl Workspace {
             return false;
         }
         self.files_matches_key(key, cx)
-            || self.files_return.as_ref().is_some_and(|ticket| ticket.key == *key)
-            || self.browser_return.as_ref().is_some_and(|ticket| {
+            || self.returns.files.as_ref().is_some_and(|ticket| ticket.key == *key)
+            || self.returns.browser.as_ref().is_some_and(|ticket| {
                 ticket.key.identity == key.identity
                     && ticket.key.source == key.source
                     && ticket.key.session == key.session
             })
-            || self.commands_return.as_ref().is_some_and(|ticket| {
+            || self.returns.commands.as_ref().is_some_and(|ticket| {
                 ticket.key.identity == key.identity
                     && ticket.key.source == key.source
                     && ticket.key.session == key.session
@@ -235,7 +241,15 @@ impl Workspace {
             if !guard() {
                 return Err("This local session folder is unavailable.".into());
             }
-            let files = cx.new(|cx| Files::new_guarded(crate::side::Place::Here(Ok(folder)), guard, window, cx));
+            let files = cx.new(|cx| {
+                Files::restore(
+                    crate::side::Place::Here(Ok(folder)),
+                    Default::default(),
+                    guard,
+                    window,
+                    cx,
+                )
+            });
             self.side.files_error = None;
             return Ok(Some(files));
         }
@@ -250,7 +264,9 @@ impl Workspace {
             return Ok(None);
         }
         let (key, place, guard) = self.files_attached_source(session, cx)?;
-        let files = cx.new(|cx| Files::new_guarded(place, guard, window, cx));
+        let state = self.side.take_project_files_for_session(&key).unwrap_or_default();
+        let account = self.account_gateway();
+        let files = cx.new(|cx| Files::for_workspace(place, state, guard, account, window, cx));
         self.side.files_key = Some(key);
         self.side.files_error = None;
         Ok(Some(files))
@@ -355,7 +371,7 @@ impl Workspace {
         )
     }
 
-    pub(super) fn render_files_body(&self, palette: Palette, cx: &mut Context<Self>) -> AnyElement {
+    pub(in crate::workspace) fn render_files_body(&self, palette: Palette, cx: &mut Context<Self>) -> AnyElement {
         let key = self
             .selected_files_session()
             .and_then(|session| self.files_key(session, cx));
@@ -430,7 +446,8 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.view = super::super::View::Code(super::super::code_view::CodeView::new(session.into(), window, cx));
+        let view = super::super::View::Code(super::super::code_view::CodeView::new(session.into(), window, cx));
+        self.set_view(view, cx);
         self.side.scope = Some(Scope::Session(session.into()));
         self.side.tool = Tool::Files;
         self.side.open = true;

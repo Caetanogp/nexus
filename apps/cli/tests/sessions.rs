@@ -88,6 +88,11 @@ fn fake_app(dir: &Path, deny: bool, scope: Option<&'static str>) -> (PathBuf, Ar
                     let answer = match name.as_str() {
                         "list_sessions" => Ok(json!({"sessions": seen.sessions})),
                         "start_session" => Ok(session()),
+                        // A session's agent sends: the app answers with the inbox message it took.
+                        "send_message" if !message["params"]["arguments"]["as_session"].is_null() => Ok(json!({
+                            "sent": true, "sessionId": message["params"]["arguments"]["session_id"],
+                            "from": message["params"]["arguments"]["as_session"]["session_id"],
+                            "messageId": 7, "status": "pending"})),
                         "show_session" => shown(
                             &seen,
                             message["params"]["arguments"]["session_id"]
@@ -135,15 +140,22 @@ struct Run {
 }
 
 fn run(dir: &Path, socket: &Path, argv: &[&str], stdin: &str) -> Run {
+    run_with(dir, socket, argv, stdin, &[])
+}
+
+/// [`run`], with `env` added to the CLI's environment.
+fn run_with(dir: &Path, socket: &Path, argv: &[&str], stdin: &str, env: &[(&str, &str)]) -> Run {
     let capture = Capture(std::rc::Rc::new(Captured {
         stdin: stdin.to_string(),
         ..Captured::default()
     }));
+    let mut vars = HashMap::from([("NEXUS_DESKTOP_SOCKET".to_string(), socket.display().to_string())]);
+    vars.extend(env.iter().map(|(name, value)| (name.to_string(), value.to_string())));
     let ctx = Context {
         config_path: dir.join("config.json"),
         io: Box::new(capture.clone()),
         color: false,
-        env: HashMap::from([("NEXUS_DESKTOP_SOCKET".to_string(), socket.display().to_string())]),
+        env: vars,
         poll_ms: Some(0),
         hostname: None,
         cwd: dir.to_path_buf(),
@@ -205,6 +217,62 @@ fn asks_for_access_once_keeps_the_token_private_and_lists() {
     assert_eq!(seen.asked, vec![json!({"client": "nexus CLI", "connect": "act"})]);
     assert_eq!(seen.calls[1]["token"], "tok1");
     assert_eq!(seen.calls[1]["args"], json!({"archived": true, "limit": 5}));
+}
+
+/// `nexus app find|do` call the app's `find_app_action` and `do_app_action` over the same access as `nexus sessions`.
+#[test]
+fn app_find_and_do_call_the_apps_action_tools() {
+    let dir = temp("app-actions");
+    let (socket, seen) = fake_app(&dir, false, None);
+    let found = run(&dir, &socket, &["app", "find", "pin", "project"], "");
+    assert_eq!(found.code, 0, "{}", found.err);
+    assert_eq!(found.out, "No app action matches.");
+    let done = run(
+        &dir,
+        &socket,
+        &["app", "do", "session.archive", r#"{"session_ids": ["t_1"]}"#],
+        "",
+    );
+    assert_eq!(done.code, 0, "{}", done.err);
+    let piped = run(
+        &dir,
+        &socket,
+        &["app", "do", "session.pin", "-"],
+        r#"{"session_ids": ["t_1"]}"#,
+    );
+    assert_eq!(piped.code, 0, "{}", piped.err);
+    let bare = run(&dir, &socket, &["app", "do", "side_pane.toggle"], "");
+    assert_eq!(bare.code, 0, "{}", bare.err);
+    for wrong in [
+        &["app", "do"][..],
+        &["app", "do", "session.pin", "[1]"],
+        &["app", "nope"],
+    ] {
+        assert_ne!(run(&dir, &socket, wrong, "").code, 0, "{wrong:?}");
+    }
+    let seen = seen.lock().expect("seen");
+    // One request for access, for all of them.
+    assert_eq!(seen.asked.len(), 1);
+    let calls: Vec<(Value, Value)> = seen
+        .calls
+        .iter()
+        .map(|call| (call["name"].clone(), call["args"].clone()))
+        .collect();
+    assert_eq!(
+        calls,
+        [
+            (json!("find_app_action"), json!({"query": "pin project"})),
+            (
+                json!("do_app_action"),
+                json!({"id": "session.archive", "args": {"session_ids": ["t_1"]}})
+            ),
+            (
+                json!("do_app_action"),
+                json!({"id": "session.pin", "args": {"session_ids": ["t_1"]}})
+            ),
+            (json!("do_app_action"), json!({"id": "side_pane.toggle", "args": {}})),
+        ]
+    );
 }
 
 #[test]
@@ -430,6 +498,59 @@ fn a_word_starting_with_t_is_an_id_and_needs_no_list() {
         ]
     );
     assert_eq!(seen.lock().expect("seen").calls.len(), 3, "an id makes no list call");
+}
+
+/// Run by a session's agent, `sessions send` sends as that session: its id and its run's send token go with the
+/// message. With no session id it is the person's message. With the session id but no send token it sends nothing:
+/// it never falls back to the person's message, and the app's full grant token proves nothing.
+#[test]
+fn an_agent_sends_as_its_session_and_the_person_as_themself() {
+    let dir = temp("as-session");
+    let (socket, seen) = fake_app(&dir, false, None);
+    let agent = [
+        ("NEXUS_SESSION_ID", "t_lead"),
+        ("NEXUS_SESSION_SEND_TOKEN", "send-token"),
+    ];
+    let sent = run_with(
+        &dir,
+        &socket,
+        &["sessions", "send", "t_1", "Check the build"],
+        "",
+        &agent,
+    );
+    assert_eq!(sent.code, 0, "{}", sent.err);
+    assert_eq!(sent.out, "Sent to t_1's inbox as t_lead (pending).");
+    let person = run(&dir, &socket, &["sessions", "send", "t_1", "hi"], "");
+    assert_eq!(person.out, "Sent to t_1.");
+    let before = seen.lock().expect("seen").calls.len();
+    for unproven in [
+        &agent[..1],
+        &[("NEXUS_SESSION_ID", "t_lead"), ("NEXUS_APP_MCP_TOKEN", "full-grant")][..],
+        &[("NEXUS_SESSION_ID", "t_lead"), ("NEXUS_SESSION_SEND_TOKEN", "")][..],
+    ] {
+        let refused = run_with(&dir, &socket, &["sessions", "send", "t_1", "hi"], "", unproven);
+        assert_eq!(refused.code, 1, "{unproven:?}");
+        assert!(refused.out.is_empty(), "{}", refused.out);
+        assert!(
+            refused.err.contains("Nothing was sent") && refused.err.contains("NEXUS_SESSION_SEND_TOKEN"),
+            "{}",
+            refused.err
+        );
+        assert!(refused.err.contains("env -u NEXUS_SESSION_ID"), "{}", refused.err);
+    }
+    assert_eq!(
+        seen.lock().expect("seen").calls.len(),
+        before,
+        "an unproven send never reaches the app"
+    );
+    let calls = seen.lock().expect("seen").calls.clone();
+    let sends: Vec<&Value> = calls.iter().filter(|call| call["name"] == "send_message").collect();
+    assert_eq!(
+        sends[0]["args"],
+        json!({"session_id": "t_1", "text": "Check the build",
+               "as_session": {"session_id": "t_lead", "token": "send-token"}})
+    );
+    assert_eq!(sends[1]["args"], json!({"session_id": "t_1", "text": "hi"}));
 }
 
 /// Sets the sessions the app lists, each `(id, name, title)`.

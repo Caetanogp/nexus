@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { assistantPlace, drawerPlaces, errandHref, mobilePlaceVisibility, opensInDrawer } from "./drawer-places";
+import { assistantPlace, drawerPlaces, mobilePlaceVisibility, opensInDrawer } from "./drawer-places";
 
 describe("the drawer's places", () => {
   it("puts the Assistant at the top, with the Nexus mark, in a build with the agent API", () => {
@@ -33,8 +33,6 @@ describe("the drawer's places", () => {
     expect(opensInDrawer("/agent")).toBe(true);
     expect(opensInDrawer({ pathname: "/agent", params: { ask: "dinner friday" } })).toBe(true);
     expect(opensInDrawer({ pathname: "/session/[id]", params: { id: "new" } })).toBe(true);
-    // An errand's thread takes the chat's place too (A12).
-    expect(opensInDrawer(errandHref("i3"))).toBe(true);
     expect(opensInDrawer("/inbox")).toBe(false);
     expect(opensInDrawer({ pathname: "/artifact/[id]", params: { id: "a" } })).toBe(false);
   });

@@ -23,16 +23,13 @@ export type DrawerPlace = typeof ASSISTANT | typeof ARTIFACTS | typeof CUSTOMIZE
 /**
  * Whether a link opens a page of the drawer itself, beside Chat (a session, the Assistant), rather than a page in the
  * sheet: the sidebar then closes and the page takes the chat's place. Search's Ask Nexus is the Assistant with words.
- * An errand's thread is a page of the drawer too (A12).
  */
 export function opensInDrawer(href: unknown): boolean {
   if (href === ASSISTANT.href) return true;
   const pathname = typeof href === "object" && href !== null ? (href as { pathname?: unknown }).pathname : undefined;
-  return pathname === ASSISTANT.href || pathname === "/session/[id]" || pathname === "/errand/[id]";
+  return pathname === ASSISTANT.href || pathname === "/session/[id]";
 }
 
-/** An errand's thread, as a link of the drawer. */
-export const errandHref = (id: string) => ({ pathname: "/errand/[id]" as const, params: { id } });
 
 /** The drawer's first row, above New session. `agent`: the sign-in's agent client, or null when this build has no agent API. */
 export function assistantPlace(agent: unknown) {

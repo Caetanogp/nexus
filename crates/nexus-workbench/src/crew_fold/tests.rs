@@ -1462,6 +1462,70 @@ fn counts_every_node_but_the_lead_by_how_it_stands() {
     );
 }
 
+// crew: Nexus's terminal tool
+
+const TERMINAL_RUN_CALL: &str = "mcp__nexus_app__terminal_run";
+
+fn serving(log: &mut Log, call: &str, keep: bool, answer: &str, is_error: bool) -> Vec<StoredEvent> {
+    vec![
+        log.tool(
+            1,
+            call,
+            TERMINAL_RUN_CALL,
+            json!({ "command": "python3 -m http.server 8130 --bind 127.0.0.1", "request_id": "r", "keep_running": keep }),
+        ),
+        log.result(2, call, answer, is_error),
+    ]
+}
+
+#[test]
+fn a_kept_terminal_command_is_a_running_shell_and_a_plain_one_is_not() {
+    let running = r#"{"id":"term-1","status":"running","exitCode":null}"#;
+    let mut log = Log::new();
+    let crew = fold_crew(&serving(&mut log, "k", true, running, false), SessionAgent::Claude);
+    let shell = node(&crew, "k");
+    assert_eq!(
+        (shell.kind, shell.status, shell.title.as_str()),
+        (
+            AgentKind::Shell,
+            Running,
+            "python3 -m http.server 8130 --bind 127.0.0.1"
+        )
+    );
+    assert_eq!(crew.counts.shells_running, 1);
+    // The same call without `keep_running` is a command of the turn: no node.
+    let mut log = Log::new();
+    let plain = fold_crew(&serving(&mut log, "k", false, running, false), SessionAgent::Claude);
+    assert_eq!((order(&plain).is_empty(), plain.counts.total), (true, 0));
+}
+
+#[test]
+fn a_kept_terminal_command_that_never_started_or_already_ended_is_not_running() {
+    let end = |answer: &str, is_error: bool| {
+        let mut log = Log::new();
+        let crew = fold_crew(&serving(&mut log, "k", true, answer, is_error), SessionAgent::Claude);
+        (node(&crew, "k").status, crew.counts.shells_running)
+    };
+    assert_eq!(end(r#"{"id":"t","exitCode":0}"#, false), (Done, 0));
+    assert_eq!(end(r#"{"id":"t","exitCode":2}"#, false), (Failed, 0));
+    assert_eq!(end("declined", true), (Failed, 0));
+    assert_eq!(end("not json", false), (Failed, 0));
+    assert_eq!(end(r#"{"status":"running"}"#, false), (Failed, 0));
+}
+
+#[test]
+fn a_terminal_stop_ends_the_command_it_names_and_no_other() {
+    let running = r#"{"id":"term-1","status":"running","exitCode":null}"#;
+    let stop = |id: &str| {
+        let mut log = Log::new();
+        let mut events = serving(&mut log, "k", true, running, false);
+        events.push(log.tool(3, "x", "mcp__nexus_app__terminal_stop", json!({ "id": id })));
+        node(&fold_crew(&events, SessionAgent::Claude), "k").status
+    };
+    assert_eq!(stop("term-1"), Stopped);
+    assert_eq!(stop("term-2"), Running);
+}
+
 // crew: controls
 
 fn controls_crew() -> Crew {

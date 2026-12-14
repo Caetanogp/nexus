@@ -164,7 +164,7 @@ fn describe(delivery: Delivery) -> String {
         Delivery::ModelSlot { name, token } => {
             let role = match token {
                 ModelToken::Launch(token) => launch_token(token),
-                ModelToken::MachineFallbackOrNexus => "machine fallback for Codex, always the machine key for Nexus",
+                ModelToken::MachineFallbackOrNexus => "machine fallback for Codex and for Nexus",
             };
             format!("model slot `{name}` ({role})")
         }

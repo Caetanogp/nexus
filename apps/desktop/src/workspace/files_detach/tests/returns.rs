@@ -23,7 +23,7 @@ fn factory(probe: &Probe, source: &SourceStore, rpc: &Rpc, ready: bool, cx: &mut
                     if ready {
                         install_source(&mut workspace, &source, &rpc);
                     }
-                    workspace.navigation_place_sink = Some(Rc::new(RefCell::new(vec![])));
+                    workspace.journal.place_sink = Some(Rc::new(RefCell::new(vec![])));
                     workspace
                 })
             })
@@ -175,13 +175,13 @@ fn explicit_navigation_cancels_pending_return_but_exact_session_recovers_plain_s
     assert_eq!(made.borrow().len(), 1);
     let (fresh_window, fresh) = made.borrow()[0].clone();
     let mut visual = VisualTestContext::from_window(fresh_window, &cx.cx);
-    fresh.read_with(&mut visual, |workspace, _| assert!(workspace.files_return.is_some()));
+    fresh.read_with(&mut visual, |workspace, _| assert!(workspace.returns.files.is_some()));
     fresh.update_in(&mut visual, |workspace, window, cx| workspace.new_chat(window, cx));
     visual.run_until_parked();
     fresh.update_in(&mut visual, |workspace, window, cx| {
-        assert!(workspace.files_return.is_none());
+        assert!(workspace.returns.files.is_none());
         install_source(workspace, &source.source(), &rpc);
-        workspace.navigation_place_sink = Some(Rc::new(RefCell::new(vec![])));
+        workspace.journal.place_sink = Some(Rc::new(RefCell::new(vec![])));
         workspace.sync_files_return(window, cx);
         assert!(matches!(workspace.view, crate::workspace::View::Chat));
     });

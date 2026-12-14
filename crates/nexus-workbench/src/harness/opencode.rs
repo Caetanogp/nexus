@@ -50,6 +50,7 @@ static APP_HTTP: crate::acp::AppHttp = crate::acp::AppHttp {
 };
 
 pub(crate) const ACP_PROFILE: Profile = Profile {
+    steering: crate::acp::Steering::Extension,
     name: Cow::Borrowed("OpenCode"),
     sign_in: None,
     subscription_auth: None,
@@ -58,7 +59,7 @@ pub(crate) const ACP_PROFILE: Profile = Profile {
     sign_in_help: Cow::Borrowed("Configure a provider with `opencode auth login` in a terminal"),
     gateway_provider: Some("nexus"),
     app_http: Some(&APP_HTTP),
-    meta: |_, _, _| json!({}),
+    meta: |_, _, _, _| json!({}),
     modes: Some(ModeMapping {
         native: agent_of,
         observed: |id| match id {
@@ -85,6 +86,7 @@ pub(crate) const ACP_PROFILE: Profile = Profile {
     tool_presentation: None,
     mcp_tool_name: Some(opencode_mcp::tool_name),
     mcp_tool_output: Some(opencode_mcp::tool_output),
+    tool_session_failure: None,
     wait_for_tool_kind: false,
     mcp_result_wrapper: Some("execute"),
     own_turn_quiet: Duration::from_secs(30),
@@ -164,6 +166,35 @@ fn mode_config(mode: PermissionMode, mcp: &SessionMcp, allow_reads: bool) -> Map
 /// the same wildcard first, for example `db_*` followed by `db_query`.
 #[cfg(feature = "opencode")]
 pub fn with_mode(env: &mut HashMap<String, String>, mode: PermissionMode, mcp: &SessionMcp, allow_reads: bool) {
+    edit_config(env, |config| config.extend(mode_config(mode, mcp, allow_reads)));
+}
+
+/// The workbench's guidance for this run's tools ([`crate::driver::session_tool_instructions_for`]). OpenCode reads it
+/// from a file that its config's `instructions` names ([`with_instructions`]).
+#[cfg(feature = "opencode")]
+pub(crate) fn instructions_text(mcp: &SessionMcp) -> String {
+    crate::driver::session_tool_instructions_for(super::ToolNames::Bare, mcp.app_servers.session_tools)
+}
+
+/// Adds `file` to the `instructions` list in the launch's `OPENCODE_CONFIG_CONTENT`. OpenCode joins the lists of all
+/// its config files, so the person's and the project's instruction files stay.
+#[cfg(feature = "opencode")]
+pub fn with_instructions(env: &mut HashMap<String, String>, file: &std::path::Path) {
+    let file = Value::String(file.to_string_lossy().into_owned());
+    edit_config(env, |config| {
+        let list = config.entry("instructions").or_insert_with(|| json!([]));
+        if !list.is_array() {
+            *list = json!([]);
+        }
+        let list = list.as_array_mut().expect("an array");
+        if !list.contains(&file) {
+            list.push(file);
+        }
+    });
+}
+
+#[cfg(feature = "opencode")]
+fn edit_config(env: &mut HashMap<String, String>, edit: impl FnOnce(&mut Map<String, Value>)) {
     let mut config = env
         .get(CONFIG_VAR)
         .and_then(|text| serde_json::from_str::<Value>(text).ok())
@@ -172,7 +203,7 @@ pub fn with_mode(env: &mut HashMap<String, String>, mode: PermissionMode, mcp: &
             _ => None,
         })
         .unwrap_or_default();
-    config.extend(mode_config(mode, mcp, allow_reads));
+    edit(&mut config);
     env.insert(CONFIG_VAR.into(), Value::Object(config).to_string());
 }
 
@@ -207,7 +238,7 @@ impl Harness for Opencode {
             cursor_starts_turn: false,
             local_only: false,
             deny_reason_as_message: false,
-            steers_mid_turn: false,
+            steers_mid_turn: ACP_PROFILE.steering.supports_steering(),
         }
     }
 
@@ -411,7 +442,7 @@ impl Harness for Opencode {
     }
 
     fn instructions(&self) -> Instructions {
-        Instructions::OwnPrompt
+        Instructions::SessionFile(super::ToolNames::Bare)
     }
 
     fn accounts(&self) -> Option<AccountFolders> {

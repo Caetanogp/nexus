@@ -10,6 +10,8 @@ const ID: &str = "overview-layout";
 
 fn overview(events: Vec<WbEvent>, cx: &mut TestAppContext) -> (Entity<Workspace>, &mut VisualTestContext) {
     cx.update(gpui_kit::init);
+    // The sections fold on the wall clock (`motion::reveal`): reduced motion lands each fold in one frame.
+    cx.update(|cx| cx.set_reduce_motion(true));
     let (gateway, _) = crate::gateway::Gateway::start();
     let (_, arrive) = futures::channel::mpsc::unbounded();
     let (_, arrivals) = futures::channel::mpsc::unbounded();
@@ -98,6 +100,118 @@ fn a_quiet_session_shows_its_lead_and_a_note_not_nothing_open(cx: &mut TestAppCo
     assert!(cx.debug_bounds("background-commands").is_none());
 }
 
+/// The session's summary, with its context read, as the host reports it.
+fn summary() -> ThreadSummary {
+    serde_json::from_value(json!({
+        "id": ID, "projectId": "p", "title": "Overview", "agent": "claude", "model": null,
+        "permissionMode": "default", "via": "subscription", "status": "idle", "costUsd": 1.5,
+        "nexusSessions": [], "createdAt": 100, "updatedAt": 100, "archived": false,
+        "contextTokens": 120000, "contextWindow": 1000000
+    }))
+    .expect("session summary")
+}
+
+#[gpui_kit::test]
+fn the_facts_sit_in_a_dock_pinned_under_the_agents(cx: &mut TestAppContext) {
+    let events = (0..12)
+        .map(|ix| agent(&format!("a{ix}"), &format!("Task {ix}")))
+        .collect();
+    let (workspace, cx) = overview(events, cx);
+    workspace.update(cx, |workspace, cx| {
+        workspace.side.agents.as_mut().unwrap().summary = Some(summary());
+        cx.notify();
+    });
+    cx.run_until_parked();
+    let tool = cx.debug_bounds("agents-overview").expect("the agents scroll");
+    let dock = cx.debug_bounds("agents-facts").expect("the facts dock");
+    assert!(
+        dock.top() >= tool.bottom(),
+        "the dock {dock:?} sits under the scroll {tool:?}"
+    );
+    let pane = cx.update(|window, _| window.viewport_size());
+    assert!(
+        (dock.bottom() - pane.height).abs() < px(2.),
+        "the dock {dock:?} ends at the pane's bottom {pane:?}"
+    );
+    for fact in ["Context", "Environment", "Session"] {
+        let head = cx
+            .debug_bounds(selector(format!("agent-fact-{fact}")))
+            .unwrap_or_else(|| panic!("{fact} has a head"));
+        assert_eq!(head.size.height, px(28.), "{fact}'s head is one 28 px row");
+    }
+}
+
+#[gpui_kit::test]
+fn the_open_context_splits_what_fills_it(cx: &mut TestAppContext) {
+    let (workspace, cx) = overview(Vec::new(), cx);
+    workspace.update(cx, |workspace, cx| {
+        workspace.side.agents.as_mut().unwrap().summary = Some(summary());
+        cx.notify();
+    });
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("context-split").is_none(), "folded, the split hides");
+    let head = cx.debug_bounds("agent-fact-Context").expect("the Context head");
+    cx.simulate_click(head.center(), Modifiers::none());
+    cx.run_until_parked();
+    let split = cx
+        .debug_bounds("context-split")
+        .expect("open, the bar splits the tokens used");
+    assert_eq!(split.size.height, px(6.));
+}
+
+#[gpui_kit::test]
+fn context_facts_show_the_reported_autocompact_limit(cx: &mut TestAppContext) {
+    let events: Vec<WbEvent> = serde_json::from_value(json!([
+        {"kind":"session", "nexusSessionId":null, "nativeId":null, "model":"claude-fable-5-2", "via":"subscription", "resumed":false},
+        {"kind":"user", "text":"/autocompact 400k"},
+        {"kind":"text", "id":"reply", "text":"Auto-compact window for Fable 5.2 set to 400k tokens", "parent":null},
+        {"kind":"turnEnd", "turnId":"turn", "status":"completed", "costUsd":null, "durationMs":1, "error":null}
+    ]))
+    .unwrap();
+    let (workspace, cx) = overview(events, cx);
+    workspace.update(cx, |workspace, cx| {
+        let state = workspace.side.agents.as_mut().unwrap();
+        state.compaction.push(&state.events);
+        state.autocompact = state
+            .compaction
+            .limit(SessionAgent::Claude, Some("anthropic/claude-fable-5.2"));
+        assert_eq!(state.autocompact, Some(400_000));
+        state.summary = Some(summary());
+        cx.notify();
+    });
+    cx.run_until_parked();
+    let head = cx.debug_bounds("agent-fact-Context").expect("the Context head");
+    cx.simulate_click(head.center(), Modifiers::none());
+    cx.run_until_parked();
+    assert!(
+        cx.debug_bounds("agents-autocompact-limit").is_some(),
+        "the reported 400K limit appears beside model capacity"
+    );
+}
+
+#[gpui_kit::test]
+fn the_open_session_leads_with_its_cost_and_offers_the_connection(cx: &mut TestAppContext) {
+    let (workspace, cx) = overview(Vec::new(), cx);
+    workspace.update(cx, |workspace, cx| {
+        workspace.side.agents.as_mut().unwrap().summary = Some(summary());
+        cx.notify();
+    });
+    cx.run_until_parked();
+    assert!(
+        cx.debug_bounds("crew-cost-bar").is_none(),
+        "folded, the cost split hides with the rest"
+    );
+    let head = cx.debug_bounds("agent-fact-Session").expect("the Session head");
+    cx.simulate_click(head.center(), Modifiers::none());
+    cx.run_until_parked();
+    assert!(
+        cx.debug_bounds("crew-cost-bar").is_some(),
+        "open, the lead's share shows"
+    );
+    let button = cx.debug_bounds("agents-connection").expect("Connection details");
+    assert_eq!(button.size.height, px(28.), "a 28 px button, as the Connection pane's");
+}
+
 #[gpui_kit::test]
 fn a_sub_agent_replaces_the_note(cx: &mut TestAppContext) {
     let (_, cx) = overview(vec![agent("child", "Inspect layout")], cx);
@@ -123,6 +237,28 @@ fn a_waiting_agent_gets_a_card_above_the_tree(cx: &mut TestAppContext) {
     );
 }
 
+/// Opens the Commands section with a click on its head: commands that serve no port start folded.
+fn open_commands(cx: &mut VisualTestContext) {
+    assert!(
+        cx.debug_bounds("background-commands").is_none(),
+        "commands that serve no port start folded"
+    );
+    let head = cx.debug_bounds("section-commands").expect("the Commands head");
+    cx.simulate_click(head.center(), Modifiers::none());
+    cx.run_until_parked();
+}
+
+#[gpui_kit::test]
+fn sections_fold_on_a_click_on_their_head(cx: &mut TestAppContext) {
+    let (_, cx) = overview(vec![agent("child", "Inspect layout")], cx);
+    let head = cx.debug_bounds("section-agents").expect("the Agents head");
+    assert_eq!(head.size.height, px(28.), "a 28 px head, as the dock's");
+    assert!(cx.debug_bounds("crew-row-child").is_some(), "Agents starts open");
+    cx.simulate_click(head.center(), Modifiers::none());
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("crew-row-child").is_none(), "folded, the rows hide");
+}
+
 #[gpui_kit::test]
 fn many_commands_fold_under_more_and_unfold_on_click(cx: &mut TestAppContext) {
     let count = model::COMMANDS_SHOWN + 3;
@@ -130,6 +266,7 @@ fn many_commands_fold_under_more_and_unfold_on_click(cx: &mut TestAppContext) {
         .map(|ix| command(&format!("sh{ix}"), &format!("npm run watch:{ix}")))
         .collect();
     let (workspace, cx) = overview(events, cx);
+    open_commands(cx);
     let ids = command_ids(&workspace, cx);
     assert_eq!(ids.len(), count, "every command is live");
     for (ix, id) in ids.iter().enumerate() {
@@ -161,6 +298,14 @@ fn the_keys_skip_folded_commands(cx: &mut TestAppContext) {
         .map(|ix| command(&format!("sh{ix}"), &format!("serve {ix}")))
         .collect();
     let (workspace, cx) = overview(events, cx);
+    workspace.update(cx, |workspace, cx| {
+        for _ in 0..count + 4 {
+            workspace.agent_key("down", cx);
+        }
+        let cursor = workspace.side.agents.as_ref().unwrap().cursor.clone();
+        assert_eq!(cursor.as_deref(), Some("lead"), "a folded section's rows are skipped");
+    });
+    open_commands(cx);
     let ids = command_ids(&workspace, cx);
     let last_shown = ids[model::COMMANDS_SHOWN - 1].clone();
     workspace.update(cx, |workspace, cx| {

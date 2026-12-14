@@ -121,7 +121,7 @@ fn setup<'a>(
     let (workspace, cx) = fixture(cx, probe);
     let (handle, commands) = workspace.update_in(cx, |workspace, window, cx| {
         workspace.fixture_terminal_views();
-        workspace.navigation_place_sink = Some(Rc::new(std::cell::RefCell::new(vec![])));
+        workspace.journal.place_sink = Some(Rc::new(std::cell::RefCell::new(vec![])));
         workspace.code = crate::code::CodeStore::open_in(&source.data, source.scope.clone()).expect("original reader");
         workspace.fixture_commands_auxiliary_runs(THREAD, OTHER, &source.project, auxiliary_runs(source));
         let (runner, _) = crate::code_run::test_runner(source.data.clone(), &source.scope);
@@ -361,7 +361,7 @@ fn pending_return_grants_no_access_and_exact_reader_restores_without_replacement
                     let mut workspace = crate::workspace::gateway_chat::tests::fixture_model(window, cx, &accepted);
                     workspace.fixture_terminal_views();
                     workspace.fixture_commands_auxiliary_runs(THREAD, OTHER, &project, auxiliary.clone());
-                    workspace.navigation_place_sink = Some(Rc::new(std::cell::RefCell::new(vec![])));
+                    workspace.journal.place_sink = Some(Rc::new(std::cell::RefCell::new(vec![])));
                     workspace.org_scope.put_account(None, cx);
                     workspace.terminal_identity = None;
                     workspace.gateway_account_authority = None;
@@ -393,7 +393,7 @@ fn pending_return_grants_no_access_and_exact_reader_restores_without_replacement
     let (destination, workspace) = created.borrow()[0].clone();
     let mut visual = VisualTestContext::from_window(destination, &cx.cx);
     workspace.read_with(&mut visual, |workspace, cx| {
-        assert!(workspace.commands_return.is_some());
+        assert!(workspace.returns.commands.is_some());
         assert!(workspace.fixture_commands_empty());
         assert!(workspace.commands_key(THREAD, cx).is_none());
     });
@@ -433,7 +433,9 @@ fn pending_return_grants_no_access_and_exact_reader_restores_without_replacement
     visual.run_until_parked();
     let returned = attached(&workspace, &mut visual).expect("exact original reader accepts plain Commands owner");
     returned.read_with(&mut visual, |commands, _| assert!(commands.is_current()));
-    workspace.read_with(&mut visual, |workspace, _| assert!(workspace.commands_return.is_none()));
+    workspace.read_with(&mut visual, |workspace, _| {
+        assert!(workspace.returns.commands.is_none())
+    });
     assert_eq!(created.borrow().len(), 1);
 }
 
@@ -455,13 +457,13 @@ fn only_explicit_reopen_can_replace_a_revoked_attached_presentation(cx: &mut Tes
             workspace.fixture_local_commands(window, cx).is_none(),
             "sync cannot silently replace stale controls"
         );
-        workspace.navigation_restoring = true;
+        workspace.journal.restoring = true;
         workspace.open_code(THREAD, window, cx);
         assert!(
             workspace.fixture_local_commands(window, cx).is_none(),
             "automatic route restoration cannot recapture authority"
         );
-        workspace.navigation_restoring = false;
+        workspace.journal.restoring = false;
         workspace.open_code(THREAD, window, cx);
         let fresh = workspace
             .fixture_local_commands(window, cx)

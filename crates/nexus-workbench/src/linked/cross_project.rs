@@ -20,7 +20,7 @@ pub(crate) const NO_HANDOFF: &str =
 
 /// Why another project is refused while the person turned the feature off.
 pub(super) const OFF: &str = "The person turned off \"Enable cross-project subsessions\", so this session starts subsessions only \
-                   in its own project. The person can turn it on in Settings › Code › Subsessions.";
+                   in its own project. The person can turn it on in Settings › This computer › Subsessions.";
 
 /// Why a project nobody trusted is refused.
 fn untrusted(project: &Project) -> String {

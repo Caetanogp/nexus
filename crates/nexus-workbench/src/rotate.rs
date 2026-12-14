@@ -76,6 +76,9 @@ pub struct Accounts {
     pub active: Option<String>,
     /// The person turned auto-rotation off: a session leaves its account only when that is signed out or gone.
     pub manual: bool,
+    /// The accounts the person left out of switching: no session moves to one. A session on one still moves off it,
+    /// and the person can still choose one as the active account.
+    pub skip: Vec<Option<String>>,
     checked: Option<Instant>,
 }
 
@@ -95,6 +98,7 @@ impl Accounts {
             seen: HashMap::new(),
             active: None,
             manual: !auto_rotate_by_default(agent),
+            skip: Vec::new(),
             checked: None,
         }
     }
@@ -206,7 +210,9 @@ impl Accounts {
         let best = self
             .seen
             .iter()
-            .filter(|(account, seen)| seen.signed_in && !(gone && *account == preferred))
+            .filter(|(account, seen)| {
+                seen.signed_in && !(gone && *account == preferred) && !self.skip.contains(account)
+            })
             .max_by(|a, b| room(a.1).total_cmp(&room(b.1)));
         let Some((account, seen)) = best else {
             return if gone { None } else { preferred.clone() };
@@ -295,6 +301,31 @@ mod tests {
         assert_eq!(known.choose(&extra, false), own);
         known.saw(&own, Some(10.0), None, true);
         assert_eq!(known.seen[&own].used(), Some(100.0));
+    }
+
+    #[test]
+    fn no_session_moves_to_an_account_left_out_of_switching() {
+        let shared = Some("a_1".to_string());
+        let mut known = accounts(&[
+            plan(None, "own@x", 95.0, 0.0),
+            plan(Some("a_1"), "shared@x", 5.0, 0.0),
+            plan(Some("a_2"), "spare@x", 40.0, 0.0),
+        ]);
+        // Before: the most left wins.
+        assert_eq!(known.choose(&None, false), shared);
+        known.skip = vec![shared.clone()];
+        // Left out: the next best takes the session.
+        assert_eq!(known.choose(&None, false), Some("a_2".into()));
+        // A session already on it still leaves it near a limit.
+        known.saw(&shared, Some(96.0), None, false);
+        assert_eq!(known.choose(&shared, false), Some("a_2".into()));
+        // Nothing else has room: the session stays where it is, and never goes to the skipped account.
+        known.skip = vec![shared.clone(), Some("a_2".into())];
+        assert_eq!(known.choose(&None, false), None);
+        // Chosen as active by the person: it still takes a session that must leave.
+        known.skip = vec![Some("a_2".into())];
+        known.active = Some("a_2".into());
+        assert_eq!(known.choose(&None, false), Some("a_2".into()));
     }
 
     #[test]

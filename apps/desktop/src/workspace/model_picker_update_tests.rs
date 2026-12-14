@@ -67,7 +67,7 @@ fn open(
         "contextWindow": null, "createdAt": 0, "updatedAt": 1, "archived": false, "parentThreadId": parent,
     }))
     .unwrap();
-    workspace.archived_code = vec![crate::code::CodeSession::of(thread)];
+    workspace.code_list.archived = vec![crate::code::CodeSession::of(thread)];
     let mut view = CodeView::new(ID.into(), window, cx);
     view.dock.menu = Some(Menu::Model);
     workspace.view = View::Code(view);
@@ -177,22 +177,22 @@ fn the_model_switch_repeats_pending_and_explicit_levels(cx: &mut TestAppContext)
     let updates = Updates::default();
     workspace.update_in(cx, |workspace, window, cx| {
         open(workspace, window, cx, &updates, Some("xhigh"), None);
-        workspace.archived_code[0].pending = Some(Pending {
+        workspace.code_list.archived[0].pending = Some(Pending {
             effort: Some(Some(Effort::High)),
             ..Pending::default()
         });
         workspace.update_session(Some(Some("narrow".into())), None, None, cx);
         assert_eq!(updates.take().0.effort.as_deref(), Some("high"));
 
-        workspace.archived_code[0].pending = Some(Pending {
+        workspace.code_list.archived[0].pending = Some(Pending {
             effort: Some(None),
             ..Pending::default()
         });
         workspace.update_session(Some(Some("narrow".into())), None, None, cx);
         assert_eq!(updates.take().0.effort.as_deref(), Some(""));
 
-        workspace.archived_code[0].effort = None;
-        workspace.archived_code[0].pending = None;
+        workspace.code_list.archived[0].effort = None;
+        workspace.code_list.archived[0].pending = None;
         workspace.update_session(Some(Some("narrow".into())), Some(None), None, cx);
         assert_eq!(updates.take().0.effort.as_deref(), Some(""));
     });

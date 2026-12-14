@@ -47,7 +47,7 @@ impl Workspace {
             Ok(()) => RowStatus::Saved(std::time::Instant::now()),
             Err(error) => RowStatus::Failed(format!("Applied until Nexus quits, but not kept. {error}").into()),
         };
-        crate::frost::apply(cx);
+        crate::windows::apply_frost(cx);
         self.set_row_status("transparency", status, cx);
     }
 
@@ -99,7 +99,7 @@ impl Workspace {
             SliderEvent::Change(_) => {
                 if frost != crate::frost::chosen() {
                     crate::frost::try_on(frost);
-                    crate::frost::apply(cx);
+                    crate::windows::apply_frost(cx);
                     cx.notify();
                 }
             }

@@ -6,6 +6,7 @@
 use super::Workspace;
 use super::transcript::Entry;
 use crate::model::Message;
+use gpui_kit::App;
 
 /// How many chats keep their built messages besides the open one.
 const KEPT: usize = 6;
@@ -110,21 +111,21 @@ fn ends(entries: &[Entry]) -> (usize, usize) {
 impl Workspace {
     /// Read the sidebar's first chats ahead while nothing answers: the list comes after each answer, and an answer's
     /// writes empty the warm cache.
-    pub(super) fn preload_chats(&self) {
+    pub(super) fn preload_chats(&self, cx: &App) {
         if self.chat_busy() {
             return;
         }
-        for session in self.chat_sessions.list().iter().take(PRELOAD) {
-            self.preload_chat(&session.id);
+        for session in self.chat_sessions.state(cx).list().iter().take(PRELOAD) {
+            self.preload_chat(&session.id, cx);
         }
     }
 
     /// Read chat `id` ahead, unless it is open: the pointer is on its row. Gateway skips one already saved.
-    pub(super) fn preload_chat(&self, id: &str) {
+    pub(super) fn preload_chat(&self, id: &str, cx: &App) {
         let Some(account_gateway) = self.account_gateway() else {
             return;
         };
-        if self.open_chat.is(id) {
+        if self.open_chat.head(cx).is(id) {
             return;
         }
         account_gateway.preload_session(id.into());

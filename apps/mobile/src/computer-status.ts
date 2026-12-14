@@ -3,6 +3,7 @@
  * Native, so vitest runs it.
  */
 import type { ComputerPresence, ComputerProblem } from "@nexus/kit/computer-sessions";
+import type { LinkProblem, LinkState } from "./computer-links";
 
 /**
  * A computer Gateway lists that this phone cannot use, and why. `name` is unverified: shown, never trusted.
@@ -37,6 +38,53 @@ export const STATE_DETAIL = {
   offline: "Wake it and keep Nexus open to use it from here.",
   off: "Remote control is off on this computer.",
 } as const;
+
+/** A computer's device link in a few words, for a list row or a header (`computer-links.ts` `LinkState`). */
+export function linkStateWords(state: LinkState): string {
+  switch (state.kind) {
+    case "direct": return "Online · same network";
+    case "relay": return "Online";
+    case "connecting": return "Connecting…";
+    case "asleep": return "Asleep";
+    case "offline": return "Offline";
+    case "error": return LINK_PROBLEM_WORDS[state.reason];
+  }
+}
+
+const LINK_PROBLEM_WORDS: Record<LinkProblem, string> = {
+  revoked: "Removed this phone",
+  remote_control_off: "Remote control off",
+  policy: "Not allowed",
+  computer_signed_out: "Signed out",
+  taken_over: "Taken over",
+  access_ended: "No access",
+  phone_signed_out: "Sign in again",
+  forbidden: "No access",
+  not_found: "Not in your account",
+  auth: "Connect again",
+};
+
+/** The sentence for a computer this phone can't use right now, naming what happens next or what fixes it. */
+export function linkStateText(state: LinkState, name: string): string {
+  switch (state.kind) {
+    case "direct": case "relay": return `Connected to ${name}.`;
+    case "connecting": return `Connecting to ${name}…`;
+    case "asleep": return "Asleep — Nexus will reconnect when it wakes.";
+    case "offline": return `${name} is offline. Open Nexus on it to use it from here.`;
+    case "error": switch (state.reason) {
+      case "revoked": return "This phone was removed from the computer. Connect them again to use it from here.";
+      case "remote_control_off": return `Turn on Remote control on ${name}.`;
+      case "policy": return "Your organization doesn't allow controlling this computer from a phone.";
+      case "computer_signed_out": return `Nexus on ${name} is signed out. Sign in on it to use it from here.`;
+      case "taken_over": return "Another Nexus took over this computer. Reconnecting…";
+      case "access_ended": return "This phone no longer has access to this computer.";
+      case "phone_signed_out": return "Sign in again to reach this computer.";
+      case "forbidden": return "This phone isn't allowed to reach this computer.";
+      case "not_found": return "This computer is no longer in your account.";
+      case "auth": return "This computer didn't recognize this phone. Connect them again.";
+    }
+  }
+}
 
 /** Why a computer cannot be used, in a sentence that names the fix. `organization`: its name, when known. */
 export function issueText(problem: ComputerProblem, organization?: string): string {

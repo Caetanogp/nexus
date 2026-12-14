@@ -31,6 +31,8 @@ tokio-tungstenite.workspace = true
 rustls.workspace = true
 tokio-rustls = { version = "=0.26.6", default-features = false, features = ["aws_lc_rs", "tls12", "logging"] }
 rustls-platform-verifier = "=0.7.1"
+# The direct listener's self-signed certificate (`direct_tls.rs`), made with aws-lc-rs like the rest of its TLS.
+rcgen.workspace = true
 
 [target.'cfg(unix)'.dependencies]
 # The private interfaces the direct listener binds (`getifaddrs`).

@@ -11,6 +11,7 @@
 //! places: each opens its destination at its own section.
 
 use super::SettingsSection;
+use crate::pages::PageExt as _;
 use crate::pages::PageId;
 use crate::pages::assistant_views::Part as AssistantPart;
 
@@ -243,6 +244,13 @@ const COMPUTER_SECTIONS: &[SettingsSection] = &[
 ];
 const SUBSCRIPTIONS_SECTIONS: &[SettingsSection] = &[S::Page(PageId::Agents)];
 const INTEGRATIONS_SECTIONS: &[SettingsSection] = &[S::Page(PageId::Connectors), S::Page(PageId::Mcp)];
+/// Skills, and the instructions every cloud agent session gets: what Nexus gives an agent besides tools. Bring your
+/// setup imports both, and MCP servers, from Claude Code, Cursor and Codex.
+const SKILLS_SECTIONS: &[SettingsSection] = &[
+    S::Page(PageId::Skills),
+    S::Page(PageId::Instructions),
+    S::Page(PageId::ImportSetup),
+];
 
 impl Dest {
     /// Every destination, in the nav's order.
@@ -600,7 +608,7 @@ impl Dest {
             Dest::Design => &[S::Page(PageId::DesignSystems)],
             Dest::Billing => &[S::Page(PageId::Billing)],
             Dest::Usage | Dest::Budgets => &[S::Page(PageId::Usage)],
-            Dest::Skills => &[S::Page(PageId::Skills)],
+            Dest::Skills => SKILLS_SECTIONS,
             Dest::Assistant => &[S::Assistant],
             Dest::Developer | Dest::Slack => &[],
         }
@@ -652,7 +660,7 @@ impl Dest {
                     ),
                     field(
                         "Activity scope",
-                        "Which activities hold the computer awake: turns, background commands, wake-ups, sub-agents, linked sessions and other machines.",
+                        "Which activities hold the computer awake: turns, background commands, wake-ups, sub-agents, subsessions and other machines.",
                         "keep-awake-scope",
                         &["wake-up", "background command", "sub-agent"],
                         page,
@@ -713,6 +721,20 @@ impl Dest {
                         "Reduce animated effects in the app.",
                         "reduce-motion",
                         &["animations", "movement", "accessibility"],
+                        S::Appearance,
+                    ),
+                    field(
+                        "Agent logos",
+                        "Show which agent runs each session, as Claude's or Codex's mark.",
+                        "agent-logos",
+                        &["icon", "claude", "codex", "provider", "harness", "badge"],
+                        S::Appearance,
+                    ),
+                    field(
+                        "Minimal composer",
+                        "One line to type in, with the project, model and usage under it. Off: the classic box with its toolbar.",
+                        "minimal-composer",
+                        &["composer", "classic", "toolbar", "prompt box", "input", "compact"],
                         S::Appearance,
                     ),
                     field(
@@ -893,6 +915,13 @@ impl Dest {
                         app,
                     ),
                     field(
+                        "Credit Nexus as co-author",
+                        "Adds a Co-authored-by: Nexus line to commits made in Nexus sessions.",
+                        "commit-co-author",
+                        &["co-author", "coauthor", "commit", "trailer", "git", "attribution"],
+                        app,
+                    ),
+                    field(
                         "Desktop updates",
                         "Check your app version and available updates.",
                         "desktop-updates",
@@ -1044,6 +1073,30 @@ impl Dest {
                     "mcp-servers",
                     &["model context protocol", "tools"],
                     S::Page(PageId::Mcp),
+                ),
+            ],
+            Dest::Skills => vec![
+                field(
+                    "Instructions",
+                    "What every cloud agent session Nexus starts for you reads first.",
+                    "instructions",
+                    &["claude.md", "agents.md", "system prompt", "personal instructions"],
+                    S::Page(PageId::Instructions),
+                ),
+                field(
+                    "Bring your setup",
+                    "Import skills, instructions and MCP servers from Claude Code, Cursor and Codex.",
+                    "import-setup",
+                    &[
+                        "import",
+                        "claude code",
+                        "cursor",
+                        "codex",
+                        "migrate",
+                        "switch",
+                        "cursorrules",
+                    ],
+                    S::Page(PageId::ImportSetup),
                 ),
             ],
             Dest::General => {
@@ -1495,6 +1548,20 @@ pub(super) fn nav(visibility: &Visibility) -> Vec<(Group, Vec<Dest>)> {
 mod tests {
     use super::*;
 
+    /// Settings › Privacy labels its account links with the same resolver the Settings navigation uses, through the
+    /// hook `main` installs (`pages::install_settings_resolver`).
+    #[test]
+    fn account_link_labels_follow_the_same_native_resolver_as_navigation() {
+        crate::pages::install_settings_resolver(crate::workspace::settings_path_is_native);
+        for path in crate::pages::admin_account_link_paths() {
+            assert!(resolve(path).is_some(), "{path} must open its native settings page");
+            assert!(
+                crate::pages::settings_path_is_native(path),
+                "{path} must use the native navigation row"
+            );
+        }
+    }
+
     /// Rows this build draws that the Nexus app's nav does not list as its own entries.
     fn only_here(dest: Dest) -> bool {
         matches!(
@@ -1597,7 +1664,10 @@ mod tests {
         "language",
         "shared-memory",
         "subsessions",
+        "commit-co-author",
         "watch-notice-limit",
+        "minimal-composer",
+        "import-setup",
     ];
 
     #[test]

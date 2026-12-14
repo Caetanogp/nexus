@@ -87,6 +87,7 @@ const NAMES = {
   collapse: { ios: "arrow.down.right.and.arrow.up.left", android: "close_fullscreen" },
   mic: { ios: "mic", android: "mic" },
   micOff: { ios: "mic.slash", android: "mic_off" },
+  keyboard: { ios: "keyboard", android: "keyboard" },
   voice: { ios: "waveform", android: "graphic_eq" },
   providers: { ios: "server.rack", android: "dns" },
   pulse: { ios: "waveform.path.ecg", android: "monitor_heart" },
@@ -94,6 +95,8 @@ const NAMES = {
   data: { ios: "cylinder", android: "database" },
 } as const;
 
-export function Icon({ name, size = 20, color }: { name: keyof typeof NAMES; size?: number; color: string }) {
+export type IconName = keyof typeof NAMES;
+
+export function Icon({ name, size = 20, color }: { name: IconName; size?: number; color: string }) {
   return <SymbolView name={NAMES[name]} size={size} tintColor={color} weight={{ ios: "regular", android: regular }} />;
 }

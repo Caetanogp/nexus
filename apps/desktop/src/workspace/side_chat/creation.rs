@@ -1,6 +1,7 @@
 //! One creation receipt survives closure before its side-chat UI exists.
 use super::operations::Pending;
 use super::*;
+use crate::workspace::gateway_access::AccountApp;
 use futures::StreamExt;
 use std::rc::Rc;
 
@@ -15,7 +16,7 @@ struct Created {
     prompt: Option<String>,
     /// What the new side chat's composer holds once it opens (a quoted passage), when no prompt went.
     draft: String,
-    source: crate::workspace::runs::Source,
+    source: nexus_desktop_sessions::runs::Source,
     title: String,
     result: Result<(ThreadSummary, Option<String>), String>,
 }
@@ -192,7 +193,7 @@ impl Workspace {
                 } else {
                     (created.draft, created.prompt)
                 };
-                let saved = super::retention::RetainedChat::created(
+                let saved = super::RetainedChat::created(
                     summary,
                     created.title,
                     created.source,

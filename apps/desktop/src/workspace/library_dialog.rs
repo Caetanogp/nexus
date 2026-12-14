@@ -167,7 +167,7 @@ impl LibraryDialog {
 }
 
 #[path = "library_share.rs"]
-mod share;
+pub(in crate::workspace) mod share;
 #[path = "library_share_view.rs"]
 mod share_view;
 #[path = "library_dialog_view.rs"]

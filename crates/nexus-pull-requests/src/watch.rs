@@ -20,6 +20,8 @@
 //!
 //! An agent can watch its own pull request too: the built-in `nexus` MCP server's `watch_pull_request`
 //! and `unwatch_pull_request` ([`TOOL_NAMES`], src/mcp.rs) reach [`answer`] over the session's loopback socket.
+//! Its `list_pull_requests`, `attach_pull_requests` and `detach_pull_requests` change which pull requests the session
+//! has (`session_tools.rs`): one session may work on a pull request another opened.
 //! A watch the agent armed queues that same session a message ([`report`]) on a failed check,
 //! all checks green, a new review or comment, a new conflict, and a merge or a close, which also ends it. It needs no
 //! switch, but counts toward [`MAX_WAKES`]. The person sees it in the Pull request section and can turn it off.
@@ -46,6 +48,8 @@ use tokio::sync::Notify;
 
 use crate::pull_request::{self, Check, PullRequestStatus, Review};
 
+mod session_tools;
+
 /// How often a watched pull request is read.
 pub const EVERY: Duration = Duration::from_secs(120);
 /// The longest wait after `gh` errors.
@@ -62,6 +66,8 @@ const NUDGE_AFTER_MS: i64 = 30_000;
 const RECENT_MS: i64 = 3 * 24 * 60 * 60 * 1000;
 const UNLINKED: &str =
     "This shared-folder session has no linked pull request. Pass its URL or number to watch_pull_request.";
+/// The branch's pull request was detached from the session: as if the branch had none.
+const DETACHED: &str = "The session's agent detached this branch's pull request.";
 
 /// A session's automatic wake, as settings.json keeps it; in `nexus_desktop_core::settings` with the rest of the file.
 pub use nexus_desktop_core::settings::AutoWake;
@@ -108,6 +114,24 @@ pub mod on_workbench {
         let done = match workbench {
             Some(workbench) => workbench.link_pull_request(thread_id, url).map(drop),
             None => Ok(()),
+        };
+        Box::pin(async move { done })
+    }
+
+    /// The session's agent attached pull requests ([`Workbench::attach_pull_requests`]).
+    pub fn attach_pull_requests(workbench: Option<Workbench>, thread_id: &str, urls: &[String]) -> Changed {
+        let done = match workbench {
+            Some(workbench) => workbench.attach_pull_requests(thread_id, urls).map(drop),
+            None => Err(NOT_OPEN.into()),
+        };
+        Box::pin(async move { done })
+    }
+
+    /// The session's agent detached pull requests ([`Workbench::detach_pull_requests`]).
+    pub fn detach_pull_requests(workbench: Option<Workbench>, thread_id: &str, urls: &[String]) -> Changed {
+        let done = match workbench {
+            Some(workbench) => workbench.detach_pull_requests(thread_id, urls).map(drop),
+            None => Err(NOT_OPEN.into()),
         };
         Box::pin(async move { done })
     }
@@ -171,6 +195,14 @@ pub trait Shell: Notifier + Clone + Send + Sync + 'static {
     /// ([`Workbench::link_pull_request`]), so the watch resumes at launch and a remote window shows it.
     fn link_pull_request(&self, thread_id: &str, url: &str) -> Changed {
         on_workbench::link_pull_request(self.workbench(), thread_id, url)
+    }
+    /// The session's agent attached pull requests (`attach_pull_requests`): the session saves them where it runs.
+    fn attach_pull_requests(&self, thread_id: &str, urls: &[String]) -> Changed {
+        on_workbench::attach_pull_requests(self.workbench(), thread_id, urls)
+    }
+    /// The session's agent detached pull requests (`detach_pull_requests`): the session drops them where it runs.
+    fn detach_pull_requests(&self, thread_id: &str, urls: &[String]) -> Changed {
+        on_workbench::detach_pull_requests(self.workbench(), thread_id, urls)
     }
     /// The `PATH` the agents start with, which finds `gh` and `glab`.
     fn agent_path(&self) -> String;
@@ -402,7 +434,7 @@ impl Watch {
             Err(error) => {
                 let missing = pull_request::is_unavailable(&error);
                 let unlinked = error == UNLINKED;
-                let none = unlinked || pull_request::is_none(&error);
+                let none = unlinked || error == DETACHED || pull_request::is_none(&error);
                 state.problem = (!none).then_some(error);
                 if missing || none {
                     state.watching = false;
@@ -868,7 +900,8 @@ fn release(shell: &impl Shell, thread_id: &str) {
 /// One read of a watched session, and what follows from it; None: stop watching.
 async fn tick(shell: &impl Shell, thread_id: &str, watch: &mut Watch) -> Option<Duration> {
     let session = thread(shell, thread_id).filter(watchable)?;
-    let read = read(shell, thread_id).await;
+    let detached = auto_wake(shell, thread_id).detached;
+    let read = without_detached(read(shell, thread_id).await, &detached);
     let closed = matches!(&read, Ok(status) if status.state != "OPEN");
     let primary = read.as_ref().ok().cloned();
     // The session's other pull requests, one read each: an agent may open several, from more than one branch.
@@ -883,7 +916,9 @@ async fn tick(shell: &impl Shell, thread_id: &str, watch: &mut Watch) -> Option<
             &known,
             primary.as_ref().map(|status| status.url.as_str()),
         ) {
-            others.push(read_target(shell, thread_id, Some(&url)).await);
+            if !detached.contains(&url) {
+                others.push(read_target(shell, thread_id, Some(&url)).await);
+            }
         }
     }
     let mut step = None;
@@ -892,6 +927,7 @@ async fn tick(shell: &impl Shell, thread_id: &str, watch: &mut Watch) -> Option<
     let state = change(shell, thread_id, |state| {
         let primary_step = watch.apply(state, read, nexus_workbench::now_ms());
         told.extend(others.into_iter().filter_map(|read| watch.apply_other(state, read)));
+        forget(state, &detached);
         let open = focus(state);
         next = if primary_step.missing {
             None
@@ -949,6 +985,27 @@ async fn link(shell: &impl Shell, session: &ThreadSummary, status: &PullRequestS
     }
     if let Err(error) = shell.link_pull_request(&session.id, &status.url).await {
         eprintln!("nexus-desktop: pull request watch: {error}");
+    }
+}
+
+/// The branch's pull request, unless the agent detached it (`detach_pull_requests`): then the branch reads as having
+/// none, so the watch neither shows it nor saves it again.
+fn without_detached(read: Result<PullRequestStatus, String>, detached: &[String]) -> Result<PullRequestStatus, String> {
+    match read {
+        Ok(status) if detached.contains(&status.url) => Err(DETACHED.into()),
+        read => read,
+    }
+}
+
+/// Drops the detached pull requests from what the windows show of the session.
+fn forget(state: &mut PullWatch, detached: &[String]) {
+    state.pulls.retain(|status| !detached.contains(&status.url));
+    if state
+        .status
+        .as_ref()
+        .is_some_and(|status| detached.contains(&status.url))
+    {
+        state.status = None;
     }
 }
 
@@ -1423,11 +1480,15 @@ fn disarm(shell: &impl Shell, thread_id: &str, target: Option<String>) -> Result
 /// A `tools/call` of [`TOOL_NAMES`] from the session `thread_id`'s agent, and its JSON-RPC answer.
 pub async fn answer(shell: &impl Shell, thread_id: &str, message: &Value) -> Value {
     let params = &message["params"];
-    let done = match (params["name"].as_str(), target(&params["arguments"])) {
-        (_, Err(error)) => Err(error),
-        (Some("watch_pull_request"), Ok(target)) => arm(shell, thread_id, target).await,
-        (Some("unwatch_pull_request"), Ok(target)) => disarm(shell, thread_id, target),
-        (name, _) => Err(format!("Unknown tool: {}", name.unwrap_or_default())),
+    let args = &params["arguments"];
+    let done = match params["name"].as_str() {
+        Some("watch_pull_request") => match target(args) {
+            Ok(target) => arm(shell, thread_id, target).await,
+            Err(error) => Err(error),
+        },
+        Some("unwatch_pull_request") => target(args).and_then(|target| disarm(shell, thread_id, target)),
+        Some(name) if session_tools::handles(name) => session_tools::answer(shell, thread_id, name, args).await,
+        name => Err(format!("Unknown tool: {}", name.unwrap_or_default())),
     };
     let (text, failed) = match done {
         Ok(text) => (text, false),
@@ -1451,6 +1512,7 @@ mod tests {
             pull_request: None,
             pull_requests: Vec::new(),
             review: None,
+            changes: None,
         };
         let (nine, ten) = (
             "https://github.com/example/repo/pull/9",
@@ -1549,6 +1611,7 @@ mod tests {
             pull_request: Some(pull(43, "OPEN", vec![]).url),
             pull_requests: vec![pull(41, "OPEN", vec![]).url, pull(43, "OPEN", vec![]).url],
             review: None,
+            changes: None,
         };
         let known = [pull(41, "MERGED", vec![]), pull(50, "OPEN", vec![])];
         let urls = other_pulls(Some(&worktree), &[], &known, Some(&pull(44, "OPEN", vec![]).url));
@@ -1644,6 +1707,7 @@ mod tests {
             pull_request: None,
             pull_requests: Vec::new(),
             review: None,
+            changes: None,
         };
         assert_eq!(linked_target(Some(&worktree), &[], None), Ok(None));
         // A saved pull request is read on its own (`other_pulls`): the branch is read first, for a new one.
@@ -1669,6 +1733,7 @@ mod tests {
             pull_request: Some("https://github.com/example/repo/pull/9".into()),
             pull_requests: Vec::new(),
             review: None,
+            changes: None,
         };
         assert_eq!(page_target(Some(&worktree), &[], None, None), worktree.pull_request);
         assert_eq!(page_target(None, &[], Some("42"), None), Some("42".into()));

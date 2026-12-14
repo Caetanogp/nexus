@@ -87,7 +87,8 @@ pub(in crate::workspace) enum Stop {
 }
 
 pub(in crate::workspace) fn stop(node: &AgentNode, controls: &Controls, controllable: bool) -> Stop {
-    if !controllable || !node.status.is_live() {
+    // A subsession has no task to stop: its row's Stop stops its session (`agents_tool/subsession_controls.rs`).
+    if !controllable || !node.status.is_live() || node.kind == AgentKind::Linked {
         return Stop::None;
     }
     match (&node.task_id, controls.stop.available) {

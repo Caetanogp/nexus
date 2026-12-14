@@ -1,6 +1,7 @@
 //! Teams, analytics and team budgets (`teams.ts`). Owners and admins manage teams; members
 //! see them and pick their own default team. Human output never says "tenant": the org is the organization.
 
+use nexus_client::ops::ListTeams;
 use serde_json::{Value, json};
 
 use crate::catalog::{TEAM_COMMANDS, command_rows};
@@ -65,7 +66,7 @@ pub fn team_command(args: &[String], cmd: &Cmd) -> Result<i32> {
 
     match action {
         "list" => {
-            let response = cmd.core.get("/v1/teams")?;
+            let response = cmd.core.get(&ListTeams::default().path())?;
             let mine = response.get("default").cloned();
             if cmd.json {
                 return Ok(cmd.print(&obj(vec![("teams", response.get("teams").cloned()), ("default", mine)])));

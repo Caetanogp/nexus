@@ -38,7 +38,7 @@ pub(super) fn subsession_line(parent_title: Option<&str>, parent_project: Option
 }
 
 /// `text` in at most `budget` characters: cut, it ends in "…".
-fn shorten(text: &str, budget: usize) -> String {
+pub(super) fn shorten(text: &str, budget: usize) -> String {
     if text.chars().count() <= budget {
         return text.to_string();
     }

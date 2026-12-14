@@ -174,7 +174,7 @@ async fn a_project_not_open_trusted_or_allowed_is_refused() {
     assert_eq!(
         message,
         "The person turned off \"Enable cross-project subsessions\", so this session starts subsessions only in its \
-         own project. The person can turn it on in Settings › Code › Subsessions."
+         own project. The person can turn it on in Settings › This computer › Subsessions."
     );
     // Its own project still starts.
     let own = finished_child(&s, &lead.id, into(&s.project, "Build it")).await;

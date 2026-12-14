@@ -60,6 +60,7 @@ async fn prepares_the_machine_and_keeps_secrets_off_the_command_line() {
         git_name: Some("Zoë O'Neil".into()),
         git_email: Some("e@example.com".into()),
         github_token: Some("gho_secret".into()),
+        git_credential: false,
         claude_md: Some("# On a cloud machine\n\nSay the port.\n".into()),
         keep_agent_env: false,
     };
@@ -284,4 +285,79 @@ async fn a_block_that_does_not_decode_writes_nothing() {
     assert!(output.stdout.contains("claudeMd=failed"), "{}", output.stdout);
     assert!(output.stdout.contains("provisioned=yes"), "{}", output.stdout);
     assert_eq!(read(&md), "Mine.\n");
+}
+
+/// With the switch on, a machine Gateway gave a push grant keeps no GitHub token on disk: `gh` is not signed in (the
+/// app's earlier sign-in is signed out), and git's helper for github.com is the host's own. A machine without a push
+/// grant signs `gh` in as before.
+#[tokio::test]
+async fn a_push_grant_keeps_the_github_token_off_the_disk() {
+    let dir = Scratch::new("git-credential");
+    let home = dir.path().join("home");
+    let _ = std::fs::create_dir_all(&home);
+    let bin = stubs(dir.path());
+    let target = local(&home, &bin);
+    let root = home.join(".nexus/host");
+    let _ = std::fs::create_dir_all(&root);
+    let token = Provision {
+        github_token: Some("gho_secret".into()),
+        git_credential: true,
+        ..Provision::default()
+    };
+
+    // No push grant yet (a machine started before Gateway gives one): `gh` signs in as with the switch off.
+    let _ = std::fs::write(root.join("cloud.json"), r#"{"machineId":"m1"}"#);
+    let fields = ok_provision(&target, &token).await;
+    assert_eq!(fields.get("github").map(String::as_str), Some("set"), "{fields:?}");
+    assert_eq!(read(&dir.path().join("gh-token")), "gho_secret\n");
+
+    // What `gh auth setup-git` leaves in git's config.
+    let _ = std::fs::write(
+        home.join(".gitconfig"),
+        "[credential \"https://github.com\"]\n\thelper = \n\thelper = !gh auth git-credential\n",
+    );
+
+    // A push grant: the app's sign-in goes, and git asks the host.
+    let host = root.join("1.2.3/nexus-host");
+    let _ = std::fs::create_dir_all(host.parent().unwrap_or(&root));
+    let _ = std::fs::write(&host, "#!/bin/sh\nexit 0\n");
+    let _ = std::fs::set_permissions(&host, std::fs::Permissions::from_mode(0o755));
+    let _ = std::fs::write(
+        root.join("cloud.json"),
+        r#"{"machineId":"m1","push": {"grant":"sealed"}}"#,
+    );
+    let logins = calls(dir.path()).matches("--with-token").count();
+    let fields = ok_provision(&target, &token).await;
+    assert_eq!(fields.get("github").map(String::as_str), Some("helper"), "{fields:?}");
+    assert_eq!(
+        fields.get("githubLogout").map(String::as_str),
+        Some("yes"),
+        "{fields:?}"
+    );
+    assert_eq!(fields.get("gitHelper").map(String::as_str), Some("set"), "{fields:?}");
+    assert!(!dir.path().join("gh-token").exists(), "gh holds no token");
+    assert_eq!(
+        calls(dir.path()).matches("--with-token").count(),
+        logins,
+        "gh was not signed in again"
+    );
+    let git = read(&home.join(".gitconfig"));
+    assert!(git.contains(&format!("'{}' git-credential", host.display())), "{git}");
+    assert!(!git.contains("gh auth git-credential"), "{git}");
+    assert!(!git.contains("gho_secret"), "{git}");
+    assert!(!calls(dir.path()).contains("gho_secret"), "no secret on a command line");
+
+    // Again: nothing to sign out, the helper stays.
+    let fields = ok_provision(&target, &token).await;
+    assert_eq!(fields.get("github").map(String::as_str), Some("helper"));
+    assert_eq!(fields.get("githubLogout"), None);
+    assert_eq!(read(&home.join(".gitconfig")), git);
+
+    // The switch off: as before.
+    let off = Provision {
+        git_credential: false,
+        ..token.clone()
+    };
+    let fields = ok_provision(&target, &off).await;
+    assert_eq!(fields.get("github").map(String::as_str), Some("set"), "{fields:?}");
 }

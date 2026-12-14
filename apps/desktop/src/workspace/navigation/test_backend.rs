@@ -38,6 +38,9 @@ pub(in crate::workspace) struct BackendProbe {
     pub sent: Arc<Mutex<Vec<Sent>>>,
     /// A fixed answer for a verb and path, in place of `{}`.
     pub answers: Arc<Mutex<Vec<Answer>>>,
+    /// Paths whose reads wait for the test (`hold_read`, `release_hold`) instead of the fixture's answer.
+    pub holds: Arc<Mutex<std::collections::HashSet<String>>>,
+    pub held: Arc<Mutex<Vec<(String, MemberReply)>>>,
     sequence: Arc<AtomicU64>,
 }
 impl BackendProbe {
@@ -56,11 +59,30 @@ impl BackendProbe {
             profiles: Arc::default(),
             sent: Arc::default(),
             answers: Arc::default(),
+            holds: Arc::default(),
+            held: Arc::default(),
             sequence: Arc::new(AtomicU64::new(1)),
         }
     }
     fn called(&self, name: &'static str) {
         self.calls.lock().expect("fixture backend calls").push(name);
+    }
+
+    /// Hold every read of `path` until the test releases it.
+    pub fn hold_read(&self, path: &str) {
+        self.holds.lock().expect("held paths").insert(path.to_string());
+    }
+
+    /// Answer the oldest held read of `path`.
+    pub fn release_hold(&self, path: &str, answer: Value) {
+        let mut held = self.held.lock().expect("held reads");
+        let at = held
+            .iter()
+            .position(|(at, _)| at == path)
+            .unwrap_or_else(|| panic!("No held read of {path}"));
+        let (_, answer_to) = held.remove(at);
+        drop(held);
+        let _ = answer_to.send(Ok(answer));
     }
 
     pub fn member_ids(&self) -> Vec<u64> {
@@ -108,6 +130,11 @@ impl Backend for BackendProbe {
             .map(|(_, _, answer)| answer.clone());
         if let Some(answer) = fixed {
             return Box::pin(async move { Ok(answer) });
+        }
+        if self.holds.lock().expect("held paths").contains(path.as_str()) {
+            let (answer_to, read) = oneshot::channel();
+            self.held.lock().expect("held reads").push((path.clone(), answer_to));
+            return Box::pin(async move { read.await.map_err(|_| "fixture read lost".to_string())? });
         }
         if path == "/v1/orgs/members" && self.hold_members {
             let (send, read) = oneshot::channel();

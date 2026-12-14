@@ -1128,6 +1128,13 @@ export interface CloudAccess {
 /** A cloud agent session's lifecycle state (`GET /v1/sessions`). */
 export type SessionState = "starting" | "running" | "stopped" | "failed";
 
+/**
+ * What a cloud agent session is doing, as Gateway derives it from its row, its thread and its machine
+ * (`Session.lifecycle`). `needs-you`: it waits on an approval or a question. `idle`: its last turn ended. `asleep`: its
+ * machine sleeps, and a message wakes it.
+ */
+export type SessionLifecycle = "starting" | "running" | "needs-you" | "idle" | "asleep" | "failed" | "stopped";
+
 /** Who started a cloud agent session (`POST /v1/sessions`). */
 export interface SessionStartedBy {
   kind: "person" | "assistant_conversation" | "room" | "session";
@@ -1141,7 +1148,9 @@ export interface SessionRunner {
   leaseExpiresAt: string;
 }
 
-/** `POST /v1/sessions`: start a cloud coding agent session on a GitHub repository. */
+export type SessionPayer = "nexus" | "plan" | "key";
+
+/** `POST /v1/sessions`: start a cloud coding agent session. */
 export interface CreateSession {
   repo?: string;
   projectId?: string;
@@ -1151,6 +1160,7 @@ export interface CreateSession {
   model?: string;
   prompt: string;
   title?: string;
+  payer?: SessionPayer;
   idempotencyKey?: string;
   startedBy?: SessionStartedBy;
 }
@@ -1162,7 +1172,10 @@ export interface Session {
   agent: string;
   model: string | null;
   title: string | null;
+  payer?: SessionPayer;
   state: SessionState;
+  /** The session's lifecycle. An older Gateway omits it, and null means a row state it does not know. */
+  lifecycle?: SessionLifecycle | null;
   threadId: string | null;
   error: string | null;
   startedBy: SessionStartedBy;
@@ -1180,9 +1193,47 @@ export interface Session {
   depth?: number;
 }
 
-/** `GET /v1/sessions`: the caller's cloud agent sessions, newest first. */
+/** `GET /v1/sessions`: one page of the caller's cloud agent sessions, newest first (by `createdAt`, then `id`). */
 export interface SessionList {
   sessions: Session[];
+  /** Where the next page starts; null on the last page. An older Gateway omits it and returns one page. */
+  nextCursor?: string | null;
+}
+
+/** `GET /v1/sessions` query: `limit` is 1 to 200 (Gateway's default is 50), `cursor` is a page's `nextCursor`. */
+export interface SessionListQuery {
+  cursor?: string;
+  limit?: number;
+}
+
+/** One page of cloud agent sessions. `nextCursor` is null on the last page, and always from an older Gateway. */
+export interface SessionPage {
+  sessions: Session[];
+  nextCursor: string | null;
+}
+
+/** One file a cloud session's agent handed back, as Gateway keeps it. */
+export interface CloudSessionFile {
+  id: string;
+  /** Where the agent wrote it on the machine; its last part is the file's name. */
+  path: string;
+  /** Bytes. */
+  size: number;
+  contentType: string;
+  createdAt: string;
+}
+
+/** `GET /v1/cloud/sessions/{id}/files`: the files Gateway kept from the session. `enabled` is false where it keeps none. */
+export interface CloudSessionFiles {
+  sessionId: string;
+  enabled: boolean;
+  files: CloudSessionFile[];
+}
+
+/** `GET /v1/cloud/sessions/{id}/files/{fileId}`: the file, and a link that downloads it until `expiresAt` (10 minutes). */
+export interface CloudSessionFileLink extends CloudSessionFile {
+  url: string;
+  expiresAt: string;
 }
 
 /** `POST /v1/sessions/{id}/messages`: a follow-up message sent to a running or sleeping cloud agent session. */
@@ -1199,6 +1250,17 @@ export interface SessionAnswer {
   decision: "allow" | "deny";
   /** Why the person denied. At most 8000 characters. */
   message?: string | null;
+}
+
+/**
+ * `GET /v1/sessions/{id}/events`, its `history` event: the session's thread now holds every event up to `lastSeq`. Read
+ * them with `cloudHistoryEvents` after the last one you hold.
+ */
+export interface SessionHistoryAdvanced {
+  sessionId: string;
+  machineId: string;
+  threadId: string;
+  lastSeq: number;
 }
 
 /** One workbench event stored in Gateway's cloud machine history (`GET /v1/cloud/machines/{id}/history/{threadId}/events`). */
@@ -3190,8 +3252,8 @@ export interface RunVersions {
   pages: Page[];
 }
 
-/** Coding agents in the Gateway catalog, by their API id. */
-export type AgentName = "claude" | "codex" | "antigravity" | "cursor" | "opencode" | "grok";
+/** Coding agents this kit supports, by their API id. */
+export type AgentName = "claude" | "codex" | "antigravity" | "opencode" | "grok";
 
 /** an internal decision's agent policy (deprecated alias of the agent's an internal decision rule): its allow list and its default. */
 export interface AgentModelPolicy {
@@ -3201,9 +3263,9 @@ export interface AgentModelPolicy {
 
 /** `GET /v1/agents/policy` */
 export interface AgentPolicyResponse {
-  agents: Record<AgentName, AgentModelPolicy>;
+  agents: Partial<Record<string, AgentModelPolicy>>;
   /** Agents whose policy the organization set itself; the others show Core's defaults. */
-  custom?: Partial<Record<AgentName, boolean>>;
+  custom?: Partial<Record<string, boolean>>;
 }
 
 /**
@@ -3417,7 +3479,8 @@ export interface OperatorControlsResponse {
 
 export interface AgentSessionSummary {
   id: string;
-  agent: AgentName;
+  /** Gateway can return an agent this kit does not support. */
+  agent: string;
   model: string;
   /**
    * `nexus`: the agent's calls go through Core's gateway, each one reserved, metered and attributed to the session
@@ -3593,7 +3656,7 @@ export interface UsageRow {
 /** One coding-agent session. The `reported…` fields are a `subscription` session's, as the agent reported them. */
 export interface AgentSessionRow {
   id: string;
-  agent: AgentName;
+  agent: string;
   model: string;
   via: "nexus" | "subscription" | "ori";
   access: "subscription" | "byok" | "nexus" | null;
@@ -4161,9 +4224,15 @@ export const VOICE_SPEECH_MAX_CHARS = 500;
 /**
  * `POST /v1/chat/voice-speech`: a piece of a voice-mode answer for the Gateway to say with ElevenLabs. The answer is
  * `audio/mpeg`. A 503 `voice_speech_not_configured` means the Gateway has no key: keep the device's own speech engine.
+ * `timestamps` asks for JSON instead: `{ audio, content_type, words: [{ text, start, end }] }`, the audio in base64.
+ * `previous_text` and `next_text` are the sentences around this one, so the voice keeps one tone. A Gateway that
+ * predates them ignores them and answers `audio/mpeg`.
  */
 export interface VoiceSpeechRequest {
   text: string;
+  timestamps?: boolean;
+  previous_text?: string;
+  next_text?: string;
 }
 
 /**
@@ -4275,6 +4344,11 @@ export interface ReferralList {
   /** False while the referral program is stopped. Absent on older Gateways. */
   enabled?: boolean;
   code: string;
+  /**
+   * The person's handle: their link is `/r/<handle>` while they have one. Absent on older
+   * Gateways and for a person with no handle: then the link is `/r/<code>`.
+   */
+  handle?: string;
   referred: ReferredPerson[];
   /**
    * Lifetime referral rewards for the person's personal organization, across all pages, against its limit. Absent for a

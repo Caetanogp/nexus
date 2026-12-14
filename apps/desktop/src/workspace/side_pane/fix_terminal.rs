@@ -47,11 +47,20 @@ impl Workspace {
         if self.route_commands_action(window, cx, move |commands, cx| commands.run(command, name, cx)) {
             return FixTerminal::Elsewhere;
         }
-        let Some(set) = self.ensure_shell_set(window, cx) else {
-            return FixTerminal::Refused;
+        // A folder's own shells are the bottom panel's when it is on; a draft's stay its Commands tab.
+        let set = if !self.side.bottom_beta || self.side.shows_commands() {
+            let Some(set) = self.ensure_shell_set(window, cx) else {
+                return FixTerminal::Refused;
+            };
+            self.side.open = true;
+            self.side.tool = Tool::Terminal;
+            set
+        } else {
+            let Some((set, _)) = self.place_bottom_panel(false, true, window, cx) else {
+                return FixTerminal::Refused;
+            };
+            set
         };
-        self.side.open = true;
-        self.side.tool = Tool::Terminal;
         let shell = set.update(cx, |set, cx| {
             let shell = set.run_watched(&step.command, step.name.as_deref(), step.cwd.clone(), cx);
             set.focus(window, cx);

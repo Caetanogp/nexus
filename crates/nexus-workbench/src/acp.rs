@@ -6,6 +6,7 @@
 
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
@@ -16,8 +17,12 @@ use crate::driver::{Out, Protocol, Say, Start, cap};
 use crate::event::{Effort, Image, PermissionMode, PermissionSuggestion, Usage, WbEvent};
 use crate::mcp_servers::SessionMcp;
 
+mod interrupt;
 mod levels;
+mod steering;
 use levels::{DefaultSource, HeldLevel, LevelPick, LevelState, ModelOutcome, field, option};
+use steering::SteerOrigin;
+pub use steering::Steering;
 
 mod app_http;
 pub use app_http::AppHttp;
@@ -49,6 +54,7 @@ pub use crate::harness::legacy_acp_args as args;
 
 /// Protocol details supplied by an ACP harness. The driver takes ownership of its profile.
 pub struct Profile {
+    pub steering: Steering,
     pub name: Cow<'static, str>,
     pub sign_in: Option<Cow<'static, str>>,
     /// When set, refuse to open if the agent advertises any competing sign-in method.
@@ -61,7 +67,7 @@ pub struct Profile {
     /// Gateway's refusal, not the agent's missing login, so the agent's own sign-in help would mislead.
     pub gateway_provider: Option<&'static str>,
     pub app_http: Option<&'static AppHttp>,
-    pub meta: fn(PermissionMode, SessionOpen, &crate::mcp_servers::AppServers) -> Value,
+    pub meta: fn(PermissionMode, SessionOpen, &crate::mcp_servers::AppServers, Option<&str>) -> Value,
     pub modes: Option<ModeMapping>,
     pub auto: Option<AutoMode>,
     /// Whether mode evidence updates the workbench's launch settings.
@@ -72,6 +78,8 @@ pub struct Profile {
     pub mcp_tool_name: Option<McpToolName>,
     /// Reads tool results the agent wraps in a vendor-specific envelope.
     pub mcp_tool_output: Option<McpToolOutput>,
+    /// Reports a tool failure that requires stopping the turn.
+    pub tool_session_failure: Option<ToolSessionFailure>,
     /// Delay title-only calls until the agent supplies their kind or arguments.
     pub wait_for_tool_kind: bool,
     /// A wrapper whose MCP name comes from its result. Its approval displays the wrapper and raw input.
@@ -160,6 +168,8 @@ type McpToolName = for<'a> fn(&'a Value, &[String]) -> Option<McpTool<'a>>;
 /// Extracts the MCP result text from the agent's protocol payload.
 type McpToolOutput = for<'a> fn(&'a Value, &'a [Value]) -> Option<&'a str>;
 
+type ToolSessionFailure = fn(&Value, &str, &Path) -> Option<String>;
+
 pub(crate) fn tool_content_text(entry: &Value) -> Option<&str> {
     if entry["type"] == "content" {
         entry.pointer("/content/text")?.as_str()
@@ -172,6 +182,15 @@ pub(crate) fn tool_content_text(entry: &Value) -> Option<&str> {
 pub struct McpTool<'a> {
     pub name: String,
     pub input: Option<Cow<'a, Value>>,
+}
+
+/// Whether a name segment can be used in a qualified MCP tool name.
+pub(crate) fn mcp_name_segment(name: &str) -> bool {
+    !name.is_empty()
+        && !name.contains("__")
+        && name
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'))
 }
 
 /// JSON-RPC's code for a method the client does not offer.
@@ -191,6 +210,10 @@ enum Asked {
     /// `session/new` or `session/load`.
     Open,
     Prompt,
+    Steer {
+        origin: SteerOrigin,
+        text: String,
+    },
     /// A level request. None applies the opening setting and holds the first prompt.
     Level {
         request: Option<String>,
@@ -256,6 +279,22 @@ struct Call {
     ended: bool,
 }
 
+/// Memory instructions for a conversation opening with the host-provided MCP servers.
+pub enum StartupInstructions {
+    None,
+    Memory(String),
+    IgnoreEarlierMemory,
+}
+
+impl StartupInstructions {
+    fn memory(&self) -> Option<&str> {
+        match self {
+            Self::Memory(text) => Some(text),
+            Self::None | Self::IgnoreEarlierMemory => None,
+        }
+    }
+}
+
 pub struct Driver {
     profile: Profile,
     cwd: String,
@@ -310,9 +349,13 @@ pub struct Driver {
     echo: Option<String>,
     /// The last prompt while its read receipt is pending. The first action can serve as the receipt.
     prompted: Option<String>,
+    steering: Steering,
+    prompt_rpc: Option<u64>,
     /// The agent runs a turn it started itself, as it does when one of its background tasks ends. No `session/prompt`
     /// stands for it, so no answer ends it: a silence does ([`Protocol::quiet`]), or Stop.
     own_turn: bool,
+    tool_failure: Option<String>,
+    agent_temp_dir: PathBuf,
     /// Tool calls the agent started and has not ended.
     open_calls: HashSet<String>,
     next_rpc: u64,
@@ -333,6 +376,7 @@ pub struct Driver {
     context_window: Option<u64>,
     /// The MCP servers the host launched with ([`Protocol::session_mcp`]), sent as the conversation opens.
     mcp: SessionMcp,
+    startup_instructions: StartupInstructions,
     app_http_capability: Option<AppHttpProbe>,
     app_http_discovery: Option<Arc<AtomicBool>>,
     early_app_discovery: Option<(String, AppDiscovery)>,
@@ -344,6 +388,7 @@ impl Driver {
         let refused = (start.resume && start.fork)
             .then(|| format!("{name} can't fork a conversation. Start a new {name} session instead."));
         Driver {
+            steering: profile.steering.before_initialize(),
             profile,
             cwd: start.cwd.to_string(),
             native_id: start.native_id.to_string(),
@@ -375,7 +420,10 @@ impl Driver {
             held_levels: Vec::new(),
             echo: None,
             prompted: None,
+            prompt_rpc: None,
             own_turn: false,
+            tool_failure: None,
+            agent_temp_dir: crate::process::child_temp_dir(&HashMap::new(), Path::new(start.cwd)),
             open_calls: HashSet::new(),
             next_rpc: 0,
             #[cfg(feature = "grok")]
@@ -392,6 +440,7 @@ impl Driver {
             started: None,
             context_window: None,
             mcp: SessionMcp::default(),
+            startup_instructions: StartupInstructions::None,
             app_http_capability: None,
             app_http_discovery: None,
             early_app_discovery: None,
@@ -425,7 +474,12 @@ impl Driver {
         } else {
             SessionOpen::New
         };
-        let meta = (self.profile.meta)(self.started_mode, open, &self.mcp.app_servers);
+        let meta = (self.profile.meta)(
+            self.started_mode,
+            open,
+            &self.mcp.app_servers,
+            self.startup_instructions.memory(),
+        );
         let servers = &self.mcp.servers;
         if self.resume {
             self.loading = true;
@@ -725,8 +779,8 @@ impl Driver {
             None if acted => self.prompted.take(),
             None => None,
         };
-        text.map(|text| vec![Out::Taken { texts: vec![text] }])
-            .unwrap_or_default()
+        let Some(text) = text else { return Vec::new() };
+        vec![Out::Taken { texts: vec![text] }]
     }
 
     /// A visible update outside a prompt starts a turn.
@@ -745,6 +799,8 @@ impl Driver {
     /// The agent's own turn ends: its last text, then its result.
     fn end_own_turn(&mut self, interrupted: bool) -> Vec<Out> {
         self.own_turn = false;
+        let error = self.tool_failure.take();
+        let interrupted = interrupted && error.is_none();
         self.open_calls.clear();
         let mut out = self.end_text();
         out.push(Out::Result {
@@ -753,10 +809,14 @@ impl Driver {
                 .started
                 .take()
                 .map_or(0, |started| started.elapsed().as_millis() as u64),
-            error: None,
+            error,
             interrupted,
             context_window: self.context_window,
         });
+        if !self.waiting.is_empty() {
+            let (text, images) = self.waiting.remove(0);
+            out.extend(self.prompt(text, images));
+        }
         #[cfg(feature = "grok")]
         if self.profile.plan_usage.is_some() {
             self.plan_poll.turn_ended(tokio::time::Instant::now());
@@ -785,18 +845,27 @@ impl Driver {
         let Some(session) = self.session.clone() else {
             return Vec::new();
         };
+        self.prompted = Some(text.clone());
+        let mut params = Self::prompt_params(&session, &text, images);
+        if !self.first_prompt_sent
+            && matches!(self.startup_instructions, StartupInstructions::IgnoreEarlierMemory)
+            && let Some(prompt) = params["prompt"].as_array_mut()
+        {
+            prompt.insert(prompt.len() - 1, json!({ "type": "text", "text": "Shared memory is unavailable for this launch. Ignore the earlier notes index." }));
+        }
+        self.first_prompt_sent = true;
+        let request = self.request(Asked::Prompt, "session/prompt", params);
+        self.prompt_rpc = Some(self.next_rpc);
+        vec![request]
+    }
+
+    fn prompt_params(session: &str, text: &str, images: Vec<Image>) -> Value {
         let mut prompt: Vec<Value> = images
             .into_iter()
             .map(|image| json!({ "type": "image", "mimeType": image.media_type, "data": image.data }))
             .collect();
-        prompt.push(json!({ "type": "text", "text": text.clone() }));
-        self.prompted = Some(text);
-        self.first_prompt_sent = true;
-        vec![self.request(
-            Asked::Prompt,
-            "session/prompt",
-            json!({ "sessionId": session, "prompt": prompt }),
-        )]
+        prompt.push(json!({ "type": "text", "text": text }));
+        json!({ "sessionId": session, "prompt": prompt })
     }
 
     fn end_text(&mut self) -> Vec<Out> {
@@ -818,8 +887,11 @@ impl Driver {
         // A turn that ran took its message. One refused or cancelled may not have: only an echo says so then.
         let mut out = self.taken(error.is_none() && stop != Some("cancelled"));
         self.prompted = None;
+        self.prompt_rpc = None;
         // The prompt's answer ends the turn the agent may have run before it too: it streamed into this one.
         self.own_turn = false;
+        let tool_failure = self.tool_failure.take();
+        let interrupted = tool_failure.is_none() && stop == Some("cancelled");
         out.extend(self.end_text());
         for id in self.open_calls.drain() {
             if let Some(call) = self.calls.get_mut(&id)
@@ -848,7 +920,7 @@ impl Driver {
                 parent: None,
             });
         }
-        let error = error.or_else(|| match stop {
+        let error = tool_failure.or(error).or_else(|| match stop {
             Some("refusal") => Some(format!("{} refused to go on with this prompt.", self.profile.name)),
             Some("max_tokens") => Some(format!(
                 "{} stopped: the reply reached its token limit.",
@@ -871,7 +943,7 @@ impl Driver {
                 .take()
                 .map_or(0, |started| started.elapsed().as_millis() as u64),
             error,
-            interrupted: stop == Some("cancelled"),
+            interrupted,
             context_window: self.context_window,
         });
         if !self.waiting.is_empty() {
@@ -953,6 +1025,7 @@ impl Driver {
                     .pointer("/agentInfo/version")
                     .and_then(Value::as_str)
                     .map(String::from);
+                self.steering = self.profile.steering.initialized(&result);
                 self.initialize_app_http(&result)
             }
             (Asked::Initialize, Some(error)) => {
@@ -996,8 +1069,11 @@ impl Driver {
                     self.profile.name
                 ))
             }
-            (Asked::Prompt, Some(error)) if signed_out => self.end_turn(Some(&result), Some(self.sign_in(&error))),
-            (Asked::Prompt, error) => self.end_turn(Some(&result), error),
+            (Asked::Prompt, error) => {
+                let error = error.map(|error| if signed_out { self.sign_in(&error) } else { error });
+                self.end_turn(Some(&result), error)
+            }
+            (Asked::Steer { origin, text }, error) => self.extension_answered(origin, text, &result, error),
             (
                 Asked::Level {
                     request,
@@ -1200,18 +1276,18 @@ impl Driver {
         format!("{name} is not signed in ({error}). {sign_in_help}, then send again.")
     }
 
-    /// Shell calls use the command, and MCP calls use their qualified name and arguments.
+    /// MCP calls can have kind `execute`. Use their qualified name and arguments before checking the kind.
     fn shown_as(call: &Call, profile: &Profile) -> (String, Value) {
+        if let Some(name) = &call.mcp_name {
+            let input = call.mcp_input.as_ref().unwrap_or(&call.raw_input);
+            return (name.clone(), input.clone());
+        }
         if call.kind == "execute" {
             let command = ["command", "Command", "CommandLine"]
                 .iter()
                 .find_map(|key| call.raw_input.get(*key).and_then(Value::as_str))
                 .unwrap_or(&call.title);
             return ("Bash".into(), json!({ "command": command }));
-        }
-        if let Some(name) = &call.mcp_name {
-            let input = call.mcp_input.as_ref().unwrap_or(&call.raw_input);
-            return (name.clone(), input.clone());
         }
         let diff = call
             .content
@@ -1306,11 +1382,14 @@ impl Driver {
                 call.mcp_name = mcp_tool.as_ref().map(|tool| tool.name.clone());
                 call.mcp_input = mcp_tool.and_then(|tool| tool.input.map(Cow::into_owned));
             }
-        } else if let Some(tool) = mcp_tool
-            && call.mcp_name.get_or_insert_with(|| tool.name.clone()) == &tool.name
-            && let Some(input) = tool.input
-        {
-            call.mcp_input = Some(input.into_owned());
+        } else if let Some(tool) = mcp_tool {
+            if call.mcp_name.as_deref() != Some(&tool.name) {
+                call.mcp_input = None;
+            }
+            call.mcp_name = Some(tool.name);
+            if let Some(input) = tool.input {
+                call.mcp_input = Some(input.into_owned());
+            }
         }
         if let Some(status) = text("status") {
             call.status = status;
@@ -1384,20 +1463,40 @@ impl Driver {
                 }
             }
             let (output, truncated) = cap(mcp_output.map_or_else(|| output.join("\n"), String::from));
+            let is_error = call.status == "failed";
+            let failure = if is_error
+                && !asked
+                && self.tool_failure.is_none()
+                && let Some(session_id) = self.session.as_deref()
+                && let Some(failure) = self.profile.tool_session_failure
+            {
+                failure(&call.raw_output, session_id, &self.agent_temp_dir)
+            } else {
+                None
+            };
             out.push(Out::Event(WbEvent::ToolResult {
                 id,
                 output,
                 images: Vec::new(),
-                is_error: call.status == "failed",
+                is_error,
                 truncated,
                 parent: None,
             }));
+            if let Some(text) = failure {
+                self.cancel_for_tool_failure(text, &mut out);
+            }
         }
         out
     }
 
     /// The agent asks before a tool runs.
     fn approve(&mut self, rpc: Value, params: &Value) -> Vec<Out> {
+        if self.tool_failure.is_some() {
+            if let Some(call) = params.pointer("/toolCall/toolCallId").and_then(Value::as_str) {
+                self.open_calls.remove(call);
+            }
+            return vec![Self::cancelled_approval(&rpc)];
+        }
         let call = params.get("toolCall").cloned().unwrap_or(Value::Null);
         self.own_output();
         let mut out = self.taken(true);
@@ -1595,8 +1694,16 @@ impl Protocol for Driver {
         self.required_launch_model = true;
     }
 
+    fn agent_temp_dir(&mut self, path: PathBuf) {
+        self.agent_temp_dir = path;
+    }
+
     fn session_mcp(&mut self, mcp: SessionMcp) {
         self.mcp = mcp;
+    }
+
+    fn startup_instructions(&mut self, instructions: StartupInstructions) {
+        self.startup_instructions = instructions;
     }
 
     fn app_http_capability(&mut self, probe: AppHttpProbe) {
@@ -1656,6 +1763,9 @@ impl Protocol for Driver {
     }
 
     fn say(&mut self, say: Say) -> Vec<Out> {
+        if let Say::LinkedSteer { seq, text } = say {
+            return self.steer(SteerOrigin::Linked(seq), text);
+        }
         if self.opening_mode_failed {
             return Vec::new();
         }
@@ -1672,29 +1782,26 @@ impl Protocol for Driver {
             }]
         };
         match say {
+            Say::LinkedSteer { .. } => unreachable!("handled above"),
+            Say::Steer {
+                text,
+                person: false,
+                images,
+            } if images.is_empty() && self.steering.supports_steering() && (self.running || self.own_turn) => {
+                self.steer(SteerOrigin::Notice, text)
+            }
             Say::Steer { text, images, person } if self.running => {
+                let queued = crate::driver::QueuedTurn::steer(person, &text);
                 self.waiting.push((text, images));
-                vec![Out::TurnQueued { person }]
+                vec![Out::TurnQueued(queued)]
             }
             Say::User { text, images } if self.running => {
                 self.waiting.push((text, images));
-                vec![Out::TurnQueued { person: true }]
+                vec![Out::TurnQueued(crate::driver::QueuedTurn::Person)]
             }
             Say::User { text, images } | Say::Steer { text, images, .. } => self.prompt(text, images),
             Say::Interrupt { request } => {
-                let mut out = Vec::new();
-                if let Some(session) = self.session.clone() {
-                    let cancel =
-                        json!({ "jsonrpc": "2.0", "method": "session/cancel", "params": { "sessionId": session } });
-                    out.push(Out::Reply(cancel.to_string()));
-                }
-                for (request_id, asking) in self.asking.drain() {
-                    out.push(Driver::answer(
-                        &asking.rpc,
-                        json!({ "outcome": { "outcome": "cancelled" } }),
-                    ));
-                    out.push(Out::Cancelled { request_id });
-                }
+                let mut out = self.cancel();
                 // A turn the agent started itself has no answer to end it: Stop ends it here.
                 if self.own_turn && !self.running {
                     out.extend(self.end_own_turn(true));
@@ -1873,6 +1980,10 @@ impl Protocol for Driver {
             (None, Some(rpc)) => rpc.as_u64().map(|id| self.answered(id, &message)).unwrap_or_default(),
             (None, None) => Vec::new(),
         }
+    }
+
+    fn live_steering(&self) -> Option<bool> {
+        Some(self.steering.supports_steering())
     }
 
     fn quiet_after(&self) -> Option<Duration> {

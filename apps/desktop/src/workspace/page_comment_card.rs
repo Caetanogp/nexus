@@ -4,8 +4,9 @@
 //!
 //! A new thread's card is headed by the page's title and the passage quoted (two lines), or by a breadcrumb to the pin
 //! (`Title › Board`), then the composer. A thread's card shows the quote or the breadcrumb, then the first comment
-//! under an author row with ✓ (resolve), … (Reopen, Delete thread) and ✕, then the replies (Nexus's are bylined
-//! "Nexus · via" the person who asked), and the reply composer pinned under them while they scroll. The composer has
+//! under an author row with ✓ (resolve), … (Reopen, Delete thread) and ✕, then the replies (Nexus's answers among them,
+//! as a conversation, the newest kept in view), and the reply composer pinned under them while they scroll. The
+//! composer has
 //! the keys when the card opens. Esc, ✕ or a click elsewhere closes it; a new thread not sent drops its pin.
 //!
 //! The rail (`page_comments.rs`) keeps the threads, the anchor of the thread being written and the list. The card
@@ -71,6 +72,11 @@ pub(crate) struct PageCommentCard {
     error: Option<String>,
     /// Whether the thread's … menu is open: a click in it is not a click outside the card.
     menu_open: Rc<Cell<bool>>,
+    /// The thread's comments: they keep the newest in view, as a conversation does.
+    scroll: ScrollHandle,
+    /// The thread's comments last drawn, and whether the last one was still working: a new reply or an answer that came
+    /// in scrolls to it.
+    shown: (usize, bool),
     _composer: Subscription,
     _rail: Subscription,
 }
@@ -107,10 +113,18 @@ impl PageCommentCard {
                 return cx.emit(CardEvent::Close);
             }
             let owner = rail.owner();
+            let shown = this.thread_shape(cx);
+            if shown != this.shown {
+                this.shown = shown;
+                this.scroll.scroll_to_bottom();
+            }
             this.composer.update(cx, |composer, cx| composer.set_owner(owner, cx));
             cx.notify();
         });
-        Self {
+        let scroll = ScrollHandle::new();
+        // A thread opens on its newest comment.
+        scroll.scroll_to_bottom();
+        let mut card = Self {
             rail,
             on,
             at,
@@ -120,9 +134,24 @@ impl PageCommentCard {
             since: rail_reads,
             error: None,
             menu_open: Rc::default(),
+            scroll,
+            shown: (0, false),
             _composer: subscription,
             _rail: watch,
-        }
+        };
+        card.shown = card.thread_shape(cx);
+        card
+    }
+
+    /// How many comments the thread shows, and whether the last is Nexus still working.
+    fn thread_shape(&self, cx: &App) -> (usize, bool) {
+        let CardOn::Thread(id) = &self.on else {
+            return (0, false);
+        };
+        self.rail.read(cx).thread(id).map_or((0, false), |thread| {
+            let working = thread.replies.last().is_some_and(|reply| reply.working);
+            (thread.replies.len(), working)
+        })
     }
 
     /// A composer for `on`, with the keys.
@@ -214,17 +243,20 @@ impl PageCommentCard {
                 this.set_sending(false, cx);
                 match answer {
                     Ok(answer) => {
-                        let asked = match &this.on {
-                            CardOn::Draft => answer["id"]
-                                .as_str()
-                                .filter(|id| anchors::thread_id(id))
-                                .map(Into::into),
+                        let posted = answer["id"]
+                            .as_str()
+                            .filter(|id| anchors::thread_id(id))
+                            .map(String::from);
+                        let thread = match &this.on {
+                            CardOn::Draft => posted.clone(),
                             CardOn::Thread(id) => Some(id.clone()),
                         };
                         this.sent(&answer, window, cx);
-                        // Posted first, then asked: Nexus reads the thread with this comment in it.
-                        if let Some(id) = asked.filter(|_| ask) {
-                            this.rail.update(cx, |rail, cx| rail.ask_thread(id, cx));
+                        // Posted first, then sent: Nexus reads the thread with this comment in it.
+                        if let (true, Some(thread), Some(comment)) = (ask, thread, posted) {
+                            let text = text.trim().to_string();
+                            this.rail
+                                .update(cx, |rail, cx| rail.ask_nexus(thread, comment, text, cx));
                         }
                     }
                     Err(error) => this.error = Some(rail::failure(&error, "Your comment was not sent.")),
@@ -369,6 +401,7 @@ impl PageCommentCard {
             .flex_shrink(1.)
             .min_h(px(0.))
             .overflow_y_scroll()
+            .track_scroll(&self.scroll)
             .gap(px(12.))
             .child(render_comment(&thread.root, Some(actions), palette))
             .children(thread.replies.iter().map(|reply| render_comment(reply, None, palette)))
@@ -470,7 +503,13 @@ fn render_comment(comment: &Comment, actions: Option<AnyElement>, palette: Palet
                 .pl(px(30.))
                 .text_size(px(13.))
                 .line_height(px(19.5))
-                .text_color(palette.foreground)
+                // Nexus still working reads as a quiet note, not as an answer.
+                .text_color(if comment.working {
+                    palette.faint
+                } else {
+                    palette.foreground
+                })
+                .when(comment.working, |body| body.italic())
                 .child(comment.body.clone()),
         )
 }

@@ -76,6 +76,35 @@ fn quit_is_the_last_row_of_the_shortcuts_sheet() {
     assert_eq!(last.title.as_ref(), "Quit");
 }
 
+/// The palette reads the catalog: Toggle workbench is the catalog's `side_pane.toggle` row, first in Workbench, and
+/// every catalog row that runs as it is joins a group the palette shows.
+#[test]
+fn the_palettes_rows_come_from_the_catalog_where_it_has_the_action() {
+    use super::{GROUPS, Go, app_keys, app_title, entries};
+    let workbench = entries("Workbench");
+    assert_eq!(workbench[0].title, "Toggle workbench");
+    assert_eq!(workbench[0].go, Go::App("side_pane.toggle"));
+    assert_eq!(
+        workbench
+            .iter()
+            .filter(|entry| entry.title == "Toggle workbench")
+            .count(),
+        1
+    );
+    for (_, ui) in nexus_workbench::app_actions::bare() {
+        assert!(GROUPS.iter().any(|(group, _)| *group == ui.group), "{}", ui.title);
+    }
+    assert_eq!(app_title("session.archive"), "Archive session");
+    assert_eq!(app_title("project.pin"), "Pin project");
+    // The keys are the shortcut's, as the person has them; an action with no shortcut has none.
+    assert_eq!(
+        app_keys("session.archive"),
+        crate::key_bindings::keystroke("archive-session").map(|keys| crate::shortcut_label::keys(&keys).join(" "))
+    );
+    assert!(app_keys("session.archive").is_some());
+    assert_eq!(app_keys("session.pin"), None);
+}
+
 #[test]
 fn the_sheet_lists_the_session_keys_with_the_jumps_on_one_row() {
     let rows = shortcut_rows();

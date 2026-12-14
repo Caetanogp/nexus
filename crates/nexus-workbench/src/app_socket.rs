@@ -256,6 +256,41 @@ pub const REPLY_CALL: &str = "host_app_reply";
 /// The push that says a run of the service ended (`{ run }`): the app closes its open card and deletes its files.
 pub const RUN_ENDED_EVENT: &str = "host:app_run_ended";
 
+/// The push that carries an agent's window command ([`WindowRelayed`]) from the background service to the app. Only
+/// the service's own `do_app_action` sends it, after its checks: no call on the socket becomes one. The app answers
+/// with [`REPLY_CALL`], as for a [`Relayed`] call.
+pub const WINDOW_EVENT: &str = "host:app_window";
+
+/// An agent's window command the background service passes to the app: the organization the service runs it in, and
+/// the call. The app runs it only while it is signed in to that organization.
+#[derive(Debug, Clone, PartialEq)]
+pub struct WindowRelayed {
+    pub id: u64,
+    pub scope: String,
+    pub call: crate::app_actions::WindowCall,
+}
+
+impl WindowRelayed {
+    /// The [`WINDOW_EVENT`] push's payload.
+    pub fn payload(&self) -> Value {
+        json!({ "id": self.id, "scope": self.scope, "call": self.call })
+    }
+
+    /// The command in a [`WINDOW_EVENT`] payload; None when it is not one.
+    pub fn from_payload(payload: &Value) -> Option<WindowRelayed> {
+        Some(WindowRelayed {
+            id: payload.get("id")?.as_u64()?,
+            scope: payload.get("scope")?.as_str()?.to_string(),
+            call: serde_json::from_value(payload.get("call")?.clone()).ok()?,
+        })
+    }
+
+    /// The arguments of [`REPLY_CALL`] that answer it with the window's `answer`.
+    pub fn reply(&self, answer: &Result<Value, crate::linked::OrchError>) -> Value {
+        json!({ "id": self.id, "reply": crate::app_actions::window::to_reply(answer) })
+    }
+}
+
 /// A call the background service took on its socket and passes to the app: the grant it checked the credential
 /// against, and the request without the credential (`{ tools, message }`). The app answers it as a call on its own
 /// socket, if the grant's scope is still the app's.

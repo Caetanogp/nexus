@@ -83,7 +83,7 @@ pub(in crate::workspace) struct Parts {
     pub(in crate::workspace) cost: f32,
     /// The running turn's cost line ("· $0.42 this turn"), when a turn runs.
     pub(in crate::workspace) turn: Option<f32>,
-    /// Where it runs, when that isn't this computer.
+    /// Where it runs, when that isn't this computer: its name. This computer's chip is its icon alone.
     pub(in crate::workspace) machine: Option<f32>,
     /// The branch, or "Git".
     pub(in crate::workspace) branch: f32,
@@ -101,23 +101,21 @@ impl Parts {
         } else {
             0.
         };
-        // 8 padding each side; the icon and the gap after it for where it runs, with its name when shown; the branch's
-        // icon; its name after a gap.
-        let machine = self.machine.map_or(0., |name| {
-            14. + 6.
-                + if step.machine_name() {
-                    6. + name.min(MACHINE_MAX)
-                } else {
-                    0.
-                }
-        });
+        // Where it runs, its own chip: 8 padding each side and its icon, with a server's or the cloud's name after a gap
+        // when shown.
+        let name = self
+            .machine
+            .filter(|_| step.machine_name())
+            .map_or(0., |name| 6. + name.min(MACHINE_MAX));
+        let machine = 16. + 14. + name + FACTS_GAP;
+        // The branch button: 8 padding each side, its icon, and its name after a gap.
         let branch = if step.branch_name() {
             6. + self.branch.min(step.branch_max())
         } else {
             0.
         };
-        let git = 16. + machine + 14. + branch + FACTS_GAP;
-        crew + meter + git
+        let git = 16. + 14. + branch + FACTS_GAP;
+        crew + meter + machine + git
     }
 }
 
@@ -189,7 +187,7 @@ fn text_width(window: &mut Window, text: &str, size: f32, family: Option<&'stati
 
 impl Workspace {
     /// Pick this frame's step for the open Code session's bar, from the last frame's measures and this frame's texts.
-    pub(in crate::workspace) fn sync_title_fit(&mut self, window: &mut Window) {
+    pub(in crate::workspace) fn sync_title_fit(&mut self, window: &mut Window, cx: &App) {
         let super::View::Code(view) = &self.view else {
             return;
         };
@@ -200,7 +198,7 @@ impl Workspace {
         let (cost, turn) = self.meter_texts(session);
         let crew = self.crew_pill_words();
         let tags = self.title_has_tags(session);
-        let title = self.open_chat.title().clone();
+        let title = self.open_chat.head(cx).title().clone();
         let renaming = self
             .rename
             .as_ref()
@@ -226,6 +224,15 @@ impl Workspace {
                 FontWeight::NORMAL,
             ),
         };
+        // A subsession's parent crumb sits before the title (`started_from.rs`): its text, its padding, the chevron and
+        // the gaps around it, at most its cap.
+        let crumb = self.started_from(session).map_or(0., |link| {
+            (text_width(window, &link.label, 13., None, FontWeight::NORMAL) + 8.)
+                .min(crate::workspace::started_from::CRUMB_MAX)
+                + 2.
+                + 12.
+                + ROW_GAP
+        });
         let title = if renaming {
             TITLE_FLOOR
         } else {
@@ -234,7 +241,7 @@ impl Workspace {
         let fit = &mut self.code_state.title_fit;
         // The parts that never collapse: the right side as drawn, less what the collapsing parts took in that frame.
         let fixed = (fit.facts.get() - fit.drawn).max(0.);
-        let room = facts_room(fit.row.get(), title, tags.then(|| fit.tags.get())) - fixed;
+        let room = facts_room(fit.row.get(), title, tags.then(|| fit.tags.get())) - fixed - crumb;
         // Before the first layout the row is unknown: draw everything, and fit once it is measured.
         let step = if fit.row.get() > 0. {
             self::fit(&parts, room, fit.step)

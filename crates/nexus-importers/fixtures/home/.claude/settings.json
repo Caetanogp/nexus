@@ -1,0 +1,6 @@
+{
+  "theme": "dark",
+  "mcpServers": {
+    "linear": { "type": "http", "url": "https://mcp.linear.example/mcp", "headers": { "Authorization": "Bearer fixture-not-a-real-value" } }
+  }
+}

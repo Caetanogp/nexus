@@ -464,6 +464,7 @@ fn main() {
                     .next()
                     .unwrap_or(&text)
                     .to_string();
+                let text = mcp::without_frame_extras(&text);
                 if text.contains("crash") {
                     std::process::exit(3);
                 }

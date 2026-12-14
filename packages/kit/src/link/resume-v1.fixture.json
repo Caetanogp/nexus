@@ -1,0 +1,299 @@
+{
+  "description": "Device link v1 resume fixture: the plaintext JSON messages, before Noise. `lost` messages were sent but never arrived; `drop` ends a link; `replay` marks a message re-sent after a resume. auth's sig is a placeholder. Session ids are fixed here; the computer makes random ones. Made by crates/nexus-link/tests/resume_fixture.rs.",
+  "steps": [
+    {
+      "link": 1,
+      "from": "phone",
+      "message": {
+        "type": "auth",
+        "device": "dev_phone_fixture",
+        "sig": "<the Ed25519 signature over h>",
+        "features": [
+          "resume"
+        ]
+      }
+    },
+    {
+      "link": 1,
+      "from": "computer",
+      "message": {
+        "type": "hello",
+        "name": "Fixture Mac",
+        "generation": 7,
+        "capabilities": [
+          "start"
+        ],
+        "direct": [
+          "ws://192.168.1.20:49152/v1/link"
+        ],
+        "serverTime": "2026-12-04T10:00:00.000Z",
+        "features": [
+          "resume"
+        ],
+        "session": "AAECAwQFBgcICQoLDA0ODw",
+        "resumed": false
+      }
+    },
+    {
+      "link": 1,
+      "from": "phone",
+      "message": {
+        "type": "watch",
+        "threadId": "0193a1b2-c3d4-7e5f-8a9b-1c1d2e3f4a5b",
+        "after": 4,
+        "n": 1
+      }
+    },
+    {
+      "link": 1,
+      "from": "computer",
+      "message": {
+        "type": "control",
+        "threadId": "0193a1b2-c3d4-7e5f-8a9b-1c1d2e3f4a5b",
+        "enabled": true,
+        "n": 1
+      }
+    },
+    {
+      "link": 1,
+      "from": "computer",
+      "message": {
+        "type": "events",
+        "threadId": "0193a1b2-c3d4-7e5f-8a9b-1c1d2e3f4a5b",
+        "events": [
+          {
+            "seq": 5,
+            "version": 1,
+            "at": 1796400000000,
+            "event_json": "{\"kind\":\"user\"}"
+          }
+        ],
+        "n": 2
+      }
+    },
+    {
+      "link": 1,
+      "from": "computer",
+      "message": {
+        "type": "ack",
+        "n": 1
+      }
+    },
+    {
+      "link": 1,
+      "from": "phone",
+      "message": {
+        "type": "ack",
+        "n": 2
+      }
+    },
+    {
+      "link": 1,
+      "from": "phone",
+      "message": {
+        "type": "command",
+        "id": "0193a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b",
+        "threadId": "0193a1b2-c3d4-7e5f-8a9b-1c1d2e3f4a5b",
+        "action": {
+          "kind": "send",
+          "text": "Run the tests."
+        },
+        "n": 2
+      }
+    },
+    {
+      "link": 1,
+      "from": "computer",
+      "message": {
+        "type": "command.state",
+        "id": "0193a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b",
+        "state": "claimed",
+        "n": 3
+      }
+    },
+    {
+      "link": 1,
+      "from": "computer",
+      "message": {
+        "type": "events",
+        "threadId": "0193a1b2-c3d4-7e5f-8a9b-1c1d2e3f4a5b",
+        "events": [
+          {
+            "seq": 6,
+            "version": 1,
+            "at": 1796400001000,
+            "event_json": "{\"kind\":\"turnStart\"}"
+          }
+        ],
+        "n": 4
+      },
+      "lost": true
+    },
+    {
+      "link": 1,
+      "from": "phone",
+      "message": {
+        "type": "watch",
+        "threadId": "0193a1b2-c3d4-7e5f-8a9b-2c1d2e3f4a5b",
+        "after": 0,
+        "n": 3
+      },
+      "lost": true
+    },
+    {
+      "link": 1,
+      "drop": true,
+      "note": "Unacked: the computer's 3 and 4 (the phone processed 3), the phone's 2 and 3 (the computer processed 2)."
+    },
+    {
+      "link": 2,
+      "from": "phone",
+      "message": {
+        "type": "auth",
+        "device": "dev_phone_fixture",
+        "sig": "<the Ed25519 signature over h>",
+        "features": [
+          "resume"
+        ],
+        "resume": {
+          "session": "AAECAwQFBgcICQoLDA0ODw",
+          "n": 3
+        }
+      }
+    },
+    {
+      "link": 2,
+      "from": "computer",
+      "message": {
+        "type": "hello",
+        "name": "Fixture Mac",
+        "generation": 7,
+        "capabilities": [
+          "start"
+        ],
+        "direct": [
+          "ws://192.168.1.20:49152/v1/link"
+        ],
+        "serverTime": "2026-12-04T10:00:00.000Z",
+        "features": [
+          "resume"
+        ],
+        "session": "AAECAwQFBgcICQoLDA0ODw",
+        "resumed": true,
+        "n": 2
+      }
+    },
+    {
+      "link": 2,
+      "from": "computer",
+      "message": {
+        "type": "events",
+        "threadId": "0193a1b2-c3d4-7e5f-8a9b-1c1d2e3f4a5b",
+        "events": [
+          {
+            "seq": 6,
+            "version": 1,
+            "at": 1796400001000,
+            "event_json": "{\"kind\":\"turnStart\"}"
+          }
+        ],
+        "n": 4
+      },
+      "replay": true
+    },
+    {
+      "link": 2,
+      "from": "phone",
+      "message": {
+        "type": "watch",
+        "threadId": "0193a1b2-c3d4-7e5f-8a9b-2c1d2e3f4a5b",
+        "after": 0,
+        "n": 3
+      },
+      "replay": true
+    },
+    {
+      "link": 2,
+      "from": "computer",
+      "message": {
+        "type": "command.state",
+        "id": "0193a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b",
+        "state": "completed",
+        "n": 5
+      }
+    },
+    {
+      "link": 2,
+      "from": "computer",
+      "message": {
+        "type": "ack",
+        "n": 3
+      }
+    },
+    {
+      "link": 2,
+      "from": "phone",
+      "message": {
+        "type": "ack",
+        "n": 5
+      }
+    },
+    {
+      "link": 3,
+      "from": "phone",
+      "message": {
+        "type": "auth",
+        "device": "dev_phone_fixture",
+        "sig": "<the Ed25519 signature over h>",
+        "features": [
+          "resume"
+        ],
+        "resume": {
+          "session": "expired-session",
+          "n": 5
+        }
+      }
+    },
+    {
+      "link": 3,
+      "from": "computer",
+      "message": {
+        "type": "hello",
+        "name": "Fixture Mac",
+        "generation": 7,
+        "capabilities": [
+          "start"
+        ],
+        "direct": [
+          "ws://192.168.1.20:49152/v1/link"
+        ],
+        "serverTime": "2026-12-04T10:00:00.000Z",
+        "features": [
+          "resume"
+        ],
+        "session": "EBESExQVFhcYGRobHB0eHw",
+        "resumed": false
+      }
+    },
+    {
+      "link": 3,
+      "from": "phone",
+      "message": {
+        "type": "watch",
+        "threadId": "0193a1b2-c3d4-7e5f-8a9b-1c1d2e3f4a5b",
+        "after": 6,
+        "n": 1
+      }
+    },
+    {
+      "link": 3,
+      "from": "computer",
+      "message": {
+        "type": "control",
+        "threadId": "0193a1b2-c3d4-7e5f-8a9b-1c1d2e3f4a5b",
+        "enabled": true,
+        "n": 1
+      }
+    }
+  ]
+}

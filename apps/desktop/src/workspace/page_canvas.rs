@@ -644,6 +644,19 @@ mod tests {
     }
 
     #[test]
+    fn comment_mode_picks_a_designs_comment_tool() {
+        // The canvas's contract (`canvas-runtime.ts` in pages-host): its tool on the root, C for Comment, V for Select.
+        assert!(SCRIPT.contains(r#"document.documentElement.getAttribute("data-nx-tool")"#));
+        assert!(SCRIPT.contains(r#"var key = on ? "c" : "v";"#));
+        assert!(SCRIPT.contains(r#"code: on ? "KeyC" : "KeyV""#));
+        // Before the doc's own mode, which a design never has.
+        let mode = SCRIPT.find("window.__nexusCommentMode = function").unwrap();
+        let tool = SCRIPT[mode..].find("canvasTool(on);").unwrap();
+        let doc = SCRIPT[mode..].find("mode = on && !!root();").unwrap();
+        assert!(tool < doc);
+    }
+
+    #[test]
     fn the_app_calls_the_page_with_json_text() {
         let script = to_page(&serde_json::json!({ "id": "a\"b" }));
         assert_eq!(

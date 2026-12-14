@@ -141,7 +141,7 @@ fn session(
         agent::tools::link_this_cli(folder);
     }
     let history: Arc<Mutex<Vec<Value>>> = Arc::default();
-    // The agent conversation's id among the terminal's saved ones (`agent/sessions.rs`); set at its first save.
+    // The agent conversation's id among the terminal's saved ones (`agent/sessions.rs`); assigned when its first turn starts.
     let conversation: std::cell::RefCell<Option<String>> = std::cell::RefCell::default();
     // Its subagents' transcripts, saved beside it; and the ones running now, by their turn's id.
     let subagents: std::cell::RefCell<Vec<agent::sessions::Subagent>> = std::cell::RefCell::default();
@@ -150,6 +150,9 @@ fn session(
     // What the person ran with `!` in chat, waiting for their next chat prompt.
     let carried: Arc<Mutex<Vec<String>>> = Arc::default();
     let mut steering: Option<(mpsc::Sender<Decision>, Arc<AtomicBool>)> = None;
+    let terminal_memory = |session_id: Option<&str>| {
+        agent::memory::load(agent::prompt::Host::Terminal, &workspace, session_id, &ctx.env_fn())
+    };
     let handle = |command: Command, steering: &mut Option<(mpsc::Sender<Decision>, Arc<AtomicBool>)>| match command {
         Command::Send {
             turn,
@@ -186,12 +189,16 @@ fn session(
             *steering = Some((decide, stop.clone()));
             let model = model.unwrap_or_else(|| "nexus/auto".into());
             let control = agent::Control { decisions, stop };
+            let id = conversation
+                .borrow_mut()
+                .get_or_insert_with(agent::sessions::new_id)
+                .clone();
             let work = agent::Work {
                 gateway: gateway.clone(),
                 model,
                 workspace: workspace.clone(),
                 host: agent::prompt::Host::Terminal,
-                memory: nexus_agent_memory::Store::from_env(&ctx.env_fn()).ok(),
+                memory: terminal_memory(Some(&id)).map(Arc::new),
                 history: history.clone(),
                 mcp: None,
             };
@@ -237,17 +244,13 @@ fn session(
             earlier,
         } => {
             let context = if for_agent {
-                let told = agent::system_prompt(
-                    &workspace,
-                    agent::prompt::Host::Terminal,
-                    None,
-                    nexus_agent_memory::Store::from_env(&ctx.env_fn()).ok().as_ref(),
-                );
+                let memory = terminal_memory(conversation.borrow().as_deref());
+                let told = agent::system_prompt(&workspace, agent::prompt::Host::Terminal, None, memory.as_ref());
                 let mut messages = vec![serde_json::json!({ "role": "system", "content": told })];
                 messages.extend(history.lock().map(|history| history.clone()).unwrap_or_default());
                 side::Context::Agent {
                     messages,
-                    tools: agent::specs(None),
+                    tools: agent::specs(None, memory.as_ref()),
                 }
             } else {
                 side::Context::Chat(session)
@@ -311,7 +314,7 @@ fn session(
                 model: model.unwrap_or_else(|| "nexus/auto".into()),
                 workspace: workspace.clone(),
                 host: agent::prompt::Host::Terminal,
-                memory: nexus_agent_memory::Store::from_env(&ctx.env_fn()).ok(),
+                memory: terminal_memory(conversation.borrow().as_deref()).map(Arc::new),
                 history: history.clone(),
                 mcp: None,
             };
@@ -563,10 +566,13 @@ pub fn serve_agent(args: &[String], ctx: &Context) -> i32 {
         .unwrap_or_default();
     let host = agent::prompt::Host::of_program(ctx.var(agent::prompt::HOST_VARIABLE).as_deref(), &given);
     let input = std::io::BufReader::new(std::io::stdin());
-    let memory = (host == agent::prompt::Host::Desktop
-        && ctx.var(nexus_agent_memory::tools::AGENT_ENV).as_deref() == Some("nexus"))
-    .then(|| nexus_agent_memory::Store::from_env(&ctx.env_fn()).ok())
-    .flatten();
+    let memory = agent::memory::load(
+        host,
+        &workspace,
+        session.as_ref().map(|session| session.id.as_str()),
+        &ctx.env_fn(),
+    )
+    .map(Arc::new);
     match agent::stdio::serve(
         gateway,
         default_model,

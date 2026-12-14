@@ -1,12 +1,12 @@
 //! The Assistant's rules, for every desktop shell: the person's own agent, the one
 //! `@nexus` is in Slack, through the agent API. Nexus
-//! GPUI draws it natively (`desktop-gpui/src/agent.rs`).
+//! GPUI draws it natively (`crates/nexus-desktop-models/src/agent.rs`).
 //!
 //! The agent API is its own service, not Gateway. Its base URL is `NEXUS_AGENTS_API_URL`, else the `agentsApiUrl`
 //! setting. Without one, the shells hide the Assistant. With `NEXUS_AGENT_VIA_GATEWAY=on` the calls go through
 //! Gateway's `/v1/agent/*` instead ([`target`]). This module holds what needs no toolkit: the URL rule, the
-//! paths a shell may call (an ask, a conversation and the list of them, the memory, the approval settings, the
-//! errands and the first open) and their ids, queries and bodies, the failures a
+//! paths a shell may call (an ask, a conversation and the list of them, the memory, the approval settings and
+//! the first open) and their ids, queries and bodies, the failures a
 //! shell answers itself, the wire types and server-sent events (as `kit/src/agent-chat.ts`), the
 //! words for each failure, and the confirm and notification texts.
 
@@ -48,25 +48,6 @@ pub const INTRO_PATH: &str = "/agent/intro";
 pub const INTRO_SEEN_PATH: &str = "/agent/intro/seen";
 /// Today's morning brief: `GET` reads it, at the top of today's thread. 503 `brief_off` while it is off.
 pub const BRIEF_PATH: &str = "/agent/brief/today";
-/// The person's errands: `GET` lists them, and `POST` with `{"goal"}` starts one. The agent API answers
-/// 503 `errands_off` while they are off.
-pub const ERRANDS_PATH: &str = "/agent/errands";
-/// The agent API's longest goal for a new errand, in characters (`ERRAND_GOAL_CHARS` in its `errands.ts`).
-pub const ERRAND_GOAL_CHARS: usize = 500;
-/// `GET /agent/errands/{id}` reads one errand; `POST` with an action confirms, closes or cancels it.
-pub const ERRAND_PREFIX: &str = "/agent/errands/";
-/// What `POST /agent/errands/{id}` may ask (`ERRAND_ACTIONS` in the agent API's `errands.ts`).
-pub const ERRAND_ACTIONS: [&str; 3] = ["confirm", "done", "cancel"];
-/// The longest action body a shell sends: `{"action":"confirm"}` and a little room.
-const ERRAND_BODY_MAX: usize = 64;
-/// `POST /agent/errands/{id}/messages` with `{"message"}` replies about one errand, in its own thread.
-pub const ERRAND_MESSAGES_SUFFIX: &str = "/messages";
-/// `GET /agent/errands/{id}/handoff` reads the errand as a session's prompt; `POST` with `{}` records the step
-/// "Handed off to a session".
-pub const ERRAND_HANDOFF_SUFFIX: &str = "/handoff";
-/// The longest name an errand takes, in UTF-16 units as the agent core counts them (`ERRAND_TITLE_LIMIT` in its
-/// `intents.ts`).
-pub const ERRAND_TITLE_MAX: usize = 120;
 /// The agent API's limit on a question (`MAX_MESSAGE_CHARS` in its `server.ts`).
 pub const MAX_CHARS: usize = 8_000;
 /// An answer that takes this long is a long one: when it ends and no app window has the focus, a notification says so.
@@ -210,33 +191,6 @@ pub fn rule_id(id: &str) -> bool {
     })
 }
 
-/// An errand id as the agent API writes it (`ERRAND_ID` in its `errands.ts`): `i` and 1 to 6 digits.
-pub fn errand_id(id: &str) -> bool {
-    id.strip_prefix('i')
-        .is_some_and(|digits| (1..=6).contains(&digits.len()) && digits.bytes().all(|byte| byte.is_ascii_digit()))
-}
-
-/// Whether `path` is one errand's: the prefix and an id the agent API could have written, with nothing after it.
-pub fn errand_path(path: &str) -> bool {
-    path.strip_prefix(ERRAND_PREFIX).is_some_and(errand_id)
-}
-
-/// Whether `body` is exactly one errand action: a short JSON object whose only field is `action`, one of
-/// [`ERRAND_ACTIONS`]. Anything else, a missing body included, is not.
-pub fn errand_action(body: Option<&str>) -> bool {
-    let Some(body) = body.filter(|body| body.len() <= ERRAND_BODY_MAX) else {
-        return false;
-    };
-    let Ok(Value::Object(fields)) = serde_json::from_str::<Value>(body) else {
-        return false;
-    };
-    fields.len() == 1
-        && fields
-            .get("action")
-            .and_then(Value::as_str)
-            .is_some_and(|action| ERRAND_ACTIONS.contains(&action))
-}
-
 /// `…/memory/notes/{id}`, for a note id the agent API could have written.
 pub fn note_path(id: &str) -> Option<String> {
     note_id(id).then(|| format!("{MEMORY_NOTES_PATH}{id}"))
@@ -245,11 +199,6 @@ pub fn note_path(id: &str) -> Option<String> {
 /// `…/approvals/rules/{id}`, for a rule id the agent API could have written.
 pub fn rule_path(id: &str) -> Option<String> {
     rule_id(id).then(|| format!("{APPROVALS_RULE_PREFIX}{id}"))
-}
-
-/// `…/errands/{id}`, for an errand id the agent API could have written.
-pub fn errand_one_path(id: &str) -> Option<String> {
-    errand_id(id).then(|| format!("{ERRAND_PREFIX}{id}"))
 }
 
 /// The longest spend-line body a shell sends: `{"spendLimitUsd":"9999999.99"}` and a little room.
@@ -276,147 +225,6 @@ pub fn line_body(body: Option<&str>) -> bool {
             Some(Value::String(text)) => amount(text),
             _ => false,
         }
-}
-
-/// The longest project name an errand is filed under, in UTF-16 units (`ERRAND_PROJECT_LIMIT` in the agent core's
-/// `intents.ts`).
-pub const ERRAND_PROJECT_MAX: usize = 60;
-
-/// A project's name as the agent API reads it (`projectOf` in its `errands.ts`): its spaces collapsed, some text, and
-/// at most [`ERRAND_PROJECT_MAX`] units. None for anything else.
-pub fn project_name(value: &str) -> Option<String> {
-    let named = value.split_whitespace().collect::<Vec<_>>().join(" ");
-    (!named.is_empty() && named.encode_utf16().count() <= ERRAND_PROJECT_MAX).then_some(named)
-}
-
-/// A Gateway project's id as the agent API keeps one (`PROJECT_ID` in its `projects.ts`): 1 to 64 letters,
-/// digits, `_` or `-`.
-pub fn project_id(id: &str) -> bool {
-    (1..=64).contains(&id.len())
-        && id
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'))
-}
-
-/// `GET /agent/projects`: the person's projects.
-pub const PROJECTS_PATH: &str = "/agent/projects";
-/// `GET /agent/projects/view?id=` or `?name=`: one project's page.
-pub const PROJECT_VIEW_PATH: &str = "/agent/projects/view";
-/// `POST /agent/projects/link` with `{ name, projectId }`: a name-only project binds to its Gateway project.
-pub const PROJECT_LINK_PATH: &str = "/agent/projects/link";
-
-/// One project's page path: by its Gateway id when it has one, else by its name, each as the agent API reads it.
-pub fn project_view_path(id: Option<&str>, name: &str) -> Option<String> {
-    if let Some(id) = id {
-        return project_id(id).then(|| format!("{PROJECT_VIEW_PATH}?id={id}"));
-    }
-    let name = project_name(name)?;
-    let query: String = url::form_urlencoded::byte_serialize(name.as_bytes()).collect();
-    Some(format!("{PROJECT_VIEW_PATH}?name={query}"))
-}
-
-/// Whether `body` is a link's body as the pane writes it: exactly `name`, a project's name, and `projectId`.
-pub fn project_link_body(body: Option<&str>) -> bool {
-    let Some(Value::Object(fields)) = body.and_then(|body| serde_json::from_str::<Value>(body).ok()) else {
-        return false;
-    };
-    fields.len() == 2
-        && matches!(fields.get("name"), Some(Value::String(name)) if project_name(name).is_some())
-        && matches!(fields.get("projectId"), Some(Value::String(id)) if project_id(id))
-}
-
-/// Whether `body` is a project note's body as the pane writes it: `text` as [`note_body`] takes it, and
-/// `project`, an object with a project's `name` and, for a Gateway project, its `id`.
-pub fn project_note_body(body: Option<&str>) -> bool {
-    let Some(Value::Object(mut fields)) = body.and_then(|body| serde_json::from_str::<Value>(body).ok()) else {
-        return false;
-    };
-    let Some(Value::Object(project)) = fields.remove("project") else {
-        return false;
-    };
-    let named = matches!(project.get("name"), Some(Value::String(name)) if project_name(name).is_some());
-    let id = match project.get("id") {
-        None => true,
-        Some(Value::String(id)) => project_id(id),
-        Some(_) => false,
-    };
-    named
-        && id
-        && project.keys().all(|key| key == "name" || key == "id")
-        && note_body(Some(&Value::Object(fields).to_string()))
-}
-
-/// Whether `body` is exactly a new errand's goal, as the pane writes it: a JSON object with `goal`, a string with some
-/// text and at most [`ERRAND_GOAL_CHARS`] characters, and optionally `project`, the project it starts in, or
-/// `projectId`, a Gateway project's id, never both. Anything else never reaches the agent API.
-pub fn errand_goal(body: Option<&str>) -> bool {
-    let Some(Value::Object(fields)) = body.and_then(|body| serde_json::from_str::<Value>(body).ok()) else {
-        return false;
-    };
-    let goal = match fields.get("goal") {
-        Some(Value::String(goal)) => !goal.trim().is_empty() && goal.chars().count() <= ERRAND_GOAL_CHARS,
-        _ => false,
-    };
-    let project = match (fields.get("project"), fields.get("projectId")) {
-        (None, None) => true,
-        (Some(Value::String(project)), None) => project_name(project).is_some(),
-        (None, Some(Value::String(id))) => project_id(id),
-        _ => false,
-    };
-    goal && project
-        && fields
-            .keys()
-            .all(|key| key == "goal" || key == "project" || key == "projectId")
-}
-
-/// `…/errands/{id}/messages`, for an errand id the agent API could have written.
-pub fn errand_messages_path(id: &str) -> Option<String> {
-    errand_id(id).then(|| format!("{ERRAND_PREFIX}{id}{ERRAND_MESSAGES_SUFFIX}"))
-}
-
-/// `…/errands/{id}/handoff`, for an errand id the agent API could have written.
-pub fn errand_handoff_path(id: &str) -> Option<String> {
-    errand_id(id).then(|| format!("{ERRAND_PREFIX}{id}{ERRAND_HANDOFF_SUFFIX}"))
-}
-
-/// Whether `path` is one errand's thread: `…/errands/{id}/messages`, for an id the agent API could have written.
-pub fn errand_messages(path: &str) -> bool {
-    path.strip_prefix(ERRAND_PREFIX)
-        .and_then(|rest| rest.strip_suffix(ERRAND_MESSAGES_SUFFIX))
-        .is_some_and(errand_id)
-}
-
-/// Whether `body` is a `PATCH /agent/errands/{id}` body as the agent API reads it (`parseErrandEdit`): an object with
-/// one or more of `title` (1 to [`ERRAND_TITLE_MAX`] units once trimmed, or `null` to drop the name), `pinned` and
-/// `archived` (true or false), `done` (true) and `project` (a name, or `null` to make it loose). Any other field,
-/// or none, is not.
-pub fn errand_edit(body: Option<&str>) -> bool {
-    let Some(Value::Object(fields)) = body.and_then(|body| serde_json::from_str::<Value>(body).ok()) else {
-        return false;
-    };
-    !fields.is_empty()
-        && fields.iter().all(|(key, value)| match (key.as_str(), value) {
-            ("title", Value::Null) => true,
-            ("title", Value::String(title)) => {
-                let title = title.trim();
-                !title.is_empty() && title.encode_utf16().count() <= ERRAND_TITLE_MAX
-            }
-            ("pinned" | "archived", Value::Bool(_)) | ("done", Value::Bool(true)) | ("project", Value::Null) => true,
-            ("project", Value::String(project)) => project_name(project).is_some(),
-            _ => false,
-        })
-}
-
-/// Whether `body` is a reply about an errand (`parseErrandMessage`): an object whose only field is `message`, with
-/// some text and at most [`MAX_CHARS`] UTF-16 units.
-pub fn errand_message(body: Option<&str>) -> bool {
-    let Some(Value::Object(fields)) = body.and_then(|body| serde_json::from_str::<Value>(body).ok()) else {
-        return false;
-    };
-    match (fields.len(), fields.get("message")) {
-        (1, Some(Value::String(message))) => !message.trim().is_empty() && message.encode_utf16().count() <= MAX_CHARS,
-        _ => false,
-    }
 }
 
 /// `POST /agent/writes/{card}/approve` or `…/decline`: the person decides a write of theirs that waits (the
@@ -526,6 +334,10 @@ pub fn ask_body(message: &str, conversation: Option<&str>) -> String {
 /// [`ask_body`] from a named surface (`desktop` for the Mac chat bar), as the web asks from `web`. An agent API without
 /// shared conversations ignores it.
 pub fn ask_body_on(message: &str, conversation: Option<&str>, surface: Option<&str>) -> String {
+    ask_value(message, conversation, surface).to_string()
+}
+
+fn ask_value(message: &str, conversation: Option<&str>, surface: Option<&str>) -> serde_json::Value {
     let mut body = json!({ "message": message, "stream": true });
     if let Some(surface) = surface.filter(|surface| !surface.is_empty()) {
         body["surface"] = json!(surface);
@@ -533,6 +345,14 @@ pub fn ask_body_on(message: &str, conversation: Option<&str>, surface: Option<&s
     if let Some(conversation) = conversation.filter(|id| !id.is_empty()) {
         body["conversation"] = json!(conversation);
     }
+    body
+}
+
+/// [`ask_body`] for a voice turn: `"voice": true` tells the agent its answer is spoken, so it answers in short, plain
+/// sentences. An agent API that does not know the field ignores it.
+pub fn voice_ask_body(message: &str, conversation: Option<&str>) -> String {
+    let mut body = ask_value(message, conversation, None);
+    body["voice"] = json!(true);
     body.to_string()
 }
 
@@ -678,6 +498,10 @@ pub enum Message {
         /// Up to three quick replies, as the API sent them. Read them with `agent_thread::answer_suggestions`.
         #[serde(default)]
         suggestions: Value,
+        /// Texts the agent prepared for the person to send from Messages, as the API sent them. Read them with
+        /// `agent_texts::answer_texts`. Only the Mac asks for them.
+        #[serde(default)]
+        texts: Value,
         /// The notes Nexus learned from this conversation since its last answer, as the API sent them. Read them with
         /// `agent_remembered::remembered_notes`.
         #[serde(default)]
@@ -716,8 +540,7 @@ pub enum Message {
         #[serde(default)]
         edited: bool,
     },
-    /// A notice. `topic` and `state` say what it is about: the "I opened an errand" notice (`errands`, `opened`)
-    /// carries its `errand`, which `agent_thread::notice_errand` reads.
+    /// A notice. `topic` and `state` say what it is about.
     Notice {
         #[serde(default)]
         text: String,
@@ -725,8 +548,6 @@ pub enum Message {
         topic: String,
         #[serde(default)]
         state: String,
-        #[serde(default)]
-        errand: Value,
         /// The proposal of a watch notice (`watches`, `proposed`), which `agent_watches::notice_proposal` reads.
         #[serde(default)]
         watch: Value,
@@ -838,6 +659,7 @@ impl Turn {
             connect: Value::Null,
             sessions: Value::Null,
             suggestions: Value::Null,
+            texts: Value::Null,
             remembered: Value::Null,
         }
     }
@@ -1194,8 +1016,8 @@ mod tests {
     fn on_a_call_goes_through_gateway() {
         for agents in [None, Some("https://agents.test")] {
             assert_eq!(
-                target(true, agents, "https://api.test/", "/agent/errands/i1?x=1"),
-                Some(("https://api.test".into(), "/v1/agent/errands/i1?x=1".into()))
+                target(true, agents, "https://api.test/", "/agent/memory/notes/n1?x=1"),
+                Some(("https://api.test".into(), "/v1/agent/memory/notes/n1?x=1".into()))
             );
         }
     }
@@ -1218,7 +1040,7 @@ mod tests {
             assert_ne!(problem_of(status, Some(&body)).title, "Nexus did not answer");
         }
         // The agent API's own shape, and anything else, stays as it is.
-        assert_eq!(gateway_failure(br#"{"error":"errands_off","detail":"off"}"#), None);
+        assert_eq!(gateway_failure(br#"{"error":"brief_off","detail":"off"}"#), None);
         assert_eq!(gateway_failure(b"not json"), None);
     }
 
@@ -1308,7 +1130,7 @@ mod tests {
         }
     }
 
-    /// The native views' paths (writes, errands, memory): an id the agent API could not have written never
+    /// The native views' paths (writes, memory): an id the agent API could not have written never
     /// becomes a path.
     #[test]
     fn a_native_view_builds_only_paths_the_shell_allows() {
@@ -1318,9 +1140,6 @@ mod tests {
         let rule = "allow_0123456789abcdef01234567";
         assert_eq!(rule_path(rule), Some(format!("/agent/approvals/rules/{rule}")));
         assert_eq!(rule_path("allow_../x"), None);
-        assert_eq!(errand_one_path("i3").as_deref(), Some("/agent/errands/i3"));
-        assert!(errand_one_path("i3").is_some_and(|path| errand_path(&path)));
-        assert_eq!(errand_one_path("i3/../memory"), None);
     }
 
     /// The spend line's `PUT` carries only `spendLimitUsd`: an amount in dollars, or null for the default.
@@ -1346,173 +1165,6 @@ mod tests {
             Some(r#"["spendLimitUsd"]"#),
         ] {
             assert!(!line_body(body), "{body:?}");
-        }
-    }
-
-    #[test]
-    fn an_errand_is_only_one_the_api_writes_and_its_action_one_it_knows() {
-        for id in ["i1", "i42", "i999999"] {
-            assert!(errand_id(id), "{id}");
-            assert!(errand_path(&format!("/agent/errands/{id}")), "{id}");
-        }
-        for refused in [
-            "",
-            "i",
-            "1",
-            "I3",
-            "i1234567",
-            "i3/",
-            "i3?x=1",
-            "i-1",
-            "i3 ",
-            "..",
-            "i3/../memory",
-        ] {
-            assert!(!errand_id(refused), "{refused}");
-            assert!(!errand_path(&format!("/agent/errands/{refused}")), "{refused}");
-        }
-        assert!(!errand_path("/agent/errands"));
-        assert!(!errand_path("/agent/errandsi3"));
-        for body in [
-            r#"{"action":"confirm"}"#,
-            r#"{"action":"done"}"#,
-            r#" { "action" : "cancel" } "#,
-        ] {
-            assert!(errand_action(Some(body)), "{body}");
-        }
-        for refused in [
-            r#"{"action":"archive"}"#,
-            r#"{"action":"done","note":"x"}"#,
-            r#"{"action":["done"]}"#,
-            r#"["done"]"#,
-            r#""done""#,
-            "done",
-            "",
-        ] {
-            assert!(!errand_action(Some(refused)), "{refused}");
-        }
-        assert!(!errand_action(None));
-        let padded = format!(r#"{{"action":"done"{}}}"#, " ".repeat(64));
-        assert!(!errand_action(Some(&padded)));
-    }
-
-    /// An errand's edit and its reply are only what the agent API reads.
-    #[test]
-    fn an_errand_edit_and_reply_are_only_what_the_api_reads() {
-        assert_eq!(
-            errand_messages_path("i3").as_deref(),
-            Some("/agent/errands/i3/messages")
-        );
-        assert_eq!(errand_messages_path("i3/x"), None);
-        assert_eq!(errand_handoff_path("i3").as_deref(), Some("/agent/errands/i3/handoff"));
-        assert_eq!(errand_handoff_path("../i3"), None);
-        assert!(errand_messages("/agent/errands/i3/messages"));
-        assert!(!errand_messages("/agent/errands/i3"));
-        assert!(!errand_messages("/agent/errands/x/messages"));
-        let longest = format!(r#"{{"title":"{}"}}"#, "é".repeat(ERRAND_TITLE_MAX));
-        for body in [
-            r#"{"title":"Dinner"}"#,
-            r#"{"title":null}"#,
-            r#"{"pinned":false}"#,
-            r#"{"archived":true,"pinned":true}"#,
-            r#"{"done":true}"#,
-            &longest,
-        ] {
-            assert!(errand_edit(Some(body)), "{body}");
-        }
-        let too_long = format!(r#"{{"title":"{}"}}"#, "t".repeat(ERRAND_TITLE_MAX + 1));
-        for refused in [
-            "{}",
-            r#"{"title":"  "}"#,
-            r#"{"title":3}"#,
-            r#"{"done":false}"#,
-            r#"{"pinned":"yes"}"#,
-            r#"{"pinned":true,"goal":"x"}"#,
-            "[]",
-            &too_long,
-        ] {
-            assert!(!errand_edit(Some(refused)), "{refused}");
-        }
-        assert!(!errand_edit(None));
-        assert!(errand_message(Some(r#"{"message":"book it"}"#)));
-        let too_long = format!(r#"{{"message":"{}"}}"#, "m".repeat(MAX_CHARS + 1));
-        for refused in [
-            r#"{"message":" "}"#,
-            r#"{"message":"a","x":1}"#,
-            r#"{"text":"a"}"#,
-            &too_long,
-        ] {
-            assert!(!errand_message(Some(refused)), "{refused}");
-        }
-    }
-
-    #[test]
-    fn a_new_errand_is_its_goal_alone_with_some_text() {
-        let longest = format!(r#"{{"goal":"{}"}}"#, "é".repeat(ERRAND_GOAL_CHARS));
-        for body in [
-            r#"{"goal":"Dinner Friday"}"#,
-            r#" { "goal" : "Gift for Ana" } "#,
-            &longest,
-        ] {
-            assert!(errand_goal(Some(body)), "{body}");
-        }
-        let too_long = format!(r#"{{"goal":"{}"}}"#, "g".repeat(ERRAND_GOAL_CHARS + 1));
-        for refused in [
-            r#"{"goal":""}"#,
-            r#"{"goal":"   "}"#,
-            r#"{"goal":1}"#,
-            r#"{"goal":"a","to":"bob"}"#,
-            r#"{"action":"done"}"#,
-            r#"["goal"]"#,
-            "goal",
-            "",
-            &too_long,
-        ] {
-            assert!(!errand_goal(Some(refused)), "{refused}");
-        }
-        assert!(!errand_goal(None));
-    }
-
-    /// An errand starts in a project, and a `PATCH` files it in one or makes it loose. The name is
-    /// what the agent API reads: its spaces collapsed, 1 to 60 units.
-    #[test]
-    fn an_errand_takes_a_project_as_the_api_reads_it() {
-        assert_eq!(project_name("  Acme   Bio ").as_deref(), Some("Acme Bio"));
-        assert_eq!(project_name("   "), None);
-        assert_eq!(
-            project_name(&"p".repeat(ERRAND_PROJECT_MAX)).map(|name| name.len()),
-            Some(60)
-        );
-        assert_eq!(project_name(&"p".repeat(ERRAND_PROJECT_MAX + 1)), None);
-        for body in [
-            r#"{"goal":"Book the venue","project":"Fundraise"}"#,
-            r#"{"project":"Fundraise","goal":"Book the venue"}"#,
-        ] {
-            assert!(errand_goal(Some(body)), "{body}");
-        }
-        let too_long = format!(r#"{{"goal":"g","project":"{}"}}"#, "p".repeat(ERRAND_PROJECT_MAX + 1));
-        // A Gateway project by its id, alone.
-        assert!(errand_goal(Some(r#"{"goal":"Book the venue","projectId":"prj_fund"}"#)));
-        for refused in [
-            r#"{"goal":"g","projectId":"prj_fund","project":"Fundraise"}"#,
-            r#"{"goal":"g","projectId":"bad id"}"#,
-            r#"{"goal":"g","project":""}"#,
-            r#"{"goal":"g","project":null}"#,
-            r#"{"goal":"g","project":7}"#,
-            r#"{"project":"Fundraise"}"#,
-            &too_long,
-        ] {
-            assert!(!errand_goal(Some(refused)), "{refused}");
-        }
-        for body in [
-            r#"{"project":"Fundraise"}"#,
-            r#"{"project":null}"#,
-            r#"{"project":"F","pinned":true}"#,
-        ] {
-            assert!(errand_edit(Some(body)), "{body}");
-        }
-        for refused in [r#"{"project":""}"#, r#"{"project":["F"]}"#, r#"{"project":false}"#] {
-            assert!(!errand_edit(Some(refused)), "{refused}");
         }
     }
 
@@ -1579,6 +1231,15 @@ mod tests {
             r#"{"message":"hi","stream":true,"conversation":"c1"}"#
         );
         assert_eq!(ask_body("hi", None), r#"{"message":"hi","stream":true}"#);
+    }
+
+    #[test]
+    fn a_voice_ask_says_it_is_spoken_and_a_typed_one_does_not() {
+        assert_eq!(
+            voice_ask_body("hi", Some("c1")),
+            r#"{"message":"hi","stream":true,"conversation":"c1","voice":true}"#
+        );
+        assert!(!ask_body("hi", Some("c1")).contains("voice"));
     }
 
     const RECORDED: &str = concat!(

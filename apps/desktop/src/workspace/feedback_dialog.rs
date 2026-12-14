@@ -252,7 +252,7 @@ impl Workspace {
     fn feedback_screen(&self, cx: &App) -> Option<String> {
         let org = self.org_scope.account(cx).map(|account| account.org.clone())?;
         let path = match &self.view {
-            View::Chat if self.open_chat.id().is_some() => format!("/app/{org}/sessions/:id"),
+            View::Chat if self.open_chat.head(cx).id().is_some() => format!("/app/{org}/sessions/:id"),
             View::Chat => format!("/app/{org}"),
             View::Code(_) | View::Pull(_) => format!("/app/{org}/sessions/:id"),
             View::NewCode => format!("/app/{org}/sessions"),

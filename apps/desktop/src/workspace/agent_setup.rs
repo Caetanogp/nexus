@@ -10,9 +10,9 @@ use gpui_kit::*;
 use nexus_workbench::event::SessionAgent;
 
 use super::{View, Workspace};
-use crate::agents::setup::{self as agent_setup, Gap};
 use crate::code::Block;
 use crate::palette::Palette;
+use crate::setup::agent::{self as agent_setup, Gap};
 use crate::setup::{self, Fixer, SetupLine};
 
 /// What goes on when a fix is done.

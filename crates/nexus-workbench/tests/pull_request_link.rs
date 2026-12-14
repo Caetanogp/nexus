@@ -160,6 +160,92 @@ async fn a_session_saves_the_pull_request_its_agents_shell_opened() {
     let _ = std::fs::remove_dir_all(&s.root);
 }
 
+/// The agent's tools (`attach_pull_requests`, `detach_pull_requests`): a session takes on pull requests another session
+/// opened, and lets go of some, in a worktree and in its project's folder.
+#[tokio::test]
+async fn an_agent_attaches_and_detaches_several_pull_requests() {
+    const THIRD: &str = "https://github.com/example/other/pull/7";
+    let s = setup("pull-request-attach", bounded());
+    let own = root(
+        &s,
+        nexus_workbench::NewThread {
+            worktree: Some(NewWorktree::default()),
+            ..new_root(&s.project, "In a worktree")
+        },
+    )
+    .await;
+    let shared = root(&s, new_root(&s.project, "In the folder")).await;
+    let urls = |list: &[&str]| list.iter().map(|url| url.to_string()).collect::<Vec<_>>();
+
+    let attached = s
+        .workbench
+        .attach_pull_requests(&own.id, &urls(&[FIRST, SECOND, FIRST]))
+        .unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(pulls(&attached), (urls(&[FIRST, SECOND]), Some(SECOND.to_string())));
+    assert_eq!(attached.updated_at, own.updated_at, "attaching is not activity");
+    s.workbench
+        .attach_pull_requests(&own.id, &urls(&[THIRD]))
+        .unwrap_or_else(|e| panic!("{e}"));
+
+    let detached = s
+        .workbench
+        .detach_pull_requests(
+            &own.id,
+            &urls(&[THIRD, SECOND, "https://github.com/example/repo/pull/1"]),
+        )
+        .unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(
+        pulls(&detached),
+        (urls(&[FIRST]), Some(FIRST.to_string())),
+        "the latest is the last one left; one it never had changes nothing"
+    );
+    assert_eq!(
+        pulls(&thread(&s.workbench, &own.id)),
+        pulls(&detached),
+        "saved in the store"
+    );
+
+    let folder = s
+        .workbench
+        .attach_pull_requests(&shared.id, &urls(&[SECOND, FIRST]))
+        .unwrap_or_else(|e| panic!("{e}"));
+    assert!(folder.worktree.is_none());
+    assert_eq!(folder.pulls(), vec![SECOND, FIRST]);
+    let folder = s
+        .workbench
+        .detach_pull_requests(&shared.id, &urls(&[SECOND, FIRST]))
+        .unwrap_or_else(|e| panic!("{e}"));
+    assert!(folder.pulls().is_empty());
+    assert_eq!(folder.latest_pull(), None);
+
+    s.workbench.shutdown().await;
+    let _ = std::fs::remove_dir_all(&s.root);
+}
+
+#[test]
+fn removing_a_pull_request_leaves_the_last_one_as_the_latest() {
+    let mut worktree = nexus_workbench::event::Worktree {
+        path: "/w".into(),
+        branch: "b".into(),
+        base: "origin/main".into(),
+        removed: false,
+        pull_request: Some(FIRST.into()),
+        pull_requests: Vec::new(),
+        review: None,
+        changes: None,
+    };
+    assert!(!worktree.remove_pull(SECOND), "not its");
+    assert_eq!(worktree.pull_request.as_deref(), Some(FIRST));
+    assert!(worktree.remove_pull(FIRST), "an older session's one link");
+    assert!(worktree.pulls().is_empty() && worktree.pull_request.is_none());
+
+    worktree.add_pull(FIRST);
+    worktree.add_pull(SECOND);
+    assert!(worktree.remove_pull(SECOND));
+    assert_eq!(worktree.pulls(), vec![FIRST]);
+    assert_eq!(worktree.pull_request.as_deref(), Some(FIRST));
+}
+
 #[test]
 fn an_older_sessions_one_link_joins_the_list_first() {
     let mut worktree = nexus_workbench::event::Worktree {
@@ -170,6 +256,7 @@ fn an_older_sessions_one_link_joins_the_list_first() {
         pull_request: Some(FIRST.into()),
         pull_requests: Vec::new(),
         review: None,
+        changes: None,
     };
     assert_eq!(worktree.pulls(), vec![FIRST]);
     worktree.add_pull(SECOND);

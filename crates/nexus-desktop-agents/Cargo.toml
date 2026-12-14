@@ -1,0 +1,29 @@
+# The desktop app's coding agents feature: each session agent's own words and controls (`apps/desktop/ARCHITECTURE.md`,
+# step 4). Uses only the base crates. Every dependency at the app's versions.
+[package]
+name = "nexus-desktop-agents"
+description = "Nexus Desktop's per-agent words and controls: names, plans, sign-in and server setup."
+version = "0.1.0"
+edition = "2024"
+rust-version.workspace = true
+publish = false
+license = "MIT"
+
+[features]
+# Grok on the person's subscription. The app turns it on with its own `grok` feature.
+grok = ["nexus-workbench/grok"]
+# `grok_for_test`, for the app's tests. `cfg(test)` is set only for this crate's own tests.
+test-support = []
+
+[dependencies]
+nexus-client = { path = "../nexus-client", features = ["mcp"] }
+nexus-workbench = { path = "../nexus-workbench", features = ["opencode"] }
+nexus-desktop-core = { path = "../nexus-desktop-core" }
+nexus-desktop-ui = { path = "../nexus-desktop-ui" }
+# Grok's usage window ends (`grok/usage.rs`).
+chrono = { version = "=0.4.45", default-features = false, features = ["clock", "std"] }
+
+[dev-dependencies]
+gpui-kit = { version = "=0.9.0", features = ["tree-sitter-languages"] }
+nexus-desktop-ui = { path = "../nexus-desktop-ui", features = ["test-support"] }
+nexus-desktop-services = { path = "../nexus-desktop-services", features = ["test-support"] }

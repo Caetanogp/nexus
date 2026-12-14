@@ -110,7 +110,7 @@ fn workspace_with<'a>(
         );
         workspace._code_poll = gpui_kit::Task::ready(());
         workspace.auth = Auth::SignedIn;
-        workspace.open_chat.set_title(title.into());
+        workspace.open_chat.edit_head(cx, |head| head.set_title(title.into()));
         workspace.projects = vec![CodeProject {
             id: "project".into(),
             name: "project".into(),

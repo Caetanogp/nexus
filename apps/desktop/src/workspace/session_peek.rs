@@ -359,6 +359,8 @@ pub(super) fn frame(content: Div, has_pull: bool, palette: Palette, window: &Win
         .w(px(width).min((window.viewport_size().width - px(16.)).max(px(0.))))
         .max_h(px(560.).min((window.viewport_size().height - px(16.)).max(px(0.))))
         .overflow_y_scroll()
+        // It floats over the open session: the wheel scrolls the card, never the session under it.
+        .occlude()
         .whitespace_normal()
         .text_size(px(12.))
         .line_height(px(18.))

@@ -1,0 +1,23 @@
+# The desktop app's keep-awake worker: one OS inhibitor for the app, held while agents work
+# (`apps/desktop/ARCHITECTURE.md`, step 4). Uses the ui and services crates. Every dependency at the app's versions.
+[package]
+name = "nexus-desktop-keep-awake"
+description = "Nexus Desktop's keep-awake worker: what holds the computer awake, and the OS inhibitor."
+version = "0.1.0"
+edition = "2024"
+rust-version.workspace = true
+publish = false
+license = "MIT"
+
+[dependencies]
+gpui-kit = { version = "=0.9.0", features = ["tree-sitter-languages"] }
+nexus-desktop-core = { path = "../nexus-desktop-core" }
+nexus-desktop-ui = { path = "../nexus-desktop-ui" }
+nexus-desktop-services = { path = "../nexus-desktop-services" }
+nexus-remote = { path = "../nexus-remote" }
+nexus-workbench = { path = "../nexus-workbench", features = ["opencode"] }
+# OS idle-sleep and display inhibitors, held on one worker thread (Windows uses thread-local execution state).
+keepawake = "=0.6.1"
+serde_json = { version = "=1.0.157", features = ["preserve_order"] }
+tokio = { version = "=1.53.3", features = ["rt-multi-thread", "sync", "time", "process", "io-util", "macros"] }
+log = { version = "=0.4.35", features = ["std"] }

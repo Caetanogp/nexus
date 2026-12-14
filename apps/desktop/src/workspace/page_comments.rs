@@ -9,6 +9,11 @@
 //! the list hands the Workspace the scripts that draw the threads' pins and marks in the page. A thread is read and
 //! replied to in the comment card (`page_comment_card.rs`), which reads its threads from here: a click on a row opens
 //! it beside the list.
+//!
+//! A thread talks to Nexus in a side chat of the page's session on this computer, and the answers show in the thread:
+//! no chat opens (`page_comments_nexus.rs`).
+
+use std::collections::HashMap;
 
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::button::{Button, ButtonVariants};
@@ -22,12 +27,18 @@ use super::gateway_access::AccountGateway;
 use super::glyph;
 use super::page_canvas;
 use super::page_comment_anchors::{self as anchors, Anchor};
+use super::page_comment_answers::{self as answers, Answer};
 use super::page_comment_composer::{ComposerEvent, PageCommentComposer};
+use super::page_comment_nexus::NexusThreads;
 use super::page_comment_rules::{self as rules, Comments, Draft, Filter, Thread};
 use crate::gateway::Verb;
-use crate::model::SessionSummary;
+use crate::model::PageBlock;
 use crate::pages::ui;
 use crate::palette::Palette;
+
+#[path = "page_comments_nexus.rs"]
+mod nexus;
+pub(crate) use nexus::LocalAgent;
 
 /// The list's width, as the comment card's: the most it takes of the pane.
 pub(super) const POPOVER_WIDTH: f32 = 300.;
@@ -39,6 +50,7 @@ enum Load {
     Loading,
     Ready {
         comments: Comments,
+        /// `comments` with Nexus's answers, in threads.
         threads: Vec<Thread>,
     },
     Failed(String),
@@ -48,17 +60,15 @@ enum Load {
 
 /// What the Workspace hears: the threads, the open count or the button's place changed (and with them the page's pins
 /// and marks), the person closed the list, asked to see a thread's passage or pin in the page, opened a thread from a
-/// row, or Ask Nexus opened a chat on the page, with the instruction to send there.
+/// row, or Nexus answered and wrote a version newer than the one shown.
 pub(crate) enum RailEvent {
     Changed,
     Close,
     Focus(String),
     /// A row was clicked: its thread's card opens beside the list.
     Open(String),
-    Asked {
-        session: SessionSummary,
-        instruction: String,
-    },
+    /// Nexus's answer wrote this version of the page.
+    Wrote(PageBlock),
 }
 
 pub(crate) struct PageCommentsRail {
@@ -77,8 +87,12 @@ pub(crate) struct PageCommentsRail {
     /// The field at the foot, for a new thread on the whole page.
     composer: Entity<PageCommentComposer>,
     sending: bool,
-    /// The thread Ask Nexus is running on.
-    asking: Option<String>,
+    /// Each thread's chat with Nexus, and the comments waiting for it.
+    nexus: NexusThreads,
+    /// Nexus's answers, by the comment each answers.
+    answers: HashMap<String, Answer>,
+    /// The side chats the threads talk to on this computer, and what runs them (`page_comments_nexus.rs`).
+    local: nexus::Local,
     /// Why the last change of ours did not go through.
     error: Option<String>,
     scroll: ScrollHandle,
@@ -88,6 +102,7 @@ pub(crate) struct PageCommentsRail {
 impl EventEmitter<RailEvent> for PageCommentsRail {}
 
 impl PageCommentsRail {
+    /// The list for page `page_id` shown at `version`.
     pub(crate) fn new(
         gateway: AccountGateway,
         page_id: String,
@@ -101,6 +116,7 @@ impl PageCommentsRail {
             let ComposerEvent::Send = event;
             this.send(window, cx);
         });
+        let local = nexus::Local::for_page(&page_id);
         let mut rail = Self {
             gateway,
             page_id,
@@ -112,7 +128,9 @@ impl PageCommentsRail {
             active: None,
             composer,
             sending: false,
-            asking: None,
+            nexus: NexusThreads::default(),
+            answers: HashMap::new(),
+            local,
             error: None,
             scroll: ScrollHandle::new(),
             _field: subscription,
@@ -161,16 +179,18 @@ impl PageCommentsRail {
     }
 
     /// What the page runs to draw the threads: a canvas's pins (with the one being placed and the one shown), and a
-    /// doc's marked passages. Places only, never a comment's text. Empty until the comments are read.
-    pub(crate) fn page_scripts(&self) -> Vec<String> {
+    /// doc's marked passages. Places only, never a comment's text. Empty until the comments are read. The pins show
+    /// only in comment mode (`mode`): out of it the page gets none, so it reads as the page.
+    pub(crate) fn page_scripts(&self, mode: bool) -> Vec<String> {
         let Load::Ready { threads, .. } = &self.load else {
             return Vec::new();
         };
         let draft = match &self.anchor {
-            Some(Anchor::Pin { pin, .. }) => Some(pin),
+            Some(Anchor::Pin { pin, .. }) if mode => Some(pin),
             _ => None,
         };
-        let pins = anchors::pins_message(threads, self.version, draft, self.active.as_deref());
+        let pinned: &[Thread] = if mode { threads } else { &[] };
+        let pins = anchors::pins_message(pinned, self.version, draft, self.active.as_deref());
         vec![
             page_canvas::to_page(&pins),
             page_canvas::mark_quotes(&anchors::quote_marks(threads)),
@@ -227,34 +247,22 @@ impl PageCommentsRail {
             .request_typed(Verb::Post, nexus_client::page_comments::list(&self.page_id), Some(body))
     }
 
-    /// Ask Nexus to make the change thread `id` asks for. Gateway posts a reply in the thread and opens a chat of yours
-    /// on the page; the Workspace goes there and sends the instruction it answers.
-    pub(crate) fn ask_thread(&mut self, id: String, cx: &mut Context<Self>) {
-        if self.asking.is_some() {
-            return;
+    /// The page shows `version` now: Nexus wrote it, or the reader picked it. The list, its threads and Nexus's
+    /// conversations stay as they are.
+    pub(crate) fn set_version(&mut self, version: Option<u32>, cx: &mut Context<Self>) {
+        if self.version != version {
+            self.version = version;
+            cx.emit(RailEvent::Changed);
+            cx.notify();
         }
-        let request =
-            self.gateway
-                .request_typed(Verb::Post, nexus_client::page_comments::ask(&self.page_id, &id), None);
-        self.asking = Some(id);
-        self.error = None;
-        cx.spawn(async move |this, cx| {
-            let answer = request.await;
-            // Fails only when the list closed meanwhile.
-            this.update(cx, |this, cx| {
-                this.asking = None;
-                match answer.map(|asked| asked_chat(&asked)) {
-                    Ok(Some((session, instruction))) => cx.emit(RailEvent::Asked { session, instruction }),
-                    Ok(None) => this.error = Some("Gateway sent no chat for it.".into()),
-                    Err(error) => this.error = Some(failure(&error, "Nexus was not asked.")),
-                }
-                // Gateway posted a reply in the thread.
-                this.reload(cx);
-                cx.notify();
-            })
-            .ok();
-        })
-        .detach();
+    }
+
+    /// Gather the threads again, with Nexus's answers.
+    fn thread_again(&mut self, cx: &mut Context<Self>) {
+        if let Load::Ready { comments, threads } = &mut self.load {
+            *threads = rules::threads(&answers::with_answers(&comments.comments, &self.answers));
+        }
+        cx.emit(RailEvent::Changed);
         cx.notify();
     }
 
@@ -321,7 +329,7 @@ impl PageCommentsRail {
         self.load = match answer {
             Ok(answer) => match serde_json::from_value::<Comments>(answer) {
                 Ok(comments) => {
-                    let threads = rules::threads(&comments.comments);
+                    let threads = rules::threads(&answers::with_answers(&comments.comments, &self.answers));
                     Load::Ready { comments, threads }
                 }
                 Err(error) => {
@@ -339,6 +347,7 @@ impl PageCommentsRail {
         };
         let owner = self.owner();
         self.composer.update(cx, |composer, cx| composer.set_owner(owner, cx));
+        self.read_sides(cx);
         cx.emit(RailEvent::Changed);
         cx.notify();
     }
@@ -376,9 +385,9 @@ impl PageCommentsRail {
                     Ok(answer) => {
                         this.composer.update(cx, |composer, cx| composer.clear(window, cx));
                         this.anchor = None;
-                        // Posted first, then asked: Nexus reads the thread as it is now.
+                        // Posted first, then sent: Nexus reads the thread with it.
                         if ask && let Some(id) = answer["id"].as_str().filter(|id| anchors::thread_id(id)) {
-                            this.ask_thread(id.to_string(), cx);
+                            this.ask_nexus(id.to_string(), id.to_string(), text.trim().to_string(), cx);
                         }
                     }
                     Err(error) => this.error = Some(failure(&error, "Your comment was not sent.")),
@@ -441,11 +450,6 @@ impl PageCommentsRail {
         self.filter = Filter::showing_resolved(show);
         cx.notify();
     }
-}
-
-/// The chat an Ask Nexus answer opened, and the instruction to send there.
-fn asked_chat(asked: &Value) -> Option<(SessionSummary, String)> {
-    SessionSummary::from_json(&asked["session"]).zip(crate::model::text(asked, "instruction"))
 }
 
 /// What a refused change says: Gateway's own reason when it has one we word, else `fallback`.

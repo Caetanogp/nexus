@@ -1,0 +1,23 @@
+# The desktop app's rich Markdown: math and diagrams drawn by a small web page in the app's web host
+# (`apps/desktop/ARCHITECTURE.md`, step 4). Uses the ui crate and the web crate. Every dependency at the app's versions.
+[package]
+name = "nexus-desktop-rich-text"
+description = "Nexus Desktop's rich Markdown: math and diagrams in a web view, with a corner to copy or show the code."
+version = "0.1.0"
+edition = "2024"
+rust-version.workspace = true
+publish = false
+license = "MIT"
+
+[dependencies]
+gpui-kit = { version = "=0.9.0", features = ["tree-sitter-languages"] }
+nexus-desktop-ui = { path = "../nexus-desktop-ui" }
+nexus-desktop-web = { path = "../nexus-desktop-web" }
+serde_json = { version = "=1.0.157", features = ["preserve_order"] }
+base64 = "=0.22.1"
+
+[dev-dependencies]
+# GPUI's test platform (`TestAppContext`) for the block's tests.
+gpui-pre = { version = "=0.3.11", features = ["test-support"] }
+nexus-desktop-ui = { path = "../nexus-desktop-ui", features = ["test-support"] }
+nexus-desktop-web = { path = "../nexus-desktop-web", features = ["test-support"] }

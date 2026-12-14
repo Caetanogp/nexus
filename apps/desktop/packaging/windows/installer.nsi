@@ -4,8 +4,8 @@
 ;
 ; package.ps1 defines VERSION, STAGE (the folder with the exe and CEF's files), ICON and OUTFILE.
 ;
-; The app's updater (src/services/updates/install.rs) runs it as `setup.exe /S /UPDATE` and quits. /UPDATE waits for that copy
-; to close, then starts the new version when the install is done.
+; The app's updater (crates/nexus-desktop-services/src/updates/install.rs) runs it as `setup.exe /S /UPDATE` and quits.
+; /UPDATE waits for that copy to close, then starts the new version when the install is done.
 ;
 ; Builds before the rename were "Nexus GPUI", in %LOCALAPPDATA%\Programs\Nexus GPUI. Install removes that folder and its
 ; shortcut. The uninstall key keeps its old name, NexusGPUI, so Settings > Apps lists one entry, not two.

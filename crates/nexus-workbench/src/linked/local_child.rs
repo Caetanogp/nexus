@@ -16,10 +16,13 @@
 
 use futures::future::BoxFuture;
 use nexus_client::computers;
+use nexus_client::sessions::{Location, Session};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
-use super::cloud::{CloudRefusal, CloudState};
+use super::cloud::CloudRefusal;
+use super::results::turn_result_text;
+use super::{Link, SPAWNED_BY_AGENT};
 use crate::event::{PermissionMode, SessionAgent, TurnStatus, Via, WbEvent};
 use crate::project_lookup::github_repo;
 use crate::{NewThread, NewWorktree, Workbench};
@@ -36,35 +39,8 @@ pub struct Queued {
     pub inputs: Vec<Input>,
 }
 
-/// A local session as Gateway answers it. Only the fields this computer reads.
-#[derive(Debug, Clone, PartialEq, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct LocalSession {
-    pub id: String,
-    pub state: CloudState,
-    #[serde(default)]
-    pub location: Option<String>,
-    #[serde(default)]
-    pub computer: Option<ComputerRef>,
-    #[serde(default)]
-    pub repo: Option<String>,
-    #[serde(default)]
-    pub agent: Option<String>,
-    #[serde(default)]
-    pub model: Option<String>,
-    #[serde(default)]
-    pub title: Option<String>,
-    #[serde(default)]
-    pub payer: Option<String>,
-    #[serde(default)]
-    pub thread_id: Option<String>,
-}
-
-/// The computer that runs a local session.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-pub struct ComputerRef {
-    pub id: String,
-}
+/// A local session as Gateway answers it.
+pub type LocalSession = Session;
 
 /// One input to deliver, in `seq` order.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -117,7 +93,7 @@ pub struct Turn {
     pub seq: i64,
     /// `completed`, `interrupted` or `error`.
     pub status: String,
-    /// The agent's last top-level text in the turn, else the turn's error.
+    /// The failure reason or the agent's last top-level text in the turn.
     pub text: String,
 }
 
@@ -198,7 +174,7 @@ impl Pass {
         match (self, live) {
             (Pass::NotOffered, _) => std::time::Duration::from_secs(300),
             (Pass::Offered, true) => crate::session_sync::LIVE_BACKSTOP,
-            (Pass::Offered, false) => std::time::Duration::from_secs(10),
+            (Pass::Offered, false) => std::time::Duration::from_secs(20),
         }
     }
 }
@@ -332,7 +308,8 @@ impl Workbench {
             return None;
         };
         let since = ends.get(1).map_or(0, |previous| previous.seq);
-        let text = reader.last_text(thread, since, end.seq).ok().flatten();
+        let text = turn_result_text(*status, error.as_deref(), || reader.last_text(thread, since, end.seq))
+            .unwrap_or_else(|_| error.clone());
         let status = match status {
             TurnStatus::Completed => "completed",
             TurnStatus::Interrupted => "interrupted",
@@ -342,12 +319,7 @@ impl Workbench {
             fencing_token: 0,
             seq: end.seq,
             status: status.into(),
-            text: text
-                .or_else(|| error.clone())
-                .unwrap_or_default()
-                .chars()
-                .take(MAX_TURN_TEXT)
-                .collect(),
+            text: text.unwrap_or_default().chars().take(MAX_TURN_TEXT).collect(),
         })
     }
 
@@ -415,7 +387,7 @@ impl Workbench {
         computer: &str,
         prompt: Option<&str>,
     ) -> Result<String, String> {
-        let mine = session.location.as_deref() == Some("local")
+        let mine = session.location == Some(Location::Local)
             && session.computer.as_ref().is_some_and(|own| own.id == computer)
             && !session.state.ended();
         if !mine {
@@ -446,7 +418,7 @@ impl Workbench {
             text: prompt.to_string(),
             images: Vec::new(),
             worktree: Some(NewWorktree::default()),
-            parent: None,
+            parent: self.parent_link(session),
             orchestration: false,
             name: None,
         };
@@ -455,6 +427,19 @@ impl Workbench {
             log(format_args!("a local child's thread was not recorded: {error}"));
         }
         Ok(summary.id)
+    }
+
+    /// The link to the session that started `session`, when this computer runs that session as a local child. Another
+    /// parent leaves the link to the sidebar (`code::cloud_children::nest`), which files Gateway's own tree. A thread
+    /// that merely lists the session is no link: resume and fork leave two threads listing one session.
+    fn parent_link(&self, session: &LocalSession) -> Option<Link> {
+        let parent = session.parent_session_id.as_deref()?;
+        let thread = self.store().thread_of_local_child(parent).ok().flatten()?;
+        Some(Link {
+            thread_id: thread,
+            spawned_by: SPAWNED_BY_AGENT.into(),
+            group_id: None,
+        })
     }
 
     /// This computer's id, as its presence and its queue name it.

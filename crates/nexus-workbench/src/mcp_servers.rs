@@ -250,7 +250,6 @@ impl SessionMcp {
     }
 
     /// Whether Nexus added its built-in server to the session's launch entries.
-    #[cfg(feature = "opencode")]
     pub(crate) fn has_builtin_nexus(&self) -> bool {
         self.app_servers.nexus && self.servers.iter().any(|server| server["name"] == BUILTIN)
     }
@@ -638,6 +637,11 @@ pub fn builtin(servers: &[McpServer], program: &str, gateway: &str, token: &str)
     Some((server, Values::from([(BUILTIN.into(), values)])))
 }
 
+#[cfg(any(feature = "opencode", feature = "memory-mcp"))]
+mod antigravity_grants;
+#[cfg(any(feature = "opencode", feature = "memory-mcp"))]
+pub use antigravity_grants::{ANTIGRAVITY_GRANT_SERVERS, antigravity_allow_rules};
+
 /// Built-in Nexus tools that can run without approval. Ask can spend model budget.
 #[cfg(any(feature = "opencode", feature = "memory-mcp"))]
 pub fn nexus_tools_safe_without_approval() -> std::collections::BTreeSet<String> {
@@ -688,6 +692,24 @@ pub fn with_shared_memory(
     if let Ok(store) = nexus_agent_memory::Store::local() {
         add_memory_env(server, values, agent, session, sharing, &store);
     }
+}
+
+/// A cloud session's memory tools on the read-only copy at `root` (`nexus_agent_memory::Store::install_copy`): they
+/// read it at each call, so a copy the app sends after the agent starts still reaches it.
+pub fn with_memory_copy(server: &mut McpServer, values: &mut Values, agent: SessionAgent, session: &str, root: &Path) {
+    use nexus_agent_memory::tools::{AGENT_ENV, COPY_ENV, ROOT_ENV, SESSION_ENV};
+    let Some(root) = root.to_str() else {
+        return;
+    };
+    // Codex forwards only the configured names to stdio servers.
+    server
+        .secrets
+        .extend([AGENT_ENV.into(), SESSION_ENV.into(), ROOT_ENV.into(), COPY_ENV.into()]);
+    let own = values.entry(server.name.clone()).or_default();
+    own.insert(AGENT_ENV.into(), agent.as_str().into());
+    own.insert(SESSION_ENV.into(), session.into());
+    own.insert(ROOT_ENV.into(), root.into());
+    own.insert(COPY_ENV.into(), "1".into());
 }
 
 fn add_memory_env(
@@ -846,6 +868,18 @@ mod tests {
     use super::*;
 
     #[test]
+    fn unsupported_cloud_tools_have_a_notice() {
+        let session = SessionMcp {
+            cloud_without_tools: true,
+            ..SessionMcp::default()
+        };
+        assert_eq!(
+            session.unavailable_notice().as_deref(),
+            Some("This agent does not receive Nexus tools on cloud machines.")
+        );
+    }
+
+    #[test]
     fn debug_shows_names_never_secret_values() {
         let launchable = Launchable {
             command: "nexus".into(),
@@ -959,6 +993,56 @@ mod tests {
         }
         assert!(env.contains(&(ROOT_ENV.into(), root.display().to_string())));
         assert!(env.contains(&(SHARING_ENV.into(), sharing.as_str().into())));
+        std::fs::remove_dir_all(root).expect("remove fixture");
+    }
+
+    #[test]
+    fn acp_launchers_deliver_memory_env_to_the_builtin_server() {
+        use nexus_agent_memory::tools::{AGENT_ENV, ROOT_ENV, SESSION_ENV, SHARING_ENV};
+        use nexus_agent_memory::{Sharing, Store};
+
+        let root = std::env::temp_dir().join(format!("nexus-acp-memory-launch-{}", uuid::Uuid::new_v4()));
+        let store = Store::new(root.clone());
+        store.set_enabled(true).expect("enable shared memory");
+        for agent in [
+            SessionAgent::Antigravity,
+            #[cfg(feature = "grok")]
+            SessionAgent::Grok,
+            #[cfg(feature = "opencode")]
+            SessionAgent::Opencode,
+        ] {
+            let (mut server, mut values) =
+                builtin(&[], "/opt/nexus", "https://example.test", "fixture").expect("built-in server");
+            add_memory_env(
+                &mut server,
+                &mut values,
+                agent,
+                "test-session",
+                Sharing::Repository,
+                &store,
+            );
+
+            let servers = session(agent, &[server], &values).expect("ACP server configuration");
+            let entries = session_entries("/opt/nexus", "127.0.0.1:4123", "launch-token", &servers);
+            let [entry] = entries.servers.as_slice() else {
+                panic!("expected one ACP server entry for {agent:?}");
+            };
+            let name = entry["name"].as_str().expect("server name");
+            assert_eq!(name, BUILTIN);
+            assert_eq!(entry["args"], serde_json::json!([launch_arg(name)]));
+            assert_eq!(
+                entry["env"],
+                serde_json::json!([
+                    {"name": APP_ADDRESS_VAR, "value": "127.0.0.1:4123"},
+                    {"name": APP_TOKEN_VAR, "value": "launch-token"},
+                ])
+            );
+            let env = &servers.launchable[name].env;
+            assert_eq!(env[AGENT_ENV], agent.as_str());
+            assert_eq!(env[SESSION_ENV], "test-session");
+            assert_eq!(env[ROOT_ENV], root.to_str().expect("UTF-8 store path"));
+            assert_eq!(env[SHARING_ENV], Sharing::Repository.as_str());
+        }
         std::fs::remove_dir_all(root).expect("remove fixture");
     }
 

@@ -107,13 +107,11 @@ fn refuse(reason: Refusal, verified: bool) -> Unopened {
 }
 
 /// A lease's refusal: [`THREAD_GONE`] when Gateway no longer has the thread, so the run stops publishing its lease.
+/// Any 410 says so: Gone is final, whatever its code.
 fn lease_refusal(error: &ClientError) -> String {
     match error {
         ClientError::Core(core)
-            if matches!(
-                (core.status, core.code.as_deref()),
-                (410, Some("thread_deleted")) | (404, Some("thread_not_found"))
-            ) =>
+            if core.status == 410 || (core.status, core.code.as_deref()) == (404, Some("thread_not_found")) =>
         {
             THREAD_GONE.to_string()
         }
@@ -673,7 +671,7 @@ mod tests {
             nexus_client::Transport::Unreachable("offline".into())
         )));
         // A lease for a thread Gateway no longer has ends the run's control; anything else is retried later.
-        for (status, code) in [(410, "thread_deleted"), (404, "thread_not_found")] {
+        for (status, code) in [(410, "thread_deleted"), (410, "gone"), (404, "thread_not_found")] {
             assert_eq!(lease_refusal(&error(status, code)), THREAD_GONE, "{status} {code}");
         }
         for (status, code) in [(404, "not_found"), (429, "rate_limited"), (409, "code_runner_changed")] {

@@ -18,9 +18,15 @@ keywords = ["nexus-monorepo", "-service"]
 
 [[rules]]
 id = "internal-ticket-id"
-description = "An internal tracker id (ENG-n)."
-regex = '''\bENG-[0-9]+\b'''
-keywords = ["eng-"]
+description = "An internal tracker id (ENG-n, INF-n)."
+regex = '''\b(?:ENG|INF)-[0-9]+\b'''
+keywords = ["eng-", "inf-"]
+
+[[rules]]
+id = "agent-session-link"
+description = "A link to a private Claude Code session. Only its owner can open it."
+regex = '''claude\.ai/code/session_[A-Za-z0-9]+'''
+keywords = ["claude.ai/code/session_"]
 
 [[rules]]
 id = "linear-link"
@@ -40,7 +46,7 @@ regexes = ['''linear\.app/x/issue/ACME-12''']
 # answer. A vendor URL, not a workspace. Line scoped, so a workspace link in the file still fires.
 [[rules.allowlists]]
 condition = "AND"
-paths = ['''(^|/)src/pages/connectors/tests\.rs$''']
+paths = ['''(^|/)nexus-desktop-pages/src/connectors/tests\.rs$''']
 regexTarget = "line"
 regexes = ['''https://linear\.app/oauth/authorize\?x=1''']
 

@@ -381,6 +381,51 @@ async fn a_refused_token_or_a_missing_route_waits_the_long_time() {
     }
 }
 
+/// A wake writes a fresh token to the credentials file and revokes the old one: a refused line dials again at once
+/// with the fresh token, not after the long refused wait.
+#[tokio::test]
+async fn a_fresh_token_in_the_credentials_file_dials_again_at_once() {
+    const STALE: &str = "nx_stale_machine_token";
+    let running = start("relay-fresh-token");
+    let state = Arc::new(Mutex::new(State::default()));
+    let port = fake_gateway(state.clone()).await;
+    let sources = sources_with(&running.root, port, MACHINE, STALE);
+    let (stop, stopped) = watch::channel(false);
+    let line_out = tokio::spawn(nexus_host::relay::run_with(
+        running.server.clone(),
+        sources.clone(),
+        stopped,
+        fast(),
+    ));
+    until("the refused first dial", || {
+        state
+            .lock()
+            .is_ok_and(|s| s.seen.iter().any(|(_, auth)| auth == &format!("Bearer {STALE}")))
+    })
+    .await;
+    // `fast().refused` is 60 s, so only the fresh token can bring the next dial in time.
+    Credentials {
+        gateway: format!("http://127.0.0.1:{port}"),
+        token: MACHINE_TOKEN.into(),
+        org: Some("org".into()),
+        label: "box".into(),
+    }
+    .save(&sources.credentials)
+    .unwrap_or_else(|e| panic!("{e}"));
+    until("a dial with the fresh token", || {
+        state.lock().is_ok_and(|s| {
+            s.seen.iter().any(|(path, auth)| {
+                *path == format!("/v1/cloud/machines/{MACHINE}/host") && auth == &format!("Bearer {MACHINE_TOKEN}")
+            })
+        })
+    })
+    .await;
+    let _ = stop.send(true);
+    let _ = tokio::time::timeout(Duration::from_secs(5), line_out).await;
+    let _ = running.stop.send(true);
+    let _ = std::fs::remove_dir_all(&running.root);
+}
+
 /// A person's own server (`login --pair`) is not a cloud machine: it takes the app's machine setup and
 /// applies none of it, so no cloud instructions, agent credentials or git settings land on someone's own computer.
 /// The answer is a success, because the app drops a connection whose setup fails.
@@ -408,4 +453,66 @@ async fn a_paired_server_applies_no_cloud_machine_setup() {
     assert!(!running.root.join("agent.env").exists());
     assert!(!running.root.join("home/.claude/CLAUDE.md").exists());
     assert!(!running.root.join("home/.codex/AGENTS.md").exists());
+}
+
+/// `host_memory`: a cloud machine keeps the read-only copy of the person's notes that the app sends with a new session,
+/// and an empty copy removes it. A host that is no cloud machine keeps none.
+#[tokio::test]
+async fn a_cloud_machine_keeps_the_notes_copy_and_a_server_refuses_it() {
+    let running = start("memcopy");
+    let call = |args: serde_json::Value| nexus_workbench::api::Request {
+        id: 1,
+        call: nexus_workbench::provision::MEMORY_CALL.to_string(),
+        args,
+    };
+    let copy = json!({
+        "notes": [{
+            "id": "6f1c1a52-6d8e-4a8e-9c0a-2b7f5d1e3a10",
+            "scope": "shared",
+            "source": { "kind": "session", "agent": "claude", "session": "s" },
+            "created_at": 1,
+            "text": "Run the tests with just test",
+        }],
+        "leftOut": 3,
+    });
+    let store = nexus_agent_memory::Store::new(running.root.join(nexus_host::files::MEMORY_COPY));
+
+    let refused = running
+        .server
+        .answer(call(copy.clone()), nexus_host::server::Peer::Relayed)
+        .await;
+    assert!(
+        matches!(refused.answer, nexus_workbench::api::Answer::Error(_)),
+        "{refused:?}"
+    );
+    assert!(!store.root().exists());
+
+    std::fs::write(
+        running.root.join("cloud.json"),
+        json!({ "machineId": MACHINE, "gatewayUrl": "http://127.0.0.1:1" }).to_string(),
+    )
+    .unwrap_or_else(|e| panic!("{e}"));
+    let kept = running
+        .server
+        .answer(call(copy), nexus_host::server::Peer::Relayed)
+        .await;
+    match kept.answer {
+        nexus_workbench::api::Answer::Ok(report) => assert_eq!(report, json!({ "notes": 1, "leftOut": 3 })),
+        other => panic!("{other:?}"),
+    }
+    let notes = store.entries(None).unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(notes.len(), 1);
+    assert_eq!(notes[0].text, "Run the tests with just test");
+    assert_eq!(store.copy_mark(), Some(nexus_agent_memory::CopyMark { left_out: 3 }));
+
+    let removed = running
+        .server
+        .answer(call(json!({ "notes": [] })), nexus_host::server::Peer::Relayed)
+        .await;
+    assert!(
+        matches!(removed.answer, nexus_workbench::api::Answer::Ok(_)),
+        "{removed:?}"
+    );
+    assert!(!store.enabled().unwrap_or(true));
+    assert_eq!(store.copy_mark(), None);
 }

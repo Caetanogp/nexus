@@ -59,7 +59,7 @@ impl Workspace {
 
     fn render_empty_row(&self, entry: Entry, palette: Palette, cx: &mut Context<Self>) -> Stateful<Div> {
         let slug = entry.slug();
-        let refusal = self.entry_refusal(entry);
+        let refusal = self.entry_refusal(entry, cx);
         let caption = refusal.map(str::to_string).or_else(|| self.empty_caption(entry));
         h_flex()
             .id(SharedString::from(format!("workbench-empty-{slug}")))

@@ -1,15 +1,12 @@
 //! Installed native close callbacks and constructor rollback around real source-qualified Files views.
 use super::source_ingress::{click, draw};
 use super::*;
-use crate::side::{
-    file_view::{FileView, FileViewState},
-    files::FilesState,
-};
+use crate::side::{file_view::FileView, files::FilesState};
 use std::{cell::RefCell, collections::HashSet, rc::Rc};
 
 pub(super) fn isolate_navigation(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) {
     workspace.update(cx, |workspace, _| {
-        workspace.navigation_place_sink = Some(Rc::new(RefCell::new(vec![])))
+        workspace.journal.place_sink = Some(Rc::new(RefCell::new(vec![])))
     });
 }
 /// Set real user control state through the guarded constructor; file lists and previews still read actual bytes.
@@ -22,19 +19,11 @@ pub(super) fn selection(
     std::fs::create_dir_all(source.folder.join("src/expanded")).expect("real nested folder");
     std::fs::write(source.folder.join("src/expanded/code.rs"), "first line\nsecond line\n")
         .expect("real selected file");
-    let state = FilesState {
-        query: "src".into(),
-        all: true,
-        expanded: HashSet::from(["src".into(), "src/expanded".into()]),
-        scroll_top: 1,
-        open: Some(FileViewState {
-            path: "src/expanded/code.rs".into(),
-            line: Some(2),
-            source: true,
-            zoom: false,
-            pdf_page: None,
-        }),
-    };
+    let mut state = FilesState::default();
+    state.query.push_str("src");
+    state.all = true;
+    state.expanded = HashSet::from(["src".into(), "src/expanded".into()]);
+    state.scroll_top = 1;
     let (_, place, guard) = workspace.read_with(cx, |workspace, cx| {
         workspace
             .files_attached_source(THREAD, cx)
@@ -42,17 +31,22 @@ pub(super) fn selection(
     });
     files.update_in(cx, |files, window, cx| {
         files.retire(cx);
-        *files = Files::restore(place, state.clone(), guard, window, cx);
+        *files = Files::restore(place, state, guard, window, cx);
+        files.open_at("src/expanded/code.rs".into(), Some(2), window, cx);
     });
     cx.run_until_parked();
     files.read_with(cx, |files, cx| {
-        assert_eq!(files.snapshot(cx), state);
+        let state = files.snapshot(cx);
+        assert_eq!(state.query, "src");
+        assert!(state.all);
+        assert_eq!(state.expanded, HashSet::from(["src".into(), "src/expanded".into()]));
+        assert_eq!(state.scroll_top, 1);
         assert_eq!(
             files.fixture_preview_text(cx).as_deref(),
             Some("first line\nsecond line\n")
         );
-    });
-    state
+        state
+    })
 }
 #[gpui_kit::test]
 fn actual_move_chip_preserves_nondefault_state_and_repeat_reuses_the_native_owner(cx: &mut TestAppContext) {
@@ -180,7 +174,7 @@ fn another_exact_reader_without_fresh_runs_can_focus_the_existing_detached_owner
     let (reader, cx) = fixture(cx, &probe);
     let handle = reader.update_in(cx, |reader, window, cx| {
         install_source(reader, &source.source(), &rpc);
-        reader.files_fixture_runs = None;
+        reader.returns.files_runs = None;
         select(reader, THREAD, window, cx);
         assert!(reader.runs(THREAD).is_none());
         window.window_handle()
@@ -208,7 +202,7 @@ fn initial_unregistered_reader_only_files_and_held_preview_retire_on_real_source
     let (workspace, cx) = fixture(cx, &probe);
     let (source_window, files, place, guard) = workspace.update_in(cx, |workspace, window, cx| {
         install_source(workspace, &source.source(), &rpc);
-        workspace.files_fixture_runs = None;
+        workspace.returns.files_runs = None;
         select(workspace, THREAD, window, cx);
         assert!(workspace.runs(THREAD).is_none());
         let files = workspace
@@ -252,7 +246,7 @@ fn initial_unregistered_reader_only_files_and_held_preview_retire_on_real_source
     let (fresh, cx) = fixture(cx, &probe);
     let (fresh_window, fresh_files) = fresh.update_in(cx, |workspace, window, cx| {
         install_source(workspace, &source.source(), &rpc);
-        workspace.files_fixture_runs = None;
+        workspace.returns.files_runs = None;
         select(workspace, THREAD, window, cx);
         (
             window.window_handle(),

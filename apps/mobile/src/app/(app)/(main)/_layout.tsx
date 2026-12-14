@@ -1,7 +1,6 @@
 import { Stack, router, useRoute } from "expo-router";
 import { Platform, Pressable, StyleSheet, useColorScheme } from "react-native";
 import { useReducedMotion } from "react-native-reanimated";
-import { ERRANDS_ON } from "@/agent-errands";
 import { ToastProvider } from "@/toast";
 import { haptic } from "@/haptics";
 import { Icon } from "@/icon";
@@ -64,12 +63,8 @@ export default function MainLayout() {
             (`settings-group/[key]`, titled with the row's name), as the desktop's Settings groups them. */}
         <Stack.Screen name="settings-group/[key]" options={{ title: "", ...grouped }} />
         <Stack.Screen name="privacy" options={{ title: "Privacy", ...grouped }} />
+        <Stack.Screen name="hidden-content" options={{ title: "Hidden people and content", ...grouped }} />
         <Stack.Screen name="assistant-settings" options={{ title: "Nexus", ...grouped }} />
-        {/* The errands and their History (A12), and Projects (A14), from the Assistant's menu. A build without
-            errands has no such routes (`scripts/route-blocklist.js`), so it declares no screens for them. */}
-        {ERRANDS_ON ? <Stack.Screen name="errands" options={{ title: "Errands", ...grouped }} /> : null}
-        {ERRANDS_ON ? <Stack.Screen name="assistant-projects" options={{ title: "Projects", ...grouped }} /> : null}
-        {ERRANDS_ON ? <Stack.Screen name="assistant-project" options={{ title: "", ...grouped }} /> : null}
         <Stack.Screen name="about" options={{ title: "About", ...grouped }} />
         <Stack.Screen name="profile" options={{ title: "Profile" }} />
         <Stack.Screen name="appearance" options={{ title: "Appearance" }} />

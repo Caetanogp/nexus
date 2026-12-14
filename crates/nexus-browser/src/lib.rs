@@ -13,8 +13,9 @@ pub mod profile;
 /// read, click, type and element picker (`window.__nxPreview`). It has no Nexus bridge, credential or app state.
 pub const PAGE_SCRIPT: &str = include_str!("page.js");
 
-/// The most tabs one session's browser holds. Its sign-in popups have the same limit.
-pub const MAX_TABS: usize = 8;
+/// The most tabs one session's browser holds: the Workbench's browser tab limit. Its sign-in popups have the same
+/// limit.
+pub const MAX_TABS: usize = 20;
 
 /// Whether a sign-in popup may open or go to `url`: a blank page, or a web address. Never the app's own pages, a file
 /// or a script, so a popup gains no app or file access.

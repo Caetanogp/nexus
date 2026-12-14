@@ -118,6 +118,12 @@ pub fn mode_label(mode: PermissionMode) -> &'static str {
     }
 }
 
+/// The transcript's one-line marker where a session's permission mode changed: "Mode: Auto". The change applies to
+/// that session alone.
+pub fn mode_notice(mode: PermissionMode) -> String {
+    format!("Mode: {}", mode_label(mode))
+}
+
 fn session_route(agent: SessionAgent, via: Via) -> &'static str {
     match via {
         Via::Subscription => agent.configured_provider().unwrap_or_else(|| route(via)),

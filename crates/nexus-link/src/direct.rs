@@ -3,18 +3,26 @@
 //! and link-local addresses. The port is the computer's own, chosen once at random and kept in its store. A peer that
 //! does not finish the handshake gets nothing; at most 16 handshakes wait at once, and one address may start 10 a
 //! minute. The interfaces are read again every minute, so a new network is served without a restart.
+//!
+//! The same port also speaks TLS (`wss://<addr>:<port>/v1/link`, LINK.md 10.9), for phones that refuse cleartext. The
+//! listener peeks at the first byte of each connection without consuming it: `0x16` (a TLS handshake record) is a TLS
+//! server handshake with this computer's self-signed certificate ([`crate::direct_tls`]), then the WebSocket upgrade
+//! inside it; anything else is the plain upgrade. TLS adds no trust: the link's own handshake still authenticates both
+//! ends. One deadline ([`channel::AUTH_DEADLINE`]) runs from the accept to an accepted link, TLS included.
 
 use std::collections::{HashMap, VecDeque};
 use std::net::{IpAddr, SocketAddr};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{Semaphore, watch};
 use tokio::time::Instant;
 use tokio_tungstenite::tungstenite::handshake::server::{ErrorResponse, Request, Response};
 
-use crate::channel::{self, Opened, Responder, Verifier};
+use crate::channel::{self, Accepted, Responder, Verifier};
+use crate::direct_tls::Tls;
 
 /// The path the listener answers on.
 pub const PATH: &str = "/v1/link";
@@ -157,16 +165,18 @@ pub trait Direct: Send + Sync + 'static {
     /// Checks the phones that dial from `from`: an unknown device's directory reads are limited per address.
     fn verifier(&self, from: SocketAddr) -> Arc<dyn Verifier>;
     /// A phone linked directly.
-    fn linked(&self, opened: Opened, from: SocketAddr);
+    fn linked(&self, accepted: Accepted, from: SocketAddr);
 }
 
 /// Listens until `stop` turns true. `port` is the stored port; when another program holds it, a new one is chosen and
-/// `chosen` is told, so the computer stores it. `urls` follows the addresses served.
+/// `chosen` is told, so the computer stores it. `urls` follows the addresses served (`ws://`). With `tls`, each port
+/// also speaks TLS.
 pub async fn run(
     direct: Arc<dyn Direct>,
     port: u16,
     chosen: Arc<dyn Fn(u16) + Send + Sync>,
     urls: watch::Sender<Vec<String>>,
+    tls: Option<Tls>,
     stop: watch::Receiver<bool>,
 ) {
     let gate = Arc::new(Semaphore::new(HALF_OPEN));
@@ -199,7 +209,11 @@ pub async fn run(
                 }
                 Err(_) => continue,
             };
-            let task = tokio::spawn(serve(listener, direct.clone(), gate.clone(), rate.clone()));
+            let limits = Limits {
+                gate: gate.clone(),
+                rate: rate.clone(),
+            };
+            let task = tokio::spawn(serve_limited(listener, direct.clone(), tls.clone(), limits));
             served.insert(interface.clone(), task.abort_handle());
         }
         let mut list: Vec<&Interface> = served.keys().collect();
@@ -220,25 +234,42 @@ pub async fn run(
     }
 }
 
-async fn serve(listener: TcpListener, direct: Arc<dyn Direct>, gate: Arc<Semaphore>, rate: Arc<Mutex<Rate>>) {
+/// The half-open gate and the per-address rate, shared by every address the computer listens on.
+struct Limits {
+    gate: Arc<Semaphore>,
+    rate: Arc<Mutex<Rate>>,
+}
+
+/// Serves one bound listener, with limits of its own, until the task is dropped: what [`run`] does on each address.
+/// For a listener [`run`] would not open (a test's loopback one).
+pub async fn serve(listener: TcpListener, direct: Arc<dyn Direct>, tls: Option<Tls>) {
+    let limits = Limits {
+        gate: Arc::new(Semaphore::new(HALF_OPEN)),
+        rate: Arc::new(Mutex::new(Rate::default())),
+    };
+    serve_limited(listener, direct, tls, limits).await;
+}
+
+async fn serve_limited(listener: TcpListener, direct: Arc<dyn Direct>, tls: Option<Tls>, limits: Limits) {
     loop {
         let Ok((stream, from)) = listener.accept().await else {
             tokio::time::sleep(Duration::from_millis(50)).await;
             continue;
         };
-        let allowed = rate
+        let allowed = limits
+            .rate
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .allow(from.ip(), Instant::now());
-        let Ok(permit) = gate.clone().try_acquire_owned() else {
+        let Ok(permit) = limits.gate.clone().try_acquire_owned() else {
             continue;
         };
         if !allowed {
             continue;
         }
-        let direct = direct.clone();
+        let (direct, tls) = (direct.clone(), tls.clone());
         tokio::spawn(async move {
-            let opened = handshake(stream, from, direct.as_ref()).await;
+            let opened = handshake(stream, from, direct.as_ref(), tls.as_ref()).await;
             drop(permit);
             if let Some(opened) = opened {
                 direct.linked(opened, from);
@@ -259,14 +290,38 @@ fn only_link_path(request: &Request, response: Response) -> Result<Response, Err
     }
 }
 
-async fn handshake(stream: TcpStream, from: SocketAddr, direct: &dyn Direct) -> Option<Opened> {
+/// The first byte of a TLS client: the record type of a handshake.
+const TLS_HANDSHAKE: u8 = 0x16;
+
+/// One connection, from its accept to an accepted link (or nothing), all within [`channel::AUTH_DEADLINE`].
+async fn handshake(stream: TcpStream, from: SocketAddr, direct: &dyn Direct, tls: Option<&Tls>) -> Option<Accepted> {
     let _ = stream.set_nodelay(true);
     let responder = direct.responder()?;
-    let upgrade = tokio_tungstenite::accept_hdr_async(stream, only_link_path);
-    let socket = tokio::time::timeout(channel::AUTH_DEADLINE, upgrade).await.ok()?.ok()?;
-    channel::accept(socket, &responder, direct.verifier(from).as_ref())
-        .await
-        .ok()
+    let verifier = direct.verifier(from);
+    let opened = async {
+        // Peeked, not read: the TLS handshake or the HTTP upgrade reads this byte again as its own.
+        let mut first = [0u8; 1];
+        if stream.peek(&mut first).await.ok()? == 0 {
+            return None;
+        }
+        match tls {
+            Some(tls) if first[0] == TLS_HANDSHAKE => {
+                let stream = tls.acceptor().accept(stream).await.ok()?;
+                upgrade_and_accept(stream, &responder, verifier.as_ref()).await
+            }
+            _ => upgrade_and_accept(stream, &responder, verifier.as_ref()).await,
+        }
+    };
+    tokio::time::timeout(channel::AUTH_DEADLINE, opened).await.ok()?
+}
+
+/// The WebSocket upgrade on [`PATH`], then the link's handshake, on a plain or a TLS stream.
+async fn upgrade_and_accept<S>(stream: S, responder: &Responder, verifier: &dyn Verifier) -> Option<Accepted>
+where
+    S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+{
+    let socket = tokio_tungstenite::accept_hdr_async(stream, only_link_path).await.ok()?;
+    channel::accept(socket, responder, verifier).await.ok()
 }
 
 #[cfg(test)]

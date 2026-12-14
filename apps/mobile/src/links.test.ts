@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { DEFAULT_GATEWAY, movedSignIn, uiOrigin, uiPage } from "./links";
+import { DEFAULT_GATEWAY, movedSignIn, signInMethodsLink, uiOrigin, uiPage } from "./links";
 
 // The hosts a build names (app.config.ts); app-config.test.ts checks Nexus's own.
 const hosts = { legacyUi: "ui.legacy.example.test", legacyGateway: "gateway.legacy.example.test", devGateway: "gateway.dev.nexus.xyz" };
@@ -8,6 +8,11 @@ describe("links to Nexus UI", () => {
   it("finds Nexus UI from the approval page, else the Gateway", () => {
     expect(uiOrigin("https://gateway.example.test", "https://nexus.xyz/app/device?code=BCDF")).toBe("https://nexus.xyz");
     expect(uiOrigin("https://gateway.example.test")).toBe("https://gateway.example.test");
+  });
+
+  it("opens the sign-in methods on the person's account page, which has no organization", () => {
+    expect(signInMethodsLink("https://nexus.xyz")).toBe("https://nexus.xyz/app/settings/account#account-methods");
+    expect(signInMethodsLink("https://nexus.xyz/")).toBe("https://nexus.xyz/app/settings/account#account-methods");
   });
 });
 

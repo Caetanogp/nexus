@@ -4,11 +4,13 @@
 //! under less motion it shows in place.
 use super::super::code_dock::text_button;
 use super::rows::crew_mark;
+use super::subsession_controls;
 use super::*;
 use crate::crew_route::route_of;
 use crate::palette::Palette;
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::*;
+use nexus_workbench::event::Decision;
 
 /// How new a request is for its card to rise in: the open tab reads the session every 3 s (`sync_agents_tool`), so a
 /// request this young arrived while the person watched.
@@ -96,25 +98,7 @@ impl Workspace {
                     .text_color(p.muted)
                     .child(model::need_line(node)),
             )
-            .child(
-                h_flex().pl(px(24.)).child(
-                    text_button(
-                        SharedString::from(format!("needs-answer-{id}")),
-                        "Answer in conversation",
-                        true,
-                        p,
-                    )
-                    .bg(p.background)
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        cx.stop_propagation();
-                        if let Some(id) = &linked {
-                            this.select_agent(id.clone(), cx);
-                        } else {
-                            this.answer_in_conversation(window, cx);
-                        }
-                    })),
-                ),
-            )
+            .child(self.needs_answer(node, linked, p, cx))
             .on_click(cx.listener(move |this, _, _, cx| this.open_agent_detail(open.clone(), cx)));
         // Only a request that just opened moves: one that was waiting when the tab opened sits still.
         if cx.reduce_motion() || now - model::waiting_since(node) > ARRIVING_MS {
@@ -122,5 +106,56 @@ impl Workspace {
         } else {
             crate::motion::arrive(card, SharedString::from(format!("needs-arrive-{id}")), 4.).into_any_element()
         }
+    }
+
+    /// The card's answer: Don't allow and Allow once (the canon's approval words, design/coverage/MATRIX.md:244) for a subsession's tool request (`subsession_controls::card_answer`),
+    /// else "Answer in conversation", which opens the lead's conversation or the subsession's node.
+    fn needs_answer(&self, node: &AgentNode, linked: Option<String>, p: Palette, cx: &mut Context<Self>) -> Div {
+        let id = &node.id;
+        let controllable = subsession_controls::session_of(node).is_some_and(|session| self.runs(session).is_some());
+        let row = h_flex().pl(px(24.)).gap(px(6.));
+        if let subsession_controls::CardAnswer::InPlace { session, request } =
+            subsession_controls::card_answer(node, controllable)
+        {
+            let answer = |decision: Decision| {
+                let (session, request) = (session.clone(), request.clone());
+                cx.listener(move |this: &mut Self, _: &ClickEvent, _, cx: &mut Context<Self>| {
+                    cx.stop_propagation();
+                    if let Some(runs) = this.runs(&session) {
+                        runs.approve(session.clone(), request.clone(), decision, None, None, None);
+                    }
+                    cx.notify();
+                })
+            };
+            return row
+                .child(
+                    text_button(SharedString::from(format!("needs-deny-{id}")), "Don't allow", false, p)
+                        .bg(p.background)
+                        .on_click(answer(Decision::Deny)),
+                )
+                .child(
+                    text_button(SharedString::from(format!("needs-allow-{id}")), "Allow once", true, p)
+                        .bg(p.background)
+                        .on_click(answer(Decision::Allow)),
+                );
+        }
+        row.child(
+            text_button(
+                SharedString::from(format!("needs-answer-{id}")),
+                "Answer in conversation",
+                true,
+                p,
+            )
+            .bg(p.background)
+            .on_click(cx.listener(move |this, _, window, cx| {
+                cx.stop_propagation();
+                if let Some(id) = &linked {
+                    // #778: switch to open_subsession_beside
+                    this.select_agent(id.clone(), cx);
+                } else {
+                    this.answer_in_conversation(window, cx);
+                }
+            })),
+        )
     }
 }

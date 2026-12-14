@@ -1,7 +1,6 @@
 //! The Assistant's morning brief for a native shell: the agent API's `GET /agent/brief/today` read
 //! strictly, as the kit's `agent-brief.ts`. The brief is the one Slack's DM got that morning. A shell shows it at the top
-//! of today's thread: the greeting with the count, up to three lines, then the errands that need the person in one
-//! line. The agent API writes the words. Nexus GPUI draws it
+//! of today's thread: the greeting with the count, then up to three lines. The agent API writes the words. Nexus GPUI draws it
 //! (`desktop-gpui/src/pages/agent/brief.rs`).
 //!
 //! The API answers 503 `brief_off` while the brief is off for it, and an older API answers 404: both read as
@@ -10,7 +9,7 @@
 use serde_json::Value;
 
 pub use crate::agent::BRIEF_PATH;
-/// The most lines a brief has ("three lines, then the errands in one line").
+/// The most lines a brief has.
 pub const BRIEF_LINES: usize = 3;
 const MAX_TEXT: usize = 400;
 
@@ -24,8 +23,6 @@ pub struct Brief {
     /// `Morning, Maya. Three things today:`
     pub head: String,
     pub lines: Vec<String>,
-    /// The errands that need the person, in one line.
-    pub errands: Option<String>,
 }
 
 /// How a read of the brief ended.
@@ -79,16 +76,11 @@ pub fn brief_of(body: &Value) -> Option<Option<Brief>> {
         return None;
     }
     let lines = lines.iter().map(text).collect::<Option<Vec<_>>>()?;
-    let errands = match brief.get("errands") {
-        None => None,
-        Some(errands) => Some(text(errands)?),
-    };
     Some(Some(Brief {
         day: day_text.into(),
         at: at.into(),
         head,
         lines,
-        errands,
     }))
 }
 
@@ -122,6 +114,7 @@ mod tests {
     use super::*;
     use serde_json::json;
 
+    // An older API still sends the retired `errands` line: the brief reads without it.
     fn body() -> Value {
         json!({ "brief": { "day": "2026-11-18", "at": "2026-11-18T07:58:00Z", "head": "Morning, Maya. Two things today:",
                 "lines": ["8:40 to JFK tomorrow.", "Ana's birthday is Saturday."], "errands": "Dinner Friday needs you.",
@@ -133,7 +126,6 @@ mod tests {
         let brief = brief_to_show(200, Some(&body())).expect("a brief");
         assert_eq!(brief.head, "Morning, Maya. Two things today:");
         assert_eq!(brief.lines.len(), 2);
-        assert_eq!(brief.errands.as_deref(), Some("Dinner Friday needs you."));
         // An older API still sends a `why`: the brief reads the same without it.
         let mut no_why = body();
         no_why["brief"].as_object_mut().expect("an object").remove("why");
@@ -145,7 +137,6 @@ mod tests {
             ("head", json!(" ")),
             ("lines", json!(["a", "b", "c", "d"])),
             ("lines", json!(["a", 1])),
-            ("errands", json!("")),
         ] {
             let mut bad = body();
             bad["brief"][key] = value;

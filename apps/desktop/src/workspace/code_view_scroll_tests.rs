@@ -73,6 +73,7 @@ fn session_state(steps: usize, finished: bool) -> Transcript {
             text: "Review the diff, then go on".into(),
             images: Vec::new(),
             from: None,
+            inbox_ids: vec![],
         },
         WbEvent::TurnStart { turn_id: "turn".into() },
         WbEvent::Tool {
@@ -291,6 +292,7 @@ fn two_explore_agents_session(steps_a: usize, steps_b: usize, finished: bool) ->
             text: "Explore the codebase in parallel".into(),
             images: Vec::new(),
             from: None,
+            inbox_ids: vec![],
         },
         WbEvent::TurnStart { turn_id: "turn".into() },
         WbEvent::Tool {
@@ -473,6 +475,7 @@ fn two_background_subagents_above_cards_and_long_markdown_keep_transcript_steady
             text: "reset".into(),
             images: Vec::new(),
             from: None,
+            inbox_ids: vec![],
         },
     )]);
     show(&workspace, cx, minimal);
@@ -515,6 +518,7 @@ fn loading_older_page_merging_into_leading_markdown_keeps_cached_text_entity(cx:
                 text: "Follow-up".into(),
                 images: Vec::new(),
                 from: None,
+                inbox_ids: vec![],
             },
         ),
     ]);
@@ -537,6 +541,7 @@ fn loading_older_page_merging_into_leading_markdown_keeps_cached_text_entity(cx:
                 text: "Earlier prompt".into(),
                 images: Vec::new(),
                 from: None,
+                inbox_ids: vec![],
             },
         ),
         (
@@ -573,6 +578,7 @@ fn loading_older_page_merging_into_leading_markdown_keeps_cached_text_entity(cx:
                 text: "Follow-up".into(),
                 images: Vec::new(),
                 from: None,
+                inbox_ids: vec![],
             },
         ),
     ]);

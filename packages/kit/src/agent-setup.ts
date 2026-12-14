@@ -145,20 +145,6 @@ export const AGENT_CATALOG: AgentCatalogEntry[] = [
     logout: 'remove "modelProvider" from ~/.gemini/antigravity-cli/settings.json',
     resume: "--conversation",
   }),
-  // No `gateway`: it runs only on the person's Cursor plan. `cursor-agent status` reads its sign-in without a model turn.
-  agentCatalogEntry({
-    agent: "cursor",
-    executable: "cursor-agent",
-    cliLauncher: true,
-    name: "Cursor",
-    install: "curl https://cursor.com/install -fsS | bash",
-    plan: "Cursor",
-    vendor: "Cursor",
-    login: "cursor-agent login",
-    loginStatus: "cursor-agent status",
-    logout: "cursor-agent logout",
-    resume: "--resume",
-  }),
   agentCatalogEntry({
     agent: "opencode",
     executable: "opencode",
@@ -248,7 +234,7 @@ const PROVIDER_LABELS: Record<string, string> = Object.fromEntries(
 );
 
 /** Who paid a session on an agent's plan, in a word or two (`Claude plan`); none for an agent this kit does not know. */
-function planLabel(agent: AgentName): string | undefined {
+function planLabel(agent: string): string | undefined {
   const plan = agentPlan(agent);
   return plan ? `${plan} plan` : undefined;
 }

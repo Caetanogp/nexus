@@ -66,6 +66,7 @@ impl Link for HeldLink {
                 token: "service-fixture-token".into(),
                 version: None,
                 keep: None,
+                protects_running_version: false,
                 sign_in: None,
             })
         })

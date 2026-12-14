@@ -72,6 +72,7 @@ pub(super) fn fixture(cx: &mut TestAppContext) -> (Entity<Workspace>, Arc<Backen
     let (workspace, cx) = cx.add_window_view(move |window, cx| {
         let mut workspace =
             Workspace::with_machine_source(gate, events, arrivals, false, MachineSource::isolated(), window, cx);
+        workspace.fixture_terminal_views();
         workspace._code_poll = Task::ready(());
         workspace._subscriptions.clear();
         // The window follows its projects model, as it does outside tests.

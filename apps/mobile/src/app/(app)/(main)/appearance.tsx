@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { AccessibilityInfo, Platform, useWindowDimensions } from "react-native";
 import { Inset, Page, Row, Section, Segmented } from "@/list";
 import { keptAppearance, setAppearance, type AppearanceChoice } from "@/theme";
+import { agentLogosOn, setAgentLogos } from "@/agent-logos";
 import { hapticsEnabled, setHapticsEnabled } from "@/haptics";
 import { Switch } from "@/switch";
 
@@ -23,6 +24,7 @@ const textSize = (fontScale: number) => (fontScale > 1.05 ? "Larger" : fontScale
 export default function Preferences() {
   const [look, setLook] = useState(keptAppearance);
   const [feedback, setFeedback] = useState(hapticsEnabled);
+  const [logos, setLogos] = useState(agentLogosOn);
   const { fontScale } = useWindowDimensions();
   const [reduceMotion, setReduceMotion] = useState<boolean | null>(null);
   useEffect(() => {
@@ -45,6 +47,21 @@ export default function Preferences() {
             }}
           />
         </Inset>
+        <Row
+          label="Agent logos"
+          detail="Show which agent runs each session, as Claude's or Codex's mark."
+          detailTone="tertiary"
+          accessory={
+            <Switch
+              value={logos}
+              accessibilityLabel="Agent logos"
+              onValueChange={(value) => {
+                setAgentLogos(value);
+                setLogos(value);
+              }}
+            />
+          }
+        />
       </Section>
       <Section title="Feedback" footer="Touch feedback for actions in Nexus, kept on this phone. System controls follow your device settings.">
         <Row

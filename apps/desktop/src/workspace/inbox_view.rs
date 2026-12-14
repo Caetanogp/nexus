@@ -215,7 +215,7 @@ impl Workspace {
         }
         self.reset_chat(cx);
         self.set_view(View::Inbox, cx);
-        self.open_chat.set_title("Inbox".into());
+        self.open_chat.edit_head(cx, |head| head.set_title("Inbox".into()));
         // The list takes the keys at once, so ↑ ↓ and Ctrl+K work without a click.
         self.focus_page(window, cx);
         self.inbox_state.note = None;
@@ -462,7 +462,7 @@ impl Workspace {
                     Some(account) => format!("/app/{}/artifacts/{id}", account.org),
                     None => format!("/app?next=/artifacts/{id}"),
                 };
-                self.page_opening_auto = false;
+                self.page_open.auto = false;
                 // The engine starts while Gateway answers with the page's address.
                 crate::web::warm();
                 account_gateway.frame_artifact(id.clone(), path);

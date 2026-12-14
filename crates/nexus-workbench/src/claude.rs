@@ -935,8 +935,18 @@ impl Protocol for Translator {
             self.renames += 1;
             return vec![Out::Reply(user_message(&format!("/rename {name}"), &[]))];
         }
+        if let Say::LinkedSteer { seq, text } = say {
+            return vec![
+                Out::Reply(user_message(&text, &[])),
+                Out::LinkedSteer { seq, taken: true },
+            ];
+        }
         vec![Out::Reply(match say {
-            Say::Compact { .. } | Say::Inspect { .. } | Say::ForgetInspection { .. } | Say::Rename { .. } => {
+            Say::Compact { .. }
+            | Say::Inspect { .. }
+            | Say::ForgetInspection { .. }
+            | Say::Rename { .. }
+            | Say::LinkedSteer { .. } => {
                 unreachable!("handled above")
             }
             Say::TaskStop { request, task_id } => {
@@ -1916,6 +1926,7 @@ mod tests {
                 text: "hi".into(),
                 images: vec![],
                 from: None,
+                inbox_ids: vec![],
             }
         );
         assert_eq!(

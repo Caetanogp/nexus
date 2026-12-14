@@ -1,0 +1,362 @@
+//! A new cloud session that Gateway starts (`workspace/cloud_default.rs`): Gateway starts it with `POST /v1/sessions`,
+//! from a Gateway project, from one repository, or from neither (an empty workspace), on a machine of its own, and (for
+//! a project) with the project's setup. The app then follows that machine as any of its cloud machines: it waits until
+//! the relay reaches it, waits for the session Gateway made there, and sends the messages that waited meanwhile.
+//!
+//! A refused start (any answer but a session, offline too) is said in the person's words and goes back to New session
+//! on this computer with the message kept: there is no queue for later.
+//!
+//! Once the relay reaches the machine, the start sends it the read-only copy of this computer's notes, as a repository
+//! start does (`send_memory`).
+
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use nexus_cloud::Error;
+use nexus_cloud::desktop::sessions::{SessionStart, Target};
+use nexus_desktop_core::settings::Settings;
+use nexus_workbench::event::Via;
+
+use super::waiting::{Message, Waiting};
+use super::{
+    Cloud, CloudStart, ENDED, Machines, StartClock, running, send, send_each, send_memory, send_waiting, words,
+};
+use crate::attachments::Draft;
+
+/// How a start waits for the session on its machine: it asks Gateway every `look`, for at most `most` once the relay
+/// reaches the machine.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Patience {
+    pub look: Duration,
+    pub most: Duration,
+}
+
+impl Patience {
+    pub const START: Patience = Patience {
+        look: Duration::from_secs(1),
+        most: Duration::from_secs(300),
+    };
+}
+
+/// Why a start that waited [`Patience::most`] failed.
+pub const NOT_STARTED: &str = "The machine did not start the session within 5 minutes.";
+
+/// What a start with files and nothing typed says: Gateway's start refuses a blank prompt.
+const FILES_PROMPT: &str = "See the attached files.";
+
+/// What a start with neither text nor files says: Gateway's start refuses a blank prompt.
+const EMPTY_PROMPT: &str = "Start the session.";
+
+/// The run a cloud start waits on: its project, the repository it starts from, or neither, and what its start learned.
+/// The copies of a start share it.
+#[derive(Debug, Clone)]
+pub struct ProjectRun {
+    /// What Gateway starts: a project, one repository, or neither.
+    target: Target,
+    state: Arc<Mutex<RunState>>,
+    /// Bumped when Gateway's session ended, so Try again starts a new one.
+    attempt: Arc<AtomicU32>,
+}
+
+#[derive(Debug, Default)]
+struct RunState {
+    /// Gateway's session, `cs_…`, once it answered.
+    session: Option<String>,
+    /// Its machine, `cm_…`, once known: the sidebar places it in the project by this.
+    machine: Option<String>,
+    /// The session on its machine, once the host started it.
+    thread: Option<String>,
+    /// Why Gateway refused the start, in the person's words.
+    refused: Option<String>,
+    /// The start's files as its first message, made once per session: Try again does not send them again, and a
+    /// session Gateway started after the last one ended gets them.
+    files: Option<Waiting>,
+}
+
+impl ProjectRun {
+    /// A run Gateway starts from project `id`.
+    pub fn new(id: impl Into<String>) -> ProjectRun {
+        ProjectRun::of(Target::Project(id.into()))
+    }
+
+    /// A run Gateway starts from repository `repo` (`owner/name`) alone: no project, and no setup of one.
+    pub fn repo(repo: impl Into<String>) -> ProjectRun {
+        ProjectRun::of(Target::Repo(repo.into()))
+    }
+
+    /// A run Gateway starts with no repository and no project: an empty workspace.
+    pub fn plain() -> ProjectRun {
+        ProjectRun::of(Target::Plain)
+    }
+
+    fn of(target: Target) -> ProjectRun {
+        ProjectRun {
+            target,
+            state: Arc::default(),
+            attempt: Arc::default(),
+        }
+    }
+
+    /// The Gateway project it starts in, when it starts in one.
+    pub fn project_id(&self) -> Option<&str> {
+        match &self.target {
+            Target::Project(id) => Some(id),
+            Target::Repo(_) | Target::Plain => None,
+        }
+    }
+
+    fn with<T>(&self, read: impl FnOnce(&mut RunState) -> T) -> T {
+        read(&mut self.state.lock().unwrap_or_else(|poisoned| poisoned.into_inner()))
+    }
+
+    /// Gateway's session, once it answered: its machine's `sessionId`.
+    pub fn session(&self) -> Option<String> {
+        self.with(|state| state.session.clone())
+    }
+
+    /// Its machine, once known.
+    pub fn machine(&self) -> Option<String> {
+        self.with(|state| state.machine.clone())
+    }
+
+    /// The session on its machine, once the host started it.
+    pub fn thread(&self) -> Option<String> {
+        self.with(|state| state.thread.clone())
+    }
+
+    /// Why Gateway refused the start. Read once: Try again starts clean.
+    pub fn take_refused(&self) -> Option<String> {
+        self.with(|state| state.refused.take())
+    }
+
+    /// Gateway ended the session: Try again starts a new one, and that one gets the start's files again. The ended
+    /// session's thread goes, so a message typed while the new one starts waits for its thread instead of going to the
+    /// one that is gone. Gateway's session and its machine stay until the next start names new ones: End names the
+    /// start by them until then (`CloudStart::is_session`).
+    fn next_session(&self, waiting: &Waiting) {
+        self.attempt.fetch_add(1, Ordering::SeqCst);
+        self.with(|state| {
+            state.thread = None;
+            state.files = None;
+        });
+        waiting.reopen();
+    }
+
+    /// The start's files as its first message, queued once for this session: Try again sends them only if they did
+    /// not go.
+    fn files(&self, attachments: &Draft) -> Waiting {
+        self.with(|state| {
+            state
+                .files
+                .get_or_insert_with(|| {
+                    let files = Waiting::default();
+                    if let Some(message) = first_message(attachments) {
+                        let _ = files.push(message);
+                    }
+                    files
+                })
+                .clone()
+        })
+    }
+
+    /// The start's idempotency key: the same on a retry, a new one after Gateway's session ended.
+    fn key(&self, request_id: &str) -> String {
+        match self.attempt.load(Ordering::SeqCst) {
+            0 => request_id.to_string(),
+            attempt => format!("{request_id}-{attempt}"),
+        }
+    }
+}
+
+/// Who pays, as the model chip says: the person's own plan, else Nexus credits.
+pub fn payer(via: Via) -> &'static str {
+    match via {
+        Via::Subscription => "plan",
+        Via::Nexus => "nexus",
+    }
+}
+
+/// The start as Gateway reads it.
+pub fn ask(start: &CloudStart, run: &ProjectRun) -> SessionStart {
+    SessionStart {
+        target: run.target.clone(),
+        agent: start.new.agent.as_str().to_string(),
+        model: start.new.model.clone(),
+        permission_mode: start.new.permission_mode.clone(),
+        effort: start.new.effort,
+        prompt: first_prompt(&start.new.text, &start.new.attachments),
+        title: words::session_title(&start.new.text),
+        key: run.key(&start.request_id),
+        payer: payer(start.new.via),
+    }
+}
+
+/// Gateway's start carries the text and refuses a blank prompt: a start with no text says what it has.
+fn first_prompt(text: &str, attachments: &Draft) -> String {
+    let text = text.trim();
+    if !text.is_empty() {
+        return text.to_string();
+    }
+    if attachments.is_empty() {
+        EMPTY_PROMPT.into()
+    } else {
+        FILES_PROMPT.into()
+    }
+}
+
+/// Starts `start` in its run (see the module): answers the session's id on its machine.
+pub async fn start(
+    machines: &Machines,
+    cloud: &Cloud,
+    settings: &(dyn Fn() -> Settings + Sync),
+    start: &CloudStart,
+) -> Result<String, String> {
+    let run = &start.run;
+    // The person ended it before Gateway made anything: no session, no machine, and nothing sent.
+    if start.waiting.ended() {
+        return Err(ENDED.into());
+    }
+    let mut clock = StartClock::new();
+    let started = match clock.step_gateway("create", cloud.start_session(&ask(start, run)).await, |error| {
+        error.code()
+    }) {
+        Ok(started) => started,
+        Err(error) => return Err(refuse(run, refusal(&error))),
+    };
+    let session = started.session.id.clone();
+    run.with(|state| state.session = Some(session.clone()));
+    if started.session.ended() {
+        clock.failed("ended", None);
+        run.next_session(&start.waiting);
+        return Err(ended_line(started.session.error));
+    }
+    let machine = match started.machine {
+        Some(machine) => machine.machine.id,
+        None => clock.step("machine", machine_of(machines, cloud, &session).await)?,
+    };
+    run.with(|state| state.machine = Some(machine.clone()));
+    machines.sync(&settings());
+    // Try again after a failed step: the machine resumes from it, and that step's error no longer counts.
+    let failed = cloud.progress(&machine).filter(|step| step.error.is_some());
+    if failed.is_some() {
+        cloud.retry(&machine)?;
+    }
+    clock.step("running", running(machines, &machine, failed, &start.waiting).await)?;
+    // Gateway may have started the agent already: its `recall` reads the copy once it lands.
+    send_memory(cloud, &machine, start).await;
+    let thread = match started.session.thread_id {
+        Some(thread) => {
+            clock.lap("session");
+            thread
+        }
+        None => clock.step(
+            "session",
+            thread_of(start, run, Patience::START, || cloud.gateway_session(&session)).await,
+        )?,
+    };
+    run.with(|state| state.thread = Some(thread.clone()));
+    // The machine keeps the thread id too: a session opened by it is still found while the machine sleeps, before its
+    // threads are read.
+    cloud.remember_thread(&machine, &thread);
+    let files = run.files(&start.new.attachments);
+    let sent = async {
+        send_first(machines, &machine, &thread, &files).await?;
+        send_waiting(machines, &machine, &thread, &start.waiting).await
+    };
+    clock.step("message", sent.await)?;
+    clock.report();
+    Ok(thread)
+}
+
+/// The start's files as its session's first message: its text is empty, because Gateway's start carries the text.
+/// None when the person attached nothing.
+fn first_message(attachments: &Draft) -> Option<Message> {
+    if attachments.is_empty() {
+        return None;
+    }
+    Some(Message {
+        id: 0,
+        text: String::new(),
+        attachments: attachments.clone(),
+    })
+}
+
+/// Sends the start's files before the messages that waited: Gateway's start takes the text only. Each goes once, and
+/// an answer that was lost is not sent again ([`send_each`]).
+async fn send_first(machines: &Machines, machine: &str, id: &str, files: &Waiting) -> Result<(), String> {
+    send_each(files, |message| async move {
+        send(machines, machine, id, &message.text, &message.attachments).await
+    })
+    .await
+}
+
+fn refuse(run: &ProjectRun, line: String) -> String {
+    run.with(|state| state.refused = Some(line.clone()));
+    line
+}
+
+/// The machine Gateway made for session `session`, from the list, when its answer named none yet.
+async fn machine_of(machines: &Machines, cloud: &Cloud, session: &str) -> Result<String, String> {
+    cloud.sync().await?;
+    machines
+        .cloud()
+        .into_iter()
+        .find(|machine| machine.info.session_id.as_deref() == Some(session))
+        .map(|machine| machine.id)
+        .ok_or_else(|| "Nexus started the session but named no machine for it.".to_string())
+}
+
+/// Waits until Gateway says the session runs on its machine: answers its id there. Fails when the session ended,
+/// when the person ended it, or after [`Patience::most`].
+pub(super) async fn thread_of<F, Fut>(
+    start: &CloudStart,
+    run: &ProjectRun,
+    patience: Patience,
+    mut read: F,
+) -> Result<String, String>
+where
+    F: FnMut() -> Fut,
+    Fut: Future<Output = Result<nexus_cloud::desktop::sessions::CloudSession, Error>>,
+{
+    let since = Instant::now();
+    loop {
+        if start.waiting.ended() {
+            return Err(ENDED.into());
+        }
+        // A read that fails (a blip) is asked again; the deadline still holds.
+        if let Ok(session) = read().await {
+            if let Some(thread) = session.thread_id {
+                return Ok(thread);
+            }
+            if session.ended() {
+                run.next_session(&start.waiting);
+                return Err(ended_line(session.error));
+            }
+        }
+        if since.elapsed() >= patience.most {
+            return Err(NOT_STARTED.into());
+        }
+        tokio::time::sleep(patience.look).await;
+    }
+}
+
+fn ended_line(error: Option<String>) -> String {
+    match error {
+        Some(error) => format!("The session ended before it started: {error}"),
+        None => "The session ended before it started.".into(),
+    }
+}
+
+/// What a refused start says ([`words::refusal`]).
+pub fn refusal(error: &Error) -> String {
+    match error {
+        Error::NotFound => "This repository or project is gone, or cloud sessions are off on this Nexus.".into(),
+        Error::Network(_) => "Nexus can't be reached, so the session can't start in the cloud.".into(),
+        other => words::refused(other),
+    }
+}
+
+#[cfg(test)]
+#[path = "project_start_tests.rs"]
+mod tests;

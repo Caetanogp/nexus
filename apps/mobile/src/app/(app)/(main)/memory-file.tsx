@@ -1,10 +1,8 @@
 import { factsText, type AgentClient, type MemoryLine } from "@nexus/kit";
-import { router, Stack, useLocalSearchParams } from "expo-router";
+import { Stack, useLocalSearchParams } from "expo-router";
 import { useState } from "react";
 import { Alert } from "react-native";
 import { useAuth } from "@/auth";
-import { ERRANDS_ON } from "@/agent-errands";
-import { errandHref } from "@/drawer-places";
 import { Blank, Footnote, Loading, Page, Row, Section } from "@/list";
 import { NoteSheet, useMemory } from "@/memory-state";
 import { editDraft, fileAt, learnedFrom, lineKey, lineRemoval, lineSource } from "@/memory-words";
@@ -19,8 +17,7 @@ const AFTER_CLOSE = 450;
 
 /**
  * One memory file (A16), as board A16 draws "A file" for the phone: each fact, and under it where it came
- * from and its day ("Contacts · 1 Oct"). A tap on a fact asks what to do: Show where (with Open the errand when an
- * errand taught it), Edit with the memory controls on, and Delete. Delete takes the line out of its note, or forgets
+ * from and its day ("Contacts · 1 Oct"). A tap on a fact asks what to do: Show where, Edit with the memory controls on, and Delete. Delete takes the line out of its note, or forgets
  * the note when the line is its only one. Text stays plain: a note is never drawn as Markdown.
  */
 export default function MemoryFile() {
@@ -67,13 +64,11 @@ function FilePage({ agent }: { agent: AgentClient }) {
     ]);
   };
   const where = (line: MemoryLine) => {
-    const errand = line.note.source?.errand;
     Alert.alert("Learned from", learnedFrom(line, assistant), [
-      ...(errand && ERRANDS_ON ? [{ text: "Open the errand", onPress: () => router.push(errandHref(errand.id)) }] : []),
       { text: "Close", style: "cancel" as const },
     ]);
   };
-  // A sheet closes before the next sheet or alert opens, as the errand menu does (`errand-menu.tsx`).
+  // A sheet closes before the next sheet or alert opens.
   const then = (run: () => void) => {
     setPicked(undefined);
     setTimeout(run, AFTER_CLOSE);
@@ -103,11 +98,6 @@ function FilePage({ agent }: { agent: AgentClient }) {
           />
         ))}
       </Section>
-      {file.errand && ERRANDS_ON ? (
-        <Section>
-          <Row label="Open the errand" tone="primary" onPress={() => router.push(errandHref(file.errand!.id))} />
-        </Section>
-      ) : null}
       <Footnote>{`${assistant} uses a change from its next message.`}</Footnote>
       <Sheet visible={picked !== undefined} onClose={() => setPicked(undefined)}>
         {picked ? (

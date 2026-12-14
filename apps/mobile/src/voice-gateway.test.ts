@@ -1,170 +1,224 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { Speaker } from "@/voice";
+import { describe, expect, it } from "vitest";
+import type { SpeakEvents, Speaker } from "@/voice";
+import type { WordTime } from "@/voice-reveal";
+import type { Speech, SpeechAsk } from "@/voice-speech";
+import { AHEAD, gatewaySpeaker, type Sound } from "./voice-gateway";
 
-// The phone's Gateway voice: pieces play in turn from the cache, and the phone's voice takes over when the
-// Gateway has none.
-
-const audio = vi.hoisted(() => {
-  const players: { uri: string; paused: boolean; removed: boolean; finish: () => void }[] = [];
-  const written: string[] = [];
-  const deleted: string[] = [];
-  return { players, written, deleted };
-});
-
-vi.mock("expo-audio", () => ({
-  createAudioPlayer: ({ uri }: { uri: string }) => {
-    let listener: ((status: { didJustFinish: boolean }) => void) | undefined;
-    const player = {
-      uri,
-      paused: false,
-      removed: false,
-      finish: () => listener?.({ didJustFinish: true }),
-      addListener: (_event: string, run: (status: { didJustFinish: boolean }) => void) => {
-        listener = run;
-      },
-      play: () => undefined,
-      pause() {
-        player.paused = true;
-      },
-      remove() {
-        player.removed = true;
-      },
-    };
-    audio.players.push(player);
-    return player;
-  },
-}));
-
-vi.mock("expo-file-system", () => ({
-  Paths: { cache: "cache:" },
-  File: class {
-    uri: string;
-    constructor(folder: string, name: string) {
-      this.uri = `${folder}${name}`;
-    }
-    writeSync() {
-      audio.written.push(this.uri);
-    }
-    delete() {
-      audio.deleted.push(this.uri);
-    }
-  },
-}));
-
-const { gatewaySpeaker } = await import("./voice-gateway");
+// The phone's Gateway voice: sentences fetched ahead in order, played back to back, the caption on the player's clock,
+// and the phone's voice when the Gateway has none.
 
 /** Lets the speaker's promises run. */
 const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
 
-/** A fallback that records what it was asked to say, and finishes at once. */
-function phoneVoice() {
-  const said: string[] = [];
-  const speaker: Speaker = {
-    speak(text, events) {
-      said.push(text);
-      events.done();
-    },
-    stop() {},
-  };
-  return { said, speaker };
+class FakeSound implements Sound {
+  playing = false;
+  stopped = false;
+  finished = false;
+  duration = 0;
+  position = 0;
+  constructor(readonly id: number) {}
+  play() {
+    this.playing = true;
+  }
+  stop() {
+    this.stopped = true;
+    this.finished = true;
+  }
 }
 
-beforeEach(() => {
-  audio.players.length = 0;
-  audio.written.length = 0;
-  audio.deleted.length = 0;
-});
-
-afterEach(() => {
-  vi.restoreAllMocks();
-});
+function harness(options: { phoneOnly?: boolean } = {}) {
+  const asked: { ask: SpeechAsk; signal: AbortSignal; answer: (speech: Speech) => void; refuse: (status: number) => void }[] = [];
+  const sounds: FakeSound[] = [];
+  const phone: string[] = [];
+  let phoneEvents: SpeakEvents | undefined;
+  const fallback: Speaker = {
+    speak: (text, events) => {
+      phone.push(`speak:${text}`);
+      phoneEvents = events;
+    },
+    more: (text) => phone.push(`more:${text}`),
+    close: () => {
+      phone.push("close");
+      phoneEvents?.done();
+    },
+    stop: () => phone.push("stop"),
+  };
+  let tick: () => void = () => undefined;
+  const speaker = gatewaySpeaker({
+    say: (ask, signal) =>
+      new Promise<Speech>((resolve, reject) => {
+        asked.push({
+          ask,
+          signal,
+          answer: resolve,
+          refuse: (status) => reject(Object.assign(new Error("refused"), { status })),
+        });
+      }),
+    load: (audio) => {
+      const sound = new FakeSound(audio[0]);
+      sounds.push(sound);
+      return sound;
+    },
+    fallback,
+    every: (_ms, run) => {
+      tick = run;
+      return () => (tick = () => undefined);
+    },
+  });
+  const heard = { words: [] as number[], done: 0 };
+  const events: SpeakEvents = { words: (count) => heard.words.push(count), done: () => (heard.done += 1) };
+  const speech = (id: number, words: WordTime[] = []): Speech => ({ audio: new Uint8Array([id]), words });
+  if (options.phoneOnly) {
+    // A first answer the Gateway refuses with 503 leaves the phone's voice for the call.
+    speaker.speak("Hi.", { words: () => undefined, done: () => undefined });
+  }
+  return { speaker, asked, sounds, phone, heard, events, speech, tick: () => tick(), settle };
+}
 
 describe("gatewaySpeaker on the phone", () => {
-  it("tells the caption each piece as it starts, so the words follow the voice", async () => {
-    const asked: string[] = [];
-    const speaker = gatewaySpeaker(async (text) => {
-      asked.push(text);
-      return new ArrayBuffer(3);
-    }, phoneVoice().speaker);
-    const pieces: string[] = [];
-    speaker.speak(`${"Uno dos tres. ".repeat(20)}${"Cuatro cinco seis. ".repeat(20)}`, { word: () => undefined, done: () => undefined, piece: (said) => pieces.push(said) });
-    await settle();
-    for (let i = 0; i < asked.length; i++) {
-      audio.players.at(-1)?.finish();
-      await settle();
-    }
-    expect(asked.length).toBeGreaterThan(1);
-    expect(pieces).toEqual(asked.map((_, i) => asked.slice(0, i + 1).join(" ")));
+  it("fetches the first sentence at once and at most two ahead, each with the sentences around it", async () => {
+    const h = harness();
+    h.speaker.speak("One. Two. Three.", h.events);
+    h.speaker.more("Four.");
+    await h.settle();
+    expect(AHEAD).toBe(2);
+    expect(h.asked.map((one) => one.ask)).toEqual([
+      { text: "One.", previous: undefined, next: "Two." },
+      { text: "Two.", previous: "One.", next: "Three." },
+    ]);
+    h.asked[0].answer(h.speech(1));
+    await h.settle();
+    expect(h.sounds[0].playing, "sentence 1 plays as soon as it came").toBe(true);
+    expect(h.asked.map((one) => one.ask.text), "a slot freed fetches the next in order").toEqual(["One.", "Two.", "Three."]);
+    expect(h.asked[2].ask).toEqual({ text: "Three.", previous: "Two.", next: "Four." });
   });
 
-  it("plays each piece in turn from the cache, deletes it, and is done after the last", async () => {
-    const asked: string[] = [];
-    const phone = phoneVoice();
-    const speaker = gatewaySpeaker(async (text) => {
-      asked.push(text);
-      return new ArrayBuffer(3);
-    }, phone.speaker);
-    const done = vi.fn();
-    speaker.speak(`${"Uno dos tres. ".repeat(20)}${"Cuatro cinco seis. ".repeat(20)}`, { word: () => undefined, done });
-    await settle();
-    expect(asked.length).toBeGreaterThan(1);
-    for (let i = 0; i < asked.length; i++) {
-      expect(done).not.toHaveBeenCalled();
-      audio.players.at(-1)?.finish();
-      await settle();
-    }
-    expect(audio.players).toHaveLength(asked.length);
-    expect(audio.deleted).toEqual(audio.written);
-    expect(done).toHaveBeenCalledTimes(1);
-    expect(phone.said).toEqual([]);
+  it("plays back to back: the next sentence waits loaded and starts as the one playing ends", async () => {
+    const h = harness();
+    h.speaker.speak("One. Two.", h.events);
+    await h.settle();
+    h.asked[0].answer(h.speech(1));
+    h.asked[1].answer(h.speech(2));
+    await h.settle();
+    const [first, second] = h.sounds;
+    expect(first.playing && !second.playing).toBe(true);
+    first.duration = 1;
+    first.position = 0.5;
+    h.tick();
+    expect(second.playing).toBe(false);
+    first.position = 0.97;
+    h.tick();
+    expect(second.playing, "no gap: it starts in the last moment of the one before").toBe(true);
+    h.speaker.close();
+    first.finished = true;
+    second.finished = true;
+    h.tick();
+    expect(h.heard.done).toBe(1);
   });
 
-  it("says the answer with the phone's voice when the Gateway has none, and keeps doing so", async () => {
-    const say = vi.fn(async () => {
-      throw Object.assign(new Error("voice answers are not configured"), { status: 503 });
-    });
-    const phone = phoneVoice();
-    const speaker = gatewaySpeaker(say, phone.speaker);
-    const done = vi.fn();
-    speaker.speak("Hola, soy Nexus.", { word: () => undefined, done });
-    await settle();
-    expect(phone.said).toEqual(["Hola, soy Nexus."]);
-    expect(done).toHaveBeenCalledTimes(1);
-    speaker.speak("Otra respuesta.", { word: () => undefined, done });
-    await settle();
-    expect(say).toHaveBeenCalledTimes(1);
-    expect(phone.said).toEqual(["Hola, soy Nexus.", "Otra respuesta."]);
+  it("reveals words on the player's clock: the Gateway's timings, else spread over the audio's duration", async () => {
+    const h = harness();
+    h.speaker.speak("Sure, it is. I booked it.", h.events);
+    await h.settle();
+    h.asked[0].answer(h.speech(1, [{ text: "Sure,", start: 0.1, end: 0.3 }, { text: "it", start: 0.4, end: 0.5 }, { text: "is.", start: 0.6, end: 0.8 }]));
+    await h.settle();
+    const [timedSound] = h.sounds;
+    timedSound.duration = 1;
+    h.tick();
+    expect(h.heard.words.at(-1), "no word shows before it is said").toBe(0);
+    timedSound.position = 0.45;
+    h.tick();
+    expect(h.heard.words.at(-1)).toBe(2);
+    timedSound.finished = true;
+    h.asked[1].answer(h.speech(2));
+    await h.settle();
+    const bare = h.sounds[1];
+    // A bare MP3: "I" (2), "booked" (7), "it." (4) over 1.3 s.
+    bare.duration = 1.3;
+    bare.position = 0.25;
+    h.tick();
+    expect(h.heard.words.at(-1)).toBe(3 + 2);
+    h.speaker.close();
+    bare.finished = true;
+    h.tick();
+    expect(h.heard.words.at(-1)).toBe(6);
+    expect(h.heard.done).toBe(1);
   });
 
-  it("says the answer with the phone's voice when the voice minutes are used up, and keeps doing so", async () => {
-    const say = vi.fn(async () => {
-      throw Object.assign(new Error("voice answers are used up for now"), { status: 402 });
-    });
-    const phone = phoneVoice();
-    const speaker = gatewaySpeaker(say, phone.speaker);
-    const done = vi.fn();
-    speaker.speak("Hola, soy Nexus.", { word: () => undefined, done });
-    await settle();
-    expect(phone.said).toEqual(["Hola, soy Nexus."]);
-    expect(done).toHaveBeenCalledTimes(1);
-    speaker.speak("Otra respuesta.", { word: () => undefined, done });
-    await settle();
-    expect(say).toHaveBeenCalledTimes(1);
-    expect(phone.said).toEqual(["Hola, soy Nexus.", "Otra respuesta."]);
+  it("waits for close before it is done, however fast the sentences play", async () => {
+    const h = harness();
+    h.speaker.speak("One.", h.events);
+    await h.settle();
+    h.asked[0].answer(h.speech(1));
+    await h.settle();
+    h.sounds[0].finished = true;
+    h.tick();
+    expect(h.heard.done, "more may still stream").toBe(0);
+    h.speaker.more("Two.");
+    await h.settle();
+    expect(h.asked[1].ask).toEqual({ text: "Two.", previous: "One.", next: undefined });
+    h.speaker.close();
+    h.asked[1].answer(h.speech(2));
+    await h.settle();
+    h.sounds[1].finished = true;
+    h.tick();
+    expect(h.heard.done).toBe(1);
   });
 
-  it("stops and removes the playing piece, and never finishes a stopped answer", async () => {
-    const phone = phoneVoice();
-    const speaker = gatewaySpeaker(async () => new ArrayBuffer(3), phone.speaker);
-    const done = vi.fn();
-    speaker.speak("Hola, soy Nexus.", { word: () => undefined, done });
-    await settle();
-    const player = audio.players.at(-1);
-    speaker.stop();
-    expect(player?.paused).toBe(true);
-    expect(player?.removed).toBe(true);
-    player?.finish();
-    await settle();
-    expect(done).not.toHaveBeenCalled();
+  it("talking over Nexus stops the audio, cancels the fetches and drops the queue; it never finishes", async () => {
+    const h = harness();
+    h.speaker.speak("One. Two. Three.", h.events);
+    await h.settle();
+    h.asked[0].answer(h.speech(1));
+    await h.settle();
+    h.speaker.stop();
+    expect(h.sounds[0].stopped).toBe(true);
+    expect(h.asked.every((one) => one.signal.aborted)).toBe(true);
+    h.asked[1].answer(h.speech(2));
+    h.speaker.more("Four.");
+    h.speaker.close();
+    await h.settle();
+    h.tick();
+    expect(h.sounds).toHaveLength(1);
+    expect(h.asked.map((one) => one.ask.text)).toEqual(["One.", "Two.", "Three."]);
+    expect(h.heard.done).toBe(0);
+    expect(h.phone).toContain("stop");
+  });
+
+  it("says the rest with the phone's voice when the Gateway has none, and keeps doing so", async () => {
+    const h = harness();
+    h.speaker.speak("One. Two. Three.", h.events);
+    await h.settle();
+    h.asked[0].refuse(503);
+    await h.settle();
+    expect(h.phone).toContain("speak:One. Two. Three.");
+    h.speaker.more("Four.");
+    expect(h.phone.at(-1)).toBe("more:Four.");
+    h.speaker.close();
+    expect(h.heard.done).toBe(1);
+
+    const later = h.asked.length;
+    h.speaker.speak("Next answer.", h.events);
+    await h.settle();
+    expect(h.asked).toHaveLength(later);
+    expect(h.phone.at(-1)).toBe("speak:Next answer.");
+  });
+
+  it("after a passing failure, says the rest of this answer with the phone's voice, then tries the Gateway again", async () => {
+    const h = harness();
+    h.speaker.speak("One. Two.", h.events);
+    await h.settle();
+    h.asked[0].answer(h.speech(1));
+    h.asked[1].refuse(502);
+    await h.settle();
+    expect(h.phone.some((call) => call.startsWith("speak:")), "the playing sentence ends first").toBe(false);
+    h.sounds[0].finished = true;
+    h.tick();
+    expect(h.phone.at(-1)).toBe("speak:Two.");
+    h.speaker.close();
+    expect(h.heard.done).toBe(1);
+    h.speaker.speak("Again.", h.events);
+    await h.settle();
+    expect(h.asked.at(-1)?.ask.text).toBe("Again.");
   });
 });

@@ -14,6 +14,8 @@ const ALLOWED: &[&str] = &[
     // The device link's wire (handshake, framing, transports): client code with no Nexus dependencies.
     "nexus-link",
     "nexus-local-agents",
+    // Finds the processes an agent run left behind by the mark in their environment: client code, MIT, only libc.
+    "nexus-process-tree",
     "nexus-providers",
     "nexus-agent-memory",
     "nexus-workbench",

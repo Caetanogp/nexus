@@ -30,7 +30,15 @@ pub(super) enum SessionArtifact {
 }
 
 impl SessionArtifact {
-    fn label(&self) -> String {
+    /// What names it among the session's artifacts: a page's id, or a file's path.
+    pub(super) fn key(&self) -> &str {
+        match self {
+            Self::Page { id, .. } => id,
+            Self::Media { path } => path,
+        }
+    }
+
+    pub(super) fn label(&self) -> String {
         match self {
             Self::Page { title, .. } => title.clone(),
             Self::Media { path } => path.rsplit('/').next().unwrap_or(path).to_string(),
@@ -38,7 +46,7 @@ impl SessionArtifact {
     }
 
     /// The quiet note at the row's end: a page's kind and version, or a file's kind.
-    fn note(&self) -> String {
+    pub(super) fn note(&self) -> String {
         match self {
             Self::Page { format, version, .. } => {
                 let kind = crate::library::Kind::of_format(format.as_deref()).name();
@@ -52,7 +60,7 @@ impl SessionArtifact {
         }
     }
 
-    fn icon(&self) -> gpui_kit::assets::IconName {
+    pub(super) fn icon(&self) -> gpui_kit::assets::IconName {
         use gpui_kit::assets::IconName as Lucide;
         match self {
             Self::Page { format, .. } if format.as_deref() == Some("md") => Lucide::FileText,
@@ -165,7 +173,7 @@ pub(super) fn steps(shown: u32, newest: u32) -> (Option<u32>, Option<u32>) {
 
 impl Workspace {
     /// The open session's artifacts, for the header's switcher. Empty outside a chat or a Code session.
-    pub(super) fn session_artifacts(&self) -> Vec<SessionArtifact> {
+    pub(super) fn session_artifacts(&self, cx: &App) -> Vec<SessionArtifact> {
         match &self.view {
             View::Code(view) => {
                 let mut found = code_artifacts(&view.blocks);
@@ -175,13 +183,47 @@ impl Workspace {
                 }
                 found
             }
-            View::Chat => chat_artifacts(self.open_chat.entries().iter().filter_map(|entry| entry.page.as_ref())),
+            View::Chat => chat_artifacts(
+                self.open_chat
+                    .entries(cx)
+                    .iter()
+                    .filter_map(|entry| entry.page.as_ref()),
+            ),
             _ => Vec::new(),
         }
     }
 
+    /// Whether the Artifacts tab can open here with nothing made yet: in a started session or a chat, signed in. The
+    /// Workbench's overview, its "+" and the tab's key then offer it, on the Library page (`artifact_list.rs`).
+    pub(super) fn offers_artifacts_page(&self) -> bool {
+        let scope = match &self.view {
+            View::Code(view) => !view.is_draft(),
+            View::Chat => true,
+            _ => false,
+        };
+        scope && !self.is_local() && !self.library_reading() && self.account_gateway().is_some()
+    }
+
+    /// Note that the person opened the Artifacts tab here: with nothing of the session's to show, it stays on the
+    /// Library page.
+    pub(super) fn mark_artifacts_page(&mut self, cx: &App) {
+        self.side.artifacts_page = self.offers_artifacts_page().then(|| self.artifact_scope_key(cx));
+    }
+
+    /// Whether the Artifacts tab shows the Library page though the session made nothing: the person opened it here.
+    pub(super) fn shows_artifacts_page(&self, cx: &App) -> bool {
+        self.page.is_none()
+            && !self.side.lists_artifacts()
+            && self
+                .side
+                .artifacts_page
+                .as_ref()
+                .is_some_and(|key| *key == self.artifact_scope_key(cx))
+            && self.offers_artifacts_page()
+    }
+
     /// Whether `artifact` is what the Artifacts tab shows.
-    fn shows_artifact(&self, artifact: &SessionArtifact) -> bool {
+    pub(super) fn shows_artifact(&self, artifact: &SessionArtifact) -> bool {
         match artifact {
             SessionArtifact::Page { id, .. } => self.page_id().is_some_and(|shown| shown == id),
             SessionArtifact::Media { path } => self.artifact_media().is_some_and(|shown| shown.path() == path),
@@ -261,7 +303,7 @@ impl Workspace {
     pub(super) fn page_version_steps(&self) -> Option<(u32, u32)> {
         let id = self.page_id()?;
         let shown = self.page_shown_version()?;
-        let newest = self.page_versions.newest(id).unwrap_or(shown).max(shown);
+        let newest = self.page_open.versions.newest(id).unwrap_or(shown).max(shown);
         Some((shown, newest))
     }
 
@@ -271,13 +313,14 @@ impl Workspace {
         let Some(account_gateway) = self.account_gateway() else {
             return;
         };
-        self.page_opening = Some((id.to_string(), version));
+        self.page_open.block = Some((id.to_string(), version));
         if self.show_kept_page(&format!("{id}@{version}"), cx) {
             return;
         }
         crate::web::warm();
-        self.page_opening_auto = false;
-        account_gateway.frame_page_version(id.to_string(), version, self.page_path(id, cx));
+        self.page_open.auto = false;
+        let path = self.artifact_requested(self.page_path(id, cx));
+        account_gateway.frame_page_version(id.to_string(), version, path);
         cx.notify();
     }
 

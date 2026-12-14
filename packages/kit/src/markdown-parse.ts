@@ -195,7 +195,8 @@ export const SHORT_URL_CHARS = 40;
 /**
  * An http(s) URL as a person reads it in a chat bubble: its host and as much of its path as fits, as
  * `github.com/nexus-xyz/nexus/pull/1`, with an ellipsis when the path, query or fragment is cut, as
- * `dev.nexus.inc/app…`. GPUI's Assistant thread has the same rule (`apps/desktop/src/pages/agent/short_links.rs`).
+ * `dev.nexus.inc/app…`. GPUI's Assistant thread and Code session transcripts use the same rule
+ * (`apps/desktop/src/ui/short_links.rs`).
  */
 export function shortUrl(href: string, max = SHORT_URL_CHARS): string {
   let url: URL;

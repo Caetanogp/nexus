@@ -4,6 +4,7 @@
 #![allow(dead_code)]
 
 pub mod cross;
+pub mod review;
 pub mod watch;
 
 use std::collections::HashMap;
@@ -20,7 +21,7 @@ use nexus_workbench::process::{self, Spawn};
 use nexus_workbench::store::Store;
 use nexus_workbench::{
     Config, Emit, Host, Launch, LaunchRequest, Limits, NewThread, OrchCode, OrchError, ProcessEnd, StartChild,
-    SubsessionAgents, ThreadPatch, Workbench,
+    ThreadPatch, Workbench,
 };
 
 /// The model the host has no list price for.
@@ -36,6 +37,8 @@ pub struct TestHost {
     /// Gateway's routes for local children, as a fake gives them (`tests/local_children.rs`).
     pub local_children: Mutex<Option<Arc<dyn nexus_workbench::linked::local_child::LocalChildren>>>,
     pub launches: Mutex<Vec<LaunchRequest>>,
+    pub refuse_next_launch: AtomicBool,
+    pub launch_gate: Mutex<Option<Arc<tokio::sync::Semaphore>>>,
     pub choice_identity: Mutex<Option<String>>,
     pub memory: PathBuf,
     /// More switches for the stand-ins, set before a launch.
@@ -57,7 +60,12 @@ pub struct TestHost {
     /// Antigravity's Sandbox switch, as Settings would answer it.
     pub antigravity_sandbox: AtomicBool,
     pub opencode_allow_mcp_reads: AtomicBool,
+    pub opencode_mcp_reads_fixed: AtomicBool,
     pub session_mcp: Mutex<nexus_workbench::mcp_servers::SessionMcp>,
+    /// What the host answers when the workbench brings the person's agent context before a launch.
+    pub agent_context_notice: Mutex<Option<String>>,
+    /// The agents the workbench brought agent context for, in order.
+    pub agent_context_calls: Mutex<Vec<SessionAgent>>,
     #[cfg(feature = "grok")]
     pub grok_billing: AtomicBool,
     #[cfg(feature = "grok")]
@@ -89,12 +97,29 @@ impl Host for TestHost {
     fn opencode_allow_mcp_reads(&self) -> bool {
         self.opencode_allow_mcp_reads.load(Ordering::SeqCst)
     }
+    fn opencode_mcp_reads_configurable(&self) -> bool {
+        !self.opencode_mcp_reads_fixed.load(Ordering::SeqCst)
+    }
+    fn agent_context(&self, agent: SessionAgent) -> BoxFuture<'static, Option<String>> {
+        self.agent_context_calls
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .push(agent);
+        let notice = self
+            .agent_context_notice
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone();
+        Box::pin(async move { notice })
+    }
     fn launch(&self, request: LaunchRequest) -> BoxFuture<'static, Result<Launch, String>> {
         let n = {
             let mut launches = self.launches.lock().unwrap_or_else(|p| p.into_inner());
             launches.push(request.clone());
             launches.len()
         };
+        let refused = self.refuse_next_launch.swap(false, Ordering::SeqCst);
+        let gate = self.launch_gate.lock().expect("launch gate").clone();
         let memory = self.memory.to_string_lossy().into_owned();
         let mut extra = self.extra.lock().unwrap_or_else(|p| p.into_inner()).clone();
         #[cfg(feature = "opencode")]
@@ -119,11 +144,6 @@ impl Host for TestHost {
             #[cfg(feature = "grok")]
             SessionAgent::Grok => (env!("CARGO_BIN_EXE_fake-agy"), [("FAKE_GROK_DIR".to_string(), memory)]),
             SessionAgent::Antigravity => (env!("CARGO_BIN_EXE_fake-agy"), [("FAKE_AGY_DIR".to_string(), memory)]),
-            #[cfg(feature = "cursor")]
-            SessionAgent::Cursor => (
-                env!("CARGO_BIN_EXE_fake-agy"),
-                [("FAKE_CURSOR_DIR".to_string(), memory)],
-            ),
             #[cfg(feature = "opencode")]
             SessionAgent::Opencode => (env!("CARGO_BIN_EXE_fake-agy"), [("FAKE_AGY_DIR".to_string(), memory)]),
         };
@@ -152,6 +172,12 @@ impl Host for TestHost {
         };
         let session_mcp = self.session_mcp.lock().unwrap_or_else(|p| p.into_inner()).clone();
         Box::pin(async move {
+            if let Some(gate) = gate {
+                gate.acquire().await.expect("launch gate").forget();
+            }
+            if refused {
+                return Err("Fixture refused the launch.".into());
+            }
             Ok(Launch {
                 session_mcp,
                 attribution: None,
@@ -255,14 +281,6 @@ pub fn bounded() -> Limits {
 /// A workbench over a git repository with one commit on `main`, making worktrees, with these limits.
 pub fn setup(name: &str, limits: Limits) -> Setup {
     setup_with(name, limits, true, |config| config)
-}
-
-/// [`setup`] with every agent on for subsessions, Antigravity too: it is off by default ([`SubsessionAgents`]).
-pub fn setup_all_agents(name: &str, limits: Limits) -> Setup {
-    setup_with(name, limits, true, |config| Config {
-        subsession_agents: SubsessionAgents::all(),
-        ..config
-    })
 }
 
 pub fn setup_with(name: &str, limits: Limits, repository: bool, config: impl FnOnce(Config) -> Config) -> Setup {
@@ -372,6 +390,7 @@ pub fn child(agent: SessionAgent, prompt: &str) -> StartChild {
         permission_mode: None,
         key: None,
         project: None,
+        repo: None,
     }
 }
 
@@ -627,9 +646,14 @@ pub fn reopen(s: &Setup, limits: Limits) -> Workbench {
 
 /// Waits until the turn that took the message `text` ended.
 pub async fn answered(workbench: &Workbench, id: &str, text: &str) -> Vec<StoredEvent> {
+    // Another session's message arrives inside the inbox frame.
+    let framed = format!(">{text}</nexus-message>");
     wait_for(workbench, id, |e| {
         e.iter()
-            .position(|e| matches!(&e.event, WbEvent::User { text: said, .. } if said == text))
+            .position(|e| {
+                matches!(&e.event, WbEvent::User { text: said, inbox_ids, .. }
+                    if said == text || (!inbox_ids.is_empty() && said.contains(&framed)))
+            })
             .is_some_and(|at| e[at..].iter().any(|e| matches!(e.event, WbEvent::TurnEnd { .. })))
     })
     .await

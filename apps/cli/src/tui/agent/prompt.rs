@@ -69,10 +69,10 @@ const NEXUS: &str = "What Nexus has. The words in brackets are its topics in nex
 - Spend: budgets, a limit for each person, and a record of every call. [spend]\n\
 - Pages: a file published as a private page, a design canvas or a slide deck, then shared. [pages, design]\n\
 - Chat sessions with any model the organization allows. [chat]\n\
-- Coding agents, billing routes and shared memory. [coding-agents, plan-agents, shared-memory]\n\
+- Coding agents, billing routes, shared memory and commits. [coding-agents, plan-agents, shared-memory, commits]\n\
 - Organizations, teams, roles, keys and the audit log. [organization, auth]\n\
 - Connectors, skills, the desktop app, and @nexus, the person's own assistant, which is not you. [connectors, \
-skills, desktop, desktop-sessions, assistant, slack-and-inbox, errands]\n\
+skills, desktop, desktop-sessions, assistant, slack-and-inbox]\n\
 The nexus CLI reaches most of it. More topics: [overview], [session] for the terminal's keys and slash commands, \
 [agent] for your own tools and limits, [api], [errors], [status] for who you act as now, [commands] for every nexus \
 command, and the topic `nexus <command>`, such as `nexus pages share`, for one command's usage and flags.";
@@ -94,10 +94,11 @@ pub fn system_prompt(setting: &Setting) -> String {
     let place = match setting.host {
         Host::Terminal => "You run in the person's terminal, in agent mode of the `nexus` session.",
         Host::Desktop => "You run in a Code session of Nexus for desktop.",
-        Host::Program => "You run with no screen of your own: another program drives you and shows your work.",
+        Host::Program => "You have no screen: another program drives you and shows your work.",
     };
     let mut prompt = format!(
-        "You are the Nexus agent: the coding agent built into Nexus, the AI gateway that a company owns. {place}\n\
+        "You are the Nexus agent. Nexus is the open-source coding agent; Nexus Gateway is its controls and model \
+         access. {place}\n\
          Your model calls go through Nexus Gateway as the signed-in person. Each call follows their organization's \
          model policy, counts against their budget and is recorded under their name.\n\n\
          Workspace: {} ({}).{}\n\
@@ -222,7 +223,7 @@ fn server_line((name, tools): &Server) -> String {
         APP_SERVER => {
             let mut sets = Vec::new();
             if has("start_session") {
-                sets.push("subsessions (start_session, message_session, wait_sessions, list_sessions, list_projects, stop_session)");
+                sets.push("subsessions (start_session, inbox_send, inbox_read, wait_sessions, list_sessions, list_projects, stop_session)");
             }
             if has("schedule_session") {
                 sets.push("schedules (schedule_session, list_schedules, cancel_schedule)");

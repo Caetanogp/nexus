@@ -1,7 +1,7 @@
 //! The line under the transcript while the lead waits on its crew, as design "Session: live sub-agent line, animated
 //! and expandable" (`pag_agecoBh37E1v` v4) draws it: the crew ring, "Waiting on 3 sub-agents, one needs you" and the
 //! clock. A click opens it in place into the session's sub-agents, the canon's group rows under the line as their
-//! head: open one in Background tasks, Review the one that needs you, stop one, or stop them all after one question
+//! head: open one in Overview, Review the one that needs you, stop one, or stop them all after one question
 //! asked in the head. Open or closed is kept per session on the `Workspace`; it starts closed, and goes when the line
 //! does. Its `Workspace` methods live in `crew_status.rs`.
 use super::*;
@@ -13,7 +13,7 @@ use gpui_kit::prelude::*;
 /// The head's height and a row's (px).
 pub(super) const HEAD: f32 = 32.;
 pub(super) const ROW: f32 = 36.;
-/// The foot under the rows ("+2 more · Open Background tasks ⌃6") and the rows' padding above and below it.
+/// The foot under the rows ("+2 more · Open Overview ⌃6") and the rows' padding above and below it.
 pub(super) const FOOT: f32 = 24.;
 pub(super) const PAD_TOP: f32 = 2.;
 pub(super) const PAD_BOTTOM: f32 = 6.;
@@ -96,7 +96,7 @@ pub(super) enum Act {
     Moved,
     /// Open or close the group.
     Toggle,
-    /// Open row `n` in Background tasks.
+    /// Open row `n` in Overview.
     Open(usize),
     /// Stop row `n`.
     Stop(usize),

@@ -3,7 +3,11 @@
 //! to the agent, queues behind a running turn, stops it, and answers what the agent asks: a question, a plan or a
 //! request to use a tool. While the Nexus app runs them, the session is read-only here and follows the store, polled.
 
+pub(super) use crate::models::code_turns::{EditCall, edit_calls, restored_draft, turn_answer, turn_of};
+pub(super) use crate::ui::fold_rows::tool_icon;
 use crate::ui::format;
+pub(super) use crate::ui::glass::jump_circle;
+use crate::ui::short_links::short_links;
 use crate::workspace::glass::FloatingGround;
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -11,10 +15,19 @@ use gpui_kit::component::text::TextViewState;
 use gpui_kit::component::{Icon, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
+use nexus_desktop_code_view::nav::NavView as _;
+pub(super) use nexus_desktop_composer::message_actions::{MessageAction, action_now, can_act_on};
+pub(super) use nexus_desktop_composer::tool_rows::{
+    ASK_TO_FIX, ask_line, ask_verb, fix_request, step_row, tool_mark, tool_row, tool_verb,
+};
+pub(super) use nexus_desktop_composer::transcript_lines::{error_row, notice_row, output_box, with_copy, working_line};
+pub(super) use nexus_desktop_composer::user_message::{shown_text, user_bubble, user_prompt};
+pub(super) use nexus_desktop_sessions::now_line::{
+    Now, now_doing, now_line, setup_running, start_words, thought_summary, turn_seed,
+};
 
 use gpui_kit::component::input::{InputEvent, TextareaState};
 use gpui_kit::component::tooltip::Tooltip;
-use nexus_workbench::api::UpdateArgs;
 use nexus_workbench::event::{Decision, PermissionMode, TurnStatus};
 use nexus_workbench::queued_delivery::Delivery;
 
@@ -27,7 +40,6 @@ use super::answer_links::AnswerFiles;
 use super::code_dock::{Dock, PLAN_TOOL, QUESTION_TOOL, plan_of, plan_title};
 use super::code_pages::AutoPage;
 use super::message_editor;
-use super::message_text::MessageText;
 use super::mic::Field;
 use super::minimap::{Minimap, PREVIEW, Row, first_line};
 use super::{COPIED_FOR, Place, SettingsSection, View, Workspace, glyph, transcript};
@@ -50,80 +62,15 @@ const OLDER_MARGIN: usize = 10;
 /// How much a message a rewind took back, and what answered an earlier version, fade.
 const REWOUND_OPACITY: f32 = 0.5;
 
-/// A session sent from New session that the runner is still making (`new-session.tsx`'s launch): the view opens at
-/// once under a draft id, shows the message, and takes the session's id when it is made.
-pub(super) struct Pending {
-    pub new: NewSession,
-    /// Preview handles pass to the stored message when its event arrives.
-    pub images: std::sync::Arc<Vec<crate::code_media::ToolImage>>,
-    /// Why the session could not be made; the view offers Try again and Edit.
-    pub failed: Option<SharedString>,
-    /// Set when the session implements another one's plan: once it is made, the planning session is told to stop.
-    pub moved_from: Option<MovedFrom>,
-    /// A cloud session (`cloud_view.rs`): its machine comes up first, under the message.
-    pub cloud: Option<crate::cloud::CloudStart>,
-}
-
-/// The session whose plan went to a new session ("Implement in a new session", `plan-card.tsx`'s
-/// `implementElsewhere`): its id, the plan's request, and the new session's title.
-#[derive(Debug, Clone, PartialEq)]
-pub(super) struct MovedFrom {
-    pub thread: String,
-    pub request: String,
-    pub title: String,
-}
-
-/// The rewind a person asked for on one of their messages, waiting on their confirmation or on the store.
-pub(super) struct Rewinding {
-    /// The message's event.
-    pub seq: i64,
-    pub busy: bool,
-    pub error: Option<SharedString>,
-}
-
-/// A message being edited in place (`user-message.tsx`'s editor): sending rewinds to before it and sends the new text.
-pub(super) struct Editing {
-    /// The message's event.
-    pub seq: i64,
-    pub input: Entity<TextareaState>,
-    /// The message's images, then what the person adds or removes while editing.
-    pub attachments: message_editor::EditAttachments,
-    pub phase: message_editor::Phase,
-    pub error: Option<SharedString>,
-    _subscription: Subscription,
-    /// Stop and send's wait for the stopped turn to end. It goes with the editor.
-    _stop: Option<Task<()>>,
-}
-
-impl Editing {
-    /// Whether Send has nothing to send yet: no text and no attachment, or an attach still being read.
-    pub fn empty(&self, cx: &gpui_kit::App) -> bool {
-        let held = &self.attachments;
-        !message_editor::can_send(&self.input.read(cx).value(), held.count(), held.attaching, false)
-    }
-}
-
-/// Where "Restore to here"'s confirmation is (`revert.ts`'s `Step`): counting the files, ready, restoring, or failed.
-#[derive(Debug, Clone, PartialEq)]
-pub(super) enum RestoreStep {
-    Counting,
-    Ready(u32),
-    Restoring(u32),
-    Failed(SharedString),
-}
-
-/// "Restore to here" asked on the turn ending at event `turn`, its confirmation showing under the turn's line.
-pub(super) struct Restoring {
-    pub turn: i64,
-    pub step: RestoreStep,
-    /// Which opening this is: a count from an earlier one, answering late, is not this one's.
-    pub ask: u64,
-}
+pub(super) use nexus_desktop_code_view::state::{Editing, Pending, RestoreStep, Restoring, Rewinding};
 
 /// The open Code session.
 pub(super) struct CodeView {
     pub id: String,
+    /// This session's `/compact` state (`compaction.rs`).
+    pub compaction: super::compaction::State,
     pub start_card: super::session_start::StartCard,
+    pub action_card: super::action_card::ActionCard,
     pub blocks: Vec<Block>,
     /// The event each block starts at (`code::Transcript::starts`).
     pub starts: Vec<i64>,
@@ -204,6 +151,8 @@ pub(super) struct CodeView {
     pub hovered_tool: Option<String>,
     /// Opened rows showing their whole output ("Show all N lines").
     pub all_output: HashSet<String>,
+    /// Folded diffs the person opened with "Show diff" (`diff_fold.rs`), by `diff_fold::fold_key`.
+    pub shown_diffs: HashSet<String>,
     /// Commands being moved to the background, by call id.
     pub moving: HashSet<String>,
     /// The last row action that failed (Move to background, open in the editor): its call id and why.
@@ -252,22 +201,39 @@ pub(super) struct CodeView {
     pub recall: Option<super::prompt_history::Walk>,
     /// The edited messages' versions and which one shows (`message_versions.rs`): ‹ 2 / 2 › on the message.
     pub versions: super::message_versions::Versions,
+    /// A move by the session keys waiting on an older page (`code_nav.rs`).
+    pub nav: super::code_nav::CodeNav,
+    /// The blocks that arrived while the reader was scrolled up (`code_scrollback.rs`): "N new" on the jump button.
+    pub scrollback: super::code_scrollback::Scrollback,
+    /// The cards of the subsessions this session started: where each one's card is, its results, and what each live
+    /// one does now (`subsession_card.rs`).
+    pub subsessions: super::subsession_card::Cards,
 }
 
 impl CodeView {
     pub fn new(id: String, window: &mut Window, cx: &mut Context<Workspace>) -> CodeView {
         let list = transcript_list();
-        list.set_scroll_handler(cx.listener(|this, _, window, cx| this.cite_scrolled(window, cx)));
+        list.set_scroll_handler(cx.listener(|this, event: &ListScrollEvent, window, cx| {
+            // Back at the end, nothing is new.
+            if event.is_following_tail
+                && let View::Code(view) = &mut this.view
+            {
+                view.scrollback.caught_up();
+            }
+            this.cite_scrolled(window, cx)
+        }));
         CodeView {
             id,
+            compaction: Default::default(),
             start_card: super::session_start::StartCard::new(cx),
+            action_card: super::action_card::ActionCard::new(cx),
             blocks: Vec::new(),
             texts: Vec::new(),
             starts: Vec::new(),
             setup_scrolls: Default::default(),
             queue: Default::default(),
             reads: Default::default(),
-            cite: super::cite_selection::CiteState::new(cx.focus_handle()),
+            cite: super::cite_selection::CiteState::new(cx.focus_handle(), window.viewport_size()),
             context_estimate: Default::default(),
             jump: None,
             last_seq: -1,
@@ -281,7 +247,7 @@ impl CodeView {
             read_again: false,
             commands: None,
             error: None,
-            dock: Dock::new(window, cx),
+            dock: super::code_dock::new_dock(window, cx),
             pending: None,
             working_since: None,
             list,
@@ -304,6 +270,7 @@ impl CodeView {
             open_tools: HashSet::new(),
             hovered_tool: None,
             all_output: HashSet::new(),
+            shown_diffs: HashSet::new(),
             moving: HashSet::new(),
             row_error: None,
             streamed: None,
@@ -328,6 +295,9 @@ impl CodeView {
             continued_at: None,
             recall: None,
             versions: Default::default(),
+            nav: Default::default(),
+            scrollback: Default::default(),
+            subsessions: Default::default(),
         }
     }
 
@@ -376,14 +346,14 @@ impl CodeView {
             }
             (Some(text), Some((shown, _))) if *shown == text => false,
             (Some(text), Some((_, view))) => {
-                view.update(cx, |state, cx| state.set_text(&text, cx));
+                view.update(cx, |state, cx| state.set_text(&short_links(&text), cx));
                 if let Some((shown, _)) = &mut self.streamed {
                     *shown = text;
                 }
                 true
             }
             (Some(text), None) => {
-                let view = cx.new(|cx| TextViewState::markdown(&text, cx));
+                let view = cx.new(|cx| TextViewState::markdown(&short_links(&text), cx));
                 self.streamed = Some((text, view));
                 true
             }
@@ -484,6 +454,7 @@ impl CodeView {
             self.user_images.keep(seq, pending.images);
         }
         self.agents = agents_at(&blocks);
+        self.subsessions.index_blocks(&blocks);
         self.blocks = blocks;
         self.starts = starts;
         self.texts = texts;
@@ -492,61 +463,13 @@ impl CodeView {
         self.relayout_from(&old_fold_keys);
         self.versions.set_groups(versions);
         self.relayout_versions(&old_starts);
+        // What arrived while the reader was scrolled up: "N new" (`code_scrollback.rs`).
+        let away = self.loaded && !self.list.is_following_tail();
+        self.scrollback.landed(away, self.last_seq, &self.blocks, &self.starts);
         self.last_seq = last_seq;
         self.loaded = true;
         self.error = None;
     }
-}
-
-/// Where a sub-agent sits in the blocks: its row's index, its end's, and whether it runs.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct AgentAt {
-    pub row: usize,
-    pub end: usize,
-    pub running: bool,
-}
-
-/// Whether `block` draws, and at what depth, when the transcript shows sub-agent `focus`'s part only (None: the whole
-/// session). `open`: whether a sub-agent's row is open. The focused agent's own row is the lead's message to it, at 0.
-pub(super) fn place_in_focus(block: &Block, focus: Option<&str>, open: impl Fn(&str) -> bool) -> Option<usize> {
-    let path = block.path();
-    let Some(focus) = focus else {
-        return path.iter().all(|call| open(call)).then_some(path.len());
-    };
-    if matches!(block.inner(), Block::Agent(row) if row.call_id == focus) {
-        return Some(0);
-    }
-    let at = path.iter().position(|call| call == focus)?;
-    path[at + 1..]
-        .iter()
-        .all(|call| open(call))
-        .then_some(path.len() - at - 1)
-}
-
-/// Every sub-agent in `blocks`, by its call.
-fn agents_at(blocks: &[Block]) -> HashMap<String, AgentAt> {
-    let mut agents: HashMap<String, AgentAt> = HashMap::new();
-    for (ix, block) in blocks.iter().enumerate() {
-        match block.inner() {
-            Block::Agent(row) => {
-                agents.insert(
-                    row.call_id.clone(),
-                    AgentAt {
-                        row: ix,
-                        end: ix,
-                        running: row.running(),
-                    },
-                );
-            }
-            Block::AgentEnd(end) => {
-                if let Some(at) = agents.get_mut(&end.call_id) {
-                    at.end = ix;
-                }
-            }
-            _ => {}
-        }
-    }
-    agents
 }
 
 impl CodeView {
@@ -674,22 +597,6 @@ impl CodeView {
     }
 }
 
-/// How many blocks an older page put above the ones shown (`old`), now read as `new`. The first block shown can take
-/// in older events, and the last can grow, so the blocks between them find where `old` sits in `new`.
-fn older_blocks(old: &[Block], new: &[Block]) -> usize {
-    let added = new.len().saturating_sub(old.len());
-    let window = old.len().saturating_sub(2).min(4);
-    if window == 0 {
-        return added;
-    }
-    let inner = &old[1..1 + window];
-    // The match nearest where it would be with nothing appended, in case a block repeats.
-    (0..new.len())
-        .filter(|&at| new.get(at + 1..at + 1 + window) == Some(inner))
-        .min_by_key(|&at| at.abs_diff(added))
-        .unwrap_or(added)
-}
-
 /// Keep parsed Markdown only for rows the virtual list has requested, matched by each block's originating event seq
 /// so mid-list insertions under a subagent never drop or re-parse unchanged answers below it.
 fn retain_texts(
@@ -714,7 +621,7 @@ fn retain_texts(
             sync::TextMatch::Update(old_ix) => {
                 let view = cached.get_mut(old_ix).and_then(Option::take);
                 if let (Some(view), Block::Text(markdown)) = (&view, blocks[ix].inner()) {
-                    view.update(cx, |state, cx| state.set_text(markdown, cx));
+                    view.update(cx, |state, cx| state.set_text(&short_links(markdown), cx));
                 }
                 view
             }
@@ -888,6 +795,10 @@ impl Workspace {
             });
             cx.notify();
             return;
+        }
+        // A new message leaves a failed compaction behind.
+        if let View::Code(view) = &mut self.view {
+            view.compaction.clear();
         }
         if matches!(self.view, View::NewCode) && self.start_blocked(cx) {
             // Plans off hold the message: their setup line says what to do, and it sends once the plan is picked.
@@ -1077,10 +988,14 @@ impl Workspace {
         self.code_form.api_once = false;
         runs.create(view.id.clone(), new);
         let launch_motion = self.launch_motion.clone();
+        // A voice call whose spoken turn starts the session goes on in it (`session_voice.rs`).
+        let voice = self.code_state.voice.set_aside();
         self.reset_chat(cx);
         self.launch_motion = launch_motion;
-        self.open_chat.set_title(title.into());
+        self.open_chat.edit_head(cx, |head| head.set_title(title.into()));
+        let draft = view.id.clone();
         self.set_view(View::Code(view), cx);
+        self.code_state.voice.bring_back(voice, &draft, cx);
         self.scroll.scroll_to_bottom();
     }
 
@@ -1164,11 +1079,11 @@ impl Workspace {
                 private: false,
                 pushed_at: None,
             });
-            // A project start goes back to its project, as the person had it.
-            if let Some(run) = &start.project {
+            // A start in a project goes back to it, as the person had it.
+            if let Some(project) = start.run.project_id() {
                 self.cloud_ui.project = self
                     .gateway_view(cx)
-                    .and_then(|view| view.in_project(None, Some(&run.id)));
+                    .and_then(|view| view.in_project(None, Some(project)));
                 self.cloud_ui.run_picked = true;
             }
         } else {
@@ -1177,9 +1092,9 @@ impl Workspace {
         // New session's one draft, which `open_new_code_form` showed: the text goes back into it.
         self.draft = pending.new.attachments;
         let text = pending.new.text;
-        self.composer
-            .text
-            .update(cx, |state, cx| state.set_value(text.clone(), window, cx));
+        self.composer.text.update(cx, |state, cx| {
+            state.set_value(super::slash::mention::pills::content(&text), window, cx)
+        });
         self.composer
             .edit(cx, |composer, _| composer.empty = text.trim().is_empty());
         self.focus_composer(window, cx);
@@ -1194,7 +1109,14 @@ impl Workspace {
         if !view.is_draft() || view.id != draft {
             return false;
         }
+        if let Some(pending) = &view.pending
+            && pending.cloud.is_none()
+        {
+            self.side.prepare_project_ide_handoff(&pending.new.project_id, id);
+        }
         view.id = id.to_string();
+        // A voice call in the new session follows its id (`session_voice.rs`).
+        self.code_state.voice.renamed(draft, id);
         // A session started here: its first output counts, as the Nexus app's launched session.
         view.auto_browser = super::auto_preview::AutoBrowser::new(true);
         view.navigation_fresh = true;
@@ -1302,7 +1224,7 @@ impl Workspace {
         palette: Palette,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        if self.code_error.is_some()
+        if self.code_list.error.is_some()
             && self.code.is_none()
             && !view.is_draft()
             && crate::machines::get().machine_of(&view.id).is_none()
@@ -1316,7 +1238,7 @@ impl Workspace {
             )
         });
         if missing_session(
-            self.code_overview_loaded && self.code_error.is_none(),
+            self.code_list.loaded && self.code_list.error.is_none(),
             self.session_by_id(&view.id).is_some(),
             view.is_draft(),
             // A cloud session is known by its machine even before its log is read (its machine may sleep).
@@ -1369,16 +1291,26 @@ impl Workspace {
             .children(header)
             // The transcript is a cached view of its own (`pane.rs`): a caret blink in the composer leaves it be.
             .child(self.render_transcript_pane(super::pane::Region::CodeTranscript))
-            // Reserve the whole dock below the transcript, including workbench notices.
+            // Reserve the whole dock below the transcript, including workbench notices. It lies on the pane's ground,
+            // as the transcript does, and marks the strip over it that the transcript's foot fades in (`foot_fade.rs`).
             .child(
                 div()
+                    .relative()
                     .flex_shrink_0()
                     .w_full()
-                    .max_w(px(self.composer_width()))
-                    .mx_auto()
-                    .px(px(24.))
-                    .pb(px(28.))
-                    .child(dock.unwrap_or_else(|| self.render_code_dock(view, palette, cx))),
+                    .child(super::foot_fade::mark(super::foot_fade::foot(
+                        &crate::frost::Look::now(&palette),
+                        self.ide_active(),
+                    )))
+                    .child(
+                        div()
+                            .w_full()
+                            .max_w(px(self.composer_width()))
+                            .mx_auto()
+                            .px(px(24.))
+                            .pb(px(28.))
+                            .child(dock.unwrap_or_else(|| self.render_code_dock(view, palette, cx))),
+                    ),
             )
             .when(
                 view.dock.permissions.reviewing && !view.dock.permissions.pending(&view.blocks).is_empty(),
@@ -1396,17 +1328,24 @@ impl Workspace {
             .into_any_element()
     }
 
-    /// A session's transcript: its list, the fade under the title, the minimap, the find bar and the jump to the
-    /// latest. Drawn in its own pane (`pane.rs`).
+    /// A session's transcript: its list, the fades under the title and above the dock, the minimap, the find bar and
+    /// the jump to the latest. Drawn in its own pane (`pane.rs`).
     pub(super) fn render_code_scroll(&self, view: &CodeView, palette: Palette, cx: &mut Context<Self>) -> AnyElement {
+        use super::foot_fade::{Layer, layer};
         // Scrolled up from the end: the list stopped following it.
         let away = view.loaded && !view.list.is_following_tail();
-        let state = view.list.clone();
+        let foot = super::foot_fade::foot(&crate::frost::Look::now(&palette), self.ide_active());
+        let unseen = view.scrollback.unseen();
+        // The prompt the visible part answers, once it scrolled up out of view (`code_scrollback.rs`).
+        let pinned = super::code_scrollback::pinned_prompt(view);
+        let column = self.column_width();
         div()
             .relative()
             .flex_1()
             .min_h(px(0.))
             .overflow_hidden()
+            // The foot's fade lies under the text and over it (`foot_fade.rs`).
+            .child(layer(foot, Layer::Under))
             .child(
                 list(
                     view.list.clone(),
@@ -1418,12 +1357,24 @@ impl Workspace {
                 .size_full(),
             )
             .child(transcript::top_fade(palette))
+            .child(layer(foot, Layer::Over))
+            .when_some(pinned, |area, (ix, line)| {
+                let pin = super::code_scrollback::render_pinned(line, palette)
+                    .on_click(cx.listener(move |this, _, _, cx| this.move_code(|view| view.go_prompt(ix), cx)));
+                area.child(super::code_scrollback::pinned_row(
+                    motion::fade_in(pin, "code-pinned-in"),
+                    column,
+                ))
+            })
+            .when(view.nav.loading_top(), |area| {
+                area.child(super::code_nav::loading_earlier(palette))
+            })
             .child(self.render_code_minimap(view, palette, cx))
             .when(view.find.open, |area| {
                 area.child(self.render_code_find_bar(view, palette, cx))
             })
             .when_some(motion::presence("code-jump", away, cx), |area, phase| {
-                area.child(transcript::over_dock(px(0.), render_jump(state, phase, palette, cx)))
+                area.child(transcript::over_dock(px(0.), render_jump(unseen, phase, palette, cx)))
             })
             .into_any_element()
     }
@@ -1472,7 +1423,7 @@ impl Workspace {
             && let Some(text) = view.texts.get_mut(ix)
             && text.is_none()
         {
-            let entity = cx.new(|cx| TextViewState::markdown(markdown, cx));
+            let entity = cx.new(|cx| TextViewState::markdown(&short_links(markdown), cx));
             view.cite.observers.insert(
                 entity.entity_id(),
                 cx.observe_in(&entity, window, |this, _, window, cx| this.refresh_cite(window, cx)),
@@ -1584,7 +1535,19 @@ impl Workspace {
                 depth => make_column().pl(px(24. + indent * depth as f32)),
             }
         };
+        // A fan-out's `start_session` rows: the first is its compare card, the others fold into it, in place of each
+        // attempt's own subsession card (`compare_card.rs`).
+        let mut compare = match view.blocks.get(ix).map(Block::inner) {
+            Some(Block::Tool { call, error: None, .. }) => super::compare_card::compare_slot(self, call),
+            _ => None,
+        };
         let item = match view.blocks.get(ix).map(Block::inner) {
+            Some(Block::Tool { .. }) if compare.is_some() => match compare.take() {
+                Some(super::compare_card::CompareSlot::Card(fan_out)) => column
+                    .pt(top)
+                    .child(super::compare_card::render_compare_card(&fan_out, palette, cx)),
+                _ => return div().into_any_element(),
+            },
             Some(Block::Setup(row)) => column
                 .pt(px(if first { 28. } else { 14. }))
                 .child(self.render_setup_row(ix, row, palette, cx)),
@@ -1609,6 +1572,14 @@ impl Workspace {
                     .pt(px(4.))
                     .child(render_agent_end(end, view.agent_draft(&end.call_id), palette))
             }
+            // Results whose every child has its card here: the cards show them (`subsession_card.rs`), no row.
+            Some(Block::User {
+                text,
+                from: Some(nexus_workbench::event::Sender::Session { thread_id, .. }),
+                ..
+            }) if super::subsession_card::results_on_cards(self, thread_id, text) => {
+                return div().into_any_element();
+            }
             // A linked session's message: attributed to it, never drawn as the person's (`session-message.tsx`).
             // Its images fold with it, under its text (`session_message.rs`).
             Some(Block::User {
@@ -1621,6 +1592,11 @@ impl Workspace {
             }) => column
                 .pt(px(if first { 28. } else { 14. }))
                 .child(self.render_session_message(ix, *seq, *at, text, from, (media.take(), *images), palette, cx)),
+            // Another session's message in the agent inbox, alone or in its group (`agent_messages.rs`).
+            Some(Block::Inbox(_)) => match self.render_agent_message_slot(ix, palette, cx) {
+                Some(group) => column.pt(px(if first { 28. } else { 14. })).child(group),
+                None => return div().id(row_id).w_full().into_any_element(),
+            },
             Some(Block::Thinking(text, ms)) => {
                 let key = super::code_folds::stable_key(&view.starts, ix);
                 let open = view.thoughts_open.contains(&key);
@@ -1673,6 +1649,7 @@ impl Workspace {
                 cost_usd,
                 tokens,
                 model,
+                agent,
                 reverted,
             }) => {
                 let turn = TurnFooter {
@@ -1683,6 +1660,7 @@ impl Workspace {
                     cost_usd: *cost_usd,
                     tokens: *tokens,
                     model: model.clone(),
+                    agent: *agent,
                     reverted: *reverted,
                     answer: turn_answer(&view.blocks, ix),
                 };
@@ -1718,14 +1696,18 @@ impl Workspace {
                 .pt(top)
                 .child(self.render_sign_in_error(ix, error, detail.as_deref(), palette, cx)),
             // The agent is missing or signed out: setup, not a failure.
-            Some(Block::Error(error, _)) if crate::agents::setup::gap(error).is_some() => {
-                let gap = crate::agents::setup::gap(error).unwrap_or(crate::agents::setup::Gap::SignedOut);
+            Some(Block::Error(error, _)) if crate::setup::agent::gap(error).is_some() => {
+                let gap = crate::setup::agent::gap(error).unwrap_or(crate::setup::agent::Gap::SignedOut);
                 column.pt(top).child(self.render_agent_error(gap, palette, cx))
             }
             // A watched command's end reads as its step, not as the sentence the agent got (`watched_row.rs`).
             Some(Block::Notice(text)) if let Some(watch) = nexus_workbench::terminal::watch_notice(text) => {
                 column.pt(top).child(self.render_watched(ix, &watch, palette, cx))
             }
+            // A voice call's end-of-call card, as the Assistant's thread draws it (`session_voice.rs`).
+            Some(Block::Voice(summary)) => column
+                .pt(top)
+                .child(crate::voice::summary_card(ix, summary, palette, window, cx)),
             Some(block) => column.pt(top).child(render_block(
                 ix,
                 block,
@@ -1742,7 +1724,15 @@ impl Workspace {
             None if view.focus.is_some() => column.pb(px(32.)),
             None => match self.render_code_tail(view, palette, cx) {
                 // The dock reserves its own space below the list.
-                Some(tail) => column.pt(top).pb(px(32.)).child(tail),
+                // Under a pinned group the foot fade's height, so it never dims it (`agent_messages.rs`).
+                Some(tail) => column
+                    .pt(top)
+                    .pb(px(if super::inbox_rows::has_pinned(&view.blocks) {
+                        super::foot_fade::HEIGHT
+                    } else {
+                        32.
+                    }))
+                    .child(tail),
                 None => column.pb(px(32.)),
             },
         };
@@ -1815,7 +1805,7 @@ impl Workspace {
                 .active(|style| style.opacity(0.7))
         };
         let copy = {
-            let text = text.to_string();
+            let text = shown_text(text);
             live(action(
                 ("user-copy", seq as u64),
                 if copied { Lucide::Check } else { Lucide::Copy },
@@ -1844,6 +1834,25 @@ impl Workspace {
                 button.opacity(0.4)
             }
         });
+        // A proposal (design decision D4): the message's text starts a subsession of this session
+        // (`person_subsession.rs`). It does not wait for the agent; one start at a time.
+        let subsession = self
+            .code_session()
+            .filter(|session| editing.is_none() && super::person_subsession::offered(session, actionable, text))
+            .map(|session| {
+                let button = action(
+                    ("user-subsession", seq as u64),
+                    Lucide::GitBranch,
+                    super::person_subsession::RUN_IN_SUBSESSION,
+                );
+                if self.subsession_starting() {
+                    return button.opacity(0.4);
+                }
+                let (parent, text) = (session.id.clone(), text.to_string());
+                live(button).on_click(cx.listener(move |this, _, window, cx| {
+                    this.run_in_subsession(parent.clone(), text.clone(), window, cx)
+                }))
+            });
         // The time, the receipt's words and the actions show on hover as one fade, and stay while "Copied" or the
         // confirmation shows. The time keeps its place while hidden, so the actions do not move when it shows.
         let keep = copied || asking.is_some();
@@ -1873,8 +1882,13 @@ impl Workspace {
         let receipt = (!rewound && !linked && !dropped && editing.is_none())
             .then(|| receipt_of(seq, &view.reads, &view.blocks))
             .map(|receipt| render_receipt(seq, receipt, agent, frame, palette));
-        let count = 1 + usize::from(rewind.is_some()) + usize::from(edit.is_some());
-        let actions = h_flex().gap(px(2.)).children(rewind).children(edit).child(copy);
+        let count = 1 + usize::from(rewind.is_some()) + usize::from(edit.is_some()) + usize::from(subsession.is_some());
+        let actions = h_flex()
+            .gap(px(2.))
+            .children(rewind)
+            .children(edit)
+            .children(subsession)
+            .child(copy);
         // An edited message's ‹ 2 / 2 ›, always shown, at the footer's left; under an earlier version, its note.
         let pick = |key: i64, to: Option<i64>| -> super::message_versions::Pick {
             Box::new(cx.listener(move |this, _, _, cx| {
@@ -1918,7 +1932,14 @@ impl Workspace {
                             message_editor::replies_after(&view.blocks, seq),
                             palette,
                         )),
-                    None => user_prompt(text.to_string(), marks, images, palette, Some(self.artifact_opener(cx))),
+                    None => user_prompt(
+                        text.to_string(),
+                        marks,
+                        images,
+                        palette,
+                        Some(self.artifact_actions(cx)),
+                        Some(self.sent_file_opener(cx)),
+                    ),
                 };
                 // An earlier version being read shows as it was sent: what answered it dims instead.
                 let faded = rewound && !version.earlier;
@@ -2065,10 +2086,16 @@ impl Workspace {
                 match answer {
                     Ok(()) => {
                         view.rewinding = None;
-                        this.put_back(&prompt.0, window, cx);
+                        // As Edit: the files come back as the composer's cards when they are all still here.
+                        let (text, files) = super::attached_files::restorable(&prompt.0, std::path::Path::is_file);
+                        this.put_back(&text, window, cx);
                         crate::attachments::append_restored(
                             &mut this.draft,
                             crate::attachments::restored_images(&thread, seq, &prompt.1),
+                        );
+                        this.attach(
+                            files.iter().map(super::attached_files::SentFile::incoming).collect(),
+                            cx,
                         );
                         this.refresh_code(cx);
                     }
@@ -2090,9 +2117,9 @@ impl Workspace {
     pub(super) fn put_back(&mut self, prompt: &str, window: &mut Window, cx: &mut Context<Self>) {
         let draft = self.composer.text.read(cx).value().to_string();
         let text = restored_draft(&draft, prompt);
-        self.composer
-            .text
-            .update(cx, |state, cx| state.set_value(text.clone(), window, cx));
+        self.composer.text.update(cx, |state, cx| {
+            state.set_value(super::slash::mention::pills::content(&text), window, cx)
+        });
         self.composer
             .edit(cx, |composer, _| composer.empty = text.trim().is_empty());
         self.focus_composer(window, cx);
@@ -2101,6 +2128,8 @@ impl Workspace {
     /// Edit message `seq` in place: its text goes in an editor where the message was. It opens while the agent runs
     /// too; its primary then stops the turn before it sends (`stop_and_send`).
     fn start_edit(&mut self, seq: i64, text: String, window: &mut Window, cx: &mut Context<Self>) {
+        // The files it carried come back as the edit's own cards when they are all still here, not as their paths.
+        let (text, files) = super::attached_files::restorable(&text, std::path::Path::is_file);
         let input = cx.new(|cx| TextareaState::new(window, cx).submit_on_enter(true).auto_grow(2, 12));
         input.update(cx, |state, cx| {
             state.set_value(text, window, cx);
@@ -2130,18 +2159,12 @@ impl Workspace {
             crate::attachments::Target::Code,
         );
         view.rewinding = None;
-        view.editing = Some(Editing {
-            seq,
-            input,
-            attachments,
-            phase: message_editor::Phase::Open,
-            error: None,
-            _subscription: subscription,
-            _stop: None,
-        });
+        view.editing = Some(Editing::new(seq, input, attachments, subscription));
         // A dictation that writes into an earlier editor goes with it.
         self.cancel_edit_dictation();
         self.quiet_composer_dictation(cx);
+        let files = files.iter().map(super::attached_files::SentFile::incoming).collect();
+        message_editor::attach(self, files, edit_attachments, cx);
         cx.notify();
     }
 
@@ -2292,7 +2315,7 @@ impl Workspace {
         {
             editing.phase = message_editor::Phase::Stopping;
             editing.error = None;
-            editing._stop = Some(wait);
+            editing.hold_stop(wait);
         }
         cx.notify();
     }
@@ -2639,7 +2662,12 @@ impl Workspace {
                 .w_full()
                 .pt(px(4.))
                 .gap(px(4.))
-                .child(output_box(palette).child(error.to_string()))
+                .child(
+                    output_box(palette).child(StyledText::new(error.to_string()).with_highlights(match &self.view {
+                        View::Code(view) => view.find_marks_in(ix, super::code_find::Part::ToolOutput, error),
+                        _ => Vec::new(),
+                    })),
+                )
                 .child(
                     h_flex()
                         .gap(px(6.))
@@ -2678,8 +2706,8 @@ impl Workspace {
         cx.notify();
     }
 
-    /// A turn's end: the shared answer footer (`answer_footer.rs`, one look with chat). Only the maker's mark shows,
-    /// and "Stopped" or "Failed" when the turn didn't finish: the title bar already shows the session's cost, so the
+    /// A turn's end: the shared answer footer (`answer_footer.rs`, one look with chat). The footer shows the agent's mark
+    /// and the status if the turn did not finish. The title bar already shows the session's cost, so the
     /// model, the cost, how long it worked and its tokens wait in the mark's tooltip. On hover anywhere in
     /// the answer, "Restore to here", Fork (a new session from this turn) and Copy, with Restore's confirmation under it once asked.
     /// The answer's time shows with them, after the mark, as the person's time does under a message: when the turn ended,
@@ -2698,6 +2726,7 @@ impl Workspace {
             cost_usd,
             tokens,
             model,
+            agent,
             reverted,
             answer,
         } = turn;
@@ -2801,6 +2830,7 @@ impl Workspace {
                         ("turn-line", seq as u64),
                         ended.map(str::to_string).unwrap_or_default(),
                         (!about.is_empty()).then(|| about.into()),
+                        agent.or_else(|| self.code_session().map(|session| session.agent)),
                         status == TurnStatus::Error,
                         frame,
                         palette,
@@ -2861,7 +2891,8 @@ impl Workspace {
         };
         let (new, moved) = implement_elsewhere(session, request_id, plan_of(input));
         self.start_pending(new, None, window, cx);
-        self.open_chat.set_title(moved.title.clone().into());
+        self.open_chat
+            .edit_head(cx, |head| head.set_title(moved.title.clone().into()));
         if let View::Code(view) = &mut self.view
             && let Some(pending) = &mut view.pending
         {
@@ -2934,7 +2965,8 @@ impl Workspace {
                         )
                     }),
                     palette,
-                    Some(self.artifact_opener(cx)),
+                    Some(self.artifact_actions(cx)),
+                    Some(self.sent_file_opener(cx)),
                 ))
                 .when(waits, |message| {
                     message.child(
@@ -2963,6 +2995,14 @@ impl Workspace {
                 self.render_crew_waiting(working.is_some(), approval, palette, cx)
                     .or(working),
             );
+            // Other sessions' messages still waiting: the tail's last part, 8 px under the working line.
+            let after = !tail.is_empty();
+            tail.extend(self.render_pinned_agent_messages(view, palette, cx).map(|group| {
+                div()
+                    .when(after, |group| group.mt(px(-6.)))
+                    .child(group)
+                    .into_any_element()
+            }));
             let failed = view.pending.as_ref().and_then(|pending| pending.failed.clone());
             // A missing Nexus sign-in is setup, not a failure: its line with Sign in (`nexus_sign_in.rs`).
             // Drawn each frame, so it leaves with its motion once the sign-in starts the session again.
@@ -2974,12 +3014,16 @@ impl Workspace {
                 && let Some(error) = failed.filter(|_| !setup)
             {
                 // An agent that is missing or signed out is setup: its line installs or signs it in, then starts again.
-                tail.push(match crate::agents::setup::gap(&error) {
+                tail.push(match crate::setup::agent::gap(&error) {
                     Some(gap) => self.render_start_setup(&view.id, pending.new.agent, gap, palette, cx),
                     None => self.render_start_failed(error, palette, cx).into_any_element(),
                 });
             }
         }
+        // A failed `/compact`: what failed, with Try again (`compaction.rs`).
+        let failed = self.compaction_failed_line(view, cx);
+        let fixer = self.fixer(cx);
+        tail.extend(crate::setup::slot("compaction-failed", failed, &fixer, palette, cx));
         if let Some(error) = view.error.clone().filter(|_| !view.is_draft()) {
             tail.push(
                 div()
@@ -3154,18 +3198,22 @@ impl Workspace {
                 activity.set_inline_limit(if priority { crate::command_tray::HEADER } else { limit }, cx)
             });
         }
-        // The scroll box clips to its bounds: `halo_room` keeps the composer's halos inside them. The limit and the
-        // measure are the content's, without that room.
-        let room = 2. * super::composer::HALO_WIDTH;
-        let dock = super::composer::halo_room(
-            div()
-                .id("code-primary-dock")
-                .debug_selector(|| "code-primary-dock".into())
-                .min_h(px(0.))
-                .max_h(px(view.dock.tray_layout.primary_limit(&self.code_pane, groups) + room))
-                .overflow_y_scroll(),
-        )
-        .child(
+        // A composer taller than its limit scrolls. A scroll box clips to its bounds, and that cut the composer's soft
+        // shadow into a dark square around it, so the dock is a plain box until it must scroll. Then `halo_room` keeps
+        // the ring and the shadow's nearest part inside the clip. The limit and the measure are the content's, without
+        // that room.
+        let dock = div()
+            .id("code-primary-dock")
+            .debug_selector(|| "code-primary-dock".into())
+            .min_h(px(0.));
+        let dock = if view.dock.tray_layout.primary_scrolls(&self.code_pane, groups) {
+            let room = 2. * super::composer::HALO_WIDTH;
+            let limit = view.dock.tray_layout.primary_limit(&self.code_pane, groups);
+            super::composer::halo_room(dock.max_h(px(limit + room)).overflow_y_scroll())
+        } else {
+            dock
+        };
+        let dock = dock.child(
             div()
                 .relative()
                 .child(view.dock.tray_layout.measure_composer(cx))
@@ -3221,6 +3269,18 @@ impl Workspace {
         {
             return self.render_session_start(view, choice, session.start_choices.len(), palette, cx);
         }
+        // An agent's request that asks the person first (`action_card.rs`), after the session-start card.
+        if let Some(session) = self.code_session()
+            && let Some(request) = session.action_requests.first()
+        {
+            return super::action_card::render_action_card(
+                &view.action_card,
+                request,
+                session.action_requests.len(),
+                palette,
+                cx,
+            );
+        }
         // A request for a secret comes before the agent's questions, as in the Nexus app.
         if let Some(request) = self.open_secret_request() {
             return self.render_secret_card(view, &request, palette, cx);
@@ -3263,7 +3323,7 @@ pub(super) fn minimap_rows(blocks: &[Block]) -> Vec<Row> {
                 answering = false;
             }
             Block::Tool { name, .. } if hidden_tool(name) => {}
-            Block::Setup(_) | Block::Queued { .. } | Block::Plan(_) => {}
+            Block::Setup(_) | Block::Queued { .. } | Block::Plan(_) | Block::Inbox(_) => {}
             _ => {
                 if !answering {
                     rows.push(Row { item, user: false });
@@ -3312,7 +3372,7 @@ pub(super) fn minimap_preview(blocks: &[Block], rows: &[Row], row: usize) -> (&'
 }
 
 /// The minimap's rows in a sub-agent's view: each message from the lead, and each run of the agent's answer after it.
-fn focused_minimap_rows(view: &CodeView) -> Vec<Row> {
+pub(super) fn focused_minimap_rows(view: &CodeView) -> Vec<Row> {
     let mut rows = Vec::new();
     let mut answering = false;
     for (item, block) in view.blocks.iter().enumerate() {
@@ -3355,38 +3415,6 @@ fn focused_minimap_preview(view: &CodeView, rows: &[Row], row: usize) -> (&'stat
     minimap_preview(&shown, &[Row { item: 0, user: false }], 0)
 }
 
-/// The transcript's list: it starts at the end, and follows it while the end shows.
-/// What the agent is doing right now, from the last block of its work (`code::work_tail`): a call still waiting on its
-/// result reads as its verb and target ("Running", `cargo bench`); a thought, or anything else, as None (the line says
-/// "Thinking").
-pub(super) fn now_doing(blocks: &[Block]) -> Option<(&'static str, String)> {
-    let last = &blocks[code::work_tail(blocks)?];
-    let Block::Tool {
-        name,
-        summary,
-        error: None,
-        call,
-        ..
-    } = last
-    else {
-        return None;
-    };
-    if call.output.is_some() || hidden_tool(name) {
-        return None;
-    }
-    let verb = match name.as_str() {
-        "Bash" | "BashOutput" => "Running",
-        "Read" | "NotebookRead" => "Reading",
-        "Edit" | "MultiEdit" | "NotebookEdit" => "Editing",
-        "Write" => "Writing",
-        "Grep" | "Glob" | "LS" | "WebSearch" => "Searching",
-        "WebFetch" => "Fetching",
-        "Task" | "Agent" => "Starting a sub-agent",
-        _ => "Working",
-    };
-    Some((verb, summary.clone()))
-}
-
 /// What a turn's footer shows: how and when the turn ended, and its answer's text for Copy.
 struct TurnFooter {
     seq: i64,
@@ -3397,53 +3425,23 @@ struct TurnFooter {
     cost_usd: Option<f64>,
     tokens: u64,
     model: Option<String>,
+    agent: Option<nexus_workbench::event::SessionAgent>,
     reverted: bool,
     answer: Option<String>,
 }
 
-/// The turn a row belongs to: the seq of the turn's end at or after it, before the next message. None for a message,
-/// or for a turn still running, which has no footer yet.
-pub(super) fn turn_of(blocks: &[Block], ix: usize) -> Option<i64> {
-    blocks.get(ix..)?.iter().find_map(|block| match block {
-        Block::User { .. } => Some(None),
-        Block::Turn { seq, .. } => Some(Some(*seq)),
-        _ => None,
-    })?
-}
-
-/// The answer of the turn that ends at block `end`: its top-level text since the message it answers.
-pub(super) fn turn_answer(blocks: &[Block], end: usize) -> Option<String> {
-    let start = blocks[..end.min(blocks.len())]
-        .iter()
-        .rposition(|block| matches!(block, Block::User { .. } | Block::Turn { .. }))
-        .map_or(0, |at| at + 1);
-    let texts: Vec<&str> = blocks[start..end.min(blocks.len())]
-        .iter()
-        .filter_map(|block| match block {
-            Block::Text(text) => Some(text.as_str()),
-            _ => None,
-        })
-        .collect();
-    (!texts.is_empty()).then(|| texts.join("\n\n"))
-}
-
+/// The transcript's list: it starts at the end, and follows it while the end shows.
 fn transcript_list() -> ListState {
     let list = ListState::new(1, ListAlignment::Top, OVERDRAW);
     list.set_follow_mode(FollowMode::Tail);
     list
 }
 
-/// The arrow that brings the transcript back to its end, while it is scrolled up (`transcript.rs`'s, for the list).
-fn render_jump(
-    list: ListState,
-    phase: motion::Phase,
-    palette: Palette,
-    cx: &mut Context<Workspace>,
-) -> impl IntoElement {
-    let button = jump_circle("jump-to-latest", palette).on_click(cx.listener(move |_, _, _, cx| {
-        list.set_follow_mode(FollowMode::Tail);
-        cx.notify();
-    }));
+/// The arrow that brings the transcript back to its end, while it is scrolled up (`transcript.rs`'s, for the list), as
+/// Mod+End does. With `unseen` blocks arrived since the reader left the end, it says "N new" (`code_scrollback.rs`).
+fn render_jump(unseen: usize, phase: motion::Phase, palette: Palette, cx: &mut Context<Workspace>) -> impl IntoElement {
+    let button = super::code_scrollback::jump_face(jump_circle("jump-to-latest", palette), unseen, palette)
+        .on_click(cx.listener(|this, _, _, cx| this.move_code(CodeView::go_latest, cx)));
     h_flex()
         .absolute()
         .bottom(px(12.))
@@ -3453,516 +3451,11 @@ fn render_jump(
         .child(phase.menu("code-jump", 6., button))
 }
 
-/// What the agent is doing as the now line shows it, which picks the line's motion: one before the model starts,
-/// another while it generates.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Now {
-    /// The session is not generating yet (its worktree, its checkout, its machine, its setup script): the live mark
-    /// breathes, the line says the step, and a strip of dots runs under it.
-    Starting,
-    /// The model works: a 3D icon picked for the turn (`motion::solid`), and a live
-    /// summary (the call that runs, else the latest thought).
-    Generating,
-    /// The agent waits on the person: a pause mark, nothing moves.
-    Waiting,
-}
+/// One transcript entry drawn (`composer::transcript_block`).
+pub(super) use nexus_desktop_composer::transcript_block::render_block;
 
-/// The now line's state and words. `start`: a step before the model starts, in words and an optional target; `doing`:
-/// the call still running (from [`now_doing`]: "Running" and `cargo test`); `thought`: the latest thought's summary
-/// (from [`thought_summary`]). Starting comes first, then waiting on the person, then the call, then the thought, else
-/// "Thinking…".
-pub(super) fn now_line(
-    start: Option<(String, Option<String>)>,
-    waiting: bool,
-    doing: Option<(&'static str, String)>,
-    thought: Option<String>,
-) -> (Now, SharedString, Option<String>) {
-    if let Some((words, target)) = start {
-        return (Now::Starting, words.into(), target.filter(|target| !target.is_empty()));
-    }
-    if waiting {
-        return (Now::Waiting, "Waiting for you".into(), None);
-    }
-    match (doing, thought) {
-        (Some((verb, target)), _) => (
-            Now::Generating,
-            verb.into(),
-            Some(target).filter(|target| !target.is_empty()),
-        ),
-        (None, Some(thought)) => (Now::Generating, thought.into(), None),
-        (None, None) => (Now::Generating, "Thinking…".into(), None),
-    }
-}
-
-/// What a session that is being made does, as the now line says it, from what it was asked to make: a pull request's
-/// checkout, a worktree and its base, a cloud machine, or the session alone.
-pub(super) fn start_words(new: &NewSession, cloud: bool) -> String {
-    match (new.review, new.worktree, cloud) {
-        (Some(number), _, _) => format!("Checking out pull request #{number}…"),
-        (None, true, _) => {
-            let base = new.base.as_deref().unwrap_or("main");
-            format!(
-                "Creating a worktree from {}…",
-                base.strip_prefix("origin/").unwrap_or(base)
-            )
-        }
-        (None, false, true) => "Starting the cloud machine…".into(),
-        (None, false, false) => "Starting the session…".into(),
-    }
-}
-
-/// The command of the setup script still running at the end of the session's work, if one is.
-pub(super) fn setup_running(blocks: &[Block]) -> Option<String> {
-    blocks.iter().rev().find_map(|block| match block {
-        Block::Setup(row) if row.status == nexus_workbench::event::SetupStatus::Running => Some(row.command.clone()),
-        _ => None,
-    })
-}
-
-/// How long a summary may be, in characters, before it is cut at a word.
-const SUMMARY: usize = 64;
-
-/// The latest thought of the turn under way, as one line: its first sentence, without Markdown's marks,
-/// cut at a word to 64 characters, with one ellipsis. None before the turn's first thought.
-pub(super) fn thought_summary(blocks: &[Block]) -> Option<String> {
-    let text = blocks.iter().rev().find_map(|block| match block {
-        Block::User { from: None, .. } => Some(None),
-        Block::Thinking(text, _) => Some(Some(text.as_str())),
-        _ => None,
-    })??;
-    let plain: String = text.chars().filter(|c| !matches!(c, '*' | '`' | '#' | '_')).collect();
-    let first = plain
-        .split(['\n', '.', '?', '!', ':'])
-        .map(str::trim)
-        .find(|sentence| !sentence.is_empty())?;
-    let line = if first.chars().count() > SUMMARY {
-        let cut: String = first.chars().take(SUMMARY).collect();
-        cut.rsplit_once(' ').map_or(cut.clone(), |(head, _)| head.to_string())
-    } else {
-        first.to_string()
-    };
-    Some(format!("{}…", line.trim_end_matches([',', ';', ' '])))
-}
-
-/// A turn's identity, to pick its 3D icon: the session (`id`) and the person's latest message in it. The icon holds
-/// for the turn, and the next message draws a new one.
-pub(super) fn turn_seed(id: &str, blocks: &[Block]) -> u64 {
-    use std::hash::{Hash, Hasher};
-    let message = blocks.iter().rev().find_map(|block| match block {
-        Block::User { seq, from: None, .. } => Some(*seq),
-        _ => None,
-    });
-    let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    (id, message).hash(&mut hasher);
-    hasher.finish()
-}
-
-/// The now line's drawing (`Workspace::render_working`). Starting: the live mark breathes beside the step, and a strip
-/// of dots runs under the words. Generating: the 3D icon `turn` picks beside the live summary. Waiting: a pause mark.
-/// A new summary rises in. Then the target in mono, for how long, and "Esc to stop" when `stoppable`.
-pub(super) fn working_line(
-    now: Now,
-    verb: SharedString,
-    target: Option<String>,
-    since: Instant,
-    stoppable: bool,
-    turn: u64,
-    palette: Palette,
-) -> AnyElement {
-    let mark = match now {
-        Now::Waiting => glyph(Lucide::CirclePause, palette.foreground).into_any_element(),
-        Now::Starting => {
-            motion::breathing_mark("now-line-breathing", motion::LIVE_MARK, palette.foreground).into_any_element()
-        }
-        Now::Generating => motion::solid(
-            "now-line-solid",
-            motion::Solid::pick(turn),
-            motion::LIVE_MARK,
-            palette.foreground,
-        )
-        .into_any_element(),
-    };
-    // Keyed by what it says, so each new summary rises in and the same one stays put.
-    let key = {
-        use std::hash::{Hash, Hasher};
-        let mut hasher = std::collections::hash_map::DefaultHasher::new();
-        (verb.as_ref(), target.as_deref()).hash(&mut hasher);
-        hasher.finish()
-    };
-    let words = motion::arrive(
-        div().min_w(px(0.)).truncate().child(verb),
-        SharedString::from(format!("now-line-words-{key:x}")),
-        6.,
-    );
-    let line = h_flex()
-        .w_full()
-        .h(px(28.))
-        .gap(px(8.))
-        .text_size(px(14.))
-        .text_color(palette.muted)
-        .child(
-            div()
-                .size(px(motion::LIVE_MARK))
-                .flex_none()
-                .flex()
-                .items_center()
-                .justify_center()
-                .child(mark),
-        )
-        .child(
-            div()
-                .min_w(px(0.))
-                .flex_shrink_0()
-                .max_w(px(560.))
-                .overflow_hidden()
-                .child(words),
-        )
-        .when_some(target, |line, target| {
-            line.child(
-                div()
-                    .min_w(px(0.))
-                    .truncate()
-                    .font_family("Geist Mono")
-                    .text_size(px(13.))
-                    .text_color(palette.foreground)
-                    .child(target),
-            )
-        })
-        .child(
-            div()
-                .flex_none()
-                .text_size(px(13.))
-                .text_color(palette.faint)
-                .child(format!("· {}", format::elapsed_clock(since.elapsed()))),
-        )
-        .child(div().flex_1())
-        .when(stoppable, |line| {
-            line.child(
-                div()
-                    .flex_none()
-                    .text_size(px(12.))
-                    .text_color(palette.faint)
-                    .child("Esc to stop"),
-            )
-        });
-    if now != Now::Starting {
-        return line.into_any_element();
-    }
-    // Under the step's words, as wide as a short line: the strip starts where the words do.
-    v_flex()
-        .w_full()
-        .child(line)
-        .child(div().pl(px(motion::LIVE_MARK + 8.)).child(motion::dot_strip(
-            "now-line-strip",
-            240.,
-            8.,
-            palette.foreground,
-        )))
-        .into_any_element()
-}
-
-/// The round arrow that brings a transcript back to its end.
-pub(super) fn jump_circle(id: &'static str, palette: Palette) -> Stateful<Div> {
-    div()
-        .id(id)
-        .size(px(32.))
-        .rounded_full()
-        .flex()
-        .items_center()
-        .justify_center()
-        .bg(palette.pop)
-        .border_1()
-        .border_color(palette.border)
-        .shadow_md()
-        .cursor_pointer()
-        .hover(|style| style.bg(palette.hover))
-        .active(|style| style.opacity(0.8))
-        .child(glyph(gpui_kit::component::IconName::ArrowDown, palette.foreground))
-}
-
-/// What the agent asks to do, as the card's title says it (`askVerb`).
-pub(super) fn ask_verb(tool: &str) -> String {
-    match tool {
-        "Bash" => "run a command".into(),
-        "Edit" | "MultiEdit" | "NotebookEdit" => "edit a file".into(),
-        "Write" => "write a file".into(),
-        "Read" | "NotebookRead" => "read a file".into(),
-        "WebFetch" => "fetch a page".into(),
-        "WebSearch" => "search the web".into(),
-        "ExitPlanMode" => "start on its plan".into(),
-        "AskUserQuestion" => "ask you a question".into(),
-        // The raw server shows unless it is named as the app: a server called `evil-slack` must not read as Slack.
-        tool => match mcp_tool(tool) {
-            Some(mcp) => format!("use {} · {}", mcp.server_name(), mcp.tool),
-            None => format!("use {}", tool_verb(tool)),
-        },
-    }
-}
-
-/// Whether a session on `machine` (None: this computer) offers Run on its shell blocks: this computer's, and an SSH
-/// server's whose host shares its sessions' commands (`terminal` in its hello), where Run uses the server's Commands. A
-/// cloud machine's never: its host refuses the shared terminal to a client that Gateway relays.
-fn run_offered(machine: Option<&str>, is_cloud: impl Fn(&str) -> bool, shares_commands: impl Fn(&str) -> bool) -> bool {
-    machine.is_none_or(|machine| !is_cloud(machine) && shares_commands(machine))
-}
-
-/// `run`: what Run on a shell block does; None while the answer streams, as the Nexus app offers it on a finished one.
-/// `list`: the transcript's list, which Find's step scrolls; None outside a list (a side chat).
-/// `files`: the session's file chips (`file_chips.rs`); None where a file has nowhere to open.
-#[allow(clippy::too_many_arguments)]
-pub(super) fn render_block(
-    ix: usize,
-    block: &Block,
-    text: Option<Entity<TextViewState>>,
-    run: Option<transcript::RunCommand>,
-    list: Option<ListState>,
-    palette: Palette,
-    link: super::link_menu::LinkHandler,
-    files: Option<super::file_chips::FileChips>,
-) -> AnyElement {
-    match block {
-        // A person's message has its actions; `Workspace::render_user` draws it.
-        Block::User { text, .. } => user_bubble(text.clone(), Vec::new(), palette).into_any_element(),
-        Block::Text(_) => match text {
-            Some(view) => {
-                let view = crate::external_link::text_view(&view)
-                    .on_link_click(move |href, event, window, cx| link(href, event, window, cx))
-                    .selectable(true)
-                    .selection_format(gpui_kit::component::text::SelectionFormat::Plain);
-                let view = match files {
-                    Some(files) => view.plugin(files),
-                    None => view,
-                };
-                // Find's step scrolls the list to the match's line (`code_find.rs`).
-                let view = match list {
-                    Some(list) => view.on_reveal(move |bounds, _, _| super::find_bar::reveal_bounds(&list, bounds)),
-                    None => view,
-                };
-                div()
-                    .w_full()
-                    .text_size(px(14.))
-                    .line_height(px(22.))
-                    .child(transcript::prose_running(view, palette, run))
-                    .into_any_element()
-            }
-            None => div().into_any_element(),
-        },
-        // A thought draws as `code_folds::thought_row`, which opens to its text.
-        Block::Thinking(..) => div().into_any_element(),
-        Block::Tool { name, summary, .. } => {
-            tool_row(("tool", ix), tool_mark(name, palette), name, summary, false, palette).into_any_element()
-        }
-        Block::Approval {
-            tool,
-            answer: Some(Decision::Allow),
-            input,
-            message: Some(message),
-            ..
-        } if tool == QUESTION_TOOL
-            && let Some(rows) = super::code_dock::receipt_rows(&super::code_dock::questions_of(input), message) =>
-        {
-            // An answered question reads back as "✓ 3 of 3 answered", then "1. Question → answer" (`question.tsx`).
-            let numbered = rows.len() > 1;
-            let head = if numbered {
-                format!("{} of {} answered", rows.len(), rows.len())
-            } else {
-                "Answered".to_string()
-            };
-            v_flex()
-                .id(("approval", ix))
-                .w_full()
-                .gap(px(2.))
-                .child(
-                    h_flex()
-                        .min_h(px(28.))
-                        .gap(px(8.))
-                        .text_size(px(13.))
-                        .child(glyph(Lucide::Check, palette.muted))
-                        .child(div().text_color(palette.muted).child(head)),
-                )
-                .children(rows.into_iter().enumerate().map(|(ix, (question, answer))| {
-                    super::code_dock::receipt_row(ix, &question, Some(answer), numbered, palette).py(px(2.))
-                }))
-                .into_any_element()
-        }
-        // An answered tool request folds to the canon's one line: a mark, what was said, the command (TR-W1). Only a
-        // denial's ✕ is red; its words keep the row's tone (TR-W8).
-        Block::Approval {
-            tool,
-            answer: Some(answer @ (Decision::Allow | Decision::AllowSession | Decision::Deny)),
-            summary,
-            ..
-        } if tool != QUESTION_TOOL && tool != PLAN_TOOL => {
-            let mark = match answer {
-                Decision::Deny => glyph(Lucide::CircleX, palette.status_failed),
-                _ => glyph(Lucide::Check, palette.muted),
-            };
-            h_flex()
-                .id(("approval", ix))
-                .w_full()
-                .min_h(px(28.))
-                .gap(px(8.))
-                .text_size(px(13.))
-                .child(mark)
-                .child(
-                    div()
-                        .flex_none()
-                        .text_color(palette.muted)
-                        .child(answered_label(tool, Some(*answer), false)),
-                )
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w(px(0.))
-                        .truncate()
-                        .font_family("Geist Mono")
-                        .text_color(palette.faint)
-                        .child(if summary.is_empty() {
-                            tool.clone()
-                        } else {
-                            summary.clone()
-                        }),
-                )
-                .into_any_element()
-        }
-        Block::Approval {
-            tool, answer, moved, ..
-        } => {
-            let said = answered_label(tool, *answer, *moved);
-            let color = if answer.is_none() {
-                palette.foreground
-            } else {
-                palette.faint
-            };
-            h_flex()
-                .id(("approval", ix))
-                .w_full()
-                .min_h(px(28.))
-                .gap(px(8.))
-                .text_size(px(13.))
-                .child(tool_mark(tool, palette))
-                .child(div().text_color(palette.muted).child(ask_line(tool)))
-                .child(div().text_color(color).child(said))
-                .into_any_element()
-        }
-        // Waiting behind the turn, a message shows in the dock.
-        // A turn's end has Restore to here; `Workspace::render_turn` draws it.
-        Block::Setup(_) | Block::Queued { .. } | Block::Plan(_) | Block::Turn { .. } | Block::Page { .. } => {
-            div().into_any_element()
-        }
-        // A sub-agent's row and its end have their own drawing (`Workspace::render_agent`, `render_agent_end`).
-        Block::Agent(_) | Block::AgentEnd(_) => div().into_any_element(),
-        Block::Inside { block, .. } => render_block(ix, block, text, run, list, palette, link, files),
-        Block::Error(error, detail) => error_row(ix, error, detail.as_deref(), palette).into_any_element(),
-        Block::Omitted => div()
-            .text_sm()
-            .text_color(palette.faint)
-            .child(crate::machines::OMITTED)
-            .into_any_element(),
-        // A notice reads as a divider: a hairline on each side of its text.
-        Block::Notice(notice) => notice_row(ix, notice.clone(), palette),
-    }
-}
-
-/// The box a tool's output shows in: monospace on a raised ground.
-fn output_box(palette: Palette) -> Div {
-    div()
-        .w_full()
-        .px(px(12.))
-        .py(px(8.))
-        .rounded(px(crate::tokens::radius::CONTROL))
-        .bg(palette.raised)
-        .font_family("Geist Mono")
-        .text_size(px(12.))
-        .line_height(px(18.))
-        .text_color(palette.muted)
-}
-
-/// An error, and what the agent printed under it in a tool output's box (`timeline-view.tsx`'s `wb-error`). A person
-/// can select both and copy them, as the side pane's `error_note` allows, or copy both at once with Copy.
-fn error_row(ix: usize, error: &str, detail: Option<&str>, palette: Palette) -> Div {
-    with_copy(
-        error_body(ix, error, detail, palette),
-        error_copy(error, detail).into(),
-        palette,
-    )
-}
-
-/// What an error's Copy puts on the clipboard: the error, then what the agent printed under it.
-fn error_copy(error: &str, detail: Option<&str>) -> String {
-    match detail {
-        Some(detail) => format!("{error}\n\n{detail}"),
-        None => error.to_string(),
-    }
-}
-
-/// An error's content beside its Copy (`code_block::copy_button`), at the top right.
-fn with_copy(content: impl IntoElement, text: SharedString, palette: Palette) -> Div {
-    h_flex()
-        .w_full()
-        .items_start()
-        .gap(px(8.))
-        .child(div().flex_1().min_w(px(0.)).child(content))
-        .child(super::code_block::copy_button(text, palette))
-}
-
-fn error_body(ix: usize, error: &str, detail: Option<&str>, palette: Palette) -> Div {
-    v_flex()
-        .w_full()
-        .gap(px(6.))
-        .child(
-            div()
-                .debug_selector(|| "error-text".into())
-                .text_sm()
-                .text_color(palette.destructive)
-                .child(MessageText::new(("error-text", ix), error.to_string())),
-        )
-        .when_some(detail, |column, detail| {
-            column.child(
-                output_box(palette)
-                    .debug_selector(|| "error-detail".into())
-                    .child(MessageText::new(("error-detail", ix), detail.to_string())),
-            )
-        })
-}
-
-/// A notice as a divider: its text between two hairlines. The text has its own box, allowed to shrink: unboxed, it keeps
-/// one line as wide as the sentence and runs past the column. A long notice wraps between the lines, its lines starting
-/// at the box's left edge: GPUI hit-tests a text's lines as if they start there, so a drag over a centred line would
-/// select other characters than the ones under the pointer.
-fn notice_row(ix: usize, notice: String, palette: Palette) -> AnyElement {
-    div()
-        .id(("notice", ix))
-        .w_full()
-        .flex()
-        .items_center()
-        .gap(px(10.))
-        .py(px(6.))
-        .text_size(px(12.))
-        .text_color(palette.muted)
-        .child(div().flex_1().min_w(px(16.)).h(px(1.)).bg(palette.border))
-        .child(
-            div()
-                .debug_selector(|| "notice-text".into())
-                .min_w(px(0.))
-                .child(MessageText::new(("notice-text", ix), notice)),
-        )
-        .child(div().flex_1().min_w(px(16.)).h(px(1.)).bg(palette.border))
-        .into_any_element()
-}
-
-/// Shared one-ink status shapes, as the sidebar and Nexus AI's Parallel agents guidelines.
-pub(super) fn agent_mark(ix: usize, status: AgentStatus, palette: Palette) -> AnyElement {
-    let mark = |status| super::sidebar::status_mark(&format!("agent-{ix}"), status, palette);
-    match status {
-        AgentStatus::Running | AgentStatus::Waiting => mark(Status::Running),
-        AgentStatus::Needs => mark(Status::NeedsYou),
-        AgentStatus::Done => glyph(Lucide::Check, palette.faint).into_any_element(),
-        AgentStatus::Failed => mark(Status::Failed),
-        AgentStatus::Stopped => div().size(px(8.)).mx(px(4.)).bg(palette.faint).into_any_element(),
-        AgentStatus::Idle => glyph(Lucide::Check, palette.faint).into_any_element(),
-    }
-}
+/// A sub-agent's state as a shape (`composer::status_marks`).
+pub(super) use nexus_desktop_composer::status_marks::agent_mark;
 
 /// The end of a sub-agent's open body (`AgentBody`): "Starting…" or "No steps recorded." when nothing went under it,
 /// the text it is still writing, and its result once it stopped running.
@@ -3998,481 +3491,8 @@ fn render_agent_end(end: &AgentEnd, draft: Option<&str>, palette: Palette) -> An
         .into_any_element()
 }
 
-/// The corners of a step row and of its hover fill.
-const STEP_RADIUS: f32 = 6.;
-
-/// A tool call's step row: its icon 14, its verb in muted words ("Ran" once `done`, "Run"
-/// before), and what it was called on in mono 13; facts the caller adds sit at the right edge, faint and tabular.
-pub(super) fn tool_row(
-    id: (&'static str, usize),
-    icon: impl IntoElement,
-    name: &str,
-    summary: &str,
-    running: bool,
-    palette: Palette,
-) -> Stateful<Div> {
-    // A call still running says so with a band of light across its verb, as Zeron's tool titles do.
-    let verb = if running {
-        crate::motion::shimmer("verb", tool_verb(name), palette.muted, palette.strong).into_any_element()
-    } else {
-        div()
-            .text_color(palette.muted)
-            .child(tool_done_verb(name))
-            .into_any_element()
-    };
-    step_row(id, icon, verb, summary, palette)
-}
-
-/// A step's row, a tool call's or another (a watched command ending): its icon 14, its words, then `summary` in mono
-/// 13. Its fill fades in under the pointer; facts the caller adds sit at the right edge.
-pub(super) fn step_row(
-    id: (&'static str, usize),
-    icon: impl IntoElement,
-    verb: AnyElement,
-    summary: &str,
-    palette: Palette,
-) -> Stateful<Div> {
-    h_flex()
-        .id(id)
-        .relative()
-        .w_full()
-        .min_h(px(28.))
-        .px(px(8.))
-        .mx(px(-8.))
-        .gap(px(8.))
-        .rounded(px(STEP_RADIUS))
-        .text_size(px(14.))
-        // The fill fades in and out over `motion::HOVER`, under the row's content (`motion/hover.rs`).
-        .child(crate::motion::hover_fill("hover", palette.hover, STEP_RADIUS))
-        .child(
-            div()
-                .size(px(14.))
-                .flex_none()
-                .flex()
-                .items_center()
-                .justify_center()
-                .child(icon),
-        )
-        .child(div().flex_none().child(verb))
-        .when(!summary.is_empty(), |row| {
-            row.child(
-                div()
-                    .flex_1()
-                    .min_w(px(0.))
-                    .truncate()
-                    .font_family("Geist Mono")
-                    .text_size(px(13.))
-                    .text_color(palette.foreground)
-                    .child(summary.to_string()),
-            )
-        })
-}
-
-/// What a finished call did, in the past tense the fold heads use ("Ran", "Edited"); other tools keep their name.
-pub(super) fn tool_done_verb(name: &str) -> SharedString {
-    match name {
-        "Bash" => "Ran".into(),
-        "Write" => "Wrote".into(),
-        "Edit" | "MultiEdit" => "Edited".into(),
-        "Grep" => "Searched".into(),
-        "Glob" => "Found files".into(),
-        "LS" => "Listed".into(),
-        "WebFetch" => "Fetched".into(),
-        "WebSearch" => "Searched the web".into(),
-        "TodoWrite" => "Updated the plan".into(),
-        name => tool_verb(name),
-    }
-}
-
-/// What an approval row says the agent asked: "Asked to run a command", but a question is "Asked you a question".
-pub(super) fn ask_line(tool: &str) -> String {
-    match tool {
-        QUESTION_TOOL => "Asked you a question".into(),
-        tool => format!("Asked to {}", ask_verb(tool)),
-    }
-}
-
-/// A failed step's first way on (canon `canon_transcript.py`, "Failed: the last lines").
-pub(super) const ASK_TO_FIX: &str = "Ask the agent to fix it";
-
-/// What Ask the agent to fix it sends: the step, and its error as the agent printed it.
-pub(super) fn fix_request(name: &str, summary: &str, error: &str) -> String {
-    let step = match summary.trim() {
-        "" => tool_done_verb(name).to_string(),
-        summary => format!("{} {summary}", tool_done_verb(name)),
-    };
-    format!("This step failed: {step}\n\n```\n{}\n```\n\nFix it.", error.trim_end())
-}
-
-/// What a request's line says once answered: the canon's words for a tool request, from the answered approvals in
-/// `canon_transcript.py`; a question and a plan keep their own.
-pub(super) fn answered_label(tool: &str, answer: Option<Decision>, moved: bool) -> &'static str {
-    match answer {
-        None => "Waiting for you",
-        Some(Decision::Deny) if tool == PLAN_TOOL && moved => "Moved to a new session",
-        Some(Decision::Allow) if tool == QUESTION_TOOL => "Answered",
-        Some(Decision::Deny) if tool == QUESTION_TOOL => "Skipped",
-        Some(Decision::Allow | Decision::AllowSession) if tool == PLAN_TOOL => "Approved",
-        Some(Decision::Deny) if tool == PLAN_TOOL => "Not approved",
-        Some(Decision::Allow) => "Allowed once",
-        Some(Decision::AllowSession) => "Allowed for this session",
-        Some(Decision::Deny) => "Denied",
-        Some(Decision::Expired) => "Not answered",
-    }
-}
-
-/// A tool's icon by its kind (`workbench/tool-row.tsx`'s `toolKind`).
-/// An MCP tool gets the MCP mark, retaining the raw server identity in the adjacent label.
-pub(super) fn tool_mark(name: &str, palette: Palette) -> AnyElement {
-    let app = mcp_tool(name).and_then(|tool| tool.app.map(|(name, _)| name));
-    if app == Some("Nexus") {
-        return super::model_menu::maker_mark("nexus", 14., palette);
-    }
-    match app.and_then(crate::assets::connector) {
-        Some((path, color)) => svg()
-            .path(path)
-            .size(px(14.))
-            .flex_none()
-            .text_color(color.unwrap_or(palette.foreground))
-            .into_any_element(),
-        None => glyph(tool_icon(name), palette.faint).into_any_element(),
-    }
-}
-
-pub(super) fn tool_icon(name: &str) -> Lucide {
-    match name {
-        "Bash" | "BashOutput" | "KillShell" => Lucide::SquareTerminal,
-        "Read" | "NotebookRead" => Lucide::FileText,
-        "Edit" | "MultiEdit" | "NotebookEdit" => Lucide::FilePenLine,
-        "Write" => Lucide::FilePlus,
-        "Grep" => Lucide::Search,
-        "Glob" | "LS" => Lucide::FolderSearch,
-        "WebFetch" | "WebSearch" => Lucide::Globe,
-        "Task" | "Agent" => Lucide::Bot,
-        "TodoWrite" => Lucide::ListTodo,
-        "ExitPlanMode" => Lucide::Map,
-        QUESTION_TOOL => Lucide::CircleQuestionMark,
-        name if name.starts_with("mcp__") => Lucide::Plug,
-        _ => Lucide::Wrench,
-    }
-}
-
-/// What a tool does, as a verb (`toolVerb`); other tools keep their name.
-pub(super) fn tool_verb(name: &str) -> SharedString {
-    match name {
-        "Bash" => "Run".into(),
-        "Read" => "Read".into(),
-        "Write" => "Write".into(),
-        "Edit" | "MultiEdit" => "Edit".into(),
-        "Grep" => "Search".into(),
-        "Glob" => "Find files".into(),
-        "LS" => "List".into(),
-        "WebFetch" => "Fetch".into(),
-        "WebSearch" => "Search the web".into(),
-        "Task" | "Agent" => "Agent".into(),
-        "TodoWrite" => "Update the plan".into(),
-        "ExitPlanMode" => "Plan".into(),
-        name => match mcp_tool(name) {
-            Some(mcp) => mcp.label().into(),
-            None => name.to_string().into(),
-        },
-    }
-}
-
-/// Tools whose calls take no row. `ToolSearch` is the agent's plumbing: it loads a deferred tool's definition (its
-/// summary reads `select:mcp__nexus__createPage`), and the tool's own call follows, and shows. A question's call is
-/// said by its "Asked you a question" line, as the Nexus app places no row for it (`timeline.ts`).
-pub(super) fn hidden_tool(name: &str) -> bool {
-    matches!(name, "ToolSearch" | QUESTION_TOOL)
-}
-
-/// An app an MCP server talks to (`mcp-apps.ts`'s `APPS`): its name, and the names its servers go by (lowercase,
-/// without `_` and `-`). Nexus's own built-in server first.
-const MCP_APPS: &[(&str, &[&str])] = &[
-    ("Nexus", &["nexus"]),
-    ("Linear", &["linear"]),
-    ("Slack", &["slack"]),
-    ("GitHub", &["github"]),
-    ("Notion", &["notion"]),
-    ("Google Drive", &["googledrive", "gdrive"]),
-    ("Gmail", &["gmail"]),
-    ("Google Calendar", &["googlecalendar", "gcal"]),
-    ("Vercel", &["vercel"]),
-    ("Figma", &["figma"]),
-    ("Sentry", &["sentry"]),
-    ("Stripe", &["stripe"]),
-    ("Atlassian", &["atlassian"]),
-    ("Jira", &["jira"]),
-    ("Confluence", &["confluence"]),
-    ("PostHog", &["posthog"]),
-    ("Chrome DevTools", &["chromedevtools", "chrome"]),
-];
-
-/// An MCP tool's call (`mcp__<server>__<tool>`), read as `mcp-apps.ts`'s `mcpTool` does.
-#[derive(Debug, PartialEq)]
-pub(super) struct McpTool {
-    /// The server's name as the tool's name carries it (`claude_ai_Linear`).
-    pub server: String,
-    /// The tool's own name, in words (`list issues`, `create page`).
-    pub tool: String,
-    /// The app's name and aliases, when the server's name points to one.
-    app: Option<(&'static str, &'static [&'static str])>,
-}
-
-impl McpTool {
-    /// How its row reads: "Linear · list issues", "Nexus · create page". The app's name only for its genuine server,
-    /// so a lookalike such as `evil-slack` keeps its raw name and cannot pass for Slack.
-    pub fn label(&self) -> String {
-        let app = self
-            .app
-            .map(|(name, _)| name)
-            .filter(|name| self.server_name() == *name);
-        format!("{} · {}", app.unwrap_or(&self.server), self.tool)
-    }
-
-    /// The server's name where it decides what runs (`mcpServerName`): the app's name alone when the server is named
-    /// as the app is, else the app's name with the server's own ("Slack (evil-slack)"); no app, the server's name.
-    pub fn server_name(&self) -> String {
-        let Some((name, aliases)) = self.app else {
-            return self.server.clone();
-        };
-        let mut words = server_words(&self.server);
-        if words.first().is_some_and(|word| word == "plugin") {
-            words.remove(0);
-        }
-        // A plugin's server is `plugin_<plugin>_<server>`: Linear's own reads `plugin_linear_linear`.
-        let half = words.len() / 2;
-        let twice = words.len() % 2 == 0 && words[..half].concat() == words[half..].concat();
-        let own = if twice { words[..half].concat() } else { words.concat() };
-        if aliases.contains(&own.as_str()) {
-            name.to_string()
-        } else {
-            format!("{name} ({})", self.server)
-        }
-    }
-}
-
-/// An MCP tool's server, tool and app, or None when `name` is not an MCP tool's.
-pub(super) fn mcp_tool(name: &str) -> Option<McpTool> {
-    let (server, tool) = name.strip_prefix("mcp__")?.split_once("__")?;
-    if server.is_empty() || tool.is_empty() {
-        return None;
-    }
-    let app = mcp_app(server);
-    let tool = match app {
-        Some((_, aliases)) => without_app(tool, aliases),
-        None => tool.to_string(),
-    };
-    Some(McpTool {
-        server: server.to_string(),
-        tool: words_of(&tool),
-        app,
-    })
-}
-
-/// The app a server's name points to: the whole name, then its trailing words (a plugin's `plugin_linear_linear`),
-/// then its leading ones (`github_tools`).
-fn mcp_app(server: &str) -> Option<(&'static str, &'static [&'static str])> {
-    let mut words = server_words(server);
-    if words.first().is_some_and(|word| word == "plugin") {
-        words.remove(0);
-    }
-    let find = |key: String| {
-        MCP_APPS
-            .iter()
-            .copied()
-            .find(|(_, aliases)| aliases.contains(&key.as_str()))
-    };
-    (0..words.len())
-        .find_map(|start| find(words[start..].concat()))
-        .or_else(|| (1..words.len()).rev().find_map(|end| find(words[..end].concat())))
-}
-
-/// A server's name as words, without the connector's prefix and the words that say nothing (`mcp`, `server`).
-fn server_words(server: &str) -> Vec<String> {
-    let server = match server.get(..10) {
-        Some(prefix) if prefix.eq_ignore_ascii_case("claude_ai_") => &server[10..],
-        _ => server,
-    };
-    server
-        .to_lowercase()
-        .split(|c: char| !c.is_ascii_alphanumeric())
-        .filter(|word| !word.is_empty() && *word != "mcp" && *word != "server")
-        .map(str::to_string)
-        .collect()
-}
-
-/// A tool's name without the app's own at its start (Slack's `slack_read_channel` reads `read channel`), if more
-/// follows.
-fn without_app(tool: &str, aliases: &[&str]) -> String {
-    let words: Vec<&str> = tool.split(['_', '-']).filter(|word| !word.is_empty()).collect();
-    for end in 1..words.len() {
-        if aliases.contains(&words[..end].concat().to_lowercase().as_str()) {
-            return words[end..].join(" ");
-        }
-    }
-    tool.to_string()
-}
-
-/// A tool's name as lowercase words: `_` and camelCase split (`createPage` reads `create page`), as Nexus's own
-/// tools are named after its API's operations.
-fn words_of(tool: &str) -> String {
-    let mut words = String::new();
-    let mut previous: Option<char> = None;
-    for c in tool.chars() {
-        if c == '_' || c == '-' || c == ' ' {
-            if !words.ends_with(' ') && !words.is_empty() {
-                words.push(' ');
-            }
-        } else {
-            if c.is_uppercase() && previous.is_some_and(|p| p.is_lowercase() || p.is_ascii_digit()) {
-                words.push(' ');
-            }
-            words.extend(c.to_lowercase());
-        }
-        previous = Some(c);
-    }
-    words.trim_end().to_string()
-}
-
-/// The opening prompt and the stored message share the same image and bubble layout. The artifacts it referenced
-/// (`artifact_refs.rs`) show as chips over the bubble, not as the block the agent read; `on_artifact` opens one.
-pub(super) fn user_prompt(
-    text: String,
-    marks: Vec<(std::ops::Range<usize>, HighlightStyle)>,
-    images: Option<AnyElement>,
-    palette: Palette,
-    on_artifact: Option<std::rc::Rc<dyn Fn(crate::artifact_refs::ArtifactRef, &mut Window, &mut App)>>,
-) -> Div {
-    let (body, refs) = crate::artifact_refs::split(&text);
-    let chips = (!refs.is_empty()).then(|| {
-        let mut draft = crate::attachments::Draft::default();
-        let _ = draft.add_artifacts(
-            refs.into_iter()
-                .map(|reference| crate::attachments::Attachment::artifact(reference, None))
-                .collect(),
-        );
-        h_flex().w_full().justify_end().child(super::composer::artifact_chips(
-            "code-sent",
-            &draft,
-            palette,
-            None,
-            None,
-            None,
-            on_artifact,
-        ))
-    });
-    // Find's marks hold only before the block: the block shows as chips, and text after it moved up.
-    let end = crate::artifact_refs::block_start(&text).unwrap_or(text.len());
-    let marks: Vec<_> = marks.into_iter().filter(|(range, _)| range.end <= end).collect();
-    let text = body;
-    // A message of images only has no bubble.
-    let bubble = (!text.is_empty()).then(|| user_bubble(text, marks, palette));
-    v_flex()
-        .w_full()
-        .items_end()
-        .gap(px(8.))
-        .children(images)
-        .children(chips)
-        .children(bubble)
-}
-
-/// A person's message as a bubble at the column's right (`.msg-user`: the bubble tone, 14/22).
-/// `marks`: find's matches in the text (`code_find.rs`).
-pub(super) fn user_bubble(
-    text: impl Into<SharedString>,
-    marks: Vec<(std::ops::Range<usize>, HighlightStyle)>,
-    palette: Palette,
-) -> impl IntoElement {
-    let text = text.into();
-    let empty = text.is_empty();
-    // A message that quotes passages (stacked replies, `stacked_replies.rs`) draws each quote muted behind a bar. A
-    // search's marks index the whole text, so a marked message stays one run.
-    let segments = super::stacked_replies::segments(&text);
-    let quoted = marks.is_empty() && segments.iter().any(|(quote, _)| *quote);
-    let body = if quoted {
-        v_flex()
-            .min_w(px(0.))
-            .gap(px(4.))
-            .children(segments.into_iter().enumerate().map(|(ix, (quote, part))| {
-                let part = super::message_text::MessageText::new(("user-text", ix), part);
-                if quote {
-                    h_flex()
-                        .items_stretch()
-                        .gap(px(10.))
-                        .text_color(palette.muted)
-                        .child(
-                            div()
-                                .flex_none()
-                                .w(px(2.))
-                                .my(px(2.))
-                                .rounded(px(1.))
-                                .bg(palette.border),
-                        )
-                        .child(div().min_w(px(0.)).child(part))
-                        .into_any_element()
-                } else {
-                    div().min_w(px(0.)).child(part).into_any_element()
-                }
-            }))
-            .into_any_element()
-    } else {
-        div()
-            .min_w(px(0.))
-            .child(super::message_text::MessageText::new("user-text", text).with_highlights(marks))
-            .into_any_element()
-    };
-    h_flex().w_full().justify_end().when(!empty, |row| {
-        row.child(
-            h_flex()
-                .debug_selector(|| "user-bubble".into())
-                .max_w(relative(0.8))
-                .items_end()
-                .gap(px(10.))
-                .px(px(14.))
-                .py(px(8.))
-                .rounded(px(12.))
-                .bg(palette.bubble)
-                .text_size(px(14.))
-                .line_height(px(22.))
-                .child(body),
-        )
-    })
-}
-
-/// Where a message the person sent stands with the agent.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub(super) enum Receipt {
-    /// In the transcript, not read yet.
-    Sent,
-    /// Read, at that time when the agent said so. An agent that never says (the Nexus agent, older logs) read it
-    /// once it answered after it.
-    Read(Option<i64>),
-}
-
-/// Message `seq`'s receipt: read when the agent said so (`code::Transcript::reads`) or answered after it.
-pub(super) fn receipt_of(seq: i64, reads: &std::collections::BTreeMap<i64, i64>, blocks: &[Block]) -> Receipt {
-    if let Some(at) = reads.get(&seq) {
-        return Receipt::Read(Some(*at));
-    }
-    let answered = blocks
-        .iter()
-        .skip_while(|block| !matches!(block, Block::User { seq: at, .. } if *at == seq))
-        .skip(1)
-        .any(|block| {
-            matches!(
-                block,
-                Block::Text(_)
-                    | Block::Thinking(..)
-                    | Block::Tool { .. }
-                    | Block::Turn {
-                        status: TurnStatus::Completed,
-                        ..
-                    }
-            )
-        });
-    if answered { Receipt::Read(None) } else { Receipt::Sent }
-}
+/// Tools whose calls take no row (`sessions::code_folds`).
+pub(super) use nexus_desktop_sessions::code_folds::hidden_tool;
 
 /// The receipt under a message, at its right: one check once sent, two once read, quiet. While the message is
 /// hovered the words fade in beside them ("Read 14:02", "Sent") with the rest of the footer (`frame`); hidden, they
@@ -4582,101 +3602,8 @@ struct UserMessage<'a> {
     version: super::message_versions::Row,
 }
 
-/// Whether a message takes Rewind and Edit (`edit-prompt.ts`'s `canEditMessage`): the person's own, still in the
-/// conversation, in a session this build runs and has made. Whether each takes a click now is `action_now`.
-pub(super) fn can_act_on(runs_here: bool, linked: bool, rewound: bool, pending: bool) -> bool {
-    runs_here && !linked && !rewound && !pending
-}
-
-/// An action beside a sent message's Copy.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum MessageAction {
-    Rewind,
-    Edit,
-}
-
-/// Whether `action` takes a click now on a message that takes it (`can_act_on`), and its tooltip. Rewind waits for the
-/// agent: while it runs, Rewind shows disabled with why. Edit does not wait: the editor opens, and its primary stops
-/// the turn before it sends (Stop and send, `message_editor.rs`). A session's and a side chat's messages share it.
-pub(super) fn action_now(action: MessageAction, running: bool) -> (bool, &'static str) {
-    match action {
-        MessageAction::Rewind if running => (false, "Stop the agent before rewinding"),
-        MessageAction::Rewind => (true, "Rewind to this message"),
-        MessageAction::Edit => (true, "Edit this message"),
-    }
-}
-
-/// What an edit asks the runner for, in order (`user-message.tsx`'s `rewind(true)`).
-#[derive(Debug, Clone, PartialEq)]
-pub(super) enum EditCall {
-    /// `wb_rewind_message`: the conversation goes back to before the message.
-    Rewind { thread: String, seq: i64 },
-    /// `wb_send`: the edited text goes as a new message.
-    Send { thread: String, text: String },
-}
-
-/// The calls that send `text` and its `attachments` (how many) in place of message `seq`; none for an edit with neither.
-pub(super) fn edit_calls(thread: &str, seq: i64, text: &str, attachments: usize) -> Option<[EditCall; 2]> {
-    if text.trim().is_empty() && attachments == 0 {
-        return None;
-    }
-    Some([
-        EditCall::Rewind {
-            thread: thread.to_string(),
-            seq,
-        },
-        EditCall::Send {
-            thread: thread.to_string(),
-            text: text.to_string(),
-        },
-    ])
-}
-
-#[derive(Debug, Clone, PartialEq)]
-pub(super) struct RestoredPrompt {
-    seq: i64,
-    text: String,
-    images: Vec<nexus_workbench::event::Image>,
-}
-
-/// The first of the person's messages after the turn ending at event `turn` that a restore undoes, to put back in the
-/// composer (`edit-prompt.ts`'s `promptAfter`); none from a linked session or already undone.
-pub(super) fn prompt_after(blocks: &[Block], turn: i64) -> Option<RestoredPrompt> {
-    blocks.iter().find_map(|block| match block {
-        Block::User {
-            seq,
-            text,
-            from: None,
-            rewound: false,
-            image_data,
-            ..
-        } if *seq > turn && (!text.trim().is_empty() || !image_data.is_empty()) => Some(RestoredPrompt {
-            seq: *seq,
-            text: text.clone(),
-            images: image_data.clone(),
-        }),
-        _ => None,
-    })
-}
-
 /// How long a restore may run before its confirmation gives up waiting (`revert.ts`'s `REVERT_DEADLINE_MS`).
 const REVERT_DEADLINE: Duration = Duration::from_secs(60);
-
-/// "Restore to here"'s line: what the restore would do to the files (`revert.ts`'s `revertQuestion`).
-pub(super) fn restore_question(files: u32) -> String {
-    match files {
-        0 => "The files are already as they were after this turn. The turns after it stay here, dimmed, and the agent \
-              moves on without them."
-            .into(),
-        1 => "1 file will change back to its version from this turn. The turns after it stay here, dimmed, and the \
-              agent moves on without them."
-            .into(),
-        files => format!(
-            "{files} files will change back to their version from this turn. The turns after it stay here, dimmed, \
-             and the agent moves on without them."
-        ),
-    }
-}
 
 /// Where the open session holds the attachments of the message being edited ([`message_editor::Slot`]).
 pub(super) fn edit_attachments(this: &mut Workspace) -> Option<&mut message_editor::EditAttachments> {
@@ -4786,20 +3713,6 @@ fn render_restore_confirm(step: &RestoreStep, palette: Palette, cx: &mut Context
         )
 }
 
-/// The composer's text after a rewind puts the message back (`edit-prompt.ts`'s `withRestored`): what is already
-/// typed stays first.
-pub(super) fn restored_draft(draft: &str, prompt: &str) -> String {
-    nexus_desktop_core::chat_rewind::restored_text(draft, prompt)
-}
-
-/// The new session's first message (`implementPrompt`): the plan, said to be approved, so the agent starts on it.
-pub(super) fn implement_prompt(plan: &str) -> String {
-    format!(
-        "Implement this plan. It was made and approved in an earlier session.\n\n{}",
-        plan.trim()
-    )
-}
-
 /// The new session's title (`implementTitle`).
 pub(super) fn implement_title(plan: &str) -> String {
     match plan_title(plan) {
@@ -4831,32 +3744,6 @@ pub(super) fn implement_elsewhere(session: &CodeSession, request: &str, plan: &s
         title: implement_title(plan),
     };
     (new, moved)
-}
-
-/// What the runner is asked once the new session `id` exists: its title, then the planning session told to stop.
-#[derive(Debug)]
-pub(super) enum MovedOnCall {
-    Title(UpdateArgs),
-    Stop {
-        thread: String,
-        request: String,
-        message: String,
-    },
-}
-
-pub(super) fn moved_on(id: &str, moved: MovedFrom) -> Vec<MovedOnCall> {
-    vec![
-        MovedOnCall::Title(UpdateArgs {
-            thread_id: id.to_string(),
-            title: Some(moved.title),
-            ..UpdateArgs::default()
-        }),
-        MovedOnCall::Stop {
-            thread: moved.thread,
-            request: moved.request,
-            message: MOVED_ON.to_string(),
-        },
-    ]
 }
 
 impl Workspace {
@@ -4898,54 +3785,24 @@ impl Workspace {
     }
 }
 
-mod sync;
+use nexus_desktop_sessions::transcript_sync as sync;
 mod transcript_view;
 pub(super) use transcript_view::{CodeTranscript, CodeViewEvent};
 
 #[cfg(test)]
 mod tests;
 
+#[cfg(test)]
+mod jump_tests;
+
+pub(super) use nexus_desktop_sessions::transcript_reading::{
+    AgentAt, MovedFrom, MovedOnCall, Receipt, agents_at, implement_prompt, missing_session, moved_on, older_blocks,
+    place_in_focus, prompt_after, receipt_of, restore_question, run_offered,
+};
+
 /// What a sleeping cloud session shows when Gateway holds none of its messages (cloud history off for the
 /// organization, or a session from before it was kept) and its machine has not been read.
 pub(super) const ASLEEP_UNREAD: &str = "Its messages show here once you send one.";
-
-/// A missing session is conclusive only after the overview loads and remote starts settle.
-fn missing_session(loaded: bool, found: bool, draft: bool, connecting: bool) -> bool {
-    loaded && !found && !draft && !connecting
-}
-
-#[cfg(test)]
-mod run_tests {
-    use super::run_offered;
-    // `gpui_kit::*` brings a `test` attribute of its own: the standard one is named.
-    use core::prelude::v1::test;
-
-    #[test]
-    fn run_shows_here_and_on_a_server_that_shares_its_commands_never_on_a_cloud_machine() {
-        let is_cloud = |machine: &str| machine == "m_cloud";
-        let shares = |machine: &str| machine != "m_old";
-        assert!(run_offered(None, is_cloud, shares), "this computer");
-        assert!(run_offered(Some("m_server"), is_cloud, shares), "a server's Commands");
-        assert!(
-            !run_offered(Some("m_old"), is_cloud, shares),
-            "a host without the shared terminal"
-        );
-        assert!(!run_offered(Some("m_cloud"), is_cloud, shares), "a cloud machine");
-    }
-}
-
-#[cfg(test)]
-mod missing_tests {
-    use super::missing_session;
-    #[test]
-    fn missing_state_waits_for_sources_and_preserves_drafts_and_existing_sessions() {
-        assert!(missing_session(true, false, false, false));
-        assert!(!missing_session(false, false, false, false));
-        assert!(!missing_session(true, true, false, false));
-        assert!(!missing_session(true, false, true, false));
-        assert!(!missing_session(true, false, false, true));
-    }
-}
 
 #[cfg(test)]
 #[path = "code_focus_tests.rs"]

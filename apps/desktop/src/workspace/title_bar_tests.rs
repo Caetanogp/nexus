@@ -27,7 +27,9 @@ fn window(cx: &mut TestAppContext) -> (Entity<Workspace>, &mut VisualTestContext
     workspace.update_in(cx, |workspace, window, cx| {
         workspace.auth = Auth::SignedIn;
         workspace.view = View::Chat;
-        workspace.open_chat.show(Some("chat-1".into()), "Trip plans".into());
+        workspace
+            .open_chat
+            .edit_head(cx, |head| head.show(Some("chat-1".into()), "Trip plans".into()));
         workspace.composer.text.update(cx, |text, cx| text.focus(window, cx));
         cx.notify();
     });
@@ -64,7 +66,9 @@ fn a_new_chat_title_draws_the_title_again(cx: &mut TestAppContext) {
     let (workspace, cx) = window(cx);
     let before = drawn::count(Region::TitleBar);
     workspace.update(cx, |workspace, cx| {
-        workspace.open_chat.set_title("Trip plans, day two".into());
+        workspace
+            .open_chat
+            .edit_head(cx, |head| head.set_title("Trip plans, day two".into()));
         cx.notify();
     });
     draw(cx);
@@ -72,8 +76,8 @@ fn a_new_chat_title_draws_the_title_again(cx: &mut TestAppContext) {
         drawn::count(Region::TitleBar) > before,
         "the renamed chat's title did not draw"
     );
-    workspace.update(cx, |workspace, _| {
-        assert_eq!(workspace.open_chat.title().as_ref(), "Trip plans, day two");
+    workspace.update(cx, |workspace, cx| {
+        assert_eq!(workspace.open_chat.head(cx).title().as_ref(), "Trip plans, day two");
     });
 }
 

@@ -27,23 +27,13 @@ use crate::library::{self, Kind, Row, Tab};
 use crate::motion::{self, Phase};
 use crate::pages::ui;
 use crate::palette::Palette;
+pub(super) use nexus_desktop_composer::attachment_chips::kind_icon;
 
 const WIDTH: f32 = 520.;
 /// The Library's tabs a picker offers: shared by you holds the same pages as your own.
 const TABS: [Tab; 3] = [Tab::All, Tab::Pages, Tab::With];
 /// Recent sessions listed under the two new ones.
 const RECENT: usize = 40;
-
-/// A Library kind's icon, as the Library's rows draw it (`ROW_ICON`).
-pub(super) fn kind_icon(kind: Kind) -> Lucide {
-    match kind {
-        Kind::Chat => Lucide::MessageSquare,
-        Kind::Doc => Lucide::FileText,
-        Kind::Sheet => Lucide::Table,
-        Kind::Board => Lucide::LayoutDashboard,
-        Kind::Site | Kind::All => Lucide::AppWindow,
-    }
-}
 
 enum Mode {
     /// Pick artifacts for the composer on screen.
@@ -166,7 +156,7 @@ impl Workspace {
         match key.key.as_str() {
             "escape" => self.close_artifact_picker(window, cx),
             "up" | "down" => {
-                let count = self.picker_count();
+                let count = self.picker_count(cx);
                 if let Some(picker) = &mut self.artifact_picker {
                     picker.cursor = picker_navigation::step(picker.cursor, count, key.key == "down");
                     picker.scroll.scroll_to_item(picker.cursor);
@@ -196,17 +186,17 @@ impl Workspace {
                 }
             }
             Mode::Session { .. } => {
-                if let Some(choice) = self.session_choices().into_iter().nth(cursor) {
+                if let Some(choice) = self.session_choices(cx).into_iter().nth(cursor) {
                     self.add_to_session(choice.dest, window, cx);
                 }
             }
         }
     }
 
-    fn picker_count(&self) -> usize {
+    fn picker_count(&self, cx: &App) -> usize {
         match self.artifact_picker.as_ref().map(|picker| &picker.mode) {
             Some(Mode::Compose { .. }) => self.picker_rows().len(),
-            Some(Mode::Session { .. }) => self.session_choices().len(),
+            Some(Mode::Session { .. }) => self.session_choices(cx).len(),
             None => 0,
         }
     }
@@ -226,7 +216,7 @@ impl Workspace {
     }
 
     /// A new chat, a new Code session, then recent sessions, newest first, as the search finds them.
-    fn session_choices(&self) -> Vec<Choice> {
+    fn session_choices(&self, cx: &App) -> Vec<Choice> {
         let query = self
             .artifact_picker
             .as_ref()
@@ -235,6 +225,7 @@ impl Workspace {
         let matches = |title: &str| query.is_empty() || title.to_lowercase().contains(&query);
         let mut recent: Vec<(i64, Choice)> = self
             .chat_sessions
+            .state(cx)
             .list()
             .iter()
             .map(|session| {
@@ -333,7 +324,7 @@ impl Workspace {
         match dest {
             Dest::NewCode => self.start_new_session(window, cx),
             Dest::Chat(id) => {
-                if let Some(session) = self.chat_sessions.find(&id).cloned() {
+                if let Some(session) = self.chat_sessions.state(cx).find(&id).cloned() {
                     self.open(&session, window, cx);
                 }
             }
@@ -426,21 +417,29 @@ impl Workspace {
         };
         crate::web::warm();
         self.reveal_manual_workbench();
-        self.page_opening_auto = false;
+        self.page_open.auto = false;
         match &reference.target {
             Target::Page(id) => {
                 let at = path(format!("/pages/{id}"));
                 match reference.version {
                     Some(version) => {
-                        self.page_opening = Some((id.clone(), version));
+                        self.page_open.block = Some((id.clone(), version));
+                        let at = self.artifact_requested(at);
                         account_gateway.frame_page_version(id.clone(), version, at);
                     }
-                    None => account_gateway.frame_page(id.clone(), at),
+                    None => {
+                        let at = self.artifact_requested(at);
+                        account_gateway.frame_page(id.clone(), at)
+                    }
                 }
             }
-            Target::Share(id) => account_gateway.frame_artifact(id.clone(), path(format!("/artifacts/{id}"))),
+            Target::Share(id) => {
+                let at = self.artifact_requested(path(format!("/artifacts/{id}")));
+                account_gateway.frame_artifact(id.clone(), at)
+            }
             Target::Chat(id) => {
-                account_gateway.chat_text(id.clone(), reference.title.clone(), path(format!("/artifacts/{id}")))
+                let at = self.artifact_requested(path(format!("/artifacts/{id}")));
+                account_gateway.chat_text(id.clone(), reference.title.clone(), at)
             }
         }
         cx.notify();
@@ -671,7 +670,7 @@ impl Workspace {
                         reference.version_label()
                     ))),
             );
-        let choices = self.session_choices();
+        let choices = self.session_choices(cx);
         let cursor = picker_navigation::clamp(picker.cursor, choices.len());
         let list: AnyElement = if choices.is_empty() {
             quiet("No session matches this search.", palette).into_any_element()

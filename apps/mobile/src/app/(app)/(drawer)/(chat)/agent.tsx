@@ -7,7 +7,6 @@ import Reanimated, { LayoutAnimationConfig } from "react-native-reanimated";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { CUT, entriesOf, phoneProblem, UNREACHABLE, type Entry } from "@/agent-chat";
 import { offersHistory } from "@/agent-conversations";
-import { errandsOn } from "@/agent-errands";
 import { AgentFirstOpen, Tile } from "@/agent-first-open";
 import { AnswerSheet, type AnswerMenuTarget } from "@/answer-sheet";
 import type { DecideWrite, EditWrite } from "@/approval-card";
@@ -29,8 +28,7 @@ import { TextInput } from "@/controls";
 import { Composer } from "@/conversation-composer";
 import { ConversationsSheet, useHistory } from "@/conversations-sheet";
 import { ScreenKeyboardAvoidingView } from "@/screen-keyboard";
-import { errandCard, lastSuggestions } from "@/assistant-cards";
-import { ErrandsStrip } from "@/errands-strip";
+import { lastSuggestions } from "@/assistant-cards";
 import { GlassButton } from "@/glass";
 import { haptic } from "@/haptics";
 import { Icon } from "@/icon";
@@ -43,7 +41,6 @@ import { PressScale } from "@/press-scale";
 import { CHROME_FONT_SCALE } from "@/text-size";
 import { font, text, useTheme, type Theme } from "@/theme";
 import { swapIn } from "@/thinking";
-import { useErrandStates } from "@/thread-cards";
 import { BAR_HEIGHT, SidebarButton, TopBar } from "@/top-bar";
 import { useToast } from "@/toast";
 import { useReachable } from "@/use-reachable";
@@ -60,8 +57,6 @@ const INPUT_PAD = 22;
 const NEAR_END = 48;
 /** The dock's height before it is measured: the composer's padding (6 + 4 + 6), its 44 pt row, and the line under it. */
 const ONE_LINE_DOCK = 6 + 4 + 44 + 6 + 6 + 17;
-/** Errands and Projects in the menu, in a build with errands. */
-const ERRANDS = errandsOn(process.env.EXPO_PUBLIC_NEXUS_AGENT_ERRANDS);
 
 /**
  * The Assistant (Agent Interfaces S2.5, A21): a chat with Nexus, the person's own agent,
@@ -159,6 +154,9 @@ function AgentChat({ agent, handed }: { agent: AgentClient; handed?: string }) {
   // What the screen showed, for the drawer's unread count (`assistant-row.ts`).
   const seen = useStored<Seen>("cache", "assistant-seen");
   const [conversation, setConversation] = useState<string | undefined>(() => kept.load());
+  // The conversation as of now, for a voice turn that waited on the one before: its render may not have come yet.
+  const conversationNow = useRef(conversation);
+  conversationNow.current = conversation;
   const [entries, setEntries] = useState<Entry[]>([]);
   const [loading, setLoading] = useState(conversation !== undefined);
   const [draftText, setDraftText] = useState("");
@@ -219,10 +217,6 @@ function AgentChat({ agent, handed }: { agent: AgentClient; handed?: string }) {
   // Quick replies go under the thread's last answer only, while nothing is sent after it (A1·D).
   const lastEntry = entries.at(-1);
   const replies = lastEntry?.role === "agent" && !lastEntry.readBack && !busy && !loading ? lastSuggestions(lastEntry.messages) : [];
-  // The errand cards show each errand as it is now: the list is read while the thread has one (A1·5).
-  const hasErrandCard = entries.some((entry) => entry.role === "agent" && entry.messages.some((message) => errandCard(message) !== undefined));
-  const errandStates = useErrandStates(agent, hasErrandCard, entries.length);
-  const errandNow = (id: string) => errandStates.get(id);
 
   // The conversation kept from last time, read back while the agent still holds it.
   useEffect(() => {
@@ -291,6 +285,7 @@ function AgentChat({ agent, handed }: { agent: AgentClient; handed?: string }) {
 
   const keep = (id: string) => {
     if (!id) return;
+    conversationNow.current = id;
     setConversation(id);
     kept.save(id);
   };
@@ -313,9 +308,10 @@ function AgentChat({ agent, handed }: { agent: AgentClient; handed?: string }) {
    * and gives the reply's messages. Only the box's own text clears the box. Offline, the message waits under the
    * thread and goes out when the connection is back.
    */
-  const send = async (words?: string, way: Way = "typed"): Promise<AgentMessage[] | undefined> => {
+  const send = async (words?: string, way: Way = "typed", onText?: (delta: string) => void): Promise<AgentMessage[] | undefined> => {
     const message = (words ?? draftText).trim();
-    if (!message || busy || loading || answering.current) return;
+    // A voice turn waits on the one before itself (`voiceTurn`), so only the ref says whether an answer is coming.
+    if (!message || (busy && way !== "spoken") || loading || answering.current) return;
     const controller = new AbortController();
     answering.current = controller;
     let allowed = false;
@@ -341,11 +337,11 @@ function AgentChat({ agent, handed }: { agent: AgentClient; handed?: string }) {
       setReceipt(id, QUEUED);
       return;
     }
-    return deliver(id, message, way);
+    return deliver(id, message, way, onText);
   };
 
   /** Sends one of your messages, already in the thread, and follows its receipt. */
-  const deliver = async (id: string, message: string, way: Way = "typed"): Promise<AgentMessage[] | undefined> => {
+  const deliver = async (id: string, message: string, way: Way = "typed", onText?: (delta: string) => void): Promise<AgentMessage[] | undefined> => {
     if (answering.current) return;
     const controller = new AbortController();
     answering.current = controller;
@@ -370,8 +366,10 @@ function AgentChat({ agent, handed }: { agent: AgentClient; handed?: string }) {
     setStreaming(org, true);
     try {
       const asked = await agent.ask(message, {
-        conversation,
+        conversation: conversationNow.current,
         surface: "mobile",
+        // A voice turn is marked as spoken, and its words go to the voice as they stream.
+        ...(way === "spoken" ? { voice: true } : {}),
         signal: controller.signal,
         onEvent: (event) => {
           if (controller.signal.aborted || !alive.current) return;
@@ -388,6 +386,7 @@ function AgentChat({ agent, handed }: { agent: AgentClient; handed?: string }) {
             mark();
             arrive();
             setDraft((now) => ({ ...now, text: (now?.text ?? "") + event.delta }));
+            onText?.(event.delta);
           }
         },
       });
@@ -519,10 +518,18 @@ function AgentChat({ agent, handed }: { agent: AgentClient; handed?: string }) {
     setReadOther(false);
   };
 
-  // Voice mode (A18), behind EXPO_PUBLIC_NEXUS_AGENT_VOICE: the words said go as a normal ask, and Nexus says the reply.
-  const voice = useVoiceMode(async (words) => {
-    const messages = await send(words, "spoken");
-    return messages ? spokenReply(messages) : UNANSWERED;
+  // Voice mode (A18), behind EXPO_PUBLIC_NEXUS_AGENT_VOICE: the words said go as a normal ask, and Nexus says the reply
+  // as it streams. A turn said over an answer still streaming waits for it: that answer lands in the thread, unspoken.
+  // A failed ask's detail shows in the thread; the voice says one short line.
+  const latestSend = useRef(send);
+  latestSend.current = send;
+  const voiceTurn = useRef<Promise<unknown>>(Promise.resolve());
+  const voice = useVoiceMode((words, text) => {
+    const turn = voiceTurn.current
+      .then(() => latestSend.current(words, "spoken", text))
+      .then((messages) => (messages ? spokenReply(messages) : UNANSWERED));
+    voiceTurn.current = turn.catch(() => undefined);
+    return turn;
   });
   // Type leaves voice mode with the composer focused.
   const [typing, setTyping] = useState(false);
@@ -553,7 +560,7 @@ function AgentChat({ agent, handed }: { agent: AgentClient; handed?: string }) {
 
   // History and New stay in the menu while an answer runs, dimmed, so the thread never changes under the finger.
   const still = busy || loading;
-  const rows = menuRows({ history: offersHistory(history.history), conversation: entries.length > 0, errands: ERRANDS });
+  const rows = menuRows({ history: offersHistory(history.history), conversation: entries.length > 0 });
   const act = (action: MenuAction) => {
     if (action === "new") return startOver();
     history.refresh();
@@ -591,8 +598,6 @@ function AgentChat({ agent, handed }: { agent: AgentClient; handed?: string }) {
         >
           {/* The profile header: the start of the thread's history, always first. */}
           <ProfileHeader org={orgName} theme={theme} />
-          {/* Errands on top (A12), behind EXPO_PUBLIC_NEXUS_AGENT_ERRANDS: read again as each answer lands. */}
-          <ErrandsStrip agent={agent} revision={entries.length} />
           {/* Today's brief (A1·A): the thread's first message, unless another conversation is open. */}
           {brief ? <BriefTurn brief={brief} theme={theme} /> : null}
           {loading ? <ActivityIndicator style={styles.loading} color={theme.muted} accessibilityLabel="Loading the conversation" /> : null}
@@ -643,7 +648,6 @@ function AgentChat({ agent, handed }: { agent: AgentClient; handed?: string }) {
                   decide={decide}
                   edit={edit}
                   fresh={isFresh}
-                  errandNow={errandNow}
                   replies={entry === lastEntry ? replies : undefined}
                   onReply={(reply) => void send(reply, "reply")}
                 />

@@ -695,7 +695,6 @@ mod tests {
         assert!(counts_as_command(&argv(&["--json", "spend"])));
         assert!(!counts_as_command(&argv(&["claude", "-p", "hi"])));
         assert!(!counts_as_command(&argv(&["--json", "codex"])));
-        assert!(!counts_as_command(&argv(&["cursor-agent"])));
         assert!(!counts_as_command(&argv(&["__complete", "mo"])));
         assert!(!counts_as_command(&argv(&["--version"])));
     }

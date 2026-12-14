@@ -47,6 +47,9 @@ fn each_modes_serialized_rules_put_specific_allows_after_the_server_wildcards() 
                     "nexus_app_list_sessions",
                     "nexus_app_list_projects",
                     "nexus_app_subscribe_session",
+                    "nexus_app_message_status",
+                    "nexus_app_inbox_status",
+                    "nexus_app_inbox_read",
                     "nexus_app_list_schedules",
                     "nexus_app_report_to_parent",
                 ] {
@@ -125,6 +128,42 @@ fn each_modes_serialized_rules_put_specific_allows_after_the_server_wildcards() 
     }
 }
 
+/// The app actions run unasked, as in Claude Code and Codex, without the reads opt-in: `do_app_action`'s policy gate
+/// decides. Plan and OpenCode's plan agent keep `do_app_action` under the server's deny.
+#[cfg(feature = "opencode")]
+#[test]
+fn the_app_actions_are_allowed_outside_plan() {
+    use crate::orchestra::{SERVER, Toolsets};
+
+    let mcp = delivered(
+        &[SERVER],
+        crate::mcp_servers::AppServers {
+            session_tools: Some(Toolsets {
+                app: true,
+                ..Default::default()
+            }),
+            ..Default::default()
+        },
+    );
+    let (find, run) = ("nexus_app_find_app_action", "nexus_app_do_app_action");
+    for (mode, ran) in [
+        (PermissionMode::Default, Some("allow")),
+        (PermissionMode::Auto, Some("allow")),
+        (PermissionMode::Plan, None),
+        (PermissionMode::BypassPermissions, Some("allow")),
+    ] {
+        let mut env = HashMap::new();
+        with_mode(&mut env, mode, &mcp, false);
+        let config = config(&env);
+        let rules = &config["permission"];
+        assert_eq!(rules[find], "allow", "{mode:?}");
+        assert_eq!(rules[run].as_str(), ran, "{mode:?}");
+        assert_eq!(config["agent"]["plan"]["permission"][find], "allow");
+        assert!(config["agent"]["plan"]["permission"].get(run).is_none());
+        assert_eq!(config["agent"]["build"]["permission"][run], "allow");
+    }
+}
+
 #[cfg(feature = "opencode")]
 #[test]
 fn settings_preview_lists_all_opt_in_actions() {
@@ -135,6 +174,9 @@ fn settings_preview_lists_all_opt_in_actions() {
             "nexus_app_list_sessions",
             "nexus_app_list_projects",
             "nexus_app_subscribe_session",
+            "nexus_app_message_status",
+            "nexus_app_inbox_status",
+            "nexus_app_inbox_read",
             "nexus_app_list_schedules",
             "nexus_app_report_to_parent",
             "nexus_app_terminal_read",
@@ -281,4 +323,77 @@ fn the_app_server_uses_a_run_grant_without_embedding_its_token() {
     assert_eq!(entry["headers"][0]["name"], "Authorization");
     assert!(entry["headers"][0]["value"] == format!("Bearer {}", grant.token));
     assert!(entry.get("command").is_none());
+}
+
+#[test]
+fn opencode_uses_the_steering_extension_only_when_advertised() {
+    use crate::driver::{Out, Protocol, Say, Start};
+    use serde_json::Value;
+
+    let sent = |outputs: Vec<Out>| {
+        outputs
+            .into_iter()
+            .find_map(|out| match out {
+                Out::Reply(line) => serde_json::from_str::<Value>(&line).ok(),
+                _ => None,
+            })
+            .expect("ACP request")
+    };
+    let start = Start {
+        mode: PermissionMode::Default,
+        model: None,
+        effort: None,
+        fast: false,
+        native_id: "thread",
+        resume: false,
+        fork: false,
+        cwd: "/project",
+        rewind: None,
+        rewind_required: false,
+        instructions: None,
+        prompt: None,
+        name: None,
+    };
+    let steer = || Say::LinkedSteer {
+        seq: 11,
+        text: "Redirect".into(),
+    };
+    let refused = [Out::LinkedSteer { seq: 11, taken: false }];
+    for advertised in [Value::Null, json!(false), json!(true)] {
+        let mut driver = crate::acp::Driver::new(&start, ACP_PROFILE);
+        let request = sent(driver.open());
+        let new = sent(
+            driver.read(
+                &json!({"id":request["id"],"result":{"protocolVersion":1,
+            "_meta":{"steering":{"supported":advertised}}}})
+                .to_string(),
+            ),
+        );
+        driver.read(&json!({"id":new["id"],"result":{"sessionId":"session"}}).to_string());
+        let prompt = sent(driver.say(Say::User {
+            text: "Work".into(),
+            images: Vec::new(),
+        }));
+        if advertised != true {
+            assert_eq!(driver.say(steer()), refused, "{advertised}");
+            continue;
+        }
+        let injection = sent(driver.say(steer()));
+        assert_eq!(injection["method"], "_session/steering");
+        assert_eq!(
+            injection["params"],
+            json!({"sessionId":"session","prompt":[{"type":"text","text":"Redirect"}]})
+        );
+        let ended = driver.read(&json!({"id":prompt["id"],"result":{"stopReason":"end_turn"}}).to_string());
+        assert_eq!(ended.iter().filter(|out| matches!(out, Out::Result { .. })).count(), 1);
+        assert_eq!(
+            driver.read(
+                &json!({"id":injection["id"],"result":{"outcome":"promptRequired",
+            "reason":"noRunningTurn"}})
+                .to_string()
+            ),
+            refused
+        );
+        assert_eq!(driver.say(steer()), refused);
+    }
 }

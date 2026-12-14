@@ -96,6 +96,8 @@ async fn a_copy_received_without_acknowledgement_remains_an_exposure_before_the_
     let other_key = DeviceKey::generate();
     let other = register(&client, &other_key, "Later revoked").await;
     approve(&client, (&id, &device), &other, &other_key).await;
+    // Made through another connection: it reaches the runner's directory within `DIRECTORY_FRESH`.
+    backend.directory_changed();
     fail.store(true, Ordering::SeqCst);
     assert!(
         backend
@@ -109,6 +111,8 @@ async fn a_copy_received_without_acknowledgement_remains_an_exposure_before_the_
     );
     fail.store(false, Ordering::SeqCst);
     revoke(&client, (&id, &device), &other).await;
+    // Made through another connection: it reaches the runner's directory within `DIRECTORY_FRESH`.
+    backend.directory_changed();
     let next = backend
         .key(&thread, Some(initial.epoch()), ContentPolicy::UserOnly)
         .await

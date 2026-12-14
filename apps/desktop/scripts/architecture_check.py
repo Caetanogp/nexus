@@ -9,7 +9,7 @@ Counts, taken from the `.rs` files under `apps/desktop/src` (comments are stripp
   workspace_fields         fields of `pub struct Workspace` in src/workspace/mod.rs
   impl_workspace_files     files with an `impl Workspace` block
   v1_path_literals         `"/v1/` string literals (HTTP paths spelled out in place)
-  nexus_env_names          distinct `NEXUS_*` names outside src/services/config.rs and test-only files
+  nexus_env_names          distinct `NEXUS_*` names in the app outside test-only files (the services crate reads them in its config.rs)
                            (so moving a read into config lowers it)
   sync_calls               `self.sync_*(` calls
   direct_view_assignments  `self.view = ` assignments
@@ -44,7 +44,7 @@ ADVICE = {
     "workspace_fields": "Add state to its own model or view, not to Workspace. See apps/desktop/ARCHITECTURE.md.",
     "impl_workspace_files": "Put the behavior on the model or view that owns it, not in another `impl Workspace` file. See apps/desktop/ARCHITECTURE.md.",
     "v1_path_literals": "Keep HTTP paths in the backend client, not spelled out at the call site. See apps/desktop/ARCHITECTURE.md.",
-    "nexus_env_names": "Read `NEXUS_*` settings in one place, src/services/config.rs, and call its accessors. See apps/desktop/ARCHITECTURE.md.",
+    "nexus_env_names": "Read `NEXUS_*` settings in one place, crates/nexus-desktop-services/src/config.rs, and call its accessors. See apps/desktop/ARCHITECTURE.md.",
     "sync_calls": "Let the model that owns the data update its views itself, rather than Workspace calling sync_*. See apps/desktop/ARCHITECTURE.md.",
     "direct_view_assignments": "Change the view through the model or view that owns it, not by assigning `self.view`. See apps/desktop/ARCHITECTURE.md.",
     "top_level_modules": "Put new code in the folder of the feature it belongs to, not next to main.rs. See apps/desktop/ARCHITECTURE.md.",
@@ -56,10 +56,10 @@ FIX = {
     "e.g. ChatTurns in workspace/live_chat.rs, and hold that struct as one field.",
     "impl_workspace_files": "new `impl Workspace` file: put the behavior on the feature's own state struct or view.",
     "v1_path_literals": 'new "{name}" literal: add a typed fn in crates/nexus-client and call it.',
-    "nexus_env_names": "new {name} read: add an accessor in src/services/config.rs and call that.",
+    "nexus_env_names": "new {name} read: add an accessor in crates/nexus-desktop-services/src/config.rs and call that.",
     "sync_calls": "new `self.{name}(` call: let the owner of the data update its views itself.",
     "direct_view_assignments": "new `self.view =`: go through `set_view`.",
-    "top_level_modules": "new file src/{name}: put it in the folder of its feature (src/services, src/ui or a feature folder).",
+    "top_level_modules": "new file src/{name}: put it in the folder of its feature (src/models or a feature folder), or in the services or ui crate.",
 }
 
 # folder under src/ -> `crate::` paths its files must not reach into.
@@ -143,6 +143,7 @@ def find_items(desktop: Path) -> tuple[dict[str, list[Item]], list[str]]:
     src = desktop / "src"
     files = rust_files(src)
     lines = {p: code_lines(p) for p in files}
+    workspace_impl = {p: any(re.search(r"\bimpl\s+Workspace\b", line) for line in lines[p]) for p in files}
     shown = lambda p: "apps/desktop/src/" + p.relative_to(src).as_posix()
     items: dict[str, list[Item]] = {k: [] for k in ADVICE}
     mod = src / "workspace" / "mod.rs"
@@ -164,9 +165,82 @@ def find_items(desktop: Path) -> tuple[dict[str, list[Item]], list[str]]:
                         items["nexus_env_names"].append((name, shown(p), n))
             for name in re.findall(r"\bself\.(sync_[a-z_]+)\(", line):
                 items["sync_calls"].append((name, shown(p), n))
-            for _ in re.findall(r"\bself\.view\s*=(?!=)", line):
-                items["direct_view_assignments"].append(("view", shown(p), n))
+            # Only Workspace's own `view`: the Assistant pages and other views keep a `view` field of their own.
+            if workspace_impl[p]:
+                for _ in re.findall(r"\bself\.view\s*=(?!=)", line):
+                    items["direct_view_assignments"].append(("view", shown(p), n))
     return items, layer_violations(src, files)
+
+
+# The folders the crate split moves first, bottom up (ARCHITECTURE.md, "Plan for step 4").
+SPLIT_FOLDERS = ["ui", "services", "models"]
+# Then one crate per feature. A feature may use the layers above, not another feature.
+FEATURE_FOLDERS = ["pages", "side", "chat_bar", "agents", "voice", "web"]
+
+
+def same_layer_names(main_rs: list[str]) -> dict[str, str]:
+    """Top-level names main.rs re-exports from a folder (`pub(crate) use ui::{palette, ...}`): name -> folder."""
+    text = "\n".join(main_rs)
+    names: dict[str, str] = {}
+    for folder, body in re.findall(r"\buse\s+([a-z_]+)::\{([^}]*)\}", text):
+        for name in re.findall(r"\b([a-z_]\w*)\b", body):
+            names[name] = folder
+    for folder, name in re.findall(r"\bpub\(crate\)\s+use\s+([a-z_]+)::([a-z_]\w*)\s*;", text):
+        names[name] = folder
+    return names
+
+
+def split_readiness(desktop: Path) -> dict[str, dict]:
+    """Per folder of SPLIT_FOLDERS, then FEATURE_FOLDERS, that exists: what blocks it from leaving for its own crate.
+
+    `imports`: `crate::<name>` paths to the app's top-level modules (name -> uses). It leaves out the folder itself and the
+    folders below it in SPLIT_FOLDERS, the names main.rs re-exports from those, and `crate::workspace` (counted on its
+    own). `impl_workspace`: files with an
+    `impl Workspace`. `workspace_uses`: lines with a `crate::workspace` path. A folder at zero on all three can move.
+    """
+    src = desktop / "src"
+    main_rs = code_lines(src / "main.rs") if (src / "main.rs").exists() else []
+    own = same_layer_names(main_rs)
+    # Only the app's own modules: a glob import in main.rs (`use gpui_kit::*`) also makes `crate::gpui` resolve.
+    top = set(re.findall(r"^\s*(?:pub(?:\([^)]*\))?\s+)?mod\s+([a-z_]\w*)\s*;", "\n".join(main_rs), re.M)) | set(own)
+    report: dict[str, dict] = {}
+    layers = [(folder, set(SPLIT_FOLDERS[: n + 1])) for n, folder in enumerate(SPLIT_FOLDERS)]
+    layers += [(folder, set(SPLIT_FOLDERS) | {folder}) for folder in FEATURE_FOLDERS]
+    for folder, allowed in layers:
+        root = src / folder
+        if not root.is_dir():
+            continue
+        imports: dict[str, int] = {}
+        impl_files: list[str] = []
+        workspace_uses = 0
+        for path in rust_files(root):
+            lines = code_lines(path)
+            if any(re.search(r"\bimpl\s+Workspace\b", line) for line in lines):
+                impl_files.append("apps/desktop/src/" + path.relative_to(src).as_posix())
+            for line in lines:
+                for name in re.findall(r"\bcrate::([a-z_]\w*)", line):
+                    if name == "workspace":
+                        workspace_uses += 1
+                    elif name in top and name not in allowed and own.get(name) not in allowed:
+                        imports[name] = imports.get(name, 0) + 1
+        report[folder] = {
+            "imports": dict(sorted(imports.items())),
+            "impl_workspace": impl_files,
+            "workspace_uses": workspace_uses,
+        }
+    return report
+
+
+def print_split(report: dict[str, dict]) -> None:
+    for folder, found in report.items():
+        ready = not found["imports"] and not found["impl_workspace"] and not found["workspace_uses"]
+        print(f"\nsrc/{folder}: {'ready to move' if ready else 'not ready'}")
+        imports = ", ".join(f"{name} ({n})" for name, n in found["imports"].items()) or "none"
+        print(f"  imports from the app: {imports}")
+        print(f"  impl Workspace files: {len(found['impl_workspace'])}")
+        for path in found["impl_workspace"][:20]:
+            print(f"    {path}")
+        print(f"  crate::workspace uses: {found['workspace_uses']}")
 
 
 def count(desktop: Path) -> tuple[dict[str, int], list[str]]:
@@ -228,7 +302,13 @@ def new_items(name: str, now: list[Item], before: dict[str, list[Item]] | None) 
 def main(argv: list[str] | None = None, desktop: Path = DESKTOP, baseline_path: Path = BASELINE) -> int:
     parser = argparse.ArgumentParser(description="Architecture ratchet for apps/desktop.")
     parser.add_argument("--update", action="store_true", help="rewrite the baseline with today's counts")
+    parser.add_argument(
+        "--split", action="store_true", help="print what keeps each folder from its own crate, and check nothing"
+    )
     args = parser.parse_args(argv)
+    if args.split:
+        print_split(split_readiness(desktop))
+        return 0
     items, violations = find_items(desktop)
     counts = {k: len(v) for k, v in items.items()}
 

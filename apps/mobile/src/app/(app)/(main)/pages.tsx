@@ -7,6 +7,7 @@ import { ago } from "@/ago";
 import { useArtifacts, useAuth, useStored } from "@/auth";
 import { TextInput } from "@/controls";
 import { haptic } from "@/haptics";
+import { artifactKeys, hiddenBy } from "@/hidden-authors";
 import { Icon } from "@/icon";
 import { KIND_LABEL, kindOf, ofType, OWNERS, TYPES, type Kind, type Owner, type TypeFilter } from "@/library";
 import { LargeTitle } from "@/list";
@@ -14,6 +15,7 @@ import { PressScale } from "@/press-scale";
 import { absoluteLink, audienceLabel } from "@/share";
 import { ShareSheet } from "@/share-sheet";
 import { useToast } from "@/toast";
+import { useHiddenAuthors } from "@/use-hidden-authors";
 import { Sheet, SheetRow, SheetTitle } from "@/sheet";
 import { font, text, useTheme, type Theme } from "@/theme";
 import { ACCESSIBILITY_FONT_SCALE, isAccessibilitySize } from "@/text-size";
@@ -25,7 +27,8 @@ type Tab = Owner;
  * A tile of any list: your page opens at `page/[id]`, a shared page or chat as its artifact. `kind` is what it is and
  * how its thumbnail is drawn: a doc (Markdown) as its lines, a site (HTML or React) as a page, a chat as its messages.
  */
-type Row = { id: string; title: string; meta: string; shared: boolean; kind: Kind; link?: string; excerpt?: string };
+/** `keys`: what hides a share from someone else (`hidden-authors.ts`). */
+type Row = { id: string; title: string; meta: string; shared: boolean; kind: Kind; link?: string; excerpt?: string; keys?: string[] };
 type Batch = { rows: Row[]; cursor?: string };
 
 const EMPTY: Record<Tab, string> = {
@@ -64,7 +67,9 @@ export default function Pages() {
   const [pulled, setPulled] = useState(false);
   const [error, setError] = useState<string | null>(null);
   // The pills filter what is loaded: the Gateway lists every kind together.
-  const shownItems = ofType(query ? items.filter((row) => row.excerpt !== undefined || row.title.toLowerCase().includes(query.toLowerCase())) : items, type);
+  const { hidden } = useHiddenAuthors();
+  const unhidden = hidden.length ? items.filter((row) => !row.keys || !hiddenBy(hidden, row.keys)) : items;
+  const shownItems = ofType(query ? unhidden.filter((row) => row.excerpt !== undefined || row.title.toLowerCase().includes(query.toLowerCase())) : unhidden, type);
   const paging = useRef(false);
   // Changing scope, query, or order invalidates any outstanding page.
   const view = tab + "|" + order + "|" + query;
@@ -104,6 +109,7 @@ export default function Pages() {
           shared: true,
           link: ui ? absoluteLink(a.publicUrl ?? a.url, ui) : a.publicUrl ?? a.url,
           kind: a.kind === "page" ? kindOf(a.pageFormat) : "chat",
+          keys: a.mine ? undefined : artifactKeys(a),
         })),
         cursor: page.nextCursor,
       };

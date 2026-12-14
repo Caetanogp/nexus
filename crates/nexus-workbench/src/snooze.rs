@@ -33,6 +33,10 @@ pub struct Aside {
     /// The person opted out: a merge never settles it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub keep_listed: bool,
+    /// A subsession only: the head of its branch whose merge into its parent's branch archived it
+    /// (`linked/merged.rs`). Kept after the person restores it: no merge archives it again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub merged_head: Option<String>,
 }
 
 /// Whether the session is snoozed at `now`.

@@ -1,0 +1,126 @@
+use super::*;
+use serde_json::json;
+
+#[test]
+fn paths_name_each_route_once_and_encode_segments() {
+    assert_eq!(BOTS, "/v1/bots");
+    assert_eq!(one("bot_1"), "/v1/bots/bot_1");
+    assert_eq!(one("a/b"), "/v1/bots/a%2Fb");
+    assert_eq!(pause(NEXUS), "/v1/bots/nexus/pause");
+    assert_eq!(resume("bot_1"), "/v1/bots/bot_1/resume");
+}
+
+#[test]
+fn runs_and_memory_clamp_their_limits_and_skip_empty_queries() {
+    assert_eq!(runs("bot_1", None), "/v1/bots/bot_1/runs");
+    assert_eq!(runs("bot_1", Some(0)), "/v1/bots/bot_1/runs?limit=1");
+    assert_eq!(runs("bot_1", Some(500)), "/v1/bots/bot_1/runs?limit=100");
+    assert_eq!(memory("bot_1", None, None), "/v1/bots/bot_1/memory");
+    assert_eq!(memory("bot_1", Some(200), Some("  ")), "/v1/bots/bot_1/memory?limit=96");
+    assert_eq!(
+        memory("bot_1", None, Some("deploy fix")),
+        "/v1/bots/bot_1/memory?q=deploy+fix"
+    );
+}
+
+fn bot(id: &str) -> Value {
+    json!({
+        "id": id, "kind": "custom", "name": "Triage", "job": "Sort new issues", "ownerKind": "person",
+        "ownerUserId": "u1", "agent": "claude", "pays": "plan", "runsOn": "cloud", "projects": ["p1"], "skills": [],
+        "connectors": [], "audience": "projects", "trust": "ask_first",
+        "limits": { "runsPerHour": 20, "maxWorkers": 2 }, "grants": { "merge": false, "deploy": false },
+        "paused": true, "pausedReason": "quota", "resumesAt": "2026-12-10T12:00:00Z", "skippedCount": 3,
+        "createdAt": "2026-12-01T00:00:00Z", "updatedAt": "2026-12-02T00:00:00Z"
+    })
+}
+
+#[test]
+fn a_bot_reads_as_the_contract_sends_it() {
+    let read = read_bot(&bot("bot_1")).expect("a bot");
+    assert_eq!(read.id, "bot_1");
+    assert_eq!(read.kind, BotKind::Custom);
+    assert_eq!(read.pays, Some(BotPays::Plan));
+    assert_eq!(read.trust, BotTrustLevel::AskFirst);
+    assert_eq!(read.limits.runs_per_hour, 20);
+    assert_eq!(read.limits.max_spend_per_run_micros, None);
+    assert!(read.paused);
+    assert_eq!(read.paused_reason, Some(BotPauseReason::Quota));
+    assert!(!BotPauseReason::Quota.by_hand());
+    assert_eq!(read.skipped_count, 3);
+}
+
+#[test]
+fn the_list_drops_what_does_not_read_and_unknown_values_read_as_unknown() {
+    let mut newer = bot("bot_2");
+    newer["kind"] = json!("team");
+    newer["pausedReason"] = json!("holiday");
+    let list = read_list(&json!({ "bots": [bot("bot_1"), newer, "not a bot", { "name": "no id" }] }));
+    assert_eq!(list.len(), 2);
+    assert_eq!(list[1].kind, BotKind::Unknown);
+    assert_eq!(list[1].paused_reason, Some(BotPauseReason::Unknown));
+    assert!(read_list(&json!([])).is_empty());
+}
+
+#[test]
+fn runs_and_memory_read_in_gateway_order() {
+    let runs = read_runs(&json!({ "runs": [
+        { "id": "r2", "botId": "bot_1", "chainId": "c", "hop": 0, "status": "needs_decision", "attempt": 1,
+          "readOnly": false, "sessionIds": ["s1"], "spendMicros": 10, "queuedAt": "2026-12-02T00:00:00Z" },
+        { "id": "r1", "botId": "bot_1", "status": "done", "queuedAt": "2026-12-01T00:00:00Z",
+          "outcomeLine": "Closed 3 issues" },
+        { "id": "broken" }
+    ]}));
+    assert_eq!(runs.len(), 2);
+    assert_eq!(runs[0].status, BotRunStatus::NeedsDecision);
+    assert_eq!(runs[1].outcome_line.as_deref(), Some("Closed 3 issues"));
+
+    let memory = read_memory(&json!({ "items": [
+        { "kind": "summary", "level": 1, "index": 0, "fromSeq": 0, "toSeq": 9, "text": "Week one" },
+        { "kind": "line", "botId": "bot_1", "seq": 10, "line": "Merged #4", "source": "run", "trusted": true,
+          "pinned": false, "createdAt": "2026-12-02T00:00:00Z" },
+        { "kind": "picture" }
+    ]}));
+    assert_eq!(memory.len(), 2);
+    assert!(matches!(&memory[0], BotMemoryItem::Summary(summary) if summary.to_seq == 9));
+    assert!(matches!(&memory[1], BotMemoryItem::Line(line) if line.line == "Merged #4"));
+}
+
+#[test]
+fn a_new_bot_sends_only_what_was_set() {
+    let request = CreateBotRequest {
+        name: "Triage".into(),
+        job: "Sort new issues".into(),
+        owner_kind: BotOwnerKind::Company,
+        agent: "claude".into(),
+        runs_on: BotRunsOn::Cloud,
+        pays: Some(BotPays::Credits),
+        ..Default::default()
+    };
+    assert_eq!(
+        serde_json::to_value(&request).expect("serializes"),
+        json!({ "name": "Triage", "job": "Sort new issues", "ownerKind": "company", "agent": "claude",
+                "runsOn": "cloud", "pays": "credits" })
+    );
+}
+
+#[test]
+fn the_switch_forces_bots_on_or_off_and_unset_follows_gateway() {
+    for on in ["on", "1", "true", " ON "] {
+        assert_eq!(switch(Some(on)), Some(true), "{on}");
+    }
+    for off in ["off", "0", "false", "Off"] {
+        assert_eq!(switch(Some(off)), Some(false), "{off}");
+    }
+    assert_eq!(switch(None), None);
+    assert_eq!(switch(Some("")), None);
+
+    assert!(served(
+        &json!({"kind": "person", "features": {"wiki": false, "bots": true}})
+    ));
+    // Gateway leaves `bots` out with bots off, as an older Gateway does.
+    assert!(!served(
+        &json!({"kind": "person", "features": {"wiki": false, "apps": true}})
+    ));
+    assert!(!served(&json!({"features": {"bots": false}})));
+    assert!(!served(&json!({"kind": "person"})));
+}

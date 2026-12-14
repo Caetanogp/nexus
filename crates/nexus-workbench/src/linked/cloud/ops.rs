@@ -64,6 +64,9 @@ impl CloudView {
             last_message: cut_message(&text),
             cost_usd: 0.0,
             branch: None,
+            base: None,
+            changes: None,
+            tests: crate::branch_changes::tests_line(&text),
             seq,
         };
         Some((result, turn.is_none()))
@@ -113,10 +116,10 @@ impl Workbench {
 
     async fn cloud_view(&self, sessions: &dyn CloudSessions, child: CloudChild) -> Result<CloudView, OrchError> {
         let session = sessions.read(child.id.clone()).await.map_err(refusal_error)?;
-        let turn = match (&session.machine, &session.thread_id) {
+        let turn = match (session.machine_id(), &session.thread_id) {
             (Some(machine), Some(thread)) => {
                 let page = sessions
-                    .history(machine.id.clone(), thread.clone())
+                    .history(machine.to_string(), thread.clone())
                     .await
                     .map_err(refusal_error)?;
                 history::last_turn(&page)
@@ -198,7 +201,12 @@ impl Workbench {
                 depth: view.child.depth,
                 cost_usd: 0.0,
                 has_result: view.result().is_some(),
+                waiting_on: None,
                 location: Some(super::ChildTransport::Gateway),
+                branch: None,
+                base: None,
+                diff: None,
+                group_id: None,
             });
         }
         Ok(children)
@@ -295,6 +303,7 @@ impl Workbench {
                     running.push(Running {
                         session_id: id.clone(),
                         background: false,
+                        watching: None,
                     });
                 }
             }

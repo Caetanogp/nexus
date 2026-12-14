@@ -3,7 +3,7 @@ use super::*;
 
 impl Workspace {
     pub(in crate::workspace) fn await_first_token(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.chat_run.first_token_armed || !self.waits_first_token() {
+        if self.chat_run.first_token_armed || !self.waits_first_token(cx) {
             return;
         }
         self.chat_run.first_token_armed = true;
@@ -11,7 +11,7 @@ impl Workspace {
         window.before_next_native_draw(move |window, cx| {
             if let Err(error) = this.update(cx, |this, cx| {
                 this.chat_run.first_token_armed = false;
-                if !this.waits_first_token() {
+                if !this.waits_first_token(cx) {
                     return;
                 }
                 if !this.chat_binding_current(cx) {
@@ -28,12 +28,12 @@ impl Workspace {
         });
     }
 
-    fn waits_first_token(&self) -> bool {
+    fn waits_first_token(&self, cx: &App) -> bool {
         matches!(self.view, super::super::View::Chat)
             && self.chat_turns.asking.is_some()
             && self
                 .open_chat
-                .entries()
+                .entries(cx)
                 .last()
                 .is_some_and(|entry| entry.streaming && entry.streamed.is_empty())
     }

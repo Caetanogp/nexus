@@ -434,16 +434,3 @@ fn opencode_shows_its_execute_wrapper_as_one_mcp_row() {
         if name == "Bash" && input["command"] == "echo shell-ok"))
     );
 }
-
-#[test]
-fn cloud_session_notice_explains_why_nexus_tools_are_unavailable() {
-    let mut driver = Driver::new(&start(), crate::harness::opencode::ACP_PROFILE);
-    driver.session_mcp(SessionMcp {
-        cloud_without_tools: true,
-        ..SessionMcp::default()
-    });
-    assert!(matches!(
-        driver.skipped_notices().as_slice(),
-        [Out::Event(WbEvent::Notice { text })] if text == "This agent does not receive Nexus tools on cloud machines."
-    ));
-}

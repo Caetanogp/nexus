@@ -1,6 +1,7 @@
 # Shared memory
 
-Shared memory is off by default. When enabled, local Claude Code and Codex sessions can read Shared and repository notes.
+Shared memory is off by default.
+When enabled, local Claude Code, Codex, and Nexus agent sessions can read Shared and repository notes.
 A repository note follows the repository across worktrees.
 Shared includes notes agents save for every project, and notes you add or import for every project.
 With shared memory on, Nexus tells agents to use its `remember`, `recall`, `edit` and `forget` tools by default for memory requests.

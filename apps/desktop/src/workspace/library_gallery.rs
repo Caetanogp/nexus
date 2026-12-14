@@ -100,7 +100,7 @@ impl Workspace {
         palette: Palette,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let opening = self.library_opening.as_deref() == Some(row.key.as_str()) || self.library_last_read(row);
+        let opening = self.library.opening.as_deref() == Some(row.key.as_str()) || self.library_last_read(row);
         let page = matches!(row.open, Open::SharedPage(_) | Open::Page(_));
         let owner = owner(row, self.org_scope.account(cx));
         let hue = route_hue(layout::hue_slot(&owner.key));

@@ -99,18 +99,18 @@ fn the_assistant_row_opens_its_page_and_views_inside_settings(cx: &mut TestAppCo
     cx.run_until_parked();
     let _vault = shown(&workspace, SettingsSection::AssistantView(Part::Vault), cx);
 
-    // A link from a view to another view Settings lists stays in Settings; an errand opens beside the Assistant.
+    // A link from a view to another view Settings lists stays in Settings; Discover opens beside the Assistant.
     workspace.update_in(cx, |workspace, window, cx| {
-        workspace.open_assistant_from_settings(PageId::AgentApprovals, None, window, cx)
+        workspace.open_assistant_from_settings(PageId::AgentApprovals, window, cx)
     });
     cx.run_until_parked();
     let _approvals = shown(&workspace, SettingsSection::AssistantView(Part::Approvals), cx);
     workspace.update_in(cx, |workspace, window, cx| {
-        workspace.open_assistant_from_settings(PageId::AgentErrands, Some("i7".into()), window, cx)
+        workspace.open_assistant_from_settings(PageId::AgentDiscover, window, cx)
     });
     cx.run_until_parked();
     workspace.update(cx, |workspace, _| {
-        assert!(matches!(workspace.view, View::Page(PageId::AgentErrands)))
+        assert!(matches!(workspace.view, View::Page(PageId::AgentDiscover)))
     });
 }
 

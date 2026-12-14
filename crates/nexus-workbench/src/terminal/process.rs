@@ -142,14 +142,21 @@ pub(crate) fn environment(
     env
 }
 
+/// [`environment`] for a command in session `thread`'s terminal: its session id, and, for a command the agent wrote,
+/// its run's `send_token` ([`crate::orchestra::SEND_TOKEN_VAR`]). With it, `nexus sessions send` speaks as the session.
+/// A command the person wrote or edited never gets it: the CLI then refuses to send from the session.
 pub(super) fn session_environment(
     app: impl IntoIterator<Item = (String, String)>,
     marked: bool,
     agent_written: bool,
     thread: &str,
+    send_token: Option<&str>,
 ) -> HashMap<String, String> {
     let mut env = environment(app, marked, agent_written);
     env.insert("NEXUS_SESSION_ID".into(), thread.into());
+    if let Some(token) = send_token.filter(|_| agent_written) {
+        env.insert(crate::orchestra::SEND_TOKEN_VAR.into(), token.into());
+    }
     env
 }
 
@@ -160,6 +167,7 @@ pub(super) fn start(
     shell: &Shell,
     expected: Option<&str>,
     marked: bool,
+    send_token: Option<&str>,
 ) -> Result<(), String> {
     let mut state = entry.state();
     // A retry attaches to the existing process, including after it finished.
@@ -222,7 +230,14 @@ pub(super) fn start(
             }
         };
         command.env_clear();
-        for (key, value) in session_environment(std::env::vars(), marked, state.info.agent_written, &entry.thread) {
+        let env = session_environment(
+            std::env::vars(),
+            marked,
+            state.info.agent_written,
+            &entry.thread,
+            send_token,
+        );
+        for (key, value) in env {
             command.env(key, value);
         }
         command.cwd(&state.info.cwd);

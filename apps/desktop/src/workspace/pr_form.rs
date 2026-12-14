@@ -111,11 +111,16 @@ fn failed_title(retry: Retry, open: bool, word: &str) -> String {
 }
 
 /// The form's submit: nothing without a title.
-pub(super) fn pull_request_call(title: &str, body: &str) -> Option<GitCall> {
+pub(super) fn pull_request_call(
+    title: &str,
+    body: &str,
+    footer: Option<nexus_workbench::attribution::PrFooter>,
+) -> Option<GitCall> {
     let title = title.trim();
     (!title.is_empty()).then(|| GitCall::PullRequest {
         title: title.to_string(),
         body: body.to_string(),
+        footer,
     })
 }
 
@@ -265,6 +270,7 @@ impl Workspace {
         let Some(call) = pull_request_call(
             form.title.read(cx).value().as_ref(),
             form.body.read(cx).value().as_ref(),
+            crate::desktop_settings::load().pr_footer_for(None),
         ) else {
             return;
         };
@@ -513,14 +519,15 @@ mod tests {
     #[test]
     fn create_calls_the_core_with_the_trimmed_title_and_the_body_as_written() {
         assert_eq!(
-            pull_request_call("  Add the meter ", "Why\n\nIt helps.\n"),
+            pull_request_call("  Add the meter ", "Why\n\nIt helps.\n", None),
             Some(GitCall::PullRequest {
                 title: "Add the meter".into(),
-                body: "Why\n\nIt helps.\n".into()
+                body: "Why\n\nIt helps.\n".into(),
+                footer: None
             })
         );
         // No title: nothing is called.
-        assert_eq!(pull_request_call(" ", "body"), None);
+        assert_eq!(pull_request_call(" ", "body", None), None);
     }
 
     #[test]

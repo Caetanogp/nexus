@@ -1,27 +1,19 @@
-import { CHAT_IMAGE_LIMITS, type ChatAttachmentRef } from "@nexus/kit";
-import * as Clipboard from "expo-clipboard";
-import { File, Paths } from "expo-file-system";
-import { ImageManipulator, SaveFormat } from "expo-image-manipulator";
-import * as ImagePicker from "expo-image-picker";
+import type { ChatAttachmentRef } from "@nexus/kit";
 import { useEffect, useRef, useState } from "react";
 import { ActivityIndicator, FlatList, Image, Modal, Platform, Pressable, ScrollView, StyleSheet, Text, useWindowDimensions, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import {
-  base64Bytes,
   dataUrl,
   detailOf,
   fit,
   readImage,
   room,
-  SEND_SIDE,
-  sendName,
-  sendType,
   TOO_MANY,
-  tooLarge,
   within,
   type ComposerImage,
   type ImageData,
 } from "@/chat-images";
+import { discardCachedAttachment, pickComposerImages, prepareComposerImage, type AttachFrom, type PickedImage } from "@/attachment-picker";
 import type { DropdownOption } from "@/dropdown";
 import { Icon } from "@/icon";
 import { haptic } from "@/haptics";
@@ -35,7 +27,7 @@ import { font, text, type Theme } from "@/theme";
  * A GIF goes as it is, so it keeps moving; the format has no EXIF block, so it carries no camera location.
  */
 
-export type AttachFrom = "photos" | "camera" | "paste";
+export type { AttachFrom } from "@/attachment-picker";
 
 /** The attach menu's rows. */
 export const attachFrom = (theme: Theme): DropdownOption<AttachFrom>[] => [
@@ -43,79 +35,6 @@ export const attachFrom = (theme: Theme): DropdownOption<AttachFrom>[] => [
   { value: "camera", label: "Camera", leading: <Icon name="camera" size={18} color={theme.foreground} /> },
   { value: "paste", label: "Paste image", leading: <Icon name="paste" size={18} color={theme.foreground} /> },
 ];
-
-let next = 0;
-
-/** A file to prepare: picked, taken, or a paste written to the cache. */
-type Picked = { uri: string; name?: string | null; mimeType?: string | null };
-
-/**
- * A file read and no longer needed: the picker's copy, the manipulator's output, a paste. Only files in the app's own
- * cache; nothing of an image stays on the device.
- */
-function discard(uri: string) {
-  try {
-    const file = new File(uri);
-    if (uri.startsWith(Paths.cache.uri) && file.exists) file.delete();
-  } catch {
-    // Left in the cache, which the system clears.
-  }
-}
-
-/** A picked or pasted file as an image to send, or why not. */
-async function prepare(file: Picked): Promise<ComposerImage> {
-  const mediaType = sendType(file.mimeType);
-  const name = sendName(file.name, mediaType);
-  next += 1;
-  const id = `local-${Date.now()}-${next}`;
-  if (mediaType === "image/gif") {
-    const gif = new File(file.uri);
-    if ((gif.size ?? 0) > CHAT_IMAGE_LIMITS.bytes) throw new Error(tooLarge(name));
-    const data = await gif.base64();
-    return { id, name, mediaType, uri: dataUrl({ mediaType, data }), bytes: base64Bytes(data) };
-  }
-  // Decoded no larger than SEND_SIDE (never whole: a 24 MP photo is about 100 MB decoded), upright, and saved again
-  // without its metadata.
-  const image = await ImageManipulator.manipulate(file.uri, { maxWidth: SEND_SIDE, maxHeight: SEND_SIDE }).renderAsync();
-  try {
-    let type = mediaType;
-    let saved = await image.saveAsync({ format: type === "image/png" ? SaveFormat.PNG : SaveFormat.JPEG, compress: 0.92, base64: true });
-    discard(saved.uri);
-    if (type === "image/png" && base64Bytes(saved.base64 ?? "") > CHAT_IMAGE_LIMITS.bytes) {
-      type = "image/jpeg";
-      saved = await image.saveAsync({ format: SaveFormat.JPEG, compress: 0.85, base64: true });
-      discard(saved.uri);
-    }
-    const data = saved.base64 ?? "";
-    const bytes = base64Bytes(data);
-    if (!data) throw new Error(`${name} could not be read.`);
-    if (bytes > CHAT_IMAGE_LIMITS.bytes) throw new Error(tooLarge(name));
-    return { id, name: type === mediaType ? name : sendName(name, type), mediaType: type, uri: dataUrl({ mediaType: type, data }), bytes, width: saved.width, height: saved.height };
-  } finally {
-    image.release();
-  }
-}
-
-/** Files from `from`, at most `room` of them; none when the picker was cancelled. */
-async function pick(from: AttachFrom, room: number): Promise<Picked[]> {
-  if (from === "paste") {
-    const image = await Clipboard.getImageAsync({ format: "png" });
-    if (!image) throw new Error("There is no image to paste.");
-    // Written to a file, so a paste is prepared as a picked image is.
-    const pasted = new File(Paths.cache, `pasted-${Date.now()}.png`);
-    pasted.writeSync(image.data.slice(image.data.indexOf(",") + 1), { encoding: "base64" });
-    return [{ uri: pasted.uri, name: "Pasted image", mimeType: "image/png" }];
-  }
-  if (from === "camera" && !(await ImagePicker.requestCameraPermissionsAsync()).granted) {
-    throw new Error("Nexus may not use the camera. Allow it in Settings.");
-  }
-  const options: ImagePicker.ImagePickerOptions = { mediaTypes: "images", quality: 1, exif: false };
-  const picked =
-    from === "camera"
-      ? await ImagePicker.launchCameraAsync(options)
-      : await ImagePicker.launchImageLibraryAsync({ ...options, allowsMultipleSelection: true, selectionLimit: room, orderedSelection: true });
-  return picked.canceled ? [] : picked.assets.map((asset) => ({ uri: asset.uri, name: asset.fileName, mimeType: asset.mimeType }));
-}
 
 /**
  * The composer's images: attach from Photos, the camera or the clipboard; add photos shared from another app; remove
@@ -135,11 +54,11 @@ export function useComposerImages() {
   };
 
   /** Prepares `files` one at a time, adds them, and says what was left out, after `note` when there is one. */
-  async function prepareAll(files: Picked[], note?: string) {
+  async function prepareAll(files: PickedImage[], note?: string) {
     setPreparing(true);
     // One at a time: each decodes a photo, and several at once could take the app past its memory.
     const prepared: (ComposerImage | Error)[] = [];
-    for (const file of files) prepared.push(await prepare(file).catch((e: unknown) => (e instanceof Error ? e : new Error(String(e)))));
+    for (const file of files) prepared.push(await prepareComposerImage(file).catch((e: unknown) => (e instanceof Error ? e : new Error(String(e)))));
     const added = fit(latest.current, prepared);
     if (added.images.length > latest.current.length) haptic("success");
     store(added.images);
@@ -151,9 +70,9 @@ export function useComposerImages() {
     setProblem(undefined);
     if (!room(latest.current)) return setProblem(TOO_MANY);
     attaching.current = true;
-    let files: Picked[] = [];
+    let files: PickedImage[] = [];
     try {
-      files = await pick(from, room(latest.current));
+      files = await pickComposerImages(from, room(latest.current));
       if (!files.length) return;
       await prepareAll(files);
     } catch (e) {
@@ -161,14 +80,14 @@ export function useComposerImages() {
     } finally {
       attaching.current = false;
       setPreparing(false);
-      for (const file of files) discard(file.uri);
+      for (const file of files) discardCachedAttachment(file.uri);
     }
   }
   /**
    * Photos shared from another app, already copied into the cache: prepared as a picked photo is, so they
    * are drawn again without their metadata and kept within Gateway's limits. `note` says what the share left out.
    */
-  async function add(files: Picked[], note?: string) {
+  async function add(files: PickedImage[], note?: string) {
     // They left the inbox already, so they wait for an attach in progress rather than being dropped.
     while (attaching.current) await new Promise((resolve) => setTimeout(resolve, 100));
     attaching.current = true;
@@ -178,7 +97,7 @@ export function useComposerImages() {
     } finally {
       attaching.current = false;
       setPreparing(false);
-      for (const file of files) discard(file.uri);
+      for (const file of files) discardCachedAttachment(file.uri);
     }
   }
   return {
@@ -214,7 +133,7 @@ export function useComposerImages() {
 export type Viewed = { key: string; uri?: string; name: string; detail: string; width?: number; height?: number };
 
 /** The composer's images, waiting to be sent: open one, or remove it; one being prepared; and why one was left out. */
-export function ImageTray({ images, problem, preparing, onRemove, theme }: { images: ComposerImage[]; problem?: string; preparing: boolean; onRemove: (id: string) => void; theme: Theme }) {
+export function ImageTray({ images, problem, preparing, onRemove, theme, disabled }: { images: ComposerImage[]; problem?: string; preparing: boolean; onRemove: (id: string) => void; theme: Theme; disabled?: boolean }) {
   const [open, setOpen] = useState<number | null>(null);
   if (!images.length && !problem && !preparing) return null;
   const viewed = images.map((image) => ({ key: image.id, uri: image.uri, name: image.name, detail: detailOf(image), width: image.width, height: image.height }));
@@ -229,6 +148,7 @@ export function ImageTray({ images, problem, preparing, onRemove, theme }: { ima
               </Pressable>
               <Pressable
                 style={styles.remove}
+                disabled={disabled}
                 onPress={() => onRemove(image.id)}
                 accessibilityRole="button"
                 accessibilityLabel={`Remove ${image.name}`}
@@ -359,7 +279,7 @@ function StoredTile({
  * Full size, one of `images` at a time, on black: swipe between them, pinch to zoom on iOS, and Close (or Android's
  * Back) to leave. Its name, place and size are under it, as the web's viewer has them.
  */
-export function ImageViewer({ images, index, onIndex, onClose }: { images: Viewed[]; index: number | null; onIndex: (index: number) => void; onClose: () => void }) {
+export function ImageViewer({ images, index, onIndex, onClose, onImageError }: { images: Viewed[]; index: number | null; onIndex: (index: number) => void; onClose: () => void; onImageError?: () => void }) {
   const { width, height } = useWindowDimensions();
   const insets = useSafeAreaInsets();
   const shown = index === null ? undefined : images[index];
@@ -387,7 +307,7 @@ export function ImageViewer({ images, index, onIndex, onClose }: { images: Viewe
               showsVerticalScrollIndicator={false}
             >
               {item.uri ? (
-                <Image source={{ uri: item.uri }} style={{ width, height }} resizeMode="contain" accessibilityLabel={item.name} />
+                <Image source={{ uri: item.uri }} style={{ width, height }} resizeMode="contain" accessibilityLabel={item.name} onError={onImageError} />
               ) : (
                 <Text style={styles.viewerWait}>Loading the image…</Text>
               )}

@@ -19,7 +19,7 @@ pub(super) struct Shown {
 }
 
 impl Workspace {
-    /// Bring `self.open_chat.entries()` up to the run at `key`, reading its messages in place.
+    /// Bring `self.open_chat.entries(cx)` up to the run at `key`, reading its messages in place.
     ///
     /// The entries keep their native answers (and so their selection) while their ids and roles match the run's.
     /// A message changed since the last projection of this run is applied again. Any other message is applied
@@ -38,14 +38,14 @@ impl Workspace {
                 streamed: false,
             };
         };
-        let grew = self.open_chat.entries().last().map(|entry| entry.streamed.as_str())
+        let grew = self.open_chat.entries(cx).last().map(|entry| entry.streamed.as_str())
             != run.entries.last().map(|entry| entry.streamed.as_str());
         // Read before applying: a message changed after this is applied next time.
         let revision = model::revision();
-        if self.open_chat.entries().len() <= run.entries.len()
+        if self.open_chat.entries(cx).len() <= run.entries.len()
             && self
                 .open_chat
-                .entries()
+                .entries(cx)
                 .iter()
                 .zip(&run.entries)
                 .all(|(a, b)| a.id == b.id && a.role == b.role)
@@ -53,24 +53,30 @@ impl Workspace {
             let since = self
                 .chat_run
                 .projected
-                .filter(|seen| seen.key == key && seen.len == self.open_chat.entries().len())
+                .filter(|seen| seen.key == key && seen.len == self.open_chat.entries(cx).len())
                 .map(|seen| seen.revision);
-            let before = self.open_chat.entries().len();
-            for (entry, data) in self.open_chat.entries_mut().iter_mut().zip(&run.entries) {
-                if since.is_none_or(|since| data.revision > since) {
-                    data.apply(entry, cx);
+            let before = self.open_chat.entries(cx).len();
+            // A token that only appends to the streaming answer leaves the telling to the answer's text view.
+            self.open_chat.edit_entries_telling(cx, |entries, cx| {
+                let mut tell = since.is_none();
+                for (entry, data) in entries.iter_mut().zip(&run.entries) {
+                    if since.is_none_or(|since| data.revision > since) {
+                        tell |= !data.only_appends_to(entry);
+                        data.apply(entry, cx);
+                    }
                 }
-            }
-            self.open_chat
-                .extend(run.entries[before..].iter().map(|entry| entry.present(cx)));
+                tell
+            });
+            let more = run.entries[before..].iter().map(|entry| entry.present(cx)).collect();
+            self.open_chat.extend(more, cx);
         } else {
-            self.open_chat
-                .set_entries(run.entries.iter().map(|entry| entry.present(cx)).collect());
+            let shown = run.entries.iter().map(|entry| entry.present(cx)).collect();
+            self.open_chat.set_entries(shown, cx);
         }
         self.chat_run.projected = Some(Projected {
             key,
             revision,
-            len: self.open_chat.entries().len(),
+            len: self.open_chat.entries(cx).len(),
         });
         Shown {
             grew,

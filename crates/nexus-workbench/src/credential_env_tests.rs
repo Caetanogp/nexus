@@ -77,7 +77,6 @@ async fn claude_environment(route: Route) -> HashMap<String, String> {
         nexus_agents::Agent::Claude,
         &spawn.program,
         &std::env::temp_dir(),
-        true,
         LaunchOptions {
             route,
             core_url: "https://gw.example.test",

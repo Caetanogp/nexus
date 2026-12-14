@@ -1,11 +1,17 @@
 blank_issues_enabled: false
 contact_links:
   - name: Report a security vulnerability
-    url: https://github.com/nexus-xyz/nexus/blob/main/SECURITY.md
-    about: Do not open a public issue. Follow SECURITY.md to report in private.
+    url: https://github.com/nexus-xyz/nexus/security/advisories/new
+    about: Do not open a public issue. Report it in private, as SECURITY.md says.
   - name: Ask a question
-    url: https://github.com/nexus-xyz/nexus/discussions
-    about: Ask for help or share an idea in Discussions.
+    url: https://github.com/nexus-xyz/nexus/discussions/categories/q-a
+    about: Ask for help in the Q&A category of Discussions.
+  - name: Share an idea
+    url: https://github.com/nexus-xyz/nexus/discussions/categories/ideas
+    about: Talk an idea over in Discussions before it becomes a feature request.
+  - name: Read the docs
+    url: https://nexus.inc/docs
+    about: Check the documentation before you open an issue.
   - name: Support options
     url: https://github.com/nexus-xyz/nexus/blob/main/SUPPORT.md
-    about: Read where to get help, and what response to expect.
+    about: Read where to get help, account and billing help included, and when to expect an answer.

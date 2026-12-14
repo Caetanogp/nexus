@@ -496,7 +496,8 @@ export function useSyncedThread(core: Core, ready: Ready | undefined, threadId: 
     const controller = new AbortController();
     const { signal } = controller;
     if (mode === "wait") {
-      setLive("connecting");
+      // A link that drops and resumes is not news: a session that was live stays live while it resumes.
+      setLive((current) => current === "live" ? current : "connecting");
       return () => controller.abort();
     }
     if (mode === "link" && links && computerId) {

@@ -50,7 +50,14 @@ export function keysByPerson<T extends { userId: string }>(keys: T[], people: Ke
     .sort((a, b) => (a.mine !== b.mine ? (a.mine ? -1 : 1) : a.title.localeCompare(b.title)));
 }
 
-/** The link to share: `/r/<code>` on Nexus UI, as Nexus UI builds it (`referrals.ts`). */
+/**
+ * Whether a person's invite link is their handle (`/r/<handle>`) when the Gateway sends one. Off until the Gateway sends
+ * `handle` only while handle links resolve on the web side (its referral-handle switch): with that switch off, a
+ * `/r/<handle>` click credits nobody. Turn it on in the release that follows the switch going on.
+ */
+export const HANDLE_LINKS = false;
+
+/** The link to share: `/r/<handle>`, or `/r/<code>` for a person with no handle, on Nexus UI (`referrals.ts`). It is also the link an invitation text carries. */
 export const referralLink = (ui: string, code: string) => `${ui.replace(/\/+$/, "")}/r/${encodeURIComponent(code)}`;
 
 /**
@@ -83,9 +90,10 @@ export const INVITE_ONLY_OFFER = {
  * manipulating them (5.6.3). The link, the invitations and who joined stay.
  */
 export function referralOffer(
-  list: Pick<ReferralList, "enabled" | "code" | "rewardProgress" | "rewardsGranted" | "invitesLeft" | "invitesAllowed" | "rewardsActive" | "rewardUsdDecimal">,
+  list: Pick<ReferralList, "enabled" | "code" | "handle" | "rewardProgress" | "rewardsGranted" | "invitesLeft" | "invitesAllowed" | "rewardsActive" | "rewardUsdDecimal">,
   ui: string | null | undefined,
   rewards = true,
+  handleLinks = HANDLE_LINKS,
 ): { title: string; body: string; progress?: string; link?: string; invites?: { text: string; left: string | null; share: number | null }; usedUp: boolean } {
   if (list.enabled === false) {
     return rewards
@@ -116,7 +124,7 @@ export function referralOffer(
     ...offer,
     // A staff account has no limit: only its count.
     progress: progress ? `${progress.granted} of ${progress.limit} lifetime rewards` : list.rewardsGranted !== undefined ? rewardsGrantedText(list.rewardsGranted) : "Reward progress unavailable on this Gateway",
-    link: ui && !invitationsClosed(invites) ? referralLink(ui, list.code) : undefined,
+    link: ui && !invitationsClosed(invites) ? referralLink(ui, (handleLinks && list.handle) || list.code) : undefined,
     invites: count ? { text: count.text, left: count.left, share: count.share } : undefined,
     usedUp: invites.kind === "used_up",
   };

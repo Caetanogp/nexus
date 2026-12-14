@@ -210,20 +210,24 @@ mod tests {
     use crate::Agent;
 
     #[test]
-    fn cursor_platform_support_and_refusal_come_from_its_entry() {
-        let cursor = Agent::Cursor.entry();
-        for platform in [MacOs, Linux] {
-            assert_eq!(cursor.platform_refusal(Some(platform)), None);
-        }
-        assert_eq!(
-            cursor.platform_refusal(Some(Windows)).as_deref(),
-            Some("Cursor sessions in Nexus require macOS or Linux.")
-        );
+    fn claude_codex_and_antigravity_support_all_desktop_platforms() {
         for agent in [Agent::Claude, Agent::Codex, Agent::Antigravity] {
             for platform in [MacOs, Linux, Windows] {
                 assert_eq!(agent.entry().platform_refusal(Some(platform)), None);
             }
         }
+    }
+
+    #[test]
+    fn opencode_runs_local_sessions_on_macos_and_linux_only() {
+        let opencode = Agent::Opencode.entry();
+        for platform in [MacOs, Linux] {
+            assert_eq!(opencode.platform_refusal(Some(platform)), None);
+        }
+        assert_eq!(
+            opencode.platform_refusal(Some(Windows)).as_deref(),
+            Some("OpenCode sessions in Nexus require macOS or Linux.")
+        );
     }
 
     #[test]

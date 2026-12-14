@@ -42,8 +42,8 @@ impl Workbench {
     /// Hands session `caller_id`'s work to a new session of `hand_off.agent` and archives `caller_id`.
     ///
     /// Refused: not in this organization (`org_mismatch`); halted, or under a halted session (`halted`); orchestration
-    /// off (`off`); a subsession in another project than its parent's (`cross_project`); Plan only (`plan_mode`);
-    /// already archived, an empty or overlong prompt or title (`bad_input`); an agent the person turned off for
+    /// off (`off`); a trust or review restriction (`project_untrusted`); a subsession in another project than its
+    /// parent's (`cross_project`); Plan only (`plan_mode`); already archived, an empty or overlong prompt or title (`bad_input`); an agent the person turned off for
     /// subsessions (`agent_not_allowed`); a paused tree (`paused`); past the tree's starts (`starts_limit`); an
     /// unknown or ambiguous model (`unknown_model`).
     pub async fn hand_off(&self, caller_id: &str, mut hand_off: HandOff) -> Result<ThreadSummary, OrchError> {
@@ -128,6 +128,8 @@ impl Workbench {
                 "This session can't hand off its work: its orchestration is off.",
             );
         }
+        self.caller_trusted(&caller)?
+            .require_free("A review session can't hand off.")?;
         if c.cross_project {
             return refuse(OrchCode::CrossProject, super::cross_project::NO_HANDOFF);
         }
@@ -169,7 +171,10 @@ impl Workbench {
         {
             return refuse(
                 OrchCode::StartsLimit,
-                format!("This crew reached its limit of {max} starts. Write to its lead to continue."),
+                format!(
+                    "The person's session and its subsessions reached their limit of {max} starts. They go on after \
+                     the person's next message."
+                ),
             );
         }
         Ok(HandoffAdmission {
@@ -197,7 +202,8 @@ impl Workbench {
         if self.missing_spend_prices() {
             return refuse(
                 OrchCode::UnpricedModel,
-                "Nexus has no list prices yet, so it can't count this crew's spend. Try again once it is signed in.",
+                "Nexus has no list prices yet, so it can't count the subsessions' spend. Try again once it is \
+                 signed in.",
             );
         }
         let c = &caller.summary;
@@ -243,6 +249,7 @@ impl Workbench {
                 waits_on: vec![],
                 pending_results: 0,
                 start_choices: vec![],
+                action_requests: vec![],
                 halt: None,
                 crew_paused: false,
                 crew_tripped: false,

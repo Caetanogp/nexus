@@ -50,8 +50,9 @@ static OPENAI_COMPATIBLE: KindEntry = KindEntry {
     many: true,
 };
 
+/// Nexus Cloud. The product shows it as "Cloud"; the full name stays for text outside the product.
 static NEXUS_CLOUD: KindEntry = KindEntry {
-    name: "Nexus Cloud",
+    name: "Cloud",
     needs_nexus_host: true,
     needs_nexus_account: true,
     many: false,
@@ -166,7 +167,7 @@ mod tests {
 
     #[test]
     fn entries_state_the_modes() {
-        assert_eq!(ProviderKind::NexusCloud.entry().name, "Nexus Cloud");
+        assert_eq!(ProviderKind::NexusCloud.entry().name, "Cloud");
         assert!(ProviderKind::NexusCloud.entry().needs_nexus_host);
         assert!(ProviderKind::ApiKey.entry().many);
         assert!(!ProviderKind::NexusCloud.entry().many);

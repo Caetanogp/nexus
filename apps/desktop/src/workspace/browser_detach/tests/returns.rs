@@ -16,7 +16,7 @@ fn fresh_factory(probe: &Probe, source: &SourceStore, rpc: &Rpc, ready: bool, cx
                 cx.new(|cx| {
                     let mut workspace = crate::workspace::gateway_chat::tests::fixture_model(window, cx, &probe);
                     assert!(
-                        workspace.navigation_place_sink.is_some(),
+                        workspace.journal.place_sink.is_some(),
                         "fixture navigation must stay in memory"
                     );
                     if ready {
@@ -180,7 +180,7 @@ fn explicit_new_chat_cancels_deferred_return_route_without_discarding_the_page(c
     cx.run_until_parked();
     assert_eq!(created.borrow().len(), 1);
     let (fresh_window, fresh) = created.borrow()[0].clone();
-    fresh.read_with(cx, |workspace, _| assert!(workspace.browser_return.is_some()));
+    fresh.read_with(cx, |workspace, _| assert!(workspace.returns.browser.is_some()));
     fresh_window
         .update(&mut cx.cx, |_, window, cx| {
             fresh.update(cx, |workspace, cx| workspace.new_chat(window, cx))
@@ -190,7 +190,7 @@ fn explicit_new_chat_cancels_deferred_return_route_without_discarding_the_page(c
     fresh_window
         .update(&mut cx.cx, |_, window, cx| {
             fresh.update(cx, |workspace, cx| {
-                assert!(workspace.browser_return.is_none());
+                assert!(workspace.returns.browser.is_none());
                 install_source(workspace, &source.source(), &rpc);
                 workspace.sync_browser_return(window, cx);
                 assert!(matches!(workspace.view, View::Chat));

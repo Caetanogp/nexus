@@ -29,10 +29,13 @@
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Duration;
+
+// Tokio's clock: the real one, and in a test the paused one, so a wait can be stepped through.
+use tokio::time::Instant;
 
 use futures::future::BoxFuture;
-use nexus_workbench::api::HostInfo;
+use nexus_workbench::api::{HostInfo, PROTOCOL};
 use serde::Serialize;
 use serde_json::{Value, json};
 use tokio::sync::{Notify, mpsc};
@@ -48,6 +51,8 @@ pub struct Opened {
     /// The version this app installs there; None when the link installs nothing (a socket in tests), or when another
     /// host stands in for this app's unpublished version ([`crate::install::Ready::exact`]).
     pub version: Option<String>,
+    /// Whether the installer protects the running host on a managed SSH connection.
+    pub protects_running_version: bool,
     /// The `ssh … proxy` child: the stream ends when it is dropped (killed).
     pub keep: Option<tokio::process::Child>,
     /// The app's Gateway sign-in, said in the hello: only to the app's own service ([`crate::local`]).
@@ -128,6 +133,7 @@ impl Link for SshLink {
                 // replace it with, and a silent update would only restart it and connect again.
                 version: ready.exact.then_some(ready.version),
                 keep: Some(child),
+                protects_running_version: self.installer.protects_running_version(),
                 sign_in: None,
             })
         })
@@ -157,6 +163,7 @@ impl Link for SocketLink {
                 token: self.token.clone(),
                 version: None,
                 keep: None,
+                protects_running_version: false,
                 sign_in: None,
             })
         })
@@ -255,7 +262,7 @@ impl Default for Backoff {
     fn default() -> Backoff {
         Backoff {
             first: Duration::from_secs(1),
-            max: Duration::from_secs(30),
+            max: Duration::from_secs(crate::retry::MACHINE_RETRY_SECONDS),
             healthy: Duration::from_secs(60),
         }
     }
@@ -268,7 +275,9 @@ struct Inner {
     /// Wait for an explicit reconnect after a failure or dropped connection.
     manual_retry: bool,
     current: Mutex<Option<Arc<Connection>>>,
-    status: Mutex<Status>,
+    /// The status, when it last changed (a wait counts down from it), and whether it is a manual remote's failure that
+    /// waiting can fix: the open view tries it again ([`Remote::retry_if_due`]).
+    status: Mutex<(Status, Instant, bool)>,
     /// The last `seq` delivered or read, per session.
     seqs: Mutex<HashMap<String, i64>>,
     wake: Notify,
@@ -300,6 +309,17 @@ enum Failure {
     Stopped(String),
 }
 
+/// A newer protocol requires a newer Desktop when the connection keeps the running host.
+fn hello_failure(error: HelloError, keeps_host: bool) -> Failure {
+    match error {
+        HelloError::Protocol { host, .. } if keeps_host && host.protocol > PROTOCOL => {
+            Failure::Stopped("The Nexus host is still running. Update Desktop to connect to it.".into())
+        }
+        HelloError::Protocol { error, host } => Failure::NeedsUpdate { host, error },
+        HelloError::Failed(error) => Failure::Other(error),
+    }
+}
+
 struct Session {
     connection: Arc<Connection>,
     pushed: mpsc::UnboundedReceiver<Pushed>,
@@ -326,7 +346,7 @@ impl Remote {
             backoff,
             manual_retry,
             current: Mutex::new(None),
-            status: Mutex::new(Status::Connecting { attempt: 1 }),
+            status: Mutex::new((Status::Connecting { attempt: 1 }, Instant::now(), false)),
             seqs: Mutex::new(HashMap::new()),
             wake: Notify::new(),
             busy: tokio::sync::Mutex::new(()),
@@ -339,9 +359,53 @@ impl Remote {
     }
 
     pub fn status(&self) -> Status {
-        self.inner.status.lock().map(|s| s.clone()).unwrap_or(Status::Closed)
+        self.inner.status.lock().map(|s| s.0.clone()).unwrap_or(Status::Closed)
     }
 
+    /// Where the connection stands as [`crate::retry::Retry`], with a wait counted down to now: "Can't reach the
+    /// machine. Retrying in N s" reads N here.
+    pub fn retry_state(&self) -> crate::retry::Retry {
+        match self.inner.status.lock() {
+            Ok(status) => retry_of(&status.0, status.1.elapsed(), status.2),
+            Err(_) => crate::retry::Retry::Idle,
+        }
+    }
+
+    /// For a remote started with [`Remote::start_manual`]: tries again once a failure that waiting can fix is
+    /// [`crate::retry::MACHINE_RETRY_SECONDS`] old. The view that shows the machine calls it while it is open, so a
+    /// machine nobody looks at is not dialled. Whether it tried.
+    pub fn retry_if_due(&self) -> bool {
+        let due = self.inner.status.lock().is_ok_and(|mut status| {
+            let due = status.2 && status.1.elapsed() >= Duration::from_secs(crate::retry::MACHINE_RETRY_SECONDS);
+            // One try per wait: the next failure starts the next wait.
+            status.2 &= !due;
+            due
+        });
+        if due {
+            self.inner.wake.notify_one();
+        }
+        due
+    }
+}
+
+/// `status` as [`crate::retry::Retry`], `waited` after it arrived. `view_wait`: a manual remote's failure that the open
+/// view tries again ([`Remote::retry_if_due`]).
+fn retry_of(status: &Status, waited: Duration, view_wait: bool) -> crate::retry::Retry {
+    use crate::retry::Retry;
+    match status {
+        Status::Connecting { .. } | Status::Updating => Retry::Retrying,
+        Status::Connected { .. } => Retry::Connected,
+        Status::Unreachable { retry_in_secs: 0, .. } if view_wait => {
+            Retry::Waiting(crate::retry::MACHINE_RETRY_SECONDS.saturating_sub(waited.as_secs()))
+        }
+        // Waiting cannot fix it: the person updates it, or presses Try again.
+        Status::NeedsUpdate { .. } | Status::Unreachable { retry_in_secs: 0, .. } => Retry::GaveUp,
+        Status::Unreachable { retry_in_secs, .. } => Retry::Waiting(retry_in_secs.saturating_sub(waited.as_secs())),
+        Status::Closed => Retry::Idle,
+    }
+}
+
+impl Remote {
     /// Whether session `thread` is one this relay carries: the webview read its events through it, or they arrived
     /// live. No call to the host: what the relay already knows.
     pub fn holds(&self, thread: &str) -> bool {
@@ -479,14 +543,24 @@ impl Remote {
 
 impl Inner {
     fn set_status(&self, status: Status) {
+        self.set_status_with(status, false);
+    }
+
+    /// A manual remote's failure that waiting can fix: the open view tries again ([`Remote::retry_if_due`]).
+    fn set_view_wait(&self, status: Status) {
+        self.set_status_with(status, true);
+    }
+
+    fn set_status_with(&self, status: Status, view_wait: bool) {
         if self.closed.load(Ordering::SeqCst) && status != Status::Closed {
             return;
         }
         if let Ok(mut current) = self.status.lock() {
-            if *current == status {
+            if current.0 == status {
+                current.2 = view_wait;
                 return;
             }
-            *current = status.clone();
+            *current = (status.clone(), Instant::now(), view_wait);
         }
         self.sink.status(&status);
     }
@@ -529,8 +603,10 @@ impl Inner {
         let (connection, host, pushed) = match client::open(opened.stream, &opened.token, opened.sign_in.as_ref()).await
         {
             Ok(open) => open,
-            Err(HelloError::Protocol { error, host }) => return Err(Failure::NeedsUpdate { host, error }),
-            Err(HelloError::Failed(error)) => return Err(Failure::Other(error)),
+            Err(error) => {
+                let keeps_host = opened.protects_running_version && opened.version.is_none();
+                return Err(hello_failure(error, keeps_host));
+            }
         };
         let mut update = None;
         if let Some(wanted) = opened.version.filter(|wanted| replaces(wanted, &host.version)) {
@@ -569,8 +645,7 @@ impl Inner {
     async fn connect_socket(&self, opened: SocketOpened) -> std::result::Result<Session, Failure> {
         let (connection, host, pushed) = match client::open_socket(opened.socket, &opened.token, None, true).await {
             Ok(open) => open,
-            Err(HelloError::Protocol { error, host }) => return Err(Failure::NeedsUpdate { host, error }),
-            Err(HelloError::Failed(error)) => return Err(Failure::Other(error)),
+            Err(error) => return Err(hello_failure(error, true)),
         };
         for (call, args) in opened.setup {
             if let Err(error) = connection.call(&call, args).await {
@@ -688,7 +763,7 @@ async fn run(inner: Arc<Inner>) {
                 // A session that ended quickly waits like a failed connect, so a host that drops the stream at
                 // once does not cost a full ensure over ssh in a tight loop.
                 if inner.manual_retry {
-                    inner.set_status(Status::Unreachable {
+                    inner.set_view_wait(Status::Unreachable {
                         error: "The connection to this computer closed. Click Retry to reconnect.".into(),
                         retry_in_secs: 0,
                     });
@@ -722,7 +797,7 @@ async fn run(inner: Arc<Inner>) {
                 attempt = 0;
             }
             Err(Failure::Other(error)) if inner.manual_retry => {
-                inner.set_status(Status::Unreachable {
+                inner.set_view_wait(Status::Unreachable {
                     error,
                     retry_in_secs: 0,
                 });
@@ -775,6 +850,32 @@ mod tests {
             event: "wb:event".into(),
             payload: json!({ "threadId": thread, "seq": seq }),
         }
+    }
+
+    #[test]
+    fn a_kept_host_on_a_newer_protocol_tells_the_user_to_update_desktop() {
+        let incompatible = |protocol| HelloError::Protocol {
+            error: "incompatible protocol".into(),
+            host: Box::new(HostInfo {
+                version: "2.0.0".into(),
+                protocol,
+                machine: "cloud".into(),
+                org: None,
+                features: Vec::new(),
+            }),
+        };
+        assert!(matches!(
+            hello_failure(incompatible(PROTOCOL + 1), true),
+            Failure::Stopped(message) if message.contains("Update Desktop")
+        ));
+        assert!(matches!(
+            hello_failure(incompatible(PROTOCOL + 1), false),
+            Failure::NeedsUpdate { .. }
+        ));
+        assert!(matches!(
+            hello_failure(incompatible(PROTOCOL - 1), true),
+            Failure::NeedsUpdate { .. }
+        ));
     }
 
     #[tokio::test]
@@ -945,6 +1046,157 @@ mod tests {
         remote.reconnect();
         tokio::time::sleep(Duration::from_millis(40)).await;
         assert_eq!(link.0.load(Ordering::SeqCst), 2, "Try again did not try");
+        remote.close();
+    }
+
+    fn host() -> HostInfo {
+        HostInfo {
+            version: "0.10.0".into(),
+            protocol: 1,
+            machine: "box".into(),
+            org: None,
+            features: vec![],
+        }
+    }
+
+    /// Each status reads as one retry state; a wait counts down from its arrival. Connected is Retrying → Connected.
+    #[test]
+    fn reads_each_status_as_a_retry_state() {
+        use crate::retry::Retry;
+        let off = |retry_in_secs| Status::Unreachable {
+            error: "no route to host".into(),
+            retry_in_secs,
+        };
+        let cases = [
+            (Status::Closed, Retry::Idle),
+            (Status::Connecting { attempt: 2 }, Retry::Retrying),
+            (Status::Updating, Retry::Retrying),
+            (
+                Status::Connected {
+                    host: host(),
+                    update: None,
+                },
+                Retry::Connected,
+            ),
+            (
+                Status::NeedsUpdate {
+                    host: host(),
+                    error: "protocol".into(),
+                },
+                Retry::GaveUp,
+            ),
+            (off(0), Retry::GaveUp),
+            (off(30), Retry::Waiting(18)),
+            (off(5), Retry::Waiting(0)),
+        ];
+        for (status, want) in cases {
+            assert_eq!(retry_of(&status, Duration::from_secs(12), false), want, "{status:?}");
+        }
+        // A manual remote's failure that waiting can fix: the open view's 30 s wait.
+        assert_eq!(retry_of(&off(0), Duration::from_secs(12), true), Retry::Waiting(18));
+        assert_eq!(retry_of(&off(0), Duration::from_secs(45), true), Retry::Waiting(0));
+        assert_eq!(MACHINE_MAX, Backoff::default().max);
+    }
+
+    const MACHINE_MAX: Duration = Duration::from_secs(crate::retry::MACHINE_RETRY_SECONDS);
+
+    async fn settle() {
+        for _ in 0..50 {
+            tokio::task::yield_now().await;
+        }
+    }
+
+    /// Idle → Retrying (start), Retrying → Waiting (a failure), Waiting → Retrying (its timer), Waiting → Retrying (Try
+    /// now), with the steady wait at 30 s and no give-up.
+    #[tokio::test(start_paused = true)]
+    async fn an_unreachable_machine_waits_then_tries_again_without_a_cap() {
+        use crate::retry::Retry;
+        let sink = Arc::new(Collect(Mutex::new(Vec::new())));
+        let link = Arc::new(Counting(std::sync::atomic::AtomicU32::new(0)));
+        let remote = Remote::start(link.clone(), sink, Backoff::default());
+        settle().await;
+        assert_eq!(link.0.load(Ordering::SeqCst), 1);
+        assert_eq!(remote.retry_state(), Retry::Waiting(1), "Retrying → Waiting");
+        // The ramp reaches 30 s and stays there: 1+2+4+8+16 s, then 30 s waits, ten minutes on.
+        tokio::time::sleep(Duration::from_secs(600)).await;
+        settle().await;
+        let tries = link.0.load(Ordering::SeqCst);
+        assert_eq!(tries, 5 + (600 - 31) / 30 + 1, "Waiting → Retrying on its timer");
+        assert!(matches!(remote.retry_state(), Retry::Waiting(n) if n <= 30));
+        remote.reconnect();
+        settle().await;
+        assert_eq!(
+            link.0.load(Ordering::SeqCst),
+            tries + 1,
+            "Waiting → Retrying on Try now"
+        );
+        assert_eq!(remote.retry_state(), Retry::Waiting(30));
+        remote.hold();
+        settle().await;
+        assert_eq!(remote.retry_state(), Retry::Idle);
+        remote.close();
+    }
+
+    /// Retrying → GaveUp on an error waiting cannot fix; GaveUp → Retrying on Try again.
+    #[tokio::test(start_paused = true)]
+    async fn an_error_that_does_not_heal_gives_up_until_try_again() {
+        use crate::retry::Retry;
+        let sink = Arc::new(Collect(Mutex::new(Vec::new())));
+        let link = Arc::new(NoBuild(std::sync::atomic::AtomicU32::new(0)));
+        let remote = Remote::start(link.clone(), sink, Backoff::default());
+        settle().await;
+        assert_eq!(remote.retry_state(), Retry::GaveUp);
+        tokio::time::sleep(Duration::from_secs(600)).await;
+        assert_eq!(link.0.load(Ordering::SeqCst), 1, "it tried again by itself");
+        remote.reconnect();
+        settle().await;
+        assert_eq!(link.0.load(Ordering::SeqCst), 2, "GaveUp → Retrying on Try again");
+        remote.close();
+    }
+
+    /// A manual remote (a saved server): Retrying → Waiting(30) on a failure that heals; Waiting → Retrying only when the
+    /// open view asks at 30 s, with no cap; nothing while no view asks. A failure that does not heal is GaveUp.
+    #[tokio::test(start_paused = true)]
+    async fn a_saved_server_retries_every_30_s_while_its_view_asks() {
+        use crate::retry::Retry;
+        let link = Arc::new(Counting(std::sync::atomic::AtomicU32::new(0)));
+        let remote = Remote::start_manual(
+            link.clone(),
+            Arc::new(Collect(Mutex::new(Vec::new()))),
+            Backoff::default(),
+        );
+        settle().await;
+        assert_eq!(remote.retry_state(), Retry::Waiting(30), "Retrying → Waiting");
+        tokio::time::sleep(Duration::from_secs(29)).await;
+        assert!(!remote.retry_if_due(), "early");
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        for tries in 2..=12 {
+            assert!(remote.retry_if_due());
+            assert!(!remote.retry_if_due(), "one try per wait");
+            settle().await;
+            assert_eq!(link.0.load(Ordering::SeqCst), tries, "Waiting → Retrying at 30 s");
+            assert_eq!(remote.retry_state(), Retry::Waiting(30));
+            tokio::time::sleep(MACHINE_MAX).await;
+        }
+        // No view asks: no tries, however long.
+        tokio::time::sleep(Duration::from_secs(600)).await;
+        settle().await;
+        assert_eq!(link.0.load(Ordering::SeqCst), 12);
+        remote.close();
+        let stopped = Arc::new(NoBuild(std::sync::atomic::AtomicU32::new(0)));
+        let remote = Remote::start_manual(
+            stopped.clone(),
+            Arc::new(Collect(Mutex::new(Vec::new()))),
+            Backoff::default(),
+        );
+        settle().await;
+        assert_eq!(remote.retry_state(), Retry::GaveUp, "Retrying → GaveUp");
+        tokio::time::sleep(Duration::from_secs(60)).await;
+        assert!(
+            !remote.retry_if_due(),
+            "a failure that does not heal waits for Try again"
+        );
+        assert_eq!(stopped.0.load(Ordering::SeqCst), 1);
         remote.close();
     }
 

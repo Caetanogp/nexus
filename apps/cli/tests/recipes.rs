@@ -174,10 +174,10 @@ fn json_carries_the_same_limits_and_the_commands_for_this_gateway() {
 
 #[test]
 fn an_agent_without_a_recipe_or_no_agent_is_a_usage_error() {
-    let none = setup(&["agents", "setup", "cursor"]);
+    let none = setup(&["agents", "setup", "antigravity"]);
     assert_eq!(none.code, 2);
     assert!(none.out.is_empty());
-    assert!(none.err.contains("\"cursor\" has no recipe."), "{}", none.err);
+    assert!(none.err.contains("\"antigravity\" has no recipe."), "{}", none.err);
     assert!(none.err.contains("Recipes: claude, codex."), "{}", none.err);
     let missing = setup(&["agents", "setup"]);
     assert_eq!(missing.code, 2);

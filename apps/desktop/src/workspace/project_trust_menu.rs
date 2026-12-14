@@ -151,31 +151,36 @@ impl Workspace {
         self.claude_trust.memory.reading.clear();
         self.claude_trust.memory.answered.clear();
         for id in ids {
-            if self.claude_trust.memory.saving.contains(id) {
-                continue;
-            }
-            let Some(runs) = self.runs(id) else {
-                continue;
-            };
-            let answer = runs.call("wb_project_memory_sharing", json!({ "projectId": id }));
-            let task_id = id.clone();
-            let task = cx.spawn(async move |this, cx| {
-                let answer = sharing_reply(answer).await;
-                this.update(cx, |this, cx| {
-                    this.claude_trust.memory.reading.remove(&task_id);
-                    if let Ok(sharing) = answer {
-                        this.claude_trust.memory.answered.insert(task_id.clone());
-                        this.claude_trust.memory.read.insert(task_id, sharing);
-                        cx.notify();
-                    }
-                })
-                .ok();
-            });
-            self.claude_trust.memory.reading.insert(id.clone(), task);
+            self.read_project_memory(id, cx);
         }
     }
 
-    fn save_project_memory(&mut self, ids: &[String], sharing: Sharing, cx: &mut Context<Self>) {
+    /// Read project `id`'s Memory choice: the menu's row and Project settings › This computer show it.
+    pub(super) fn read_project_memory(&mut self, id: &str, cx: &mut Context<Self>) {
+        if self.claude_trust.memory.saving.contains(id) {
+            return;
+        }
+        let Some(runs) = self.runs(id) else {
+            return;
+        };
+        let answer = runs.call("wb_project_memory_sharing", json!({ "projectId": id }));
+        let task_id = id.to_string();
+        let task = cx.spawn(async move |this, cx| {
+            let answer = sharing_reply(answer).await;
+            this.update(cx, |this, cx| {
+                this.claude_trust.memory.reading.remove(&task_id);
+                if let Ok(sharing) = answer {
+                    this.claude_trust.memory.answered.insert(task_id.clone());
+                    this.claude_trust.memory.read.insert(task_id, sharing);
+                    cx.notify();
+                }
+            })
+            .ok();
+        });
+        self.claude_trust.memory.reading.insert(id.to_string(), task);
+    }
+
+    pub(super) fn save_project_memory(&mut self, ids: &[String], sharing: Sharing, cx: &mut Context<Self>) {
         let menu = &self.claude_trust.memory;
         if ids.iter().any(|id| menu.saving.contains(id)) {
             return;

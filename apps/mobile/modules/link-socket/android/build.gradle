@@ -1,0 +1,23 @@
+// The app's own module: a device link's direct path over TLS, with the computer's certificate pinned. Android only.
+// Expo autolinks it from `modules/`.
+plugins {
+  id 'com.android.library'
+  id 'expo-module-gradle-plugin'
+}
+
+group = 'xyz.nexus'
+version = '1.0.0'
+
+android {
+  namespace "expo.modules.linksocket"
+  defaultConfig {
+    versionCode 1
+    versionName '1.0.0'
+  }
+}
+
+dependencies {
+  // The OkHttp React Native already ships (react-native/gradle/libs.versions.toml), declared as expo-file-system and
+  // expo-asset declare it.
+  implementation 'com.squareup.okhttp3:okhttp:4.9.2'
+}

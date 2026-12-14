@@ -45,6 +45,7 @@ fn fixture(cx: &mut TestAppContext) -> (Entity<Workspace>, &mut VisualTestContex
                 text: "Edit the file".into(),
                 images: Vec::new(),
                 from: None,
+                inbox_ids: vec![],
             },
             WbEvent::TurnStart { turn_id: "turn".into() },
             WbEvent::Tool {

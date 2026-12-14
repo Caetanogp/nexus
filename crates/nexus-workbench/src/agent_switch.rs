@@ -343,6 +343,7 @@ mod tests {
             text: text.into(),
             images: vec![],
             from: None,
+            inbox_ids: vec![],
         }
     }
     fn said(text: &str) -> WbEvent {

@@ -3,8 +3,6 @@ import {
   answerSessions,
   answerSuggestions,
   connectLine,
-  errandName,
-  noticeErrand,
   safeUrl,
   sessionCardLine,
   writeAmountText,
@@ -22,17 +20,15 @@ import {
   type AgentWriteEditField,
   type AgentWriteEditResult,
   type AgentConnect,
-  type AgentErrand,
   type AgentMessage,
   type AgentSession,
   type AgentWriteDecided,
   type AgentWriteResult,
 } from "@nexus/kit";
-import { errandLine } from "./agent-errands";
 
 /**
  * The cards under Nexus's bubble in the Assistant's thread on the phone, without React: the Connect card (A6·e), the
- * approval card (A9), the quick replies (A1·D), and the errand and session link cards (A1·5). The words and the wire types are the kit's (`agent-chat.ts`, `agent-writes.ts`), which Nexus
+ * approval card (A9), the quick replies (A1·D), and the session link cards (A1·5). The words and the wire types are the kit's (`agent-chat.ts`, `agent-writes.ts`), which Nexus
  * UI and desktop read too. `connect-card.tsx` and `approval-card.tsx` draw them.
  */
 
@@ -196,35 +192,6 @@ export function endedView(decided: AgentWriteDecided): { text: string; url?: str
 export function lastSuggestions(messages: readonly AgentMessage[]): string[] {
   const last = messages.at(-1);
   return last?.kind === "answer" ? answerSuggestions(last) : [];
-}
-
-/** The bubble over an errand's link card (A1·5), in the web's words. */
-export const OPENED_ERRAND = "I opened an errand for this.";
-
-/** The word VoiceOver says for each errand state. */
-const ERRAND_STATE: Record<AgentErrand["status"], string> = { running: "Running", "needs-you": "Needs you", done: "Done", failed: "Failed" };
-
-/** One errand link card: its name, one line, and what VoiceOver says. The whole card opens the errand's own thread. */
-export interface ErrandCardView {
-  id: string;
-  status: AgentErrand["status"];
-  name: string;
-  line: string;
-  label: string;
-}
-
-/**
- * The errand card of an "I opened an errand" notice; undefined for any other message. `now` gives the errand as the
- * list has it now. The card shows that state, or the state the notice carried when the list no longer has it.
- */
-export function errandCard(message: AgentMessage, now?: (id: string) => AgentErrand | undefined): ErrandCardView | undefined {
-  const opened = noticeErrand(message);
-  if (!opened) return undefined;
-  const errand = now?.(opened.id) ?? opened;
-  const name = errandName(errand);
-  // A failed errand says why, when the agent said.
-  const line = errand.status === "failed" && errand.detail ? errand.detail : errandLine(errand);
-  return { id: errand.id, status: errand.status, name, line, label: `Open the errand ${name}, ${ERRAND_STATE[errand.status]}, ${line}` };
 }
 
 /**

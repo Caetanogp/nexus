@@ -11,6 +11,8 @@ const native = requireOptionalNativeModule<{
   remove(id: string): Promise<void>;
   clear(): Promise<void>;
   setAccount(key: string | null): Promise<void>;
+  takeRequest(): Promise<string | null>;
+  addListener(event: "onIntake", listener: () => void): { remove(): void };
 }>("NexusShareInbox");
 
 export const shareInboxAvailable = native !== null;
@@ -22,6 +24,13 @@ export const shareInbox = {
   remove: (id: string) => native?.remove(id).catch(() => undefined) ?? Promise.resolve(),
   clear: () => native?.clear().catch(() => undefined) ?? Promise.resolve(),
   setAccount: (key: string | null) => native?.setAccount(key).catch(() => undefined) ?? Promise.resolve(),
+  /** The action Siri, Shortcuts or a control left for the app, removed as it is read; null when there is none. */
+  takeRequest: () => native?.takeRequest().catch(() => null) ?? Promise.resolve(null),
+  /** Calls `listener` when one of those actions leaves something while the app runs. Returns the unsubscribe. */
+  watchIntake: (listener: () => void): (() => void) => {
+    const subscription = native?.addListener("onIntake", listener);
+    return () => subscription?.remove();
+  },
 };
 
 /**

@@ -1,6 +1,7 @@
 //! Schedules an agent keeps through the app's tools (`schedule_session`, `list_schedules`, `cancel_schedule` in
 //! [`crate::orchestra::tools`]). An agent schedules on its own session's project, with its own route (the person's own
-//! sign-in for an agent Gateway has no route for), and never above its own permission mode or effort. It lists the project's schedules, and cancels only those an agent added: the
+//! sign-in for agents without a Gateway route; Gateway for the built-in agent), and never above its own permission
+//! mode or effort. It lists the project's schedules, and cancels only those an agent added: the
 //! person's own stay theirs. The person sees and edits all of them in Settings.
 
 use super::{ScheduleInput, ScheduleView, When};
@@ -20,6 +21,8 @@ pub struct AgentSchedule {
     pub max_runs_per_day: Option<u32>,
     pub catch_up: Option<bool>,
 }
+
+const REVIEW_SCHEDULE: &str = "A review session can't add schedules.";
 
 impl Workbench {
     /// The calling session, in the signed-in organization.
@@ -43,7 +46,7 @@ impl Workbench {
     /// The schedule starts off. It runs once the person turns it on in Settings.
     pub async fn schedule_for(&self, caller: &str, mut request: AgentSchedule) -> Result<ScheduleView, OrchError> {
         let record = self.schedule_caller(caller)?;
-        self.caller_trusted(&record)?;
+        self.caller_trusted(&record)?.require_free(REVIEW_SCHEDULE)?;
         let ceiling = self.check_plan_mutation(&record, "schedule sessions")?;
         let summary = record.summary;
         let agent = request.agent.unwrap_or(summary.agent);
@@ -66,7 +69,7 @@ impl Workbench {
             request.model = Some(model);
         }
         let current = self.schedule_caller(caller)?;
-        self.caller_trusted(&current)?;
+        self.caller_trusted(&current)?.require_free(REVIEW_SCHEDULE)?;
         let ceiling = self.check_plan_mutation(&current, "schedule sessions")?;
         let mode = mode.lower(ceiling);
         if let Some(refusal) = mode_refusal(agent, mode, ceiling) {

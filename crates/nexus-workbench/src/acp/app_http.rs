@@ -42,8 +42,15 @@ pub(crate) fn advertises_http(result: &Value) -> bool {
     result.pointer("/agentCapabilities/mcpCapabilities/http") == Some(&Value::Bool(true))
 }
 
-pub(crate) fn app_http_unavailable(agent: &str) -> String {
-    format!("This {agent} version cannot take Nexus's subsession and terminal tools. Update {agent} to use them.")
+pub(crate) fn app_http_unavailable(agent: &str, access: orchestra::AppToolAccess) -> String {
+    use orchestra::AppToolAccess;
+
+    let tools = match access {
+        AppToolAccess::Full => "subsession and terminal tools",
+        AppToolAccess::NoTerminal => "subsession tools",
+        AppToolAccess::ReportOnly => "subsession reports",
+    };
+    format!("This {agent} version cannot take Nexus's {tools}. Update {agent} to use them.")
 }
 
 pub(crate) fn app_http_unchecked(agent: &str) -> String {
@@ -64,7 +71,7 @@ impl Driver {
             return vec![self.open_session()];
         };
         if !(app.supports)(http, self.version.as_deref()) {
-            let text = app_http_unavailable(&self.profile.name);
+            let text = app_http_unavailable(&self.profile.name, self.mcp.app_servers.tool_access);
             if app.shell_disabled_at_launch {
                 let mut out = vec![Out::AppToolsUnavailable];
                 out.extend(Self::fail(text));

@@ -1,4 +1,4 @@
-import type { AgentErrand, AgentMessage } from "@nexus/kit";
+import type { AgentMessage } from "@nexus/kit";
 import { Fragment, type ReactNode } from "react";
 import { Pressable, StyleSheet, Text, View } from "react-native";
 import Reanimated, { useReducedMotion, withSpring, type EntryAnimationsValues } from "react-native-reanimated";
@@ -148,7 +148,6 @@ export function NexusTurn({
   fresh = false,
   replies,
   onReply,
-  errandNow,
   onMore,
 }: {
   id?: string;
@@ -163,13 +162,12 @@ export function NexusTurn({
   /** Quick replies under the turn (A1·D), with what a tap does. */
   replies?: readonly string[];
   onReply?: (reply: string) => void;
-  errandNow?: (id: string) => AgentErrand | undefined;
 }) {
   return (
     <NexusSide fresh={fresh}>
       {messages.map((message, i) => (
         <Fragment key={i}>
-          <AgentReply message={message} name={name} theme={theme} line={line} decide={decide} edit={edit} errandNow={errandNow} />
+          <AgentReply message={message} name={name} theme={theme} line={line} decide={decide} edit={edit} />
           {onMore && message.kind === "answer" && message.text.trim() ? (
             <Pressable
               style={styles.more}

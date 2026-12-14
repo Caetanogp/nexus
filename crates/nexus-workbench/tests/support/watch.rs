@@ -31,7 +31,8 @@ fn record_path(s: &Setup) -> PathBuf {
     s.root.join("launch.json")
 }
 
-fn record_launches(s: &Setup) {
+/// The fake agent records each launch's arguments and environment, secrets too: [`launched`] reads the latest.
+pub fn record_launches(s: &Setup) {
     let mut extra = s.host.extra.lock().unwrap_or_else(|p| p.into_inner());
     extra.insert(
         "FAKE_LAUNCH_RECORD".into(),

@@ -62,7 +62,7 @@ impl Workspace {
             .session_by_id(thread_id)
             .map(|session| session.title.clone().into())
             .unwrap_or_else(|| "Pull request".into());
-        self.open_chat.set_title(title);
+        self.open_chat.edit_head(cx, |head| head.set_title(title));
         self.set_view(View::Pull(page), cx);
         cx.notify();
     }

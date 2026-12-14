@@ -7,10 +7,11 @@ use std::collections::HashMap;
 use serde_json::{Map, Value, json};
 
 use nexus_client::agent_entries::Agent;
+use nexus_client::ops::{ListModels, ModelStatus};
 
 use crate::catalog::{POLICY_VERBS, policy_commands};
 use crate::cli::Cmd;
-use crate::client::{enc, search};
+use crate::client::enc;
 use crate::config::{load_config, save_config};
 use crate::error::{CliError, Error, Result, usage};
 use crate::json::{a, js_string, n, obj, s, t};
@@ -602,6 +603,9 @@ pub fn policy_command(args: &[String], cmd: &Cmd) -> Result<i32> {
         "grants" => grants_command(args.get(1..).unwrap_or(&[]), cmd),
         "review-events" => review_events_command(args.get(1..).unwrap_or(&[]), cmd),
         "agent-writes" => agent_writes_command(args.get(1..).unwrap_or(&[]), cmd),
+        "bots" if crate::bots::enabled(cmd.ctx, cmd.config) => {
+            crate::bots::policy_bots_command(args.get(1..).unwrap_or(&[]), cmd)
+        }
         _ => usage(
             format!("Usage: nexus policy {} …", POLICY_VERBS.join("|")),
             Some("Run `nexus policy help`."),
@@ -963,11 +967,11 @@ pub fn models_command(args: &[String], cmd: &Cmd, chat_model: Option<&str>) -> R
     let style = cmd.style;
     let all = cmd.has("all");
     let team = cmd.args.flag_set("team");
-    let query = search(&[
-        ("status", all.then(|| "all".to_string())),
-        ("team", team.map(String::from)),
-    ]);
-    let response = cmd.core.get(&format!("/v1/models{query}"))?;
+    let list = ListModels {
+        status: all.then_some(ModelStatus::All),
+        team: team.map(String::from),
+    };
+    let response = cmd.core.get(&list.path())?;
     if cmd.json {
         return Ok(cmd.print(&response));
     }
@@ -1085,8 +1089,11 @@ fn pick_model(wanted: Option<&str>, cmd: &Cmd, chat_model: Option<&str>) -> Resu
         return Err(pick_usage());
     }
     let team = cmd.args.flag_set("team");
-    let query = search(&[("status", Some("all".to_string())), ("team", team.map(String::from))]);
-    let response = cmd.core.get(&format!("/v1/models{query}"))?;
+    let list = ListModels {
+        status: Some(ModelStatus::All),
+        team: team.map(String::from),
+    };
+    let response = cmd.core.get(&list.path())?;
     let data = a(&response, "data");
     let chosen: Option<&Value> = match wanted {
         Some(wanted) => {

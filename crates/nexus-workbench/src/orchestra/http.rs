@@ -407,6 +407,8 @@ async fn answer(checked: Checked) -> Response<Body> {
                 grant.toolsets.report.then_some(REPORT_INSTRUCTIONS),
                 read_hint.then_some(crate::harness::opencode::CHILD_READS_NOTICE),
                 grant.toolsets.terminal.then_some(TERMINAL_INSTRUCTIONS),
+                // Last: Codex shows only the first ~250 characters, and the tools' own descriptions say enough.
+                grant.toolsets.app.then_some(super::actions::INSTRUCTIONS),
             ]
             .into_iter()
             .flatten()
@@ -426,11 +428,10 @@ async fn answer(checked: Checked) -> Response<Body> {
         "tools/list" => {
             grant.tools_discovered.store(true, Ordering::Release);
             let steers_mid_turn = grant.toolsets.terminal
-                && workbench.record(&caller).ok().is_some_and(|record| {
-                    crate::harness::harness(record.summary.agent)
-                        .session_features()
-                        .steers_mid_turn
-                });
+                && workbench
+                    .record(&caller)
+                    .ok()
+                    .is_some_and(|record| workbench.live_steering(&caller, record.summary.agent));
             let listed = super::definitions(grant.toolsets, steers_mid_turn, workbench.config().subsession_agents);
             json_response(&rpc_result(&id, json!({ "tools": listed })))
         }
@@ -442,7 +443,7 @@ async fn answer(checked: Checked) -> Response<Body> {
             if !still_granted(&workbench, &caller, &grant) {
                 return refuse(StatusCode::UNAUTHORIZED, "Unauthorized.");
             }
-            if grant.toolsets.terminal && grant.choice_identity != workbench.inner.host.session_choice_identity() {
+            if grant.choice_identity != workbench.inner.host.session_choice_identity() {
                 return refuse(StatusCode::UNAUTHORIZED, "Unauthorized.");
             }
             if grant.toolsets.terminal
@@ -457,6 +458,25 @@ async fn answer(checked: Checked) -> Response<Body> {
                 if !still_granted(&workbench, &caller, &grant)
                     || grant.choice_identity != workbench.inner.host.session_choice_identity()
                 {
+                    return refuse(StatusCode::UNAUTHORIZED, "Unauthorized.");
+                }
+                return json_response(&rpc_result(&id, result));
+            }
+            if grant.toolsets.app
+                && let Some(result) = super::actions::call(
+                    &workbench,
+                    &caller,
+                    name,
+                    arguments.and_then(Value::as_object).unwrap_or(&Map::new()),
+                )
+                .await
+            {
+                return json_response(&rpc_result(&id, result));
+            }
+            if grant.toolsets.bots
+                && let Some(result) = super::bots::call(&workbench, &caller, name, arguments).await
+            {
+                if !still_granted(&workbench, &caller, &grant) {
                     return refuse(StatusCode::UNAUTHORIZED, "Unauthorized.");
                 }
                 return json_response(&rpc_result(&id, result));

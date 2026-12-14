@@ -1,36 +1,24 @@
 import { requireOptionalNativeModule } from "expo";
 import { setAudioModeAsync } from "expo-audio";
-import * as Speech from "expo-speech";
 import type { ExpoSpeechRecognitionModuleType } from "expo-speech-recognition/build/ExpoSpeechRecognitionModule.types";
 import { useCallback, useEffect, useRef, useState, type ComponentRef } from "react";
 import { AccessibilityInfo, Alert, AppState, Linking, Platform, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import { useSharedValue, type SharedValue } from "react-native-reanimated";
-import { speechChunks } from "@/answer-text";
 import { useCore } from "@/auth";
-import { Icon } from "@/icon";
+import { Icon, type IconName } from "@/icon";
 import { haptic } from "@/haptics";
 import { useScreenFocused } from "@/screen-focus";
 import { agreeToVoice, keptAt, VOICE_CONSENT, voiceConsentText } from "@/dictation-consent";
 import { load, removeNow, save } from "@/store";
 import { font, text, type Theme } from "@/theme";
-import {
-  bestVoice,
-  createVoiceMode,
-  DENIED,
-  hearing,
-  voiceForTone,
-  voiceOn,
-  VOICE_WORD,
-  VOICES,
-  type Recognizer,
-  type Speaker,
-  type VoiceMode,
-  type VoiceReply,
-  type VoiceState,
-} from "@/voice";
+import { createVoiceMode, DENIED, hearing, SPEAKING_AUDIO, voiceOn, VOICE_WORD, type Recognizer, type VoiceMode, type VoiceReply, type VoiceState } from "@/voice";
 import { VoiceMark } from "@/voice-mark";
 import { useAssistantName } from "@/use-assistant-name";
 import { gatewaySpeaker } from "@/voice-gateway";
+import { LANGUAGE, phoneSpeaker } from "@/voice-phone";
+import { loadSound } from "@/voice-player";
+import { captionParts } from "@/voice-reveal";
+import { speechFetcher } from "@/voice-speech";
 import type { AgentConnect } from "@nexus/kit";
 import { connectCard } from "@/assistant-cards";
 import { ConnectCard } from "@/connect-card";
@@ -38,21 +26,15 @@ import { open as openLink } from "@/markdown";
 
 /**
  * Voice mode in the Assistant (A18, A25): expo-speech-recognition turns the voice into words, on the phone when it can
- * (`requiresOnDeviceRecognition`). The Gateway's ElevenLabs voice says the answer (`POST /v1/chat/voice-speech`,
- * an internal ticket), and expo-speech does when the Gateway has none. `voice.ts` runs the turns.
+ * (`requiresOnDeviceRecognition`). The Gateway's ElevenLabs voice says the answer sentence by sentence
+ * (`POST /v1/chat/voice-speech`, `voice-gateway.ts`), and expo-speech does when the Gateway has none. `voice.ts` runs
+ * the turns.
  * A build before this module, or Expo Go, has no recognizer, so it shows no voice button.
  */
 const recognizer = requireOptionalNativeModule<ExpoSpeechRecognitionModuleType>("ExpoSpeechRecognition");
 
 /** Whether the Assistant offers voice mode: the build's flag, and the recognizer in the build. */
 export const voiceAvailable = voiceOn(process.env.EXPO_PUBLIC_NEXUS_AGENT_VOICE) && recognizer !== null;
-
-/** The phone's language, for the recognizer and the voice. */
-const LANGUAGE = Intl.DateTimeFormat().resolvedOptions().locale || "en-US";
-/** The phone's voices, read once: iOS names its best one; Android picks its own. */
-let voices: Promise<string | undefined> | undefined;
-const phoneVoice = () =>
-  (voices ??= Platform.OS === "ios" ? Speech.getAvailableVoicesAsync().then((all) => bestVoice(all, LANGUAGE), () => undefined) : Promise.resolve(undefined));
 
 /** The recognizer for one turn after another. Results carry the best transcript only. */
 function phoneRecognizer(native: ExpoSpeechRecognitionModuleType): Recognizer {
@@ -70,44 +52,6 @@ function phoneRecognizer(native: ExpoSpeechRecognitionModuleType): Recognizer {
       }),
     stop: () => native.stop(),
     abort: () => native.abort(),
-  };
-}
-
-/**
- * The phone's voice at the tone's pitch and rate. On iOS it speaks in the app's own audio session, set to solo ambient
- * first: the silent switch mutes it, and the captions still carry the words. Android speaks on the media stream, so
- * its media volume sets it.
- */
-function phoneSpeaker(tone: string | null | undefined): Speaker {
-  const { pitch, rate } = VOICES[voiceForTone(tone)];
-  let speaking = 0;
-  return {
-    speak(words, events) {
-      const mine = ++speaking;
-      const session = Platform.OS === "ios" ? setAudioModeAsync({ playsInSilentMode: false, allowsRecording: false, interruptionMode: "doNotMix" }) : undefined;
-      void Promise.all([phoneVoice(), session?.catch(() => undefined)]).then(([voice]) => {
-        if (mine !== speaking) return;
-        const chunks = speechChunks(words, Speech.maxSpeechInputLength);
-        if (!chunks.length) return events.done();
-        chunks.forEach((chunk, i) =>
-          Speech.speak(chunk, {
-            language: LANGUAGE,
-            voice,
-            pitch,
-            rate,
-            useApplicationAudioSession: true,
-            onBoundary: events.word,
-            onDone: i === chunks.length - 1 ? events.done : undefined,
-            onStopped: events.done,
-            onError: events.done,
-          }),
-        );
-      });
-    },
-    stop() {
-      speaking += 1;
-      void Speech.stop();
-    },
   };
 }
 
@@ -154,8 +98,11 @@ export interface VoiceView {
   close: () => void;
 }
 
-/** Voice mode for one screen. `ask` sends the words as a normal ask; `tone` is the agent profile's. */
-export function useVoiceMode(ask: (words: string) => Promise<VoiceReply>, tone?: string | null): VoiceView {
+/**
+ * Voice mode for one screen. `ask` sends the words as a normal ask and hands on each piece of the answer as it
+ * streams; `tone` is the agent profile's.
+ */
+export function useVoiceMode(ask: (words: string, text: (delta: string) => void) => Promise<VoiceReply>, tone?: string | null): VoiceView {
   const assistant = useAssistantName();
   const signedIn = useCore();
   const latestCore = useRef(signedIn);
@@ -202,17 +149,15 @@ export function useVoiceMode(ask: (words: string) => Promise<VoiceReply>, tone?:
     engine.current = createVoiceMode(
       {
         recognizer: phoneRecognizer(recognizer),
-        speaker: gatewaySpeaker(
-          (words, signal) => {
-            const core = latestCore.current;
-            return core.createVoiceSpeech(words, signal);
-          },
-          phoneSpeaker(tone),
-          () => (Platform.OS === "ios" ? setAudioModeAsync({ playsInSilentMode: false, allowsRecording: false, interruptionMode: "doNotMix" }) : Promise.resolve()),
-        ),
+        speaker: gatewaySpeaker({
+          say: speechFetcher((request, signal) => latestCore.current.sayVoiceSpeech(request, signal)),
+          load: loadSound,
+          fallback: phoneSpeaker(tone),
+          session: () => (Platform.OS === "ios" ? setAudioModeAsync(SPEAKING_AUDIO) : Promise.resolve()),
+        }),
         onDevice,
         allow: () => allowHearing(onDevice),
-        ask: (words) => latest.current(words),
+        ask: (words, text) => latest.current(words, text),
         // A spoken yes opens the connector's card on Nexus UI's Integrations page, as the Connect card's button does.
         connect: (hint) => openLink(hint.url),
         later: (ms, run) => {
@@ -272,27 +217,89 @@ export function useVoiceMode(ask: (words: string) => Promise<VoiceReply>, tone?:
   return { open, state, heard, said, problem, muted, connects, toggleMute, level, start, press, release, close };
 }
 
-/** A18 on the phone: the mark at 96 px, its word, the two captions, and Type · Talk · End at the foot. */
+/** What the line under the word says about the mark, which is the Talk button. */
+function talkHint(state: VoiceState, muted: boolean): string | undefined {
+  if (muted) return undefined;
+  if (state === "listening") return "Tap the mark to send";
+  if (state === "speaking") return "Tap the mark to talk over";
+  if (state === "ready" || state === "needs-you" || state === "cant-hear") return "Tap the mark to talk, or hold it";
+  return undefined;
+}
+
+/** One of Mute · Type · End: a round disc with its icon, its name under it. End is the only filled one (A18). */
+function FootButton({ icon, name, label, on, filled, theme, onPress }: { icon: IconName; name: string; label: string; on?: boolean; filled?: boolean; theme: Theme; onPress: () => void }) {
+  return (
+    <Pressable style={styles.footButton} onPress={onPress} accessibilityRole="button" accessibilityLabel={label} accessibilityState={on === undefined ? undefined : { selected: on }}>
+      {({ pressed }) => (
+        <>
+          <View
+            style={[
+              styles.disc,
+              filled ? { backgroundColor: theme.primary, borderColor: theme.primary } : { borderColor: theme.border },
+              !filled && (on || pressed) && { backgroundColor: theme.fill },
+              filled && pressed && styles.pressed,
+            ]}
+          >
+            <Icon name={icon} size={18} color={filled ? theme.onPrimary : theme.foreground} />
+          </View>
+          <Text style={[styles.name, { color: theme.muted }]}>{name}</Text>
+        </>
+      )}
+    </Pressable>
+  );
+}
+
+/**
+ * A18 on the phone: the mark at 96 px, which is the Talk button (tap to talk and tap again to send, or hold), its word,
+ * the two captions, and Mute · Type · End at the foot, as the desktop and Nexus UI draw them. The captions have their
+ * own room between the mark and the foot and scroll there, so a long answer never covers the buttons.
+ */
 export function VoiceModeView({ view, theme, bottom, onType }: { view: VoiceView; theme: Theme; bottom: number; onType: () => void }) {
   const spoken = useRef<ComponentRef<typeof ScrollView>>(null);
+  const yours = useRef<ComponentRef<typeof ScrollView>>(null);
   const { state } = view;
   const assistant = useAssistantName();
   const talkLabel = state === "listening" ? "Stop listening" : state === "speaking" ? `Talk over ${assistant}` : "Talk";
   const waiting = view.muted || state === "thinking" || state === "interrupted";
+  const hint = talkHint(state, view.muted);
+  // While Nexus speaks, the word it says now is emphasized.
+  const caption = state === "speaking" ? captionParts(view.said) : { before: view.said, current: "" };
   return (
     <View style={[styles.screen, { paddingBottom: Math.max(bottom, 12) }]}>
       <View style={styles.center}>
-        <VoiceMark state={state} level={view.level} size={96} theme={theme} />
+        <Pressable
+          onPressIn={view.press}
+          onPressOut={view.release}
+          disabled={waiting}
+          style={({ pressed }) => [styles.talk, waiting && styles.idle, pressed && styles.pressed]}
+          accessibilityRole="button"
+          accessibilityLabel={talkLabel}
+          accessibilityHint="Tap to talk and tap again to send, or hold while you talk"
+          accessibilityState={{ disabled: waiting, selected: state === "listening" }}
+        >
+          <VoiceMark state={state} level={view.level} size={96} theme={theme} />
+        </Pressable>
         <Text style={[styles.word, { color: theme.foreground }]} accessibilityLiveRegion="polite">
           {view.muted && state === "ready" ? "Muted" : VOICE_WORD[state]}
         </Text>
+        <Text style={[styles.hint, { color: theme.muted }]} importantForAccessibility="no" accessibilityElementsHidden>
+          {view.muted ? "Unmute to talk" : (hint ?? " ")}
+        </Text>
       </View>
       <View style={styles.captions}>
-        {view.heard ? <Text style={[styles.you, { color: theme.muted }]} numberOfLines={3}>{view.heard}</Text> : null}
+        {view.heard ? (
+          // The person's live words: three lines show, scrolled to the newest words.
+          <ScrollView ref={yours} style={styles.heard} showsVerticalScrollIndicator={false} onContentSizeChange={() => yours.current?.scrollToEnd({ animated: false })}>
+            <Text style={[styles.you, { color: theme.muted }]}>{view.heard}</Text>
+          </ScrollView>
+        ) : null}
         {view.said ? (
-          // Nexus's words grow piece by piece as it speaks: six lines show, scrolled to the piece it says now.
+          // Nexus's words appear as it says them: six lines show, scrolled to the word it says now.
           <ScrollView ref={spoken} style={styles.spoken} showsVerticalScrollIndicator={false} onContentSizeChange={() => spoken.current?.scrollToEnd({ animated: true })}>
-            <Text style={[styles.nexus, { color: theme.foreground }]}>{view.said}</Text>
+            <Text style={[styles.nexus, { color: theme.foreground }]}>
+              {caption.before}
+              {caption.current ? <Text style={styles.current}>{caption.current}</Text> : null}
+            </Text>
           </ScrollView>
         ) : null}
         {view.connects.map((hint) => (
@@ -309,46 +316,55 @@ export function VoiceModeView({ view, theme, bottom, onType }: { view: VoiceView
           </Text>
         ) : null}
       </View>
-      <Pressable style={styles.mute} onPress={view.toggleMute} accessibilityRole="button" accessibilityState={{ selected: view.muted }}>
-        <Text style={[styles.label, { color: theme.foreground }]}>{view.muted ? "Unmute" : "Mute"}</Text>
-      </Pressable>
       <View style={styles.foot}>
-        <Pressable style={[styles.button, { borderColor: theme.border }]} onPress={() => { haptic("tap"); onType(); }} accessibilityRole="button" accessibilityLabel="Type">
-          <Text style={[styles.label, { color: theme.foreground }]}>Type</Text>
-        </Pressable>
-        <Pressable
-          style={({ pressed }) => [styles.talk, { borderColor: theme.border }, (pressed || state === "listening") && { backgroundColor: theme.fill }, waiting && styles.idle]}
-          onPressIn={view.press}
-          onPressOut={view.release}
-          disabled={waiting}
-          accessibilityRole="button"
-          accessibilityLabel={talkLabel}
-          accessibilityHint="Tap to talk and tap again to send, or hold while you talk"
-          accessibilityState={{ disabled: waiting, selected: state === "listening" }}
-        >
-          <Icon name={state === "listening" ? "stop" : "mic"} size={22} color={theme.foreground} />
-        </Pressable>
-        <Pressable style={[styles.button, { backgroundColor: theme.primary, borderColor: theme.primary }]} onPress={() => { haptic("tap"); view.close(); }} accessibilityRole="button" accessibilityLabel="End voice mode">
-          <Text style={[styles.label, { color: theme.onPrimary }]}>End</Text>
-        </Pressable>
+        <FootButton icon={view.muted ? "micOff" : "mic"} name={view.muted ? "Unmute" : "Mute"} label={view.muted ? "Unmute" : "Mute"} on={view.muted} theme={theme} onPress={view.toggleMute} />
+        <FootButton
+          icon="keyboard"
+          name="Type"
+          label="Type"
+          theme={theme}
+          onPress={() => {
+            haptic("tap");
+            onType();
+          }}
+        />
+        <FootButton
+          icon="close"
+          name="End"
+          label="End voice mode"
+          filled
+          theme={theme}
+          onPress={() => {
+            haptic("tap");
+            view.close();
+          }}
+        />
       </View>
     </View>
   );
 }
 
+/** The foot's discs and the space between them (the desktop's `pane.rs`: 52 px, 36 px apart, names 8 px under). */
+const DISC = 52;
+const FOOT_GAP = 36;
+
 const styles = StyleSheet.create({
   screen: { flex: 1, paddingHorizontal: 24 },
-  center: { flex: 1, alignItems: "center", justifyContent: "center", gap: 4 },
+  center: { flex: 1, minHeight: 160, alignItems: "center", justifyContent: "center", gap: 4 },
+  talk: { borderRadius: 48 },
   word: { ...text.base, fontFamily: font.medium },
-  captions: { gap: 10, minHeight: 120, paddingBottom: 24 },
+  hint: { ...text.secondary, fontFamily: font.regular },
+  captions: { gap: 10, minHeight: 120, flexShrink: 1, overflow: "hidden", paddingBottom: 28 },
   you: { ...text.secondary, fontFamily: font.regular },
   nexus: { ...text.lg, fontFamily: font.regular },
+  current: { fontFamily: font.medium },
   spoken: { flexGrow: 0, maxHeight: text.lg.lineHeight * 6 },
+  heard: { flexGrow: 0, maxHeight: text.secondary.lineHeight * 3 },
   link: { fontFamily: font.medium, textDecorationLine: "underline" },
-  mute: { alignSelf: "center", minWidth: 88, minHeight: 44, alignItems: "center", justifyContent: "center" },
-  foot: { flexDirection: "row", alignItems: "center", justifyContent: "space-between" },
-  button: { minWidth: 88, height: 44, borderRadius: 22, borderWidth: StyleSheet.hairlineWidth, alignItems: "center", justifyContent: "center", paddingHorizontal: 20 },
-  label: { ...text.body, fontFamily: font.medium },
-  talk: { width: 64, height: 64, borderRadius: 32, borderWidth: StyleSheet.hairlineWidth, alignItems: "center", justifyContent: "center" },
+  foot: { flexDirection: "row", alignItems: "flex-start", justifyContent: "center", gap: FOOT_GAP },
+  footButton: { alignItems: "center", gap: 8, minWidth: 44 },
+  disc: { width: DISC, height: DISC, borderRadius: DISC / 2, borderWidth: StyleSheet.hairlineWidth, alignItems: "center", justifyContent: "center" },
+  name: { fontFamily: font.regular, fontSize: 13, lineHeight: 16 },
   idle: { opacity: 0.4 },
+  pressed: { opacity: 0.7 },
 });

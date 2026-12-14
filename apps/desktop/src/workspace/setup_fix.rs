@@ -86,7 +86,7 @@ impl Workspace {
             }
             _ => self.open_native(page, window, cx),
         }
-        self.setup.return_at = (!from_settings && matches!(self.view, View::Settings(_))).then_some(self.history_at);
+        self.setup.return_at = (!from_settings && matches!(self.view, View::Settings(_))).then_some(self.journal.at);
     }
 
     /// Settings on screen were opened by a fix: once it lands, the person goes back to what it blocked.
@@ -98,7 +98,7 @@ impl Workspace {
     pub(super) fn fix_back(&self, palette: Palette, cx: &mut Context<Self>) -> Option<AnyElement> {
         let at = self.setup.return_at?;
         let stayed = matches!(self.view, View::Settings(_))
-            && self.history.get(at..=self.history_at).is_some_and(|places| {
+            && self.journal.places.get(at..=self.journal.at).is_some_and(|places| {
                 places
                     .iter()
                     .all(|place| matches!(place, Place::Settings(_) | Place::SettingsField(..)))
@@ -106,7 +106,7 @@ impl Workspace {
         if !stayed {
             return None;
         }
-        let before = at.checked_sub(1).and_then(|before| self.history.get(before));
+        let before = at.checked_sub(1).and_then(|before| self.journal.places.get(before));
         let label = match before {
             Some(Place::Code(_) | Place::NewCode | Place::Chat(_)) => "Back to session",
             _ => "Back",

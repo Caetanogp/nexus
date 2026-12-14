@@ -25,8 +25,36 @@ public class ShareInboxModule: Module {
     return inbox.appendingPathComponent(id, isDirectory: true)
   }
 
+  /// What Siri, Shortcuts and the controls post when they leave work for the app (`NexusIntake.posted`).
+  private static let intake = Notification.Name("xyz.nexus.intake")
+  private var observer: NSObjectProtocol?
+
   public func definition() -> ModuleDefinition {
     Name("NexusShareInbox")
+
+    /// An action ran in the app's process: the app looks at the inbox and at `takeRequest` again.
+    Events("onIntake")
+
+    OnStartObserving {
+      self.observer = NotificationCenter.default.addObserver(forName: Self.intake, object: nil, queue: .main) { [weak self] _ in
+        self?.sendEvent("onIntake")
+      }
+    }
+
+    OnStopObserving {
+      if let observer = self.observer { NotificationCenter.default.removeObserver(observer) }
+      self.observer = nil
+    }
+
+    /// The action Siri, Shortcuts or a control left (`intent-request.json`), unparsed, and removed so it runs once;
+    /// nil when there is none. `src/system-actions.ts` checks it.
+    AsyncFunction("takeRequest") { () -> String? in
+      guard let file = Self.group?.appendingPathComponent("intent-request.json"),
+            let json = try? String(contentsOf: file, encoding: .utf8)
+      else { return nil }
+      try? FileManager.default.removeItem(at: file)
+      return json
+    }
 
     /// Each import's folder name and `import.json`, unparsed: `src/share-inbox.ts` checks them.
     AsyncFunction("list") { () -> [[String: String]] in
@@ -57,8 +85,11 @@ public class ShareInboxModule: Module {
       if FileManager.default.fileExists(atPath: folder.path) { try FileManager.default.removeItem(at: folder) }
     }
 
-    /// Every import, on sign-out.
+    /// Every import, and an action Siri, Shortcuts or a control left, on sign-out: none is done for the next person.
     AsyncFunction("clear") { () throws in
+      if let request = Self.group?.appendingPathComponent("intent-request.json"), FileManager.default.fileExists(atPath: request.path) {
+        try FileManager.default.removeItem(at: request)
+      }
       guard let inbox = Self.inbox, FileManager.default.fileExists(atPath: inbox.path) else { return }
       try FileManager.default.removeItem(at: inbox)
     }

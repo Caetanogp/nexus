@@ -106,6 +106,8 @@ describe.skipIf(!existsSync(FIXTURE))("the computer's handshake fixture", () => 
       computer: { runnerDeviceId: fixture.computer.deviceId, signingKey: fromBase64(fixture.computer.signingKey)! },
       verify: async (key, message, signature) => ed25519.verify(signature, message, key),
       ephemeral: hex(fixture.phone.ephemeralSecret),
+      // The handshake fixture predates section 10: its phone `auth` offers no feature.
+      offerResume: false,
     });
     socket.readyState = 1;
     socket.onopen?.({} as never);

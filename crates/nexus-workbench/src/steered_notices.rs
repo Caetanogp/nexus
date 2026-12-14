@@ -1,0 +1,374 @@
+use std::collections::VecDeque;
+use std::time::Instant;
+
+use crate::linked::results::OWED_GRACE;
+
+/// The origin of a notice delivered to the agent.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum NoticeKind {
+    Other,
+    Watch,
+}
+
+/// What requested a turn before any input reaches the agent.
+#[derive(Clone, Copy)]
+pub(super) enum TurnCause<'a> {
+    Ordinary,
+    Own,
+    Notice(NoticeKind),
+    QueuedNotice(&'a str),
+}
+
+/// How far the notice reached in the agent input stream.
+#[derive(PartialEq, Eq)]
+enum Receipt {
+    LinedUp,
+    Sent,
+    BetweenTurns,
+}
+
+struct Notice {
+    text: String,
+    kind: NoticeKind,
+    deadline: Instant,
+    receipt: Receipt,
+    steered_turn: Option<String>,
+    released_by: Option<String>,
+}
+
+/// Input awaiting a receipt or the turn that will answer it.
+#[derive(Default)]
+pub(super) struct SteeredNotices {
+    notices: VecDeque<Notice>,
+    expiry_armed: bool,
+}
+
+pub(super) struct Admission {
+    pub(super) park_message: bool,
+    pub(super) has_open_turn: bool,
+    pub(super) continues_notice: bool,
+    pub(super) first: bool,
+    pub(super) steerable: bool,
+}
+
+pub(super) fn admission(state: &crate::LiveState, person_message: bool, cause: TurnCause<'_>) -> Admission {
+    let notice_holds = state.steered_notices.holds();
+    let park_message = person_message && notice_holds;
+    let has_open_turn = !state.turns.is_empty() && !state.paused;
+    let continues_notice = matches!(cause, TurnCause::Notice(_)) && notice_holds && !has_open_turn;
+    let automatic = matches!(cause, TurnCause::Own | TurnCause::QueuedNotice(_));
+    Admission {
+        park_message,
+        has_open_turn,
+        continues_notice,
+        first: !park_message && !continues_notice && (state.turns.is_empty() || (state.paused && automatic)),
+        steerable: !state.paused && !park_message,
+    }
+}
+
+impl SteeredNotices {
+    pub(super) fn push(&mut self, text: String, kind: NoticeKind, steered_turn: Option<String>, now: Instant) {
+        self.notices.push_back(Notice {
+            text,
+            kind,
+            deadline: now + OWED_GRACE,
+            receipt: Receipt::LinedUp,
+            steered_turn,
+            released_by: None,
+        });
+    }
+
+    pub(super) fn sent(&mut self, text: &str) {
+        if let Some(notice) = self
+            .notices
+            .iter_mut()
+            .find(|notice| notice.receipt == Receipt::LinedUp && notice.text == text)
+        {
+            notice.receipt = Receipt::Sent;
+        }
+    }
+
+    pub(super) fn taken(&mut self, texts: &[String], turn: Option<&crate::Turn>) -> bool {
+        let mut watch_turn = false;
+        let mut followed_notice = false;
+        for text in texts {
+            let Some(index) = self
+                .notices
+                .iter()
+                .position(|notice| notice.receipt == Receipt::Sent && notice.text.trim() == text.trim())
+            else {
+                continue;
+            };
+            if let Some(turn) = turn {
+                let notice = &self.notices[index];
+                let followed = turn.spontaneous && notice.steered_turn.as_deref() != Some(turn.id.as_str());
+                followed_notice |= followed;
+                watch_turn |= followed && notice.kind == NoticeKind::Watch;
+                self.notices.remove(index);
+            } else {
+                // Claude can replay the notice before it emits anything that opens the next turn.
+                self.notices[index].receipt = Receipt::BetweenTurns;
+            }
+        }
+        if followed_notice && let Some(turn) = turn {
+            for notice in &mut self.notices {
+                if notice.released_by.as_deref() == Some(turn.id.as_str()) {
+                    notice.released_by = None;
+                }
+            }
+        }
+        watch_turn
+    }
+
+    pub(super) fn opened(&mut self, cause: TurnCause<'_>, turn_id: &str) -> bool {
+        let mut followed_watch = false;
+        let mut followed_notice = false;
+        self.notices.retain(|notice| {
+            if notice.receipt != Receipt::BetweenTurns {
+                return true;
+            }
+            followed_notice = true;
+            followed_watch |= notice.kind == NoticeKind::Watch;
+            false
+        });
+        match cause {
+            TurnCause::Ordinary => false,
+            TurnCause::Own => {
+                // Without a matching receipt, the new turn can settle without waiting for another notice.
+                // A late exact receipt restores the holds for other notices this turn could still leave unread.
+                if !followed_notice {
+                    for notice in &mut self.notices {
+                        if notice.receipt == Receipt::Sent && notice.released_by.is_none() {
+                            notice.released_by = Some(turn_id.into());
+                        }
+                    }
+                }
+                followed_watch
+            }
+            TurnCause::Notice(kind) => kind == NoticeKind::Watch,
+            TurnCause::QueuedNotice(text) => self.take_sent(text) == Some(NoticeKind::Watch),
+        }
+    }
+
+    pub(super) fn take_sent(&mut self, text: &str) -> Option<NoticeKind> {
+        let index = self
+            .notices
+            .iter()
+            .position(|notice| notice.receipt == Receipt::Sent && notice.text == text)?;
+        self.notices.remove(index).map(|notice| notice.kind)
+    }
+
+    pub(super) fn holds(&self) -> bool {
+        let now = Instant::now();
+        self.notices
+            .iter()
+            .any(|notice| notice.deadline > now && notice.released_by.is_none())
+    }
+
+    fn next_expiry(&self) -> Option<Instant> {
+        self.notices.front().map(|notice| notice.deadline)
+    }
+
+    pub(super) fn expire(&mut self, now: Instant) -> bool {
+        let before = self.notices.len();
+        self.notices.retain(|notice| notice.deadline > now);
+        self.notices.len() != before
+    }
+}
+
+impl crate::Workbench {
+    pub(super) fn arm_notice_expiry(&self, id: &str, expected: &crate::Live) {
+        let Some(live) = self.live(id).filter(|live| std::ptr::eq(live.as_ref(), expected)) else {
+            return;
+        };
+        let Ok(runtime) = tokio::runtime::Handle::try_current() else {
+            return;
+        };
+        {
+            let mut state = live.state();
+            if state.steered_notices.expiry_armed || state.steered_notices.next_expiry().is_none() {
+                return;
+            }
+            state.steered_notices.expiry_armed = true;
+        }
+        let (workbench, id, live) = (self.clone(), id.to_owned(), std::sync::Arc::downgrade(&live));
+        runtime.spawn(async move {
+            loop {
+                let Some(run) = live.upgrade() else { break };
+                let deadline = {
+                    let mut state = run.state();
+                    let Some(deadline) = state.steered_notices.next_expiry() else {
+                        state.steered_notices.expiry_armed = false;
+                        break;
+                    };
+                    deadline
+                };
+                drop(run);
+                tokio::time::sleep_until(deadline.into()).await;
+                let Some(run) = live.upgrade() else { break };
+                if !workbench
+                    .live(&id)
+                    .is_some_and(|current| std::sync::Arc::ptr_eq(&current, &run))
+                {
+                    break;
+                }
+                let expired = run
+                    .state()
+                    .steered_notices
+                    .expire(tokio::time::Instant::now().into_std());
+                if expired {
+                    workbench.notice_wait_released(&id, &run);
+                }
+            }
+        });
+    }
+
+    pub(super) fn notice_injected(&self, id: &str, live: &crate::Live, text: &str) {
+        let released = {
+            let mut state = live.state();
+            state.steered_notices.take_sent(text).is_some()
+                && !state.steered_notices.holds()
+                && (state.turns.is_empty() || state.paused)
+        };
+        if released {
+            self.notice_wait_released(id, live);
+        }
+    }
+
+    /// Reserve a turn for an input the agent could not take during its current turn.
+    pub(super) fn reserve_turn(
+        &self,
+        id: &str,
+        live: &crate::Live,
+        queued: crate::driver::QueuedTurn,
+    ) -> crate::Result<()> {
+        use crate::driver::QueuedTurn;
+        let (person, cause) = match &queued {
+            QueuedTurn::Person => (true, TurnCause::Ordinary),
+            QueuedTurn::Notice(text) => (false, TurnCause::QueuedNotice(text)),
+        };
+        self.begin_turn_if(id, live, false, None, None, person, |_| true, cause)?;
+        Ok(())
+    }
+
+    pub(super) fn begin_own_turn(&self, thread_id: &str, live: &crate::Live) -> crate::Result<()> {
+        self.begin_automatic_turn(thread_id, live, TurnCause::Own)
+    }
+
+    pub(super) fn begin_automatic_turn(
+        &self,
+        thread_id: &str,
+        live: &crate::Live,
+        cause: TurnCause<'_>,
+    ) -> crate::Result<()> {
+        if self.open_automatic_turn(thread_id, live, cause)? {
+            self.wake_turn_began(live);
+            self.own_turn_begun(thread_id);
+        }
+        Ok(())
+    }
+
+    pub(super) fn open_automatic_turn(
+        &self,
+        thread_id: &str,
+        live: &crate::Live,
+        cause: TurnCause<'_>,
+    ) -> crate::Result<bool> {
+        let can_open =
+            |state: &crate::LiveState| state.turns.is_empty() || (state.paused && matches!(cause, TurnCause::Own));
+        if !can_open(&live.state()) {
+            return Ok(false);
+        }
+        self.begin_turn_if(thread_id, live, false, None, None, false, can_open, cause)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_gap_receipt_holds_until_its_own_turn() {
+        let mut notices = SteeredNotices::default();
+        let now = Instant::now();
+        for text in ["first", "second"] {
+            notices.push(text.into(), NoticeKind::Watch, Some("turn".into()), now);
+            notices.sent(text);
+        }
+        notices.taken(&["first".into()], None);
+        assert!(notices.holds());
+        assert!(notices.opened(TurnCause::Own, "follow-up"));
+        assert!(notices.holds(), "the second notice is still unread");
+
+        assert!(notices.take_sent("second") == Some(NoticeKind::Watch));
+        assert!(!notices.holds());
+        assert!(!notices.opened(TurnCause::Own, "follow-up"));
+    }
+
+    #[test]
+    fn a_refusal_releases_only_the_matching_notice() {
+        let mut notices = SteeredNotices::default();
+        let now = Instant::now();
+        for (text, kind) in [("first", NoticeKind::Watch), ("second", NoticeKind::Other)] {
+            notices.push(text.into(), kind, Some("turn".into()), now);
+            notices.sent(text);
+        }
+        assert!(notices.take_sent("second") == Some(NoticeKind::Other));
+        assert!(notices.holds());
+        assert!(notices.take_sent("first") == Some(NoticeKind::Watch));
+        assert!(!notices.holds());
+    }
+
+    #[test]
+    fn an_intervening_turn_spends_gap_receipts_without_claiming_the_watch() {
+        let mut notices = SteeredNotices::default();
+        let now = Instant::now();
+        for text in ["first", "second"] {
+            notices.push(text.into(), NoticeKind::Watch, Some("turn".into()), now);
+            notices.sent(text);
+            notices.taken(&[text.into()], None);
+        }
+        assert!(!notices.opened(TurnCause::Ordinary, "prompt"));
+        assert!(!notices.opened(TurnCause::Own, "follow-up"));
+        assert!(!notices.holds());
+    }
+
+    #[test]
+    fn one_own_turn_can_take_every_receipt_in_its_gap() {
+        let mut notices = SteeredNotices::default();
+        let now = Instant::now();
+        for text in ["first", "second"] {
+            notices.push(text.into(), NoticeKind::Watch, Some("turn".into()), now);
+            notices.sent(text);
+        }
+        notices.taken(&["first".into(), "second".into()], None);
+        assert!(notices.opened(TurnCause::Own, "follow-up"));
+        assert!(!notices.opened(TurnCause::Own, "follow-up"));
+        assert!(!notices.holds());
+    }
+
+    #[test]
+    fn a_follow_up_without_a_matching_receipt_releases_the_hold_without_a_watch_origin() {
+        let mut notices = SteeredNotices::default();
+        let now = Instant::now();
+        notices.push("watch".into(), NoticeKind::Watch, Some("source".into()), now);
+        notices.sent("watch");
+        assert!(notices.holds());
+        assert!(!notices.opened(TurnCause::Own, "follow-up"));
+        assert!(!notices.holds());
+    }
+
+    #[test]
+    fn expiry_releases_the_hold_and_discards_the_watch() {
+        let mut notices = SteeredNotices::default();
+        let now = Instant::now();
+        notices.push("watch".into(), NoticeKind::Watch, Some("turn".into()), now);
+        notices.sent("watch");
+        assert!(!notices.expire(now));
+        assert!(notices.expire(now + OWED_GRACE));
+        assert!(!notices.expire(now + OWED_GRACE));
+        assert!(!notices.holds());
+        notices.taken(&["watch".into()], None);
+        assert!(!notices.opened(TurnCause::Own, "follow-up"));
+    }
+}

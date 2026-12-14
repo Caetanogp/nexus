@@ -26,7 +26,6 @@ use super::settings_registry::Dest;
 use super::settings_results::{NARROW_WIDTH, settings_gutter};
 use super::{SettingsSection, View, Workspace, glyph};
 use crate::pages::agent::{AgentPage, Reactions, RowState};
-use crate::pages::assistant_views::ErrandsPage;
 use crate::pages::assistant_views::{self as views, Part};
 use crate::pages::{PageId, ui};
 use crate::palette::Palette;
@@ -48,27 +47,6 @@ pub(super) struct Assistant {
     /// The account whose marks `row` and `marks` hold.
     scope: Option<String>,
     pub(super) marks: Marks,
-    /// The errands as the agent API listed them last (A12), for the sidebar's rows and the chat's card
-    /// (`assistant_errands.rs`).
-    pub(super) errands: Vec<nexus_desktop_core::agent_errands::Errand>,
-    /// The closed and archived errands of the same read: an errand card in the chat shows a failed one as failed.
-    pub(super) errand_history: Vec<nexus_desktop_core::agent_errands::Errand>,
-    /// The rows under the sidebar's Assistant row, computed when the list changed: the loose errands (A14).
-    pub(super) errand_rows: Vec<nexus_desktop_core::agent_errands::Errand>,
-    /// "2 in projects" under them, and the Projects group: each project with its errands (A14·a).
-    pub(super) in_projects: Option<String>,
-    pub(super) errand_projects: Vec<(String, Vec<nexus_desktop_core::agent_errands::Errand>)>,
-    /// The errand open in Errands now: its row is the current one.
-    pub(super) open_errand: Option<String>,
-    /// The errand the title bar's crumb names while Errands shows it alone (A24·b), and the watch that keeps it.
-    crumb: Option<String>,
-    _crumb_watch: Option<Subscription>,
-    /// The project whose page Errands shows now, and the one the next Errands view opens on.
-    pub(super) open_project: Option<String>,
-    pub(super) project_next: Option<String>,
-    /// The New errand box's text for the Errands view that opens next (⇧⌘J).
-    pub(super) new_errand: Option<String>,
-    pub(super) _errands_read: Option<Task<()>>,
     /// The person paused the Assistant (A11·b): the row says Paused.
     pub(super) paused: bool,
     _pause: Option<Task<()>>,
@@ -164,13 +142,11 @@ impl Workspace {
         self.assistant = Assistant::default();
         if let Some(scope) = scope {
             self.assistant.marks = load(&scope);
-            self.accounts.off = false;
             self.assistant.row = RowState {
                 unread: self.assistant.marks.unread,
                 ..RowState::default()
             };
             self.assistant.scope = Some(scope);
-            self.refresh_errands(cx);
             self.read_conversations(None, cx);
             self.read_pause(cx);
         }
@@ -290,7 +266,7 @@ impl Workspace {
         };
         let reactions = self.assistant.marks.reactions.clone();
         let page = crate::pages::agent::build(ctx, conversation, label, person, reactions, window, cx);
-        self.give_errands(&page, cx);
+        self.give_links(&page, cx);
         let changed = cx.observe(&page, |this, page, cx| this.assistant_changed(&page, cx));
         self.assistant.kept = Some(Kept {
             scope,
@@ -313,9 +289,7 @@ impl Workspace {
         };
         self.keep_marks(marks);
         if row != self.assistant.row {
-            // An answer ended: it may have opened or changed an errand ("On it. New errand: …").
             if self.assistant.row.thinking && !row.thinking {
-                self.refresh_errands(cx);
                 self.assistant_answer_ended(cx);
             }
             self.assistant.row = row;
@@ -379,15 +353,28 @@ impl Workspace {
         !self.panel && self.agent && self.account_gateway().is_some()
     }
 
-    /// One of the Assistant's views beside its chat (`pages/assistant_views.rs`), on `errand` for Errands. Each opens
-    /// fresh, so it reads the agent API again. Without an agent API it is not there, as the chat.
-    pub(super) fn open_assistant_view(
-        &mut self,
-        id: PageId,
-        errand: Option<String>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    /// How the chat page reaches the rest of the window: the contact card opens the Assistant's views, and a desktop
+    /// session card opens its draft.
+    fn give_links(&self, page: &Entity<AgentPage>, cx: &mut Context<Self>) {
+        let this = cx.entity().downgrade();
+        let draft = std::rc::Rc::new(move |url: String, window: &mut Window, cx: &mut App| {
+            this.update(cx, |workspace, cx| workspace.open_prompt_link(&url, window, cx))
+                .ok();
+        });
+        let this = cx.entity().downgrade();
+        let view: crate::pages::assistant_views::Open = std::rc::Rc::new(move |id, window, cx| {
+            this.update(cx, |workspace, cx| workspace.open_assistant(id, window, cx))
+                .ok();
+        });
+        page.update(cx, |page, _| {
+            page.set_open_view(view);
+            page.set_open_draft(draft);
+        });
+    }
+
+    /// One of the Assistant's views beside its chat (`pages/assistant_views.rs`). Each opens fresh, so it reads the
+    /// agent API again. Without an agent API it is not there, as the chat.
+    pub(super) fn open_assistant_view(&mut self, id: PageId, window: &mut Window, cx: &mut Context<Self>) {
         let ctx = match self.page_ctx(cx) {
             Some(ctx) if self.agent => ctx,
             _ => {
@@ -395,34 +382,13 @@ impl Workspace {
                 return;
             }
         };
-        let mut moves = self.assistant_moves(cx);
-        if id == PageId::AgentErrands {
-            moves.new_errand = self.assistant.new_errand.take();
-            moves.project = self.assistant.project_next.take();
-        }
-        self.assistant.open_errand = errand.clone();
-        self.assistant.open_project = moves.project.clone();
-        let view = crate::pages::assistant_views::build_on(id, ctx, moves, errand, window, cx);
-        // The title bar names an errand opened alone once it is read (A24·b): it redraws when that name changes only.
-        self.assistant.crumb = None;
-        self.assistant._crumb_watch = view.clone().downcast::<ErrandsPage>().ok().map(|page| {
-            cx.observe(&page, |this, page, cx| {
-                // Whether the errand shows alone picks the title bar's look (`assistant_titled`, `title_bar.rs`).
-                if matches!(this.view, View::Page(PageId::AgentErrands)) {
-                    this.notify_title(cx);
-                }
-                let crumb = page.read(cx).crumb();
-                if this.assistant.crumb != crumb {
-                    this.assistant.crumb = crumb;
-                    cx.notify();
-                }
-            })
-        });
+        let moves = self.assistant_moves(cx);
+        let view = crate::pages::assistant_views::build(id, ctx, moves, window, cx);
         self.show_page(id, view, cx);
     }
 
-    /// What a view of the Assistant may do in this window: hand a line to the chat, open another view, tell the
-    /// sidebar about errands and the pause. Errands' New errand text and project are the caller's.
+    /// What a view of the Assistant may do in this window: hand a line to the chat, open another view, and tell the
+    /// sidebar about the pause.
     pub(super) fn assistant_moves(&self, cx: &mut Context<Self>) -> crate::pages::assistant_views::Moves {
         let this = cx.entity().downgrade();
         crate::pages::assistant_views::Moves {
@@ -442,22 +408,8 @@ impl Workspace {
             })),
             open: Some(std::rc::Rc::new({
                 let this = this.clone();
-                move |id, errand, window, cx| {
-                    this.update(cx, |workspace, cx| workspace.open_assistant(id, errand, window, cx))
-                        .ok();
-                }
-            })),
-            errands: Some(std::rc::Rc::new({
-                let this = this.clone();
-                move |noted, window, cx| {
-                    this.update(cx, |workspace, cx| workspace.errands_noted(noted, window, cx))
-                        .ok();
-                }
-            })),
-            open_draft: Some(std::rc::Rc::new({
-                let this = this.clone();
-                move |url, window, cx| {
-                    this.update(cx, |workspace, cx| workspace.open_prompt_link(&url, window, cx))
+                move |id, window, cx| {
+                    this.update(cx, |workspace, cx| workspace.open_assistant(id, window, cx))
                         .ok();
                 }
             })),
@@ -465,56 +417,25 @@ impl Workspace {
                 this.update(cx, |workspace, cx| workspace.assistant_paused(paused, cx))
                     .ok();
             })),
-            new_errand: None,
-            project: None,
-            organization: self.org_scope.account(cx).map(|account| {
-                if account.personal {
-                    "Personal".to_string()
-                } else {
-                    account.org_name.clone()
-                }
-            }),
         }
     }
 
     /// The strip's pick, or a view's link: the chat, or another view.
-    pub(super) fn open_assistant(
-        &mut self,
-        id: PageId,
-        errand: Option<String>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    pub(super) fn open_assistant(&mut self, id: PageId, window: &mut Window, cx: &mut Context<Self>) {
         if !self.navigation_allowed() {
             return;
         }
         if id == PageId::Agent {
             self.open_agent(None, window, cx);
         } else if id.is_assistant_view() {
-            self.open_assistant_view(id, errand, window, cx);
+            self.open_assistant_view(id, window, cx);
         }
     }
 
     /// Whether the main area draws the strip over `id`: over the Assistant's views, while the Assistant is here. A24
-    /// draws no strip over the thread (c), whose header, ⌘I, ⌘K and ⋯ reach the views, nor over an errand opened alone
-    /// (b), as the web has it.
-    pub(super) fn assistant_strip(&self, id: PageId, cx: &App) -> bool {
-        id.is_assistant_view() && self.assistant_available() && !self.assistant_alone(cx)
-    }
-
-    /// The Errands view on screen, if it is.
-    pub(super) fn assistant_errands_page(&self) -> Option<Entity<ErrandsPage>> {
-        if !matches!(self.view, View::Page(PageId::AgentErrands)) {
-            return None;
-        }
-        let (_, view) = self.native_page.as_ref()?;
-        view.clone().downcast::<ErrandsPage>().ok()
-    }
-
-    /// The errand shown alone in the main column (A24·b), by its name, for the title bar's crumb.
-    pub(super) fn assistant_crumb(&self) -> Option<&str> {
-        self.assistant_errands_page()?;
-        self.assistant.crumb.as_deref()
+    /// draws no strip over the thread (c), whose header, ⌘I, ⌘K and ⋯ reach the views, as the web has it.
+    pub(super) fn assistant_strip(&self, id: PageId) -> bool {
+        id.is_assistant_view() && self.assistant_available()
     }
 
     /// A view under the strip that moves between the views.
@@ -527,7 +448,7 @@ impl Workspace {
     ) -> AnyElement {
         let this = cx.entity().downgrade();
         let pick = std::rc::Rc::new(move |id: PageId, window: &mut Window, cx: &mut App| {
-            this.update(cx, |workspace, cx| workspace.open_assistant(id, None, window, cx))
+            this.update(cx, |workspace, cx| workspace.open_assistant(id, window, cx))
                 .ok();
         });
         div()
@@ -570,9 +491,9 @@ impl Workspace {
         let mut moves = self.assistant_moves(cx);
         moves.open = Some(Rc::new({
             let this = this.clone();
-            move |id, errand, window, cx| {
+            move |id, window, cx| {
                 this.update(cx, |workspace, cx| {
-                    workspace.open_assistant_from_settings(id, errand, window, cx)
+                    workspace.open_assistant_from_settings(id, window, cx)
                 })
                 .ok();
             }
@@ -589,10 +510,8 @@ impl Workspace {
                     }
                 });
                 let open_chat: views::OpenChat = Rc::new(move |window, cx| {
-                    this.update(cx, |workspace, cx| {
-                        workspace.open_assistant(PageId::Agent, None, window, cx)
-                    })
-                    .ok();
+                    this.update(cx, |workspace, cx| workspace.open_assistant(PageId::Agent, window, cx))
+                        .ok();
                 });
                 Some(views::build_overview(ctx, moves, open_part, open_chat, window, cx).into())
             }
@@ -601,18 +520,12 @@ impl Workspace {
         }
     }
 
-    /// A view's link from inside Settings: another view that Settings lists stays here; an errand, Discover or the
-    /// chat opens beside the Assistant.
-    pub(super) fn open_assistant_from_settings(
-        &mut self,
-        id: PageId,
-        errand: Option<String>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        match (Part::of_page(id), &errand) {
-            (Some(part), None) => self.open_settings(SettingsSection::AssistantView(part), window, cx),
-            _ => self.open_assistant(id, errand, window, cx),
+    /// A view's link from inside Settings: another view that Settings lists stays here; Discover or the chat opens
+    /// beside the Assistant.
+    pub(super) fn open_assistant_from_settings(&mut self, id: PageId, window: &mut Window, cx: &mut Context<Self>) {
+        match Part::of_page(id) {
+            Some(part) => self.open_settings(SettingsSection::AssistantView(part), window, cx),
+            None => self.open_assistant(id, window, cx),
         }
     }
 
@@ -736,10 +649,6 @@ impl Workspace {
             .into_any_element()
     }
 }
-
-#[cfg(test)]
-#[path = "assistant_errands_tests.rs"]
-mod errands_tests;
 
 #[cfg(test)]
 #[path = "assistant_tests.rs"]

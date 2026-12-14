@@ -4,15 +4,18 @@
 //! approves it there; the token is kept beside the CLI's config (`desktop-access.json`, 0600).
 //!
 //! `list`, `show`, `start`, `send`, `stop` and `name` call the app's MCP tools; `mcp` relays an outside agent's MCP
-//! messages.
+//! messages. `start --cloud` is the one exception: it starts a headless cloud session through Gateway, signed in.
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use nexus_client::{agent_routes, sessions};
 use serde_json::{Map, Value, json};
 
 use crate::Context;
 use crate::args::Args;
+use crate::cli::cli_client;
+use crate::config::Config;
 use crate::error::{CliError, Error, Result, usage};
 use crate::json::pretty;
 use crate::sessions_wait;
@@ -40,6 +43,10 @@ pub const SESSIONS_COMMANDS: &[(&str, &str)] = &[
         "Start a session with its project's defaults (the current folder's project when --project is left out; - reads the prompt from stdin)",
     ),
     (
+        CLOUD_USAGE,
+        "Start a headless cloud session through Gateway, signed in, instead of in Nexus for desktop: its machine clones --repo and its agent (claude or codex; with no --agent, --model picks it) gets the prompt. Prints the session's id; --wait reads it until it runs, stops or fails",
+    ),
+    (
         "send <id|name|title> \"<message>\"",
         "Message a session; a busy one gets it after its current turn (- reads stdin). Name a session by its id (a word starting with t_), or by its name or exact title among the newest 200; a name past those goes to the app's own lookup",
     ),
@@ -64,6 +71,11 @@ pub const SESSIONS_COMMANDS: &[(&str, &str)] = &[
         "The same tools as an MCP server on stdin and stdout, for another agent: claude mcp add nexus-sessions -- nexus sessions mcp",
     ),
 ];
+
+const CLOUD_USAGE: &str = "start \"<prompt>\" --cloud [--repo owner/name] [--agent A] [--model M] [--title T] [--idempotency-key K] [--wait] [--timeout S] [--json]";
+/// How often `start --cloud --wait` reads the session: a machine boots in tens of seconds.
+const CLOUD_POLL: Duration = Duration::from_secs(3);
+const CLOUD_TIMEOUT: u64 = 1800;
 
 pub(crate) const CLIENT: &str = "nexus CLI";
 const NOT_RUNNING: &str = "Nexus for desktop is not running, or its outside access is off.";
@@ -125,6 +137,45 @@ pub fn socket(ctx: &Context) -> Option<PathBuf> {
             .unwrap_or_else(|| home.join(".local/share"))
     };
     Some(data.join("xyz.nexus.desktop").join("run").join("sessions.sock"))
+}
+
+/// The run's send token: Nexus gives it to a session's agent and to each terminal command the agent writes
+/// (nexus-workbench's `orchestra::SEND_TOKEN_VAR`). It lets a command send as the session, and nothing else.
+const SEND_TOKEN_VAR: &str = "NEXUS_SESSION_SEND_TOKEN";
+
+/// Who `sessions send` speaks for. Run by a session's agent (its environment has `NEXUS_SESSION_ID` and the run's
+/// [`SEND_TOKEN_VAR`]), the message is that session's: it waits in the target's inbox, framed as the session's request
+/// (`as_session`). With no session id it is the person's (None).
+///
+/// A session id without its token is an error, never the person's message: an agent's words must not reach a session
+/// as the person's. It is checked before the app is reached, so no access prompt opens.
+fn sender(ctx: &Context, target: &str) -> Result<Option<Value>> {
+    let var = |name: &str| ctx.var(name).filter(|value| !value.is_empty());
+    match (var("NEXUS_SESSION_ID"), var(SEND_TOKEN_VAR)) {
+        (Some(from), Some(token)) => Ok(Some(json!({"session_id": from, "token": token}))),
+        (Some(from), None) => Err(CliError::hint(
+            format!(
+                "Nothing was sent. This command runs in session {from} (NEXUS_SESSION_ID), but it has no \
+                 {SEND_TOKEN_VAR} to prove it."
+            ),
+            format!(
+                "Nexus gives {SEND_TOKEN_VAR} only to the commands the session's agent writes. An agent: run it with \
+                 terminal_run, or use the inbox_send tool. To send as yourself, run \
+                 `env -u NEXUS_SESSION_ID nexus sessions send {target} …`."
+            ),
+        )
+        .into()),
+        (None, _) => Ok(None),
+    }
+}
+
+/// `send_message`'s arguments, with `as_session` from [`sender`].
+fn send_arguments(id: &str, text: &str, as_session: Option<Value>) -> Value {
+    let mut arguments = json!({"session_id": id, "text": text});
+    if let Some(as_session) = as_session {
+        arguments["as_session"] = as_session;
+    }
+    arguments
 }
 
 /// Where the tokens the app granted are kept: beside the CLI's config.
@@ -484,13 +535,20 @@ pub fn sessions_command(rest: &[String], ctx: &Context, args: &Args, json: bool,
             const USAGE: &str = "nexus sessions send <id|name|title> \"<message>\"";
             let word = word_of(USAGE)?;
             let text = text_of(ctx, rest.get(2), "message", USAGE)?;
+            let as_session = sender(ctx, &word)?;
             let desktop = Desktop::new(ctx, CLIENT)?;
             let id = session_of(&desktop, &word)?;
-            let sent = desktop.call("send_message", json!({"session_id": id, "text": text}))?;
+            let sent = desktop.call("send_message", send_arguments(&id, &text, as_session))?;
             if json {
                 return print(&sent);
             }
-            out(&format!("Sent to {id}."));
+            match sent["from"].as_str() {
+                Some(from) => out(&format!(
+                    "Sent to {id}'s inbox as {from} ({}).",
+                    sent["status"].as_str().unwrap_or("pending")
+                )),
+                None => out(&format!("Sent to {id}.")),
+            }
             Ok(0)
         }
         "stop" => {
@@ -556,6 +614,112 @@ pub fn sessions_command(rest: &[String], ctx: &Context, args: &Args, json: bool,
             format!("Unknown sessions command: {other}."),
             Some("nexus sessions [list|show|wait|start|send|stop|name|connect|disconnect|mcp]"),
         ),
+    }
+}
+
+/// `nexus sessions start --cloud`: a headless cloud session through Gateway's `POST /v1/sessions`, under the person's
+/// sign-in. The session is named by its idempotency key (`--idempotency-key`, else a new one), so a script that runs
+/// the same start again gets the same session. `--wait` reads it until it leaves `starting`; a failed session exits 1.
+pub fn start_cloud(
+    rest: &[String],
+    ctx: &Context,
+    config: &Config,
+    args: &Args,
+    json: bool,
+    style: &Style,
+) -> Result<i32> {
+    let usage_line = format!("nexus sessions {CLOUD_USAGE}");
+    let usage_line = usage_line.as_str();
+    let prompt = text_of(ctx, rest.get(1), "first message", usage_line)?;
+    for flag in ["project", "mode", "worktree", "folder", "name"] {
+        if args.flags.contains_key(flag) || args.has(flag) {
+            return usage(
+                format!("--{flag} is for a session in Nexus for desktop; leave it out with --cloud."),
+                Some(usage_line),
+            );
+        }
+    }
+    let timeout = Duration::from_secs(number(args, "timeout")?.unwrap_or(CLOUD_TIMEOUT));
+    let Some(api_key) = config.api_key.as_deref() else {
+        return Err(CliError::hint(
+            "You are not logged in.",
+            format!(
+                "Run `nexus auth login --url {}`, or leave out --cloud to start the session in Nexus for desktop.",
+                config.url
+            ),
+        )
+        .into());
+    };
+    let key = args
+        .flag_set("idempotency-key")
+        .map_or_else(|| uuid::Uuid::new_v4().to_string(), String::from);
+    let mut body = json!({"prompt": prompt, "idempotencyKey": key});
+    for flag in ["repo", "agent", "model", "title"] {
+        if let Some(value) = args.flag_set(flag) {
+            body[flag] = json!(value);
+        }
+    }
+    let core = cli_client(&config.url, Some(api_key));
+    let mut answer = core
+        .post(agent_routes::CLOUD_SESSIONS, body)
+        .map_err(|error| cloud_refusal(error, &config.url))?;
+    let mut session = sessions::session_of(answer.clone())?;
+    if !json {
+        ctx.io.out(&format!(
+            "Started cloud session {}{}",
+            session.id,
+            session.title.as_deref().map(|t| format!(": {t}")).unwrap_or_default()
+        ));
+    }
+    if args.has("wait") {
+        let poll = ctx.poll_ms.map_or(CLOUD_POLL, Duration::from_millis);
+        let started = std::time::Instant::now();
+        while session.state == sessions::State::Starting {
+            if started.elapsed() >= timeout {
+                return Err(CliError::hint(
+                    format!("{} is still starting after {} seconds.", session.id, timeout.as_secs()),
+                    "Wait longer with --timeout; the same --idempotency-key reaches the same session.",
+                )
+                .into());
+            }
+            ctx.io.progress(Some(&format!("Waiting for {} to start…", session.id)));
+            std::thread::sleep(poll);
+            answer = core.get(&agent_routes::session(&session.id))?;
+            session = sessions::session_of(answer.clone())?;
+        }
+        ctx.io.progress(None);
+        if !json {
+            match (session.state, session.error.as_deref()) {
+                (sessions::State::Failed, Some(error)) => ctx.io.out(&format!("{} failed: {error}", session.id)),
+                (sessions::State::Failed, None) => ctx.io.out(&format!("{} failed.", session.id)),
+                (sessions::State::Stopped, _) => ctx.io.out(&format!("{} stopped.", session.id)),
+                _ => ctx.io.out(&format!("{} is running.", session.id)),
+            }
+        }
+    }
+    if json {
+        ctx.io.out(&pretty(&answer));
+    } else if !args.has("wait") {
+        ctx.io
+            .out(&style.dim("Its state: starting, then running; --wait waits for it."));
+    }
+    Ok(if session.state == sessions::State::Failed { 1 } else { 0 })
+}
+
+/// A refused cloud start in plain words: a 404 means this Gateway has cloud sessions off, and a 402 that no budget
+/// covers the session's machine (the budget's own hint follows).
+fn cloud_refusal(error: Error, url: &str) -> Error {
+    match error {
+        Error::Core(core) if core.status == 404 => CliError::hint(
+            format!("Cloud sessions are off on this Gateway ({url})."),
+            "Leave out --cloud to start the session in Nexus for desktop.",
+        )
+        .into(),
+        Error::Core(mut core) if core.status == 402 => {
+            core.message = format!("No budget covers this cloud session: {}", core.message);
+            Error::Core(core)
+        }
+        error => error,
     }
 }
 

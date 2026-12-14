@@ -28,7 +28,9 @@ use tokio::sync::mpsc;
 
 const APP_TOKEN: &str = "nxc_the_apps_own_token";
 
-/// Gateway's stand-in: every call answered with the same small JSON; what was asked, with its `Authorization`, kept.
+/// Gateway's stand-in: every call answered with the same small JSON, except the agent session token route, which
+/// it does not have, and the agent's tools key and the agent links, which it makes; what was asked, with its
+/// `Authorization`, kept.
 struct Gateway {
     url: String,
     seen: Arc<Mutex<Vec<(String, String)>>>,
@@ -106,12 +108,32 @@ async fn answer(mut stream: tokio::net::TcpStream, seen: Arc<Mutex<Vec<(String, 
         request.extend_from_slice(&chunk[..read]);
     }
     let line = head.lines().next().unwrap_or_default().to_string();
+    // A Gateway with agent session keys off: the token route is not there.
+    let minting = line.starts_with("POST /v1/agents/sessions/") && line.contains("/token ");
+    let (tools_key, agent_link) = (
+        line.starts_with("POST /v1/agents/tools-token "),
+        line.starts_with("POST /v1/agent-links "),
+    );
     if let Ok(mut seen) = seen.lock() {
         seen.push((line, header("authorization")));
     }
-    let body = r#"{"id":"ns_local","data":[]}"#;
+    let (status, body) = if minting {
+        (
+            "404 Not Found",
+            r#"{"error":{"message":"no such endpoint","code":"not_found"}}"#,
+        )
+    } else if tools_key {
+        (
+            "200 OK",
+            r#"{"token":"nxa_tools","expiresAt":"2099-01-01T00:00:00Z","tools":true}"#,
+        )
+    } else if agent_link {
+        ("200 OK", r#"{"id":"agl_1","token":"nxo_link"}"#)
+    } else {
+        ("200 OK", r#"{"id":"ns_local","data":[]}"#)
+    };
     let response = format!(
-        "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+        "HTTP/1.1 {status}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
         body.len()
     );
     let _ = stream.write_all(response.as_bytes()).await;
@@ -423,6 +445,91 @@ async fn a_turn_outlives_the_app_and_the_service_leaves_nothing_behind() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
+/// Waits up to `within` for every pid in `pids` to end.
+async fn all_end(pids: &[i32], within: Duration) -> bool {
+    tokio::time::timeout(within, async {
+        while pids.iter().any(|pid| alive(*pid)) {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .is_ok()
+}
+
+/// A service killed with SIGKILL runs no stop. Its agent gets SIGTERM from Linux as its parent dies
+/// (`PR_SET_PDEATHSIG`). A process the agent started in a session of its own (as OpenCode starts an MCP server)
+/// survives that, and the next service ends it as it starts: its run's mark names an owner that no longer runs.
+#[cfg(target_os = "linux")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn what_a_killed_service_left_running_ends_when_the_next_one_starts() {
+    let root = common::root("svc-kill");
+    let repo = root.join("repo");
+    let _ = std::fs::create_dir_all(&repo);
+    let gateway = Gateway::start().await;
+    let local = service(&root, &gateway.url, Duration::from_secs(600), None);
+    let _stop = StopService(local.clone());
+
+    let (tx, mut heard) = mpsc::unbounded_channel();
+    let app = Remote::start(Arc::new(local.clone()), Arc::new(Channel(tx)), fast());
+    let mut view = View::default();
+    until(&mut heard, &mut view, |v| v.connected() == 1).await;
+    let pid = local.running().unwrap_or_else(|| panic!("no service runs"));
+    let project = call(&app, "wb_project_add", json!({ "path": repo })).await;
+    call(
+        &app,
+        "wb_thread_create",
+        json!({
+            "projectId": project["id"], "agent": "claude", "model": null, "permissionMode": "default",
+            "effort": null, "via": "nexus", "text": "slow keepchild session", "images": [], "worktree": null,
+        }),
+    )
+    .await;
+    let pids = tokio::time::timeout(Duration::from_secs(20), async {
+        loop {
+            let pids = std::fs::read_to_string(repo.join("keepchild.pids")).unwrap_or_default();
+            let pids: Vec<i32> = pids.split_whitespace().filter_map(|p| p.parse().ok()).collect();
+            if pids.len() == 2 {
+                return pids;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("the agent did not start its child"));
+    let (agent, child) = (pids[0], pids[1]);
+    assert!(alive(agent) && alive(child), "{pids:?} should run");
+
+    // The service is killed: no stop runs. The app's relay loses it.
+    app.close();
+    drop(heard);
+    let _ = nix::sys::signal::kill(nix::unistd::Pid::from_raw(pid), nix::sys::signal::Signal::SIGKILL);
+    assert!(
+        all_end(&[pid], Duration::from_secs(10)).await,
+        "the service {pid} outlived SIGKILL"
+    );
+    assert!(
+        all_end(&[agent], Duration::from_secs(10)).await,
+        "the agent {agent} outlived its killed service"
+    );
+    // The child, in a session of its own, still runs here. That is not asserted: a service that another test starts
+    // meanwhile sweeps the whole machine and may end it first.
+
+    // The app launches again and starts a new service, which ends what the killed one left.
+    let (tx, mut heard) = mpsc::unbounded_channel();
+    let app = Remote::start(Arc::new(local.clone()), Arc::new(Channel(tx)), fast());
+    let mut again = View::default();
+    until(&mut heard, &mut again, |v| v.connected() == 1).await;
+    assert_ne!(local.running(), Some(pid));
+    let swept = all_end(&[child], Duration::from_secs(10)).await;
+    if !swept {
+        let _ = nix::sys::signal::kill(nix::unistd::Pid::from_raw(child), nix::sys::signal::Signal::SIGKILL);
+    }
+    assert!(swept, "the next service left {child} running");
+    app.close();
+    drop(_stop);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn only_this_person_with_the_token_gets_in() {
     use std::os::unix::fs::PermissionsExt as _;
@@ -527,7 +634,7 @@ async fn launched(record: &Path) -> Value {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn its_agents_reach_the_apps_tools_through_it() {
     use nexus_workbench::app_socket::{self, CALL_EVENT, REPLY_CALL, Relayed};
-    use nexus_workbench::mcp_servers::{APP_ADDRESS_VAR, APP_TOKEN_VAR, PULL_REQUEST_TOOLS, REPLY_WAIT};
+    use nexus_workbench::mcp_servers::{APP_ADDRESS_VAR, APP_TOKEN_VAR, PULL_REQUEST_TOOLS, REPLY_WAIT, TOKEN_VAR};
 
     let root = common::root("svc-tools");
     let repo = root.join("repo");
@@ -592,6 +699,14 @@ async fn its_agents_reach_the_apps_tools_through_it() {
         .unwrap_or_default()
         .to_string();
     assert!(!credential.is_empty() && credential != launch_token, "{launched}");
+    // Gateway offers the agent's tools key: the built-in server runs on it, never on the app's sign-in, and makes its
+    // own connector link with it.
+    assert_eq!(launched["result"]["env"][TOKEN_VAR], "nxa_tools", "{launched}");
+    assert!(
+        launched["result"]["env"].get("NEXUS_MCP_APP_LINKS").is_none(),
+        "{launched}"
+    );
+    assert!(!launched.to_string().contains(APP_TOKEN), "{launched}");
 
     // The built-in server relays a pull request tool's call: the service passes it to the app, and the app's answer
     // comes back.
