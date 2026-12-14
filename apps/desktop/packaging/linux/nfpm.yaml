@@ -19,7 +19,7 @@ vendor: "Nexus Laboratories, Inc."
 homepage: "https://nexus.inc/"
 license: ${NEXUS_LICENSE}
 description: |-
-  Nexus, the open-source AI IDE.
+  Nexus, the open-source multi-model coding agent.
   Run Claude Code, Codex and other coding agents side by side, with your company's controls.
 
 contents:
@@ -104,7 +104,7 @@ overrides:
 
 rpm:
   group: Development/Tools
-  summary: Nexus, the open-source AI IDE
+  summary: Nexus, the open-source multi-model coding agent
   compression: zstd
 deb:
   compression: zstd

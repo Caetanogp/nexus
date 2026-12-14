@@ -7,7 +7,7 @@
   </a>
 </p>
 
-<p align="center"><strong>The open-source AI IDE for ambitious teams.</strong></p>
+<p align="center"><strong>The open-source coding agent for ambitious teams.</strong></p>
 
 <p align="center">
   <picture>
