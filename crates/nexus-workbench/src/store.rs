@@ -262,7 +262,7 @@ create unique index if not exists threads_name_lower on threads (lower(name)) wh
 const PROJECT_BY_ID: &str =
     "select id, name, path, added_at, orchestration, pinned, archived from projects where id = ?1";
 const PROJECT_BY_PATH: &str = "select id from projects where path = ?1";
-const ARCHIVE_PROJECT_THREADS: &str = "update threads set archived = 1, idle_reaped = 0 where project_id = ?1";
+const ARCHIVE_PROJECT_THREADS: &str = "update threads set archived = 1, idle_reaped = 2 where project_id = ?1";
 /// After `select <columns> from threads`.
 const THREADS_IN_SCOPE: &str = "where scope = ?1 order by updated_at desc";
 /// After `select <columns> from threads`: a session's linked sessions, oldest first.
@@ -888,10 +888,31 @@ impl Store {
         db.execute_batch(NAME_INDEX).map_err(sql)?;
         // Older workbenches could archive an idle-reaped session without clearing its mark.
         db.execute(
-            "update threads set idle_reaped = 0 where idle_reaped = 1 and (archived = 1 or halt is not null)",
+            "update threads set idle_reaped = 2 where idle_reaped = 1 and (archived = 1 or halt is not null)",
             [],
         )
         .map_err(sql)?;
+        // Older workbenches wrote 0 for a session they held: hold those once, so a startup never arms them
+        // (`arm_parents_left_with_crew`). The index marks the change as done.
+        let held_before: bool = db
+            .query_row(
+                "select count(*) from sqlite_master where name = 'threads_result_resume_held'",
+                [],
+                |row| row.get::<_, i64>(0),
+            )
+            .map_err(sql)?
+            > 0;
+        if !held_before {
+            db.execute(
+                "update threads set idle_reaped = 2 where idle_reaped = 0 and known_identity(agent, via)",
+                [],
+            )
+            .map_err(sql)?;
+            db.execute_batch(
+                "create index if not exists threads_result_resume_held on threads (scope) where idle_reaped = 2",
+            )
+            .map_err(sql)?;
+        }
         // Files from before search: the index is made and filled from their logs once, in one go, so a crash midway
         // leaves no half-filled index behind.
         let indexed: bool = db
@@ -1462,7 +1483,7 @@ impl Store {
         let changed = self
             .db
             .execute(
-                "update threads set archived=1, idle_reaped=0, worktree=null, name=null, limit_stop=null, updated_at=?3
+                "update threads set archived=1, idle_reaped=2, worktree=null, name=null, limit_stop=null, updated_at=?3
              where id=?1 and native_id=?2 and known_identity(agent,via) and archived=0 and orchestration=1 and halt is null",
                 params![old.summary.id, old.native_id, handoff_at],
             )
@@ -1542,7 +1563,7 @@ impl Store {
                    settled_at = ?32, settled_by = ?33, keep_listed = ?34, side_chat = ?35, name = ?36, agent = ?37,
                    pull_requests = ?38, fast = ?39,
                    acted_at = nullif(max(coalesce(?40, 0), coalesce(acted_at, 0)), 0), provider = ?41, handoff_from = ?42,
-                   merged_head = ?43, idle_reaped = case when ?13 or ?26 is not null then 0 else idle_reaped end
+                   merged_head = ?43, idle_reaped = case when ?13 or ?26 is not null then 2 else idle_reaped end
                  where id = ?1 and known_identity(agent,via)",
             )
             .map_err(sql)?
@@ -1840,7 +1861,7 @@ impl Store {
     pub fn set_halt(&self, id: &str, halt: Option<&str>) -> Result<()> {
         self.db
             .execute(
-                "update threads set halt = ?2, idle_reaped = case when ?2 is null then idle_reaped else 0 end
+                "update threads set halt = ?2, idle_reaped = case when ?2 is null then idle_reaped else 2 end
                  where id = ?1",
                 params![id, halt],
             )
@@ -1854,7 +1875,7 @@ impl Store {
             .execute(
                 "with recursive crew(id) as (select id from threads where id = ?1
              union select t.id from threads t join crew c on t.parent_thread_id = c.id)
-             update threads set halt = case when id = ?1 then 'person' else coalesce(halt, 'parent') end, idle_reaped = 0
+             update threads set halt = case when id = ?1 then 'person' else coalesce(halt, 'parent') end, idle_reaped = 2
              where id in (select id from crew)",
                 [id],
             )
@@ -3029,6 +3050,42 @@ mod tests {
         assert!(reader.armed_parents_with_results("scope")?.is_empty());
         store.append("child", 3, &end("watch"))?;
         assert_eq!(reader.armed_parents_with_results("scope")?, ["parent"]);
+        Ok(())
+    }
+
+    #[test]
+    fn a_startup_arms_only_parents_nothing_held() -> Result<()> {
+        let store = Store::in_memory()?;
+        for id in ["unset", "held", "halted", "archived", "childless"] {
+            store.insert_thread(&record(id, "scope"))?;
+            if id != "childless" {
+                let mut child = record(&format!("{id}-child"), "scope");
+                child.summary.parent_thread_id = Some(id.into());
+                store.insert_thread(&child)?;
+            }
+        }
+        store.disarm_result_resume("held")?;
+        store.set_halt("halted", Some("person"))?;
+        store
+            .db
+            .execute("update threads set archived = 1 where id = 'archived'", [])
+            .map_err(sql)?;
+        // A failed first launch holds a session that was never armed, and leaves an armed one armed.
+        store.hold_unarmed_result_resume("childless")?;
+        assert_eq!(store.arm_parents_left_with_crew()?, 1);
+        let reader = store.reader();
+        let armed = |id: &str| reader.result_resume_armed(id);
+        assert!(armed("unset")?);
+        for id in ["held", "halted", "archived", "childless"] {
+            assert!(!armed(id)?, "{id}");
+        }
+        store.hold_unarmed_result_resume("unset")?;
+        assert!(armed("unset")?);
+        // Clearing the halt does not arm it: only its next run does.
+        store.set_halt("halted", None)?;
+        assert_eq!(store.arm_parents_left_with_crew()?, 0);
+        assert!(store.arm_result_resume("halted")?);
+        assert!(armed("halted")?);
         Ok(())
     }
 

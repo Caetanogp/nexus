@@ -21,6 +21,12 @@ macro_rules! watch_turn {
     };
 }
 
+// `threads.idle_reaped`, the durable permission to resume a non-live parent for child results:
+// 0, unset: a parent of one is armed at startup;
+// 1, armed: the sweep resumes it once a child's result is unread;
+// 2, held: the person stopped, halted or archived it, its crew paused, or a launch or resume for results failed. Only
+//    its next run arms it again.
+
 pub(super) const WATCH_TURNS_INDEX: &str = concat!(
     "create index if not exists events_watch_turns on events (thread_id, seq, body) where ",
     watch_turn!("body"),
@@ -127,7 +133,7 @@ impl Reader {
     /// Whether a non-live parent may be resumed for pending child results.
     pub(crate) fn result_resume_armed(&self, id: &str) -> Result<bool> {
         self.with(|db| {
-            db.prepare_cached("select idle_reaped from threads where id = ?1")
+            db.prepare_cached("select idle_reaped = 1 from threads where id = ?1")
                 .map_err(sql)?
                 .query_row([id], |row| row.get(0))
                 .optional()
@@ -264,11 +270,20 @@ impl Store {
             .map_err(sql)
     }
 
-    /// Leaves pending results for the next person message or successful run.
+    /// Leaves pending results for the next person message or successful run: the session is held (2), so no restart
+    /// arms it again.
     pub(crate) fn disarm_result_resume(&self, id: &str) -> Result<()> {
         self.db
+            .execute("update threads set idle_reaped = 2 where id = ?1", [id])
+            .map(|_| ())
+            .map_err(sql)
+    }
+
+    /// Holds a session that was never armed. An armed one stays armed: its next resume decides.
+    pub(crate) fn hold_unarmed_result_resume(&self, id: &str) -> Result<()> {
+        self.db
             .execute(
-                "update threads set idle_reaped = 0 where id = ?1 and idle_reaped = 1",
+                "update threads set idle_reaped = 2 where id = ?1 and idle_reaped = 0",
                 [id],
             )
             .map(|_| ())
@@ -281,10 +296,23 @@ impl Store {
             .execute(
                 "with recursive crew(id) as (values (?1)
                  union select t.id from threads t join crew c on t.parent_thread_id = c.id)
-                 update threads set idle_reaped = 0 where idle_reaped = 1 and id in (select id from crew)",
+                 update threads set idle_reaped = 2 where idle_reaped != 2 and id in (select id from crew)",
                 [root],
             )
             .map(|_| ())
+            .map_err(sql)
+    }
+
+    /// At startup: arms each parent that nothing held and that still has a subsession, so the sweep resumes it once a
+    /// child's result is unread. Its agent ended when Nexus quit, crashed or restarted.
+    pub(crate) fn arm_parents_left_with_crew(&self) -> Result<usize> {
+        self.db
+            .execute(
+                "update threads set idle_reaped = 1
+                 where idle_reaped = 0 and archived = 0 and halt is null and known_identity(agent, via)
+                   and exists (select 1 from threads c where c.parent_thread_id = threads.id and c.archived = 0)",
+                [],
+            )
             .map_err(sql)
     }
 

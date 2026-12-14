@@ -2363,6 +2363,7 @@ impl Workbench {
         }
         // Linked sessions left with no turn end for their last message: before the busy ones, which they may be.
         self.recover_links()?;
+        self.arm_parents_left_with_crew()?;
         let busy = self.store().busy_threads()?;
         for mut record in busy {
             let id = record.summary.id.clone();
@@ -6067,8 +6068,14 @@ impl Workbench {
                 record.summary.status = ThreadStatus::Error;
                 this.inner.host.emit(Emit::Thread(Box::new(record.summary)));
             }
+            // A failed resume for results holds the session, so it never retries in a loop. Another failed launch (a
+            // sign-in, an update restart) leaves an armed session armed: the next result resumes it once.
             if !stopped {
-                this.clear_result_resume(&thread_id);
+                if idle_result {
+                    this.clear_result_resume(&thread_id);
+                } else {
+                    this.hold_unarmed_result_resume(&thread_id);
+                }
             }
             this.run_ended(&thread_id, &live, None, false);
             let _ = exited_tx.send(true);

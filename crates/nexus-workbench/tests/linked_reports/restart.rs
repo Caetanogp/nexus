@@ -64,7 +64,7 @@ async fn settled_crew(s: &Setup) -> (String, String) {
 fn armed(s: &Setup, lead: &str) -> bool {
     rusqlite::Connection::open(s.root.join("workbench.sqlite3"))
         .expect("open workbench database")
-        .query_row("select idle_reaped from threads where id = ?1", [lead], |row| {
+        .query_row("select idle_reaped = 1 from threads where id = ?1", [lead], |row| {
             row.get(0)
         })
         .expect("read result resume flag")
@@ -111,6 +111,50 @@ fn a_report_after_a_crash_resumes_the_parent() {
         report_and_wait(&s.workbench, &lead, &child, "The build is blocked").await;
         cross::done(s).await;
     });
+}
+
+fn set_resume_flag(s: &Setup, id: &str, value: i64) {
+    rusqlite::Connection::open(s.root.join("workbench.sqlite3"))
+        .expect("open workbench database")
+        .execute(
+            "update threads set idle_reaped = ?2 where id = ?1",
+            rusqlite::params![id, value],
+        )
+        .expect("write result resume flag");
+}
+
+#[tokio::test]
+async fn a_parent_whose_agent_crashed_resumes_for_a_child_result() {
+    let s = reaper_setup("crashed-parent");
+    let (lead, child) = settled_crew(&s).await;
+    s.workbench.send(&lead, "crash now").await.expect("crash the parent");
+    until_stopped(&s.workbench, &lead).await;
+    assert!(armed(&s, &lead));
+    report_and_wait(&s.workbench, &lead, &child, "The build is blocked").await;
+    s.workbench.shutdown().await;
+    cross::done(s).await;
+}
+
+#[tokio::test]
+async fn a_startup_arms_a_parent_nothing_held_and_never_one_the_person_stopped() {
+    let s = reaper_setup("startup-arms-unset");
+    let (lead, child) = settled_crew(&s).await;
+    let (stopped, stopped_child) = settled_crew(&s).await;
+    s.workbench.stop(&stopped).expect("stop parent");
+    until_stopped(&s.workbench, &stopped).await;
+    s.workbench.shutdown().await;
+    // A parent whose run ended before anything armed it, as one whose agent ended while it was not live.
+    set_resume_flag(&s, &lead, 0);
+
+    let reopened = reopen(&s, bounded());
+    assert!(armed(&s, &lead));
+    reopened
+        .report_to_parent(&stopped_child, "Pending report")
+        .expect("report");
+    report_and_wait(&reopened, &lead, &child, "Ready for review").await;
+    assert_no_sweep_resume(&s, &reopened, &stopped, &stopped_child).await;
+    reopened.shutdown().await;
+    cross::done(s).await;
 }
 
 #[tokio::test]
