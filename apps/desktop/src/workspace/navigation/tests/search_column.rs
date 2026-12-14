@@ -29,6 +29,12 @@ fn search_results_keep_the_sections_title_and_column(cx: &mut TestAppContext) {
     cx.run_until_parked();
     draw(cx);
     let section = cx.debug_bounds("settings-page-title").expect("the section's title");
+    let pane = cx.debug_bounds("settings").expect("the settings column");
+    assert_eq!(
+        section.origin.y - pane.origin.y,
+        px(crate::workspace::settings_results::SETTINGS_TOP),
+        "the title keeps its room under the pane's header"
+    );
     assert!(cx.debug_bounds("settings-result-0").is_none());
 
     type_query(&workspace, cx, "ssh");

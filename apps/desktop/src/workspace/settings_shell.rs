@@ -25,7 +25,7 @@ use gpui_kit::*;
 
 use super::overlay::OverlaySlot;
 use super::settings_registry::{Dest, NavItem, Part, Visibility, layout, nav_items};
-use super::settings_results::{NARROW_WIDTH, page_title, settings_gutter};
+use super::settings_results::{NARROW_WIDTH, SETTINGS_TOP, page_title, settings_gutter};
 use super::settings_search::{Hit, search};
 use super::settings_view::SettingsSection;
 use super::{Place, View, Workspace, glyph, settings_registry};
@@ -951,6 +951,7 @@ impl Workspace {
                         cx.notify();
                     }))
                     .px(settings_gutter(narrow))
+                    .pt(px(SETTINGS_TOP))
                     .pb(px(64.))
                     .child(
                         v_flex()

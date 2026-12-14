@@ -21,6 +21,9 @@ pub(super) fn settings_gutter(narrow: bool) -> Pixels {
     px(if narrow { 24. } else { ui::SETTINGS_GUTTER })
 }
 
+/// The room between the pane's header and a settings page's title, as above a place's title (`ui::place`).
+pub(super) const SETTINGS_TOP: f32 = 28.;
+
 /// A settings page's title, the one large heading on it. Sections and search draw it the same way.
 pub(super) fn page_title(title: impl Into<SharedString>, palette: Palette) -> Div {
     div()
@@ -221,6 +224,7 @@ impl Workspace {
             .size_full()
             .overflow_y_scroll()
             .px(settings_gutter(narrow))
+            .pt(px(SETTINGS_TOP))
             .pb(px(64.))
             .child(
                 v_flex()
