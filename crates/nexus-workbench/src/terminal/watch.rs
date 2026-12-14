@@ -254,11 +254,12 @@ impl Terminals {
 impl Terminals {
     /// The watched command of session `thread` whose notice can still wake it, named for a parent to read: its name,
     /// or its id, and "awaiting approval" when the person has not answered it. None: no notice will come. While one
-    /// can, an idle linked session is still at work ([`Watch::pending`]).
+    /// can, an idle linked session is still at work ([`Watch::pending`]). With several, the most recently started
+    /// one: the command the session waits on now, not an older one still in flight.
     pub(crate) fn pending_watch(&self, scope: &str, thread: &str, limit: WatchNoticeLimit) -> Option<String> {
         let registry = self.0.lock().unwrap_or_else(|p| p.into_inner());
         let room = registry.watch_budget.has_room(thread, limit);
-        registry.entries.iter().find_map(|entry| {
+        let pending = registry.entries.iter().enumerate().filter_map(|(order, entry)| {
             if entry.scope != scope || entry.thread != thread {
                 return None;
             }
@@ -271,12 +272,15 @@ impl Terminals {
                 "" => state.info.id.clone(),
                 name => name.to_string(),
             };
-            Some(if state.info.status == "awaitingUser" {
+            let started = state.info.started_at.unwrap_or(state.info.created_at);
+            let label = if state.info.status == "awaitingUser" {
                 format!("{name} (awaiting approval)")
             } else {
                 name
-            })
-        })
+            };
+            Some(((started, order), label))
+        });
+        pending.max_by_key(|(key, _)| *key).map(|(_, label)| label)
     }
 }
 

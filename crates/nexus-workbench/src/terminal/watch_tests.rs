@@ -390,6 +390,47 @@ fn a_command_kept_running_is_not_waited_for_but_a_staged_one_is_named() {
 }
 
 #[test]
+fn the_session_waits_on_its_most_recently_started_watch() {
+    let terminals = test_terminals("", &["t"]);
+    let start = |name: &str, started_at: i64| {
+        let entry = terminals
+            .stage(
+                "",
+                "t",
+                std::path::PathBuf::from("/unused"),
+                &serde_json::json!({"command": "echo hi", "request_id": name}),
+            )
+            .expect("stage");
+        let mut state = entry.state();
+        state.watch.requested = true;
+        state.info.name = name.into();
+        state.info.status = "running".into();
+        state.info.started_at = Some(started_at);
+        drop(state);
+        entry
+    };
+    let old = start("old build", 1_000);
+    let new = start("new build", 2_000);
+    assert_eq!(pending_name(&terminals), Some("new build".into()));
+
+    // An older command staged after the newer one started still loses to it.
+    let late = start("late stage", 500);
+    assert_eq!(pending_name(&terminals), Some("new build".into()));
+
+    // Once the newest is read, the next most recent is what the session waits on.
+    new.state().watch.saw_end();
+    assert_eq!(pending_name(&terminals), Some("old build".into()));
+    old.state().watch.saw_end();
+    assert_eq!(pending_name(&terminals), Some("late stage".into()));
+    late.state().watch.saw_end();
+    assert_eq!(pending_name(&terminals), None);
+}
+
+fn pending_name(terminals: &Terminals) -> Option<String> {
+    terminals.pending_watch("", "t", WatchNoticeLimit::default())
+}
+
+#[test]
 fn a_notice_is_pending_from_the_run_until_it_is_sent_or_can_not_come() {
     let terminals = test_terminals("", &["t"]);
     let entry = staged(&terminals, "t");
