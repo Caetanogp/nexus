@@ -365,18 +365,7 @@ impl Workspace {
             .flatten();
         let pulls = rollup.as_ref().map(|rollup| &rollup.aggregate).or(own.as_deref());
         let ended = pulls.is_some_and(|pulls| pulls.ended());
-        // A narrow sidebar sheds the count before the title shrinks (`row_pull_fit.rs`); the mark stays.
-        let tail = super::row_pull_fit::Tail {
-            agent: agent_name,
-            local,
-            machine: machine_state.is_some(),
-            children: (family.children > 0).then_some(family.children),
-            pinned: session.pinned,
-        };
-        let pull = pulls.map(|pulls| {
-            let room = |count: &str| super::row_pull_fit::count_fits(self.sidebar_width(), indent, tail, count);
-            pull_marks(&session.id, pulls, room, palette)
-        });
+        let pull = pulls.map(|pulls| pull_marks(&session.id, pulls, palette));
         // A parent's caret, after its title (canon `session_row` "parent-chevron": "⌄ after a parent's title"), then how
         // many subsessions sit under it, as a project's head counts its sessions. The caret folds them under the row.
         let parent_caret = (family.children > 0).then(|| {
@@ -1900,21 +1889,15 @@ impl Workspace {
 }
 
 /// The session's pull requests before its state (canon `session_row` `pr`): the [`pull_mark`] of all of them at 14px
-/// (`nexus_pull_requests::aggregate`, so one merged among open ones never reads as done), and with several, how many
-/// are open ("2/3") in the row's hint, when `room` says the count fits. The row's card lists every one in words.
-fn pull_marks(
-    thread_id: &str,
-    pulls: &nexus_pull_requests::aggregate::Aggregate,
-    room: impl Fn(&str) -> bool,
-    palette: Palette,
-) -> AnyElement {
+/// (`nexus_pull_requests::aggregate`, so one merged among open ones never reads as done). The row shows no count: with
+/// several, the tooltip says how many are open, and the row's card lists every one in words.
+fn pull_marks(thread_id: &str, pulls: &nexus_pull_requests::aggregate::Aggregate, palette: Palette) -> AnyElement {
     let mark = pull_mark(
         SharedString::from(format!("session-pull-{thread_id}")),
         &pulls.lead,
         14.,
         palette,
     );
-    let count = pulls.count().filter(|count| room(count));
     let tip = pulls.count_text();
     let selector = format!("session-pulls-{thread_id}");
     h_flex()
@@ -1924,7 +1907,6 @@ fn pull_marks(
         .items_center()
         .gap(px(4.))
         .child(mark)
-        .children(count.map(|count| hint(count, palette)))
         .when_some(tip, |marks, tip| {
             marks.tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx))
         })
