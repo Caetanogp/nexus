@@ -3273,9 +3273,13 @@ impl Workspace {
         if let Some(session) = self.code_session()
             && let Some(request) = session.action_requests.first()
         {
-            return view
-                .action_card
-                .render(request, session.action_requests.len(), palette, cx);
+            return super::action_card::render_action_card(
+                &view.action_card,
+                request,
+                session.action_requests.len(),
+                palette,
+                cx,
+            );
         }
         // A request for a secret comes before the agent's questions, as in the Nexus app.
         if let Some(request) = self.open_secret_request() {

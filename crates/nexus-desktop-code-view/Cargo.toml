@@ -20,6 +20,9 @@ nexus-desktop-sessions = { path = "../nexus-desktop-sessions" }
 nexus-desktop-composer = { path = "../nexus-desktop-composer" }
 # A turn's changed files (`answer_files.rs`).
 nexus-workbench = { path = "../nexus-workbench", features = ["opencode"] }
+# The automatic Browser's rules (`auto_browser.rs`).
+nexus-desktop-services = { path = "../nexus-desktop-services" }
+tokio = { version = "=1.53.3", features = ["rt-multi-thread", "sync", "time", "process", "io-util", "macros"] }
 # A move that waited on a page that never came.
 log = { version = "=0.4.35", features = ["std"] }
 

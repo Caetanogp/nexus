@@ -13,113 +13,73 @@ use super::Workspace;
 use super::code_dock::{answer_button, card, card_head};
 use crate::palette::Palette;
 
-pub(super) struct ActionCard {
-    request: Option<String>,
-    focus: FocusHandle,
-    sending: bool,
-}
+pub(super) use nexus_desktop_code_view::action_card::ActionCard;
 
-impl ActionCard {
-    pub fn new(cx: &mut App) -> Self {
-        Self {
-            request: None,
-            focus: cx.focus_handle(),
-            sending: false,
-        }
-    }
-
-    /// Shows `request`, the open session's oldest: a new one takes the focus when `take_focus`. Answers true when the
-    /// card held the focus and has nothing left to show, so the composer should get it back.
-    pub fn follow(&mut self, request: Option<String>, take_focus: bool, window: &mut Window, cx: &mut App) -> bool {
-        if self.request == request {
-            return false;
-        }
-        let restore_focus = request.is_none() && self.focus.contains_focused(window, cx);
-        self.request = request;
-        self.sending = false;
-        if self.request.is_some() && take_focus {
-            self.focus.focus(window, cx);
-        }
-        restore_focus
-    }
-
-    /// Marks an answer as on its way; false when one already is.
-    pub fn send(&mut self) -> bool {
-        !std::mem::replace(&mut self.sending, true)
-    }
-
-    /// The answer to `request` came back: the card takes answers again.
-    pub fn sent(&mut self, request: &str) {
-        if self.request.as_deref() == Some(request) {
-            self.sending = false;
-        }
-    }
-
-    pub fn render(
-        &self,
-        request: &ActionRequest,
-        count: usize,
-        palette: Palette,
-        cx: &mut Context<Workspace>,
-    ) -> AnyElement {
-        let sending = self.sending;
-        card(palette)
-            .id("action-request-card")
-            .track_focus(&self.focus)
-            .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
-                let mods = event.keystroke.modifiers;
-                // The session-start card's keys: Esc declines, Ctrl/⌘↵ approves.
-                let approve = shortcut(ChoiceKey {
-                    key: &event.keystroke.key,
-                    control: mods.control,
-                    command: mods.platform,
-                    alt: mods.alt,
-                    shift: mods.shift,
-                    ..Default::default()
-                })
-                .map(|choice| choice == Preference::New);
-                if let Some(approve) = approve {
-                    cx.stop_propagation();
-                    this.answer_action_request(approve, cx);
-                }
-            }))
-            .child(
-                h_flex()
-                    .gap(px(8.))
-                    .child(
-                        div()
-                            .flex_1()
-                            .child(card_head(Lucide::TriangleAlert, request.question.clone(), palette)),
+/// The card over the composer for `request`, the open session's oldest of `count`.
+pub(super) fn render_action_card(
+    action: &ActionCard,
+    request: &ActionRequest,
+    count: usize,
+    palette: Palette,
+    cx: &mut Context<Workspace>,
+) -> AnyElement {
+    let sending = action.sending;
+    card(palette)
+        .id("action-request-card")
+        .track_focus(&action.focus)
+        .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
+            let mods = event.keystroke.modifiers;
+            // The session-start card's keys: Esc declines, Ctrl/⌘↵ approves.
+            let approve = shortcut(ChoiceKey {
+                key: &event.keystroke.key,
+                control: mods.control,
+                command: mods.platform,
+                alt: mods.alt,
+                shift: mods.shift,
+                ..Default::default()
+            })
+            .map(|choice| choice == Preference::New);
+            if let Some(approve) = approve {
+                cx.stop_propagation();
+                this.answer_action_request(approve, cx);
+            }
+        }))
+        .child(
+            h_flex()
+                .gap(px(8.))
+                .child(
+                    div()
+                        .flex_1()
+                        .child(card_head(Lucide::TriangleAlert, request.question.clone(), palette)),
+                )
+                .when(count > 1, |row| row.child(format!("{count} requests"))),
+        )
+        .child(div().text_color(palette.muted).child(request.detail.clone()))
+        .child(
+            div()
+                .text_color(palette.muted)
+                .child(format!("This session's agent asks to run {}.", request.action)),
+        )
+        .child(
+            h_flex()
+                .gap(px(8.))
+                .justify_end()
+                .child(
+                    answer_button("action-decline", "Decline  Esc", false, !sending, palette)
+                        .on_click(cx.listener(|this, _, _, cx| this.answer_action_request(false, cx))),
+                )
+                .child(
+                    answer_button(
+                        "action-approve",
+                        if sending { "Working…" } else { "Approve  Ctrl/⌘↵" },
+                        true,
+                        !sending,
+                        palette,
                     )
-                    .when(count > 1, |row| row.child(format!("{count} requests"))),
-            )
-            .child(div().text_color(palette.muted).child(request.detail.clone()))
-            .child(
-                div()
-                    .text_color(palette.muted)
-                    .child(format!("This session's agent asks to run {}.", request.action)),
-            )
-            .child(
-                h_flex()
-                    .gap(px(8.))
-                    .justify_end()
-                    .child(
-                        answer_button("action-decline", "Decline  Esc", false, !sending, palette)
-                            .on_click(cx.listener(|this, _, _, cx| this.answer_action_request(false, cx))),
-                    )
-                    .child(
-                        answer_button(
-                            "action-approve",
-                            if sending { "Working…" } else { "Approve  Ctrl/⌘↵" },
-                            true,
-                            !sending,
-                            palette,
-                        )
-                        .on_click(cx.listener(|this, _, _, cx| this.answer_action_request(true, cx))),
-                    ),
-            )
-            .into_any_element()
-    }
+                    .on_click(cx.listener(|this, _, _, cx| this.answer_action_request(true, cx))),
+                ),
+        )
+        .into_any_element()
 }
 
 #[cfg(test)]

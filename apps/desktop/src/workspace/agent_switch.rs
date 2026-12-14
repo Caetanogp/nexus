@@ -9,19 +9,10 @@ use nexus_workbench::event::{Effort, Via};
 use serde_json::json;
 
 use super::new_code::LaunchRow;
-use super::runs::{Runs, Source};
 use super::{View, Workspace};
 use crate::palette::Palette;
 
-pub(super) struct PendingSwitch {
-    pub target: AgentSwitch,
-    source: Source,
-    pub(super) runs: Runs,
-    pub busy: bool,
-    pub skip_notice: bool,
-    error: Option<String>,
-    context_tokens: Option<u64>,
-}
+pub(super) use nexus_desktop_code_view::agent_switch::PendingSwitch;
 
 impl Workspace {
     pub(super) fn request_agent_switch(&mut self, row: LaunchRow, effort: Option<Effort>, cx: &mut Context<Self>) {

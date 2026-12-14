@@ -10,26 +10,7 @@ use super::{View, Workspace};
 use crate::agents::modes::MODES;
 use crate::palette::Palette;
 
-pub(super) struct StartCard {
-    request: Option<String>,
-    focus: FocusHandle,
-    sending: bool,
-    details: bool,
-    options: bool,
-    problem: Option<SharedString>,
-}
-impl StartCard {
-    pub fn new(cx: &mut App) -> Self {
-        Self {
-            request: None,
-            focus: cx.focus_handle(),
-            sending: false,
-            details: false,
-            options: false,
-            problem: None,
-        }
-    }
-}
+pub(super) use nexus_desktop_code_view::start_card::StartCard;
 impl Workspace {
     pub(super) fn follow_session_start(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let request = self
