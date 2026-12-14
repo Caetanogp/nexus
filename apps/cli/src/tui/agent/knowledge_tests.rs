@@ -42,6 +42,72 @@ fn only_the_staff_build_suggests_triage() {
     assert_eq!(errors.contains("nexus triage"), cfg!(feature = "staff"), "{errors}");
 }
 
+/// The overview and the product topic never call Nexus an AI gateway: Nexus Gateway is inside Nexus.
+#[test]
+fn no_topic_about_nexus_calls_it_an_ai_gateway() {
+    for name in ["overview", "about-nexus"] {
+        let text = read(name, &offline).1;
+        assert!(!text.to_lowercase().contains("ai gateway"), "{name}: {text}");
+    }
+}
+
+/// The Assistant's export: no topic or alias about this CLI agent, no live `status`, no staff-only text in any
+/// build, and every alias leads to a topic it has.
+#[test]
+fn the_export_is_what_every_customer_s_assistant_may_read() {
+    let export = export();
+    assert_eq!(export["version"], 1);
+    let names: Vec<&str> = export["topics"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|topic| topic["name"].as_str())
+        .collect();
+    let expected: Vec<&str> = topic_names()
+        .into_iter()
+        .filter(|name| !NOT_EXPORTED.contains(name))
+        .collect();
+    assert_eq!(names, expected, "every topic but the agent's own, in index order");
+    assert!(names.contains(&"about-nexus") && !names.contains(&"agent") && !names.contains(&"session"));
+    for topic in export["topics"].as_array().into_iter().flatten() {
+        let text = topic["text"].as_str().unwrap_or("");
+        assert!(
+            !text.contains("nexus triage") && !text.contains("{{"),
+            "{}",
+            topic["name"]
+        );
+        assert!(!topic["covers"].as_str().unwrap_or("").is_empty());
+    }
+    let aliases = export["aliases"].as_object().expect("aliases is an object");
+    assert_eq!(aliases["model"], "models");
+    for (alias, topic) in aliases {
+        assert!(
+            names.contains(&topic.as_str().unwrap_or("")),
+            "{alias} leads to {topic}"
+        );
+    }
+}
+
+/// `tests/fixtures/knowledge.json` is [`export`] as committed. The Nexus Assistant keeps a pinned copy of it.
+/// The file is the shipped build's export: `grok`, a default feature, adds its agent to the topics' agent lists.
+#[cfg(feature = "grok")]
+#[test]
+fn knowledge_json_is_fresh() {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/knowledge.json");
+    let generated = format!("{}\n", crate::json::pretty(&export()));
+    if std::env::var("NEXUS_WRITE_KNOWLEDGE").as_deref() == Ok("1") {
+        std::fs::write(&path, &generated).expect("write knowledge.json");
+        return;
+    }
+    let committed = std::fs::read_to_string(&path).unwrap_or_default();
+    assert!(
+        committed == generated,
+        "{} is stale. Run `NEXUS_WRITE_KNOWLEDGE=1 cargo test --locked -p nexus-cli knowledge_json_is_fresh` \
+         and commit the file",
+        path.display()
+    );
+}
+
 fn topic_text(name: &str) -> String {
     topics()
         .into_iter()

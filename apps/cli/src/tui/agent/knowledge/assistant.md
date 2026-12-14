@@ -2,8 +2,8 @@
 
 Each person has an assistant of their own, with its memory and its saved model.
 The apps call it Nexus, the first row of the sidebar. In Slack it is `@nexus`.
-It is not you. You are the coding agent of this session. See the three agents in `overview`.
-Read this page when the person asks about `@nexus`. Slack, routines and the inbox are in `slack-and-inbox`.
+It is not the Nexus agent, the coding agent of the `nexus` CLI and of Code sessions. See the three agents in `overview`.
+Read this page when the person asks about the assistant or `@nexus`. Slack, routines and the inbox are in `slack-and-inbox`.
 
 ## The assistant
 
@@ -33,7 +33,7 @@ nexus agent chat                                       # one conversation, in a 
 - Voice mode needs Gateway's speech-to-text service. Without it, voice mode is off.
 - Dictation is free. Nexus's own voice for the answers costs about 4.5 cents a minute, from the free start or the balance.
 - When the balance or a budget does not cover it, Nexus answers with the device's voice. Nothing else stops.
-- Do not answer for it, and do not claim its memory. Ask it with the command when the person wants its answer.
+- The Nexus agent does not answer for it or claim its memory. It asks with `nexus agent ask` when the person wants the assistant's answer.
 
 ## On the phone
 
