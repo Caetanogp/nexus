@@ -29,23 +29,8 @@ use crate::i18n::tr;
 pub(super) use crate::models::queued_edit::{Before, LEFT_QUEUE, can_save, changed, edit_key};
 use crate::palette::Palette;
 pub(super) use crate::ui::queued_edit::{RESTING_OPACITY, edit_head, editing_row, hold_note, save_pill};
-
-/// A queued message being rewritten in the composer. While it lives, the queue holds.
-pub(super) struct QueuedEdit {
-    hold: QueueHold,
-    /// The message as the edit found it, to tell an unchanged Save.
-    before: Before,
-    /// The person's draft, kept here when the place has no drafts store to park it in.
-    stashed: Option<ParkedDraft>,
-    /// A Save with files or images is on its way.
-    saving: bool,
-}
-
-impl QueuedEdit {
-    pub(super) fn seq(&self) -> i64 {
-        self.hold.seq()
-    }
-}
+pub(super) use nexus_desktop_code_view::queued_edit::QueuedEdit;
+pub(super) use nexus_desktop_composer::parked_draft::carried;
 
 /// How the edit ends.
 enum Outcome {
@@ -55,25 +40,6 @@ enum Outcome {
     Save(String),
     /// A `wb_queue_edit` with files or images already rewrote it and let the queue go.
     Saved,
-}
-
-/// The draft the edit shows when the message left the queue: the edit first, then the person's own words and files.
-pub(super) fn carried(edit: ParkedDraft, mine: ParkedDraft) -> ParkedDraft {
-    let text = match (edit.text.trim(), mine.text.trim()) {
-        (_, "") => edit.text,
-        ("", _) => mine.text,
-        _ => format!("{}\n\n{}", edit.text, mine.text),
-    };
-    let mut images = edit.images;
-    images.extend(mine.images);
-    let mut files = edit.files;
-    files.extend(mine.files);
-    ParkedDraft {
-        text,
-        images,
-        files,
-        problem: None,
-    }
 }
 
 impl Workspace {
@@ -351,10 +317,6 @@ impl Workspace {
         )
     }
 }
-
-#[cfg(test)]
-#[path = "queued_edit_tests.rs"]
-mod tests;
 
 #[cfg(test)]
 #[path = "queued_edit_view_tests.rs"]

@@ -1,5 +1,3 @@
-// Not `super::*`: that brings `gpui_kit::test`, which takes the place of `#[test]`.
-// The edit's rules are tested in `nexus_desktop_models::queued_edit`.
 use super::{ParkedDraft, carried};
 
 fn draft(text: &str) -> ParkedDraft {

@@ -1,4 +1,5 @@
 use super::*;
+use nexus_workbench::composer_drafts::ComposerDraft;
 fn attachment(name: &str) -> Attachment {
     crate::attachments::persisted_attachment(name.into(), None, Arc::new(name.as_bytes().to_vec()))
 }

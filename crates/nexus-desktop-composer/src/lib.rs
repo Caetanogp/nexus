@@ -14,6 +14,7 @@ pub mod menu;
 pub mod message_actions;
 pub mod message_editor;
 pub mod message_versions;
+pub mod parked_draft;
 pub mod picker;
 pub mod sent_files;
 pub mod slash_menu;
