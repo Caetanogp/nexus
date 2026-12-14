@@ -469,6 +469,8 @@ fn a_new_project_does_not_take_the_folders_that_share_its_repositories(cx: &mut 
 
 #[gpui_kit::test]
 fn a_clone_that_only_shares_a_repository_is_not_the_project_s_copy(cx: &mut TestAppContext) {
+    // The set-up dialog reads the agents; a fixture answers here instead of waking the test from a runtime thread.
+    let _agents = crate::code_run::fixture_agents(Vec::new());
     let (workspace, backend, cx) = fixture(cx);
     crate::projects_mode::save(&scope("own", "p1"), Mode::Gateway).unwrap();
     read(&workspace, account("own", "p1"), cx);
