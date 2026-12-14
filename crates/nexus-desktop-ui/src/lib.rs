@@ -16,6 +16,7 @@ pub mod composer_parts;
 pub mod crew_route;
 pub mod dock_pieces;
 pub mod external_link;
+pub mod facet;
 pub mod file_icons;
 pub mod find_bar;
 pub mod floating_dock;
