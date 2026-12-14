@@ -40,6 +40,7 @@ mod cloud_default;
 #[path = "cloud_default_view_tests.rs"]
 mod cloud_default_view_tests;
 mod cloud_memory;
+mod cloud_questions;
 #[cfg(test)]
 #[path = "cloud_stale_tests.rs"]
 mod cloud_stale_tests;
