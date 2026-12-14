@@ -6,6 +6,7 @@ use std::collections::HashMap;
 use super::{code_title, controlled_from, fork_points, session_share, working_times};
 
 pub(super) struct CodeSessionState {
+    pub(super) card_input: super::card_input::CardInput,
     /// The open session's transcript, a view of its own (`code_view/transcript_view.rs`).
     pub(super) transcript: gpui_kit::Entity<super::code_view::CodeTranscript>,
     /// Running clocks, by session: they outlive the views that navigation replaces (`working_times.rs`).
@@ -45,8 +46,12 @@ pub(super) struct CodeSessionState {
 }
 
 impl CodeSessionState {
-    pub(super) fn new(transcript: gpui_kit::Entity<super::code_view::CodeTranscript>) -> Self {
+    pub(super) fn new(
+        transcript: gpui_kit::Entity<super::code_view::CodeTranscript>,
+        window: &gpui_kit::Window,
+    ) -> Self {
         CodeSessionState {
+            card_input: super::card_input::CardInput::new(window),
             transcript,
             working_times: Default::default(),
             session_share: None,
