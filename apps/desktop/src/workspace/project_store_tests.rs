@@ -410,7 +410,7 @@ fn a_refused_rename_comes_back_with_its_line(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn folders_link_by_remote_and_the_rest_stay_on_this_computer(cx: &mut TestAppContext) {
+fn linked_folders_join_their_project_and_the_rest_stay_on_this_computer(cx: &mut TestAppContext) {
     let (workspace, backend, cx) = fixture(cx);
     crate::projects_mode::save(&scope("links", "p1"), Mode::Gateway).unwrap();
     read(&workspace, account("links", "p1"), cx);
@@ -422,6 +422,8 @@ fn folders_link_by_remote_and_the_rest_stay_on_this_computer(cx: &mut TestAppCon
             folder("l-notes", Some("https://github.com/me/notes"), false),
             folder("l-plain", None, false),
         ];
+        workspace.groups.groups.set_gateway_link("l-web", "web");
+        workspace.groups.groups.set_gateway_link("l-pay", "pay");
         cx.notify();
     });
     workspace.read_with(cx, |workspace, cx| {
@@ -443,23 +445,43 @@ fn folders_link_by_remote_and_the_rest_stay_on_this_computer(cx: &mut TestAppCon
 }
 
 #[gpui_kit::test]
+fn a_new_project_does_not_take_the_folders_that_share_its_repositories(cx: &mut TestAppContext) {
+    let (workspace, backend, cx) = fixture(cx);
+    crate::projects_mode::save(&scope("no-take", "p1"), Mode::Gateway).unwrap();
+    read(&workspace, account("no-take", "p1"), cx);
+    answer(&backend, Ok(seeded()), cx);
+    // Folders that were here before Web App and Payments API listed their repositories.
+    workspace.update_in(cx, |workspace, _, cx| {
+        workspace.projects = vec![
+            folder("l-web", Some("git@github.com:acme/web.git"), false),
+            folder("l-pay", Some("https://github.com/acme/payments"), false),
+        ];
+        cx.notify();
+    });
+    workspace.read_with(cx, |workspace, cx| {
+        let view = workspace.gateway_view(cx).unwrap();
+        assert!(workspace.projects.iter().all(|project| view.owner(project).is_none()));
+        assert!(view.unplaced(), "Import can still offer them");
+    });
+    assert!(drawn(cx, "project-l-web"), "its sessions stay on this computer");
+    assert!(drawn(cx, "project-l-pay"));
+}
+
+#[gpui_kit::test]
 fn a_clone_that_only_shares_a_repository_is_not_the_project_s_copy(cx: &mut TestAppContext) {
     let (workspace, backend, cx) = fixture(cx);
     crate::projects_mode::save(&scope("own", "p1"), Mode::Gateway).unwrap();
     read(&workspace, account("own", "p1"), cx);
     answer(&backend, Ok(seeded()), cx);
-    // A clone of acme/web made for something else: its sessions show in Web App's group.
+    // A clone of acme/web made for something else: it stays on this computer and isn't Web App's copy.
     workspace.update_in(cx, |workspace, _, cx| {
         workspace.projects = vec![folder("l-web", Some("https://github.com/acme/web"), false)];
         cx.notify();
     });
     workspace.read_with(cx, |workspace, cx| {
         let view = workspace.gateway_view(cx).unwrap();
-        assert_eq!(view.owner(&workspace.projects[0]).as_deref(), Some("web"));
-        assert!(
-            !view.own_copy(&workspace.projects[0], "web"),
-            "but it isn't Web App's own copy"
-        );
+        assert_eq!(view.owner(&workspace.projects[0]), None);
+        assert!(!view.own_copy(&workspace.projects[0], "web"));
     });
     // The "+" asks to set the project up, with every repository, not the first one.
     workspace.update_in(cx, |workspace, window, cx| {
@@ -628,6 +650,7 @@ fn a_deleted_project_s_folder_moves_to_this_computer_tagged(cx: &mut TestAppCont
     answer(&backend, Ok(seeded()), cx);
     workspace.update_in(cx, |workspace, _, cx| {
         workspace.projects = vec![folder("l-pay", Some("https://github.com/acme/payments"), false)];
+        workspace.groups.groups.set_gateway_link("l-pay", "pay");
         cx.notify();
     });
     assert!(!drawn(cx, "project-l-pay"), "in its project's group");
@@ -682,6 +705,7 @@ fn a_project_deleted_elsewhere_is_said_once_with_its_tag(cx: &mut TestAppContext
     answer(&backend, Ok(seeded()), cx);
     workspace.update_in(cx, |workspace, _, cx| {
         workspace.projects = vec![folder("l-pay", Some("https://github.com/acme/payments"), false)];
+        workspace.groups.groups.set_gateway_link("l-pay", "pay");
         cx.notify();
     });
     // Web App leaves too, but no folder here was in it: nothing to say about it.

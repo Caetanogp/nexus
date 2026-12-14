@@ -1,7 +1,7 @@
 //! Import local projects into the organization's Gateway projects, with no UI: what happens to each local project. A
-//! folder whose repository is in one project joined it already, by its remote (`project_store::auto_links`); one whose
-//! repository is in several asks which; one whose repository the organization linked, and no project lists, becomes a
-//! new project with it; the rest stay on this computer. Nothing local is deleted. The sheet that runs it is
+//! folder the person put in a project already shows as joined; one whose repository is in one or several projects
+//! links to the one picked (a remote alone never joins it: `project_store::folder_owner`); one whose repository the
+//! organization linked, and no project lists, becomes a new project with it; the rest stay on this computer. Nothing local is deleted. The sheet that runs it is
 //! `workspace/project_import_run.rs`.
 
 use crate::code_sessions::CodeProject;

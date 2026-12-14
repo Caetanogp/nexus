@@ -44,7 +44,8 @@ fn status(value: &str) -> serde_json::Value {
     json!({"status": value, "currentVersion": 4, "verifiedVersion": 4})
 }
 
-/// Gateway mode with the seeded list (`web`, `pay`), each project's status as given, and this computer's folders.
+/// Gateway mode with the seeded list (`web`, `pay`), each project's status as given, and this computer's folders: each
+/// project's own folder is linked to it.
 fn gateway_ready(
     workspace: &Entity<Workspace>,
     backend: &BackendFixture,
@@ -52,7 +53,11 @@ fn gateway_ready(
     pay: &str,
     cx: &mut VisualTestContext,
 ) {
-    workspace.update(cx, |workspace, _| workspace.projects = folders());
+    workspace.update(cx, |workspace, _| {
+        workspace.projects = folders();
+        workspace.groups.groups.set_gateway_link("f-web", "web");
+        workspace.groups.groups.set_gateway_link("f-pay", "pay");
+    });
     gateway(workspace, backend, "acme", cx);
     answer(backend, &setup("web"), Ok(status(web)), cx);
     answer(backend, &setup("pay"), Ok(status(pay)), cx);

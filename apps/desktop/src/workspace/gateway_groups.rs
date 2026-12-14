@@ -1,7 +1,7 @@
 //! Gateway projects as the sidebar's groups (Gateway mode only). Each Gateway project is one group; a folder on this
-//! computer joins it through its link (one repository, one project: `project_store::owner_of`), and a cloud session
-//! joins by its repository. Local projects that match no Gateway project, and plain projects, stay under "On this
-//! computer" as they are. A group is drawn by the same code as a repository's (`render_projects`), with a stand-in
+//! computer joins it only through its link (its set-up dialog, or Import), never by its remote alone, and a cloud
+//! session joins by its repository (`project_store::folder_owner`). Folders in no Gateway project, and plain projects,
+//! stay under "On this computer" as they are. A group is drawn by the same code as a repository's (`render_projects`), with a stand-in
 //! lead, `gw:<id>`, for the Gateway project.
 //!
 //! Pin, order and fold are this computer's. A Gateway project that was never pinned or moved here takes its folders'
@@ -67,11 +67,11 @@ impl<'a> GatewayGroups<'a> {
             .collect()
     }
 
-    /// The Gateway project a Code project's sessions show in: its repository's, when exactly one shown project lists
-    /// it. A hidden project's folders stay on this computer's list.
+    /// The Gateway project a Code project's sessions show in: a folder here only by its link; a copy on another machine
+    /// by its link, else its repository's one shown project. A hidden project's folders stay on this computer's list.
     pub(super) fn owner(&self, project: &CodeProject) -> Option<String> {
-        // A folder the person put in a project (Import) joins it, and so does a cloud machine Gateway started from a
-        // project here (`cloud_default.rs`). Another copy on another machine goes by its repository.
+        // A folder the person put in a project (set-up dialog, Import) joins it, and so does a cloud machine Gateway
+        // started from a project here (`cloud_default.rs`). Another copy on another machine goes by its repository.
         let groups = self.groups;
         let picks = |local: &str| match project.machine.as_deref() {
             None => groups.gateway_link(local).map(str::to_string),
@@ -84,8 +84,9 @@ impl<'a> GatewayGroups<'a> {
     }
 
     /// Whether `member` of Gateway project `id`'s group is the project's own copy: a folder the person put in it (its
-    /// set-up dialog, or Import), or a machine started for it. A folder that joined only because it has one of the
-    /// project's repositories is another clone: the group shows its sessions, but the "+" never starts there.
+    /// set-up dialog, or Import), or a machine started for it. A copy on another machine that joined only because it
+    /// has one of the project's repositories is another clone: the group shows its sessions, but the "+" never starts
+    /// there.
     pub(super) fn own_copy(&self, member: &CodeProject, id: &str) -> bool {
         match member.machine.as_deref() {
             None => self.groups.gateway_link(&member.id) == Some(id),

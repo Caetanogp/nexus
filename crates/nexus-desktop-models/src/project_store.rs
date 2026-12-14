@@ -178,7 +178,9 @@ pub struct AutoLink {
 }
 
 /// The Gateway project a folder belongs to: the one the person put it in (`picks`, local id to Gateway id) while that
-/// project is listed, else its repository's one project.
+/// project is listed. A folder on this computer joins no project by its remote alone: a new project that lists a
+/// repository must not take the sessions of every folder that has it. A copy on another machine with no pick goes by
+/// its repository's one project.
 pub fn folder_owner<'a>(
     projects: &'a [ProjectSummary],
     folder: &CodeProject,
@@ -189,13 +191,13 @@ pub fn folder_owner<'a>(
     {
         return Some((project, true));
     }
+    folder.machine.as_ref()?;
     let key = remotes_key(&folder.remotes)?;
     owner_of(projects, &key).map(|owner| (owner, false))
 }
 
-/// The links `projects` and this computer's folders make: each folder the person put in a project, then each whose
-/// remote names a repository exactly one project lists. A folder with no remote, or one no project (or two) lists, and
-/// no pick, has none.
+/// The links `projects` and this computer's folders make: each folder the person put in a project (`folder_owner`).
+/// A folder with no pick has none, whatever its remote.
 pub fn auto_links(
     projects: &[ProjectSummary],
     local: &[CodeProject],
