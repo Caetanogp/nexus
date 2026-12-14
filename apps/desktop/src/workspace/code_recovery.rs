@@ -5,6 +5,7 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::v_flex;
 use gpui_kit::prelude::*;
 use gpui_kit::*;
+use nexus_desktop_code_view::nav::NavView as _;
 
 use super::{Auth, View, Workspace};
 use crate::code::CodeStore;

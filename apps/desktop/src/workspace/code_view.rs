@@ -15,6 +15,7 @@ use gpui_kit::component::text::TextViewState;
 use gpui_kit::component::{Icon, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
+use nexus_desktop_code_view::nav::NavView as _;
 pub(super) use nexus_desktop_composer::message_actions::{MessageAction, action_now, can_act_on};
 pub(super) use nexus_desktop_composer::tool_rows::{
     ASK_TO_FIX, ask_line, ask_verb, fix_request, step_row, tool_mark, tool_row, tool_verb,

@@ -1,0 +1,24 @@
+# Nexus Desktop's open Code session view (`apps/desktop/ARCHITECTURE.md`, step 8). It starts with what the transcript
+# shows while the reader is scrolled up and the keys that move from prompt to prompt; the view's state and the view
+# follow. Every dependency at the app's versions.
+[package]
+name = "nexus-desktop-code-view"
+description = "Nexus Desktop's open Code session: its transcript's scrollback and keys."
+version = "0.1.0"
+edition = "2024"
+rust-version.workspace = true
+publish = false
+license = "MIT"
+
+[dependencies]
+gpui-kit = { version = "=0.9.0", features = ["tree-sitter-languages"] }
+# The pinned prompt's floating ground and the palette.
+nexus-desktop-ui = { path = "../nexus-desktop-ui" }
+# The transcript's blocks (`code::Block`).
+nexus-desktop-sessions = { path = "../nexus-desktop-sessions" }
+# A move that waited on a page that never came.
+log = { version = "=0.4.35", features = ["std"] }
+
+[dev-dependencies]
+# GPUI's test platform for the pinned prompt's drawing test (`scrollback.rs`).
+gpui-pre = { version = "=0.3.11", features = ["test-support"] }

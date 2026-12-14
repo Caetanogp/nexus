@@ -5763,6 +5763,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "nexus-desktop-code-view"
+version = "0.1.0"
+dependencies = [
+ "gpui-kit",
+ "gpui-pre",
+ "log",
+ "nexus-desktop-sessions",
+ "nexus-desktop-ui",
+]
+
+[[package]]
 name = "nexus-desktop-command-tray"
 version = "0.1.0"
 dependencies = [
@@ -5870,6 +5881,7 @@ dependencies = [
  "nexus-credentials",
  "nexus-desktop-agents",
  "nexus-desktop-chat-bar",
+ "nexus-desktop-code-view",
  "nexus-desktop-command-tray",
  "nexus-desktop-composer",
  "nexus-desktop-core",
