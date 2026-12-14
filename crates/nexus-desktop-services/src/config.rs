@@ -160,9 +160,10 @@ fn path(name: &str) -> Option<OsString> {
 
 // Web views
 
-/// `NEXUS_CEF_SANDBOX=1` asks for the browser engine's sandbox.
-pub fn cef_sandbox_on() -> bool {
-    is(CEF_SANDBOX, "1")
+/// `NEXUS_CEF_SANDBOX` as read by [`crate::cef_sandbox::switch`]: `Some(false)` turns the browser engine's sandbox
+/// off, and `None` (unset) leaves it on where the system can run it.
+pub fn cef_sandbox_switch() -> Option<bool> {
+    crate::cef_sandbox::switch(std::env::var(CEF_SANDBOX).ok().as_deref())
 }
 
 /// The web self-test mode as written (`surface`, `surface-cpu`), if set to valid text.

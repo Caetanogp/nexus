@@ -1084,34 +1084,26 @@ fn start_engine() -> bool {
     started
 }
 
-/// Whether Chromium's processes run in its sandbox. Off unless `NEXUS_CEF_SANDBOX=1`: it is opt-in while people try it,
-/// and a later change turns it on by default.
+/// Whether Chromium's processes run in its sandbox ([`nexus_desktop_services::cef_sandbox::decide`]). On by default on
+/// Linux; `NEXUS_CEF_SANDBOX=0` turns it off.
 ///
-/// When asked for on Linux, it is on if the kernel lets an unprivileged process make the namespaces Chromium's sandbox
-/// uses ([`namespace_sandbox_works`]). Without them, Chromium wants `chrome-sandbox` installed setuid root, which a
-/// package unpacked by the person cannot be, and it aborts rather than run unsandboxed: no page would open. So there the
-/// pages run without it, and the log says so. macOS and Windows keep it off: there each helper process must link CEF's
-/// sandbox library first.
+/// On Linux it is on if the kernel lets an unprivileged process make the namespaces Chromium's sandbox uses
+/// ([`namespace_sandbox_works`]). With them, Chromium needs no `chrome-sandbox` helper, so the packages leave it out.
+/// Without them, Chromium wants `chrome-sandbox` installed setuid root, which a package unpacked by the person cannot
+/// be, and it aborts rather than run unsandboxed: no page would open. So there the pages run without it, and the log
+/// says so once: the host calls this once, when it starts CEF. macOS and Windows keep it off: there each helper
+/// process must link CEF's sandbox library first.
 fn sandbox_on() -> bool {
-    if !nexus_desktop_services::config::cef_sandbox_on() {
-        return false;
-    }
+    use nexus_desktop_services::cef_sandbox;
+    let switch = nexus_desktop_services::config::cef_sandbox_switch();
     #[cfg(target_os = "linux")]
-    {
-        let works = namespace_sandbox_works();
-        if !works {
-            eprintln!(
-                "nexus web host: Chromium's sandbox cannot start here (no usable user namespaces), so pages run \
-                 without it"
-            );
-        }
-        works
-    }
+    let sandbox = cef_sandbox::decide(switch, true, namespace_sandbox_works);
     #[cfg(not(target_os = "linux"))]
-    {
-        eprintln!("nexus web host: NEXUS_CEF_SANDBOX=1 has no effect on this platform yet");
-        false
+    let sandbox = cef_sandbox::decide(switch, false, || false);
+    if let Some(notice) = sandbox.notice(switch) {
+        eprintln!("{notice}");
     }
+    sandbox.on()
 }
 
 /// Whether Chromium's namespace sandbox can start here. A child process makes the checks Chromium's zygote host makes

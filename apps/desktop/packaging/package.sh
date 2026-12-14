@@ -70,7 +70,7 @@ mkdir -p "$out"
 
 # CEF's files a running app needs. The rest of the distribution is for building (headers, the wrapper's sources,
 # cmake files), or `chrome-sandbox`, the setuid helper. A package cannot install it setuid root, and an unprivileged
-# copy makes Chromium abort, so Linux uses the namespace sandbox instead, when asked for (`sandbox_on` in
+# copy makes Chromium abort, so Linux uses the namespace sandbox instead, which needs no helper (`sandbox_on` in
 # crates/nexus-desktop-web/src/host.rs).
 copy_cef_runtime() {
   local from="$1" to="$2"

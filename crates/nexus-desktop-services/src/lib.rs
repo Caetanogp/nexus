@@ -21,6 +21,7 @@ pub mod browser_calls;
 pub mod canon_keys;
 pub mod canon_preview;
 pub mod catalog;
+pub use nexus_desktop_core::cef_sandbox;
 pub mod channel;
 pub mod client_notices;
 pub mod clock;

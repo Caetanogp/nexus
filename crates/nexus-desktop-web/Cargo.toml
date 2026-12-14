@@ -21,7 +21,7 @@ nexus-browser = { path = "../nexus-browser" }
 nexus-desktop-ui = { path = "../nexus-desktop-ui" }
 nexus-desktop-services = { path = "../nexus-desktop-services" }
 # Pages render in CEF, Chromium's embedding framework, off screen: Chromium paints each frame into a buffer that GPUI
-# draws as an image. Prototype: no Chromium sandbox yet.
+# draws as an image. Chromium's sandbox runs on Linux only (`sandbox_on` in `src/host.rs`).
 cef = { version = "=156.3.0", default-features = false }
 # A page's frame as a GPUI image: GPUI's own versions.
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp"] }

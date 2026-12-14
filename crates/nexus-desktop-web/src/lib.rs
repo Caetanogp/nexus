@@ -17,7 +17,7 @@
 //!   buttons, the cursor), `page_drag.rs` (a drag inside the page), `file_drag.rs` (files dragged onto a
 //!   session browser's page) and `popup.rs` (a `<select>`'s open list).
 //!
-//! Prototype limits: Chromium's sandbox opt-in and Linux only (`host::sandbox_on`), frames copied through the CPU and a
+//! Prototype limits: Chromium's sandbox on Linux only (`host::sandbox_on`), frames copied through the CPU and a
 //! memory file on macOS and Windows (GPU frames are Linux only), a `<select>`'s open list is drawn on CPU frames only,
 //! no context menu, no input method (composed text), and the page's `window.nexus` bridge is not wired yet.
 

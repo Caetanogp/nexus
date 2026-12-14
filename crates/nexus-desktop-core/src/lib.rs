@@ -29,6 +29,7 @@ pub mod agent_watches;
 pub mod app;
 pub mod atomic_file;
 pub mod cache;
+pub mod cef_sandbox;
 pub mod chat;
 pub mod chat_rewind;
 pub mod chat_width;

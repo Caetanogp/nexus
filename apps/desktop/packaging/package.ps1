@@ -67,7 +67,7 @@ $pdb = @("$bin.pdb", "$($bin.Replace('-', '_')).pdb") | ForEach-Object { Join-Pa
 if (-not $pdb) { throw "no $bin's .pdb in $targetDir\$buildProfile; the profile must keep debug info" }
 Compress-Archive -Path $pdb -DestinationPath (Join-Path $out "$name.pdb.zip")
 
-# CEF's files a running app needs. The rest is for building, or for the Chromium sandbox, which this build turns off.
+# CEF's files a running app needs. The rest is for building, or for the Chromium sandbox, which stays off on Windows.
 # Of the locales, only English: see `locale` in crates/nexus-desktop-web/src/host.rs.
 $skip = @('include', 'libcef_dll', 'cmake', 'CMakeLists.txt', 'archive.json', 'chrome-sandbox', 'locales')
 Get-ChildItem -Path $libcef.DirectoryName | Where-Object {
