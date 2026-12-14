@@ -82,6 +82,17 @@ pub fn free(summary: &ThreadSummary, children: &[ThreadSummary]) -> bool {
             .any(|child| !child.archived && (child.status.busy() || committed(child)))
 }
 
+/// Whether the agent's plan still has a step to do: its latest plan (`plan_steps`) has a step not completed, and the
+/// agent wrote that plan at or after `acted`, the person's last message ([`ThreadSummary::acted`]). A plan written
+/// before that message is stale: the person has moved on, so it does not hold the session in the list.
+pub fn plan_open(plan: &crate::plan_steps::Plan, acted: i64) -> bool {
+    plan.updated_at.is_some_and(|at| at >= acted)
+        && plan
+            .steps
+            .iter()
+            .any(|step| step.status != crate::plan_steps::StepStatus::Completed)
+}
+
 /// Parse the custom form's local date and time. Reject unreadable, nonexistent, or past times.
 pub fn custom_time<T: chrono::TimeZone>(value: &str, now: chrono::DateTime<T>) -> Option<i64> {
     let local = chrono::NaiveDateTime::parse_from_str(value, "%Y-%m-%dT%H:%M").ok()?;
@@ -108,6 +119,48 @@ pub fn custom_default<T: chrono::TimeZone>(now: chrono::DateTime<T>) -> String {
 mod tests {
     use super::*;
     use crate::event::ThreadStatus;
+    use crate::plan_steps::{Plan, Step, StepStatus};
+
+    fn plan(at: Option<i64>, statuses: &[StepStatus]) -> Plan {
+        let steps = statuses
+            .iter()
+            .enumerate()
+            .map(|(index, status)| Step {
+                content: format!("step {index}"),
+                status: *status,
+                active_form: None,
+                started_at: None,
+                ended_at: None,
+                seq: index as i64,
+            })
+            .collect();
+        Plan {
+            steps,
+            updated_at: at,
+            revisions: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn a_plan_with_a_step_left_holds_the_session() {
+        use StepStatus::{Completed, InProgress, Pending};
+        assert!(plan_open(&plan(Some(20), &[Completed, Pending]), 10), "a step to do");
+        assert!(plan_open(&plan(Some(20), &[InProgress]), 10), "a step under way");
+        assert!(
+            plan_open(&plan(Some(10), &[Pending]), 10),
+            "written at the message itself"
+        );
+        assert!(
+            !plan_open(&plan(Some(20), &[Completed, Completed]), 10),
+            "every step done"
+        );
+        assert!(!plan_open(&plan(Some(20), &[]), 10), "an empty plan");
+        assert!(!plan_open(&plan(None, &[]), 10), "no plan at all");
+        assert!(
+            !plan_open(&plan(Some(5), &[Pending]), 10),
+            "written before the person's last message: stale"
+        );
+    }
 
     #[test]
     fn custom_time_uses_local_time_and_requires_a_future_instant() {

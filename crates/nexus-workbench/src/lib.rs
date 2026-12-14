@@ -2650,7 +2650,8 @@ impl Workbench {
     }
 
     /// Whether the session has no work left (`snooze::free`), read from its and its subsessions' live fields: the
-    /// stored record has none of them.
+    /// stored record has none of them. Its agent's plan must have no step left to do either (`snooze::plan_open`),
+    /// read from its log: settling is rare, so the log is read only here.
     fn free(&self, thread_id: &str) -> Result<bool> {
         let live = |record: ThreadRecord| {
             let mut summary = record.summary;
@@ -2659,7 +2660,11 @@ impl Workbench {
         };
         let summary = live(self.record(thread_id)?);
         let children: Vec<ThreadSummary> = self.reader().children(thread_id)?.into_iter().map(live).collect();
-        Ok(snooze::free(&summary, &children))
+        if !snooze::free(&summary, &children) {
+            return Ok(false);
+        }
+        let plan = plan_steps::derive_plan(&self.reader().events_after(thread_id, 0)?);
+        Ok(!snooze::plan_open(&plan, summary.acted()))
     }
 
     /// Wakes a snoozed session early: its pull request's watch told news (snooze.rs). None when it was not snoozed at
