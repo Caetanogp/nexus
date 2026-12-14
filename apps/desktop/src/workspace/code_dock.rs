@@ -14,11 +14,9 @@
 //!   session's model, effort and permission mode as chips in its toolbar (`effort-menu.tsx`).
 
 use crate::workspace::glass::FloatingGround;
-use std::collections::{HashMap, HashSet};
 
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
-use gpui_kit::component::text::TextViewState;
 use gpui_kit::component::{Icon, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
@@ -52,6 +50,7 @@ pub(super) use crate::ui::dock_pieces::{action_button, effort_chip, queue_line, 
 
 use crate::models::effort::raw_id;
 pub(super) use crate::models::effort::{self, EFFORTS};
+pub(super) use nexus_desktop_code_view::dock::{Dock, Menu, QUESTIONS, plan_title};
 pub(super) use nexus_desktop_composer::marks::chip;
 
 /// The canon's answers to a plan (`canon_transcript.py`, Claude's plan approval), each with the mode it sets. The first
@@ -63,8 +62,6 @@ pub(super) const PLAN_ANSWERS: [(&str, PermissionMode); 3] = [
 ];
 /// The plan's last answer: deny it, with what to change.
 pub(super) const KEEP_PLANNING: &str = "No, keep planning";
-/// How many questions one request carries at most (Claude Code's limit): one answer field each.
-const QUESTIONS: usize = 4;
 /// What a skipped question tells the agent (`question.tsx`).
 const SKIPPED: &str = "The person skipped the question.";
 
@@ -95,216 +92,54 @@ pub(super) fn next_prompt_mode(current: PermissionMode, offered: &[PermissionMod
     nexus_workbench::cycle::next_mode(current, offered).filter(|next| *next != current)
 }
 
-/// The dock's menus.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum Menu {
-    /// The approval's "Always allow" rules.
-    Always,
-    /// The session's model.
-    Model,
-    /// The session's effort, with Fast at its foot.
-    Effort,
-    /// The session's permission mode.
-    Mode,
-}
-
-/// The dock's own state, kept with the open session: the text fields, a question's picks, the open menu.
-pub(super) struct Dock {
-    pub(super) tray_layout: crate::command_tray::Layout,
-    /// The reason sent with Deny.
-    pub(super) reason: Entity<InputState>,
-    /// What to change in a plan, sent with No, keep planning.
-    change: Entity<InputState>,
-    /// Each question's answer of your own, by the question's place.
-    others: Vec<Entity<InputState>>,
-    /// The question request whose fields have been cleared and masked.
-    questions_for: Option<String>,
-    /// The queued message being rewritten in the composer: the queue holds while it is (`queued_edit.rs`).
-    pub(super) queued_edit: Option<super::queued_edit::QueuedEdit>,
-    /// The queued message whose rewrite was just saved: its row's new words fade in (`motion::fade_in`).
-    pub(super) fresh: Option<i64>,
-    /// Queued messages sent now or taken back whose request has not answered: a second press does nothing. A failed
-    /// request clears them (`Workspace::on_code_events`).
-    pub(super) acting: HashSet<i64>,
-    /// Nexus commands typed during the turn, in order: they run when it ends (`slash.rs`).
-    pub(super) commands: Vec<super::slash::QueuedCommand>,
-    /// The options picked, by question.
-    picked: HashMap<String, Vec<String>>,
-    /// The questions answered (also) with your own words.
-    custom: HashMap<String, bool>,
-    /// The request the picks are for: another request starts them again.
-    draft_for: Option<String>,
-    /// The question on the card when there are several; `questions.len()` is the review.
-    step: usize,
-    /// The step changed: the keys go back to the card, off the field the last step hid.
-    refocus: bool,
-    pub(super) permissions: super::permission_queue::PermissionQueue,
-    /// The plan waiting for an answer, as Markdown: its request and its view.
-    plan: Option<(String, Entity<TextViewState>)>,
-    /// The plan bar above the composer shows its whole list.
-    todos_open: bool,
-    pub(super) menu: Option<Menu>,
-    update_refusal: Option<SharedString>,
-    /// The agent's request for a secret (`secret_card.rs`).
-    pub(super) secret: super::secret_card::SecretCard,
-    /// The keys that answer a tool approval (`approval_keys.rs`).
-    pub(super) keys: super::approval_keys::ApprovalKeys,
-    _subscriptions: Vec<Subscription>,
-}
-
-impl Dock {
-    /// The queued message being rewritten, if one is.
-    pub(super) fn rewriting(&self) -> Option<i64> {
-        self.queued_edit.as_ref().map(|edit| edit.seq())
-    }
-
-    pub fn new(window: &mut Window, cx: &mut Context<Workspace>) -> Dock {
-        let reason =
-            cx.new(|cx| InputState::new(window, cx).placeholder(tr("Tell the agent what to do instead (optional)")));
-        let change =
-            cx.new(|cx| InputState::new(window, cx).placeholder(tr("Tell the agent what to change (optional)")));
-        let others: Vec<_> = (0..QUESTIONS)
-            .map(|_| cx.new(|cx| InputState::new(window, cx).placeholder(tr("Write your answer…"))))
-            .collect();
-        let mut subscriptions = vec![
-            cx.subscribe_in(&reason, window, |this, _, event: &InputEvent, window, cx| {
-                // Enter in the reason denies, but not in the moment after the card appears (`approval_keys.rs`).
-                if let InputEvent::PressEnter { shift: false, .. } = event
-                    && !this.approval_arming()
-                {
-                    this.deny_with_reason(window, cx);
-                }
-            }),
-            cx.subscribe_in(&change, window, |this, state, event: &InputEvent, window, cx| {
-                if let InputEvent::PressEnter { shift: false, .. } = event
-                    && !state.read(cx).value().trim().is_empty()
-                {
-                    this.keep_planning(window, cx);
-                }
-            }),
-        ];
-        let (secret, typed) = super::secret_card::new_card(window, cx);
-        subscriptions.push(typed);
-        for (ix, other) in others.iter().enumerate() {
-            subscriptions.push(cx.subscribe_in(
-                other,
-                window,
-                move |this, _, event: &InputEvent, window, cx| match event {
-                    // Typing an answer of your own picks it.
-                    InputEvent::Change => this.pick_custom(ix, true, cx),
-                    // Enter goes on: to the next question, or from the last one it submits.
-                    InputEvent::PressEnter { shift: false, .. } => this.question_enter(window, cx),
-                    _ => {}
-                },
-            ));
-        }
-        Dock {
-            tray_layout: crate::command_tray::Layout::default(),
-            reason,
-            change,
-            others,
-            questions_for: None,
-            queued_edit: None,
-            fresh: None,
-            acting: HashSet::new(),
-            commands: Vec::new(),
-            picked: HashMap::new(),
-            custom: HashMap::new(),
-            draft_for: None,
-            step: 0,
-            refocus: false,
-            permissions: Default::default(),
-            plan: None,
-            todos_open: false,
-            menu: None,
-            update_refusal: None,
-            secret,
-            keys: super::approval_keys::ApprovalKeys::new(cx),
-            _subscriptions: subscriptions,
-        }
-    }
-
-    /// Follow the request the session waits on: a new one starts the picks again, and a plan gets its Markdown view.
-    pub fn follow(&mut self, pending: Option<&Block>, cx: &mut App) {
-        let Some(Block::Approval {
-            request_id,
-            tool,
-            input,
-            ..
-        }) = pending
-        else {
-            self.draft_for = None;
-            self.plan = None;
-            self.keys.gone();
-            return;
-        };
-        if self.draft_for.as_ref() != Some(request_id) {
-            self.draft_for = Some(request_id.clone());
-            self.picked.clear();
-            self.custom.clear();
-            self.step = 0;
-            self.menu = None;
-            // A question replaces the composer: the card takes the keys, so its number keys work at once.
-            self.refocus = tool == QUESTION_TOOL;
-            if tool != QUESTION_TOOL && tool != PLAN_TOOL {
-                self.keys.shown();
-            } else {
-                self.keys.gone();
+/// The dock for an opened session: its fields, and what the window does when they change.
+pub(super) fn new_dock(window: &mut Window, cx: &mut Context<Workspace>) -> Dock {
+    let reason =
+        cx.new(|cx| InputState::new(window, cx).placeholder(tr("Tell the agent what to do instead (optional)")));
+    let change = cx.new(|cx| InputState::new(window, cx).placeholder(tr("Tell the agent what to change (optional)")));
+    let others: Vec<_> = (0..QUESTIONS)
+        .map(|_| cx.new(|cx| InputState::new(window, cx).placeholder(tr("Write your answer…"))))
+        .collect();
+    let mut subscriptions = vec![
+        cx.subscribe_in(&reason, window, |this, _, event: &InputEvent, window, cx| {
+            // Enter in the reason denies, but not in the moment after the card appears (`approval_keys.rs`).
+            if let InputEvent::PressEnter { shift: false, .. } = event
+                && !this.approval_arming()
+            {
+                this.deny_with_reason(window, cx);
             }
-        }
-        if tool == PLAN_TOOL {
-            if self.plan.as_ref().is_none_or(|(id, _)| id != request_id) {
-                let body = plan_body(plan_of(input));
-                self.plan = Some((request_id.clone(), cx.new(|cx| TextViewState::markdown(&body, cx))));
+        }),
+        cx.subscribe_in(&change, window, |this, state, event: &InputEvent, window, cx| {
+            if let InputEvent::PressEnter { shift: false, .. } = event
+                && !state.read(cx).value().trim().is_empty()
+            {
+                this.keep_planning(window, cx);
             }
-        } else {
-            self.plan = None;
-        }
+        }),
+    ];
+    let (secret, typed) = super::secret_card::new_card(window, cx);
+    subscriptions.push(typed);
+    for (ix, other) in others.iter().enumerate() {
+        subscriptions.push(cx.subscribe_in(
+            other,
+            window,
+            move |this, _, event: &InputEvent, window, cx| match event {
+                // Typing an answer of your own picks it.
+                InputEvent::Change => this.pick_custom(ix, true, cx),
+                // Enter goes on: to the next question, or from the last one it submits.
+                InputEvent::PressEnter { shift: false, .. } => this.question_enter(window, cx),
+                _ => {}
+            },
+        ));
     }
-}
-
-/// The plan's first heading, or its first line, without the Markdown (`planTitle`).
-pub(super) fn plan_title(plan: &str) -> Option<String> {
-    let lines: Vec<&str> = plan.lines().map(str::trim).filter(|line| !line.is_empty()).collect();
-    let line = lines.iter().find(|line| heading(line).is_some()).or(lines.first())?;
-    let mut title = heading(line).unwrap_or(line).trim();
-    for prefix in ["proposed plan", "plan"] {
-        if title.len() > prefix.len()
-            && title.is_char_boundary(prefix.len())
-            && title[..prefix.len()].eq_ignore_ascii_case(prefix)
-        {
-            let rest = title[prefix.len()..].trim_start();
-            if let Some(rest) = rest.strip_prefix([':', '-', '–', '—']) {
-                title = rest.trim();
-            }
-        }
-    }
-    let title: String = title.chars().filter(|c| !matches!(c, '*' | '_' | '`')).collect();
-    let title = title.trim().to_string();
-    (!title.is_empty()).then_some(title)
-}
-
-/// A Markdown heading's text (`# Title`), or None for another line.
-fn heading(line: &str) -> Option<&str> {
-    let hashes = line.chars().take_while(|c| *c == '#').count();
-    ((1..=6).contains(&hashes) && line[hashes..].starts_with(char::is_whitespace)).then(|| line[hashes..].trim())
-}
-
-/// The plan under its title: without the heading the title came from, when that heading leads (`planBody`).
-fn plan_body(plan: &str) -> String {
-    let lines: Vec<&str> = plan.lines().collect();
-    let Some(first) = lines.iter().position(|line| !line.trim().is_empty()) else {
-        return plan.to_string();
-    };
-    if heading(lines[first].trim()).is_none() {
-        return plan.to_string();
-    }
-    lines[first + 1..]
-        .iter()
-        .skip_while(|line| line.trim().is_empty())
-        .copied()
-        .collect::<Vec<_>>()
-        .join("\n")
+    Dock::new(
+        reason,
+        change,
+        others,
+        secret,
+        super::approval_keys::ApprovalKeys::new(cx),
+        subscriptions,
+    )
 }
 
 /// The Stop button's tooltip while a turn runs (`interrupt.ts`'s `interruptTitle`).

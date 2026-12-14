@@ -247,7 +247,7 @@ impl CodeView {
             read_again: false,
             commands: None,
             error: None,
-            dock: Dock::new(window, cx),
+            dock: super::code_dock::new_dock(window, cx),
             pending: None,
             working_since: None,
             list,
