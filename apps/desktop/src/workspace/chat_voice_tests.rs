@@ -123,6 +123,25 @@ fn the_panels_composer_has_the_voice_button_and_a_call_takes_the_chats_place(cx:
     );
 }
 
+/// The panel's chat is also a `View::Chat`, as the main chat's composer that `session_voice.rs` serves. The panel's own
+/// call owns its voice button: the composer shows it once, never with the session call's button beside it.
+#[gpui_kit::test]
+fn the_panels_composer_has_one_voice_button(cx: &mut TestAppContext) {
+    let _agents = crate::code_run::fixture_agents(vec![]);
+    let probe = Probe::new();
+    let (_panel, cx) = panel(cx, &probe);
+    draw(cx);
+    assert_eq!(
+        cx.debug_bounds("panel-voice").is_some(),
+        BUILT,
+        "the panel's voice button"
+    );
+    assert!(
+        cx.debug_bounds("code-voice").is_none(),
+        "no second voice button beside the panel's"
+    );
+}
+
 #[gpui_kit::test]
 fn a_spoken_turn_goes_into_the_chat_and_its_answer_is_said(cx: &mut TestAppContext) {
     let _agents = crate::code_run::fixture_agents(vec![]);

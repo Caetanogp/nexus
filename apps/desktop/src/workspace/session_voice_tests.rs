@@ -174,6 +174,10 @@ fn the_voice_button_shows_wherever_the_composer_can_send() {
     );
     assert!(!offered(true, false, true, Composer::Chat), "signed out");
     assert!(!offered(false, true, true, Composer::Chat), "a build without voice");
+    assert!(
+        !offered(true, true, true, Composer::Panel),
+        "the panel's own call holds its button"
+    );
 }
 
 #[test]

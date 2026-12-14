@@ -265,6 +265,8 @@ pub(super) enum Composer {
     Session { starting: bool, runs: bool },
     /// The main chat's.
     Chat,
+    /// The panel's chat: its own call holds its button (`chat_voice.rs`).
+    Panel,
     /// No composer that takes a call.
     None,
 }
@@ -273,7 +275,8 @@ pub(super) enum Composer {
 /// account's AI usage), with this window running the Code sessions (not read-only while the Nexus app runs them), and
 /// wherever that composer can send: New session, or a session at rest or at work, here or on a server, asleep or not.
 /// A session still being made cannot take a message yet. It needs no agent API: the session's own agent answers.
-/// The main chat's composer sends wherever it shows to someone signed in: its answers come from Gateway.
+/// The main chat's composer sends wherever it shows to someone signed in: its answers come from Gateway. The panel's
+/// chat is a `View::Chat` too, but its own call offers its button there, so this one stays out.
 pub(super) fn offered(built: bool, signed_in: bool, runner: bool, composer: Composer) -> bool {
     built
         && signed_in
@@ -281,7 +284,7 @@ pub(super) fn offered(built: bool, signed_in: bool, runner: bool, composer: Comp
             Composer::New => runner,
             Composer::Session { starting, runs } => runner && !starting && runs,
             Composer::Chat => true,
-            Composer::None => false,
+            Composer::Panel | Composer::None => false,
         }
 }
 
@@ -293,6 +296,7 @@ pub(super) fn available(ws: &Workspace) -> bool {
             starting: view.pending.is_some(),
             runs: ws.runs(&view.id).is_some(),
         },
+        View::Chat if ws.panel => Composer::Panel,
         View::Chat if matches!(ws.auth, super::Auth::SignedIn) => Composer::Chat,
         _ => Composer::None,
     };
@@ -309,8 +313,25 @@ fn open_pane(ws: &Workspace, cx: &App) -> Option<Entity<VoicePane>> {
     place_of(&ws.view).and_then(|place| ws.code_state.voice.pane(&place, cx))
 }
 
+/// The composer's one voice button, before the send circle: the panel's call's in the panel, this call's elsewhere.
+/// None while trading or where no call is offered.
+pub(super) fn composer_button(
+    ws: &Workspace,
+    trading: bool,
+    palette: Palette,
+    cx: &mut Context<Workspace>,
+) -> Option<Stateful<Div>> {
+    if super::chat_voice::available(ws) {
+        Some(super::chat_voice::button(ws, palette, cx))
+    } else if !trading && available(ws) {
+        Some(button(ws, palette, cx))
+    } else {
+        None
+    }
+}
+
 /// The voice button before the send circle, dimmed while the call is open.
-pub(super) fn button(ws: &Workspace, palette: Palette, cx: &mut Context<Workspace>) -> Stateful<Div> {
+fn button(ws: &Workspace, palette: Palette, cx: &mut Context<Workspace>) -> Stateful<Div> {
     let in_call = open_pane(ws, cx).is_some();
     crate::voice::pane::button("code-voice", in_call, palette).when(!in_call, |button| {
         button.on_click(cx.listener(|this, _, window, cx| start(this, window, cx)))
