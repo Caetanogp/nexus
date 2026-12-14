@@ -160,9 +160,17 @@ fn path(name: &str) -> Option<OsString> {
 
 // Web views
 
-/// `NEXUS_CEF_SANDBOX=1` asks for the browser engine's sandbox.
+/// Request the browser sandbox by default on Linux.
 pub fn cef_sandbox_on() -> bool {
-    is(CEF_SANDBOX, "1")
+    cef_sandbox_requested(std::env::var(CEF_SANDBOX).ok().as_deref(), cfg!(target_os = "linux"))
+}
+
+fn cef_sandbox_requested(value: Option<&str>, linux: bool) -> bool {
+    match value {
+        Some("0") => false,
+        Some("1") => true,
+        _ => linux,
+    }
 }
 
 /// The web self-test mode as written (`surface`, `surface-cpu`), if set to valid text.
@@ -465,7 +473,16 @@ pub fn phone_app_url() -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::NAMES;
+    use super::{NAMES, cef_sandbox_requested};
+
+    #[test]
+    fn cef_sandbox_defaults_to_on_for_linux() {
+        assert!(cef_sandbox_requested(None, true));
+        assert!(cef_sandbox_requested(Some(""), true));
+        assert!(!cef_sandbox_requested(None, false));
+        assert!(cef_sandbox_requested(Some("1"), false));
+        assert!(!cef_sandbox_requested(Some("0"), true));
+    }
 
     #[test]
     fn names_are_unique_nexus_settings() {

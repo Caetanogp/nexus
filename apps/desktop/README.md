@@ -523,8 +523,9 @@ These choices describe the current implementation and its remaining tradeoffs.
 - GPU frames are tested on AMD with Mesa only. NVIDIA's buffers carry explicit modifiers and take the other import
   path, untested.
 - Without GPU frames, Linux uses the headless backend, which has no system clipboard.
-- Chromium's sandbox is off by default. On Linux, `NEXUS_CEF_SANDBOX=1` turns it on where the system lets the app
-  make user namespaces (`sandbox_on` in `src/web/host.rs`). Elsewhere, and on macOS and Windows, pages run without it.
+- On Linux, Chromium uses its sandbox by default when the system supports user namespaces.
+  When the namespace check fails, the app logs that pages run without the sandbox.
+  On macOS and Windows, pages run without the Chromium sandbox.
 - The macOS and Windows packages are not tried on those systems yet.
 
 - Export copies a Code session's full conversation as Markdown or saves it to a file you choose.

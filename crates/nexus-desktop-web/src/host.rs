@@ -1084,8 +1084,7 @@ fn start_engine() -> bool {
     started
 }
 
-/// Whether Chromium's processes run in its sandbox. Off unless `NEXUS_CEF_SANDBOX=1`: it is opt-in while people try it,
-/// and a later change turns it on by default.
+/// Whether Chromium's processes run in its sandbox. Linux requests it by default.
 ///
 /// When asked for on Linux, it is on if the kernel lets an unprivileged process make the namespaces Chromium's sandbox
 /// uses ([`namespace_sandbox_works`]). Without them, Chromium wants `chrome-sandbox` installed setuid root, which a
