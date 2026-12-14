@@ -184,6 +184,7 @@ impl Workspace {
     /// foot of the window is its own view: this takes it away first.
     pub(super) fn leave_org(&mut self, cx: &mut Context<Self>) {
         self.dismiss_delete_notice(cx);
+        self.overlay.close_channels();
         self.cancel_live_chats(cx);
         self.chat_share = None;
         self.forget_org_pays(cx);

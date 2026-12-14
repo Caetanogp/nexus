@@ -16,7 +16,9 @@ use serde::de::{DeserializeOwned, IgnoredAny};
 
 mod error;
 mod events;
+mod slack;
 mod sse;
+pub use slack::{SlackChannel, SlackChannels};
 mod types;
 
 pub use error::{ApiError, Error};

@@ -120,6 +120,7 @@ pub(super) enum SidebarEvent {
     OpenSearch,
     /// The Inbox row.
     OpenInbox,
+    OpenChannels,
     /// The Artifacts row.
     OpenLibrary,
     /// A chat's row.
@@ -412,6 +413,7 @@ impl Workspace {
             SidebarEvent::OpenAssistant => self.open_agent(None, window, cx),
             SidebarEvent::NewSession => self.start_new_session(window, cx),
             SidebarEvent::OpenSearch => self.open_palette(window, cx),
+            SidebarEvent::OpenChannels => super::channels::ChannelsOpen::open(self, window, cx),
             SidebarEvent::OpenInbox => self.open_inbox(window, cx),
             SidebarEvent::OpenLibrary => self.open_library(window, cx),
             SidebarEvent::OpenChat(chat) => self.open(chat, window, cx),
@@ -667,6 +669,20 @@ impl Workspace {
                         )
                         .on_click(sb.ask(SidebarEvent::OpenLibrary))
                     }))
+                    .children(
+                        (self.account_gateway().is_some() && crate::services::config::board_url().is_some()).then(
+                            || {
+                                place_row(
+                                    "channels",
+                                    Lucide::MessageCircle,
+                                    tr("Channels"),
+                                    self.overlay.channels().is_some(),
+                                    palette,
+                                )
+                                .on_click(sb.ask(SidebarEvent::OpenChannels))
+                            },
+                        ),
+                    )
                     // More, last: Find a session and the sidebar's other less used tools (`sidebar_more.rs`).
                     .child(sb.render_more_row(palette))
                     // In select mode the places can't be picked: they step back (`sidebar_select.rs`).

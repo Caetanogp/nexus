@@ -144,6 +144,7 @@ mod base_pick;
 mod code_picker;
 pub(crate) use crate::agents::modes::takes_auto;
 mod attached_files;
+mod channels;
 mod docs_view;
 mod feedback_dialog;
 mod file_card;
@@ -3354,6 +3355,7 @@ impl Render for Workspace {
             .child(self.prompts.crash_prompt.clone())
             .child(self.prompts.usage_prompt.clone())
             .children(self.render_link_menu())
+            .children(self.overlay.channels().map(channels::ChannelsOpen::element))
             .children(self.render_feedback())
             .children(self.render_project_dialog())
             .children(self.groups.new_project.as_ref().map(|(dialog, _)| dialog.clone()))

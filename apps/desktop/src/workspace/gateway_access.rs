@@ -267,6 +267,14 @@ impl AccountGateway {
         self.dispatch(|gate| gate.open_session(id))
     }
 
+    pub(super) fn board(&self, url: &str) -> Option<nexus_board_client::Board> {
+        self.dispatch(|backend| {
+            let client = backend.session_client()()?;
+            nexus_board_client::Board::new(url, client.options().api_key.clone()?).ok()
+        })
+        .flatten()
+    }
+
     pub(crate) fn peer_tokens(&self) -> Vec<(String, String)> {
         self.dispatch(|gate| gate.peer_tokens()).unwrap_or_default()
     }
