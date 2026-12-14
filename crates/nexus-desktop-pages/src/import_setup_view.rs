@@ -20,9 +20,12 @@ impl Render for ImportSetupPage {
                 palette,
             );
         }
-        let mut page = v_flex()
-            .w_full()
-            .gap(px(12.))
+        let mut page = v_flex().w_full().gap(px(12.));
+        if let Some(install) = &self.install {
+            // Apart from the scan below it: the link is its own task.
+            page = page.child(self.render_install(install, palette, cx).pb(px(16.)));
+        }
+        page = page
             .child(ui::lead(LEAD, palette))
             .child(self.render_project(palette, cx));
         if let Some(outcome) = &self.outcome {

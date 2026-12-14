@@ -83,6 +83,8 @@ mod gateways;
 mod general;
 mod hooks;
 mod import_setup;
+pub mod import_setup_install;
+mod import_setup_install_view;
 mod import_setup_view;
 pub(crate) mod instructions;
 mod keep_awake;

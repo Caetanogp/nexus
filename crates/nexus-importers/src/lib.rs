@@ -4,9 +4,11 @@
 //! - `CLAUDE.md`, `AGENTS.md` and Cursor rules become text for the person's Nexus instructions.
 //! - MCP servers become Settings' MCP servers. A value from `env` or `headers` is never read into an import: only its
 //!   name is kept, and the person types the value into Nexus afterwards.
+//! - [`catalog`] maps a setup installed from the Nexus catalog the same way.
 //!
 //! [`scan`] reads the files. [`plan`] turns the rows the person picked into what to save. Neither writes anything.
 
+pub mod catalog;
 mod claude;
 mod codex;
 mod cursor;

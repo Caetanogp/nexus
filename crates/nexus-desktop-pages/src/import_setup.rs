@@ -7,6 +7,7 @@
 //! - MCP servers: added to Settings' list as the MCP servers page saves it (`mcp::save_list`), with no values.
 //! - Publish: `POST /v1/profile/items`, a setup of one skill. The button shows only when `GET /v1/profile/items`
 //!   answered, so a Gateway without the catalog shows none.
+//! - Add from a link: a catalog item opened from `nexus://install/…`, saved the same way (`import_setup_install.rs`).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
@@ -85,6 +86,9 @@ pub(crate) struct ImportSetupPage {
     pub(crate) outcome: Option<Outcome>,
     pub(crate) publishing: Publishing,
     pub(crate) published: BTreeMap<String, Published>,
+    /// An item opened from an install link (`import_setup_install.rs`).
+    pub(crate) install: Option<super::import_setup_install::Install>,
+    _pending: Subscription,
     /// Bumped on each scan, so an older scan's answer is dropped.
     epoch: u64,
 }
@@ -92,6 +96,9 @@ pub(crate) struct ImportSetupPage {
 impl ImportSetupPage {
     fn new(ctx: Ctx, _window: &mut Window, cx: &mut Context<Self>) -> Self {
         let marker = ctx.gateway.marker();
+        // A link opened while the page is open shows at once.
+        let pending = cx
+            .observe_global::<super::import_setup_install::PendingInstall>(|this: &mut Self, cx| this.take_install(cx));
         let mut page = Self {
             ctx,
             marker,
@@ -104,10 +111,13 @@ impl ImportSetupPage {
             outcome: None,
             publishing: Publishing::Unknown,
             published: BTreeMap::new(),
+            install: None,
+            _pending: pending,
             epoch: 0,
         };
         page.refresh(cx);
         page.probe_publishing(cx);
+        page.take_install(cx);
         page
     }
 
@@ -319,7 +329,11 @@ async fn read_existing(
     })
 }
 
-async fn save(plan: Plan, gateway: &crate::gateway::account::AccountGateway, executor: &BackgroundExecutor) -> Outcome {
+pub(crate) async fn save(
+    plan: Plan,
+    gateway: &crate::gateway::account::AccountGateway,
+    executor: &BackgroundExecutor,
+) -> Outcome {
     let mut outcome = Outcome {
         problems: plan.skipped.iter().map(|(key, why)| format!("{key}: {why}")).collect(),
         ..Outcome::default()

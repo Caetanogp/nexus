@@ -40,6 +40,7 @@ pub mod device_key;
 mod dpapi;
 pub mod home_bench;
 pub mod hooks;
+pub mod install_link;
 pub mod keep_awake;
 pub mod key_bindings;
 pub mod last_path;

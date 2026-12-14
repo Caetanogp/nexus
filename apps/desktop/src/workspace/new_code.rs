@@ -264,6 +264,21 @@ impl Workspace {
             self.pending_links.push(url.to_string());
             return;
         }
+        // An item from the catalog: Bring your setup shows it with Add to Nexus (`import_setup_install.rs`).
+        if nexus_desktop_core::install_link::is_install(url) {
+            if matches!(self.auth, Auth::SignedIn) {
+                crate::pages::import_setup_install::hand_over(url, cx);
+                self.open_native(crate::pages::PageId::ImportSetup, window, cx);
+            } else {
+                self.show_notice(
+                    "Sign in to Nexus, then open the link again.",
+                    None,
+                    std::time::Duration::from_secs(8),
+                    cx,
+                );
+            }
+            return;
+        }
         if crate::links::is_agent_setup(url) {
             if matches!(self.auth, Auth::SignedIn) {
                 self.open_native(crate::pages::PageId::Agents, window, cx);

@@ -117,7 +117,7 @@ pub fn from_toml(text: &str) -> Vec<(String, McpDraft, Vec<String>)> {
         .collect()
 }
 
-fn finish(
+pub(crate) fn finish(
     name: &str,
     command: Option<String>,
     args: Vec<String>,
