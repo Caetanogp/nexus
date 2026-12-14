@@ -1824,6 +1824,7 @@ mod tests {
                 title: "Fix".into(),
                 idempotency_key: "k1".into(),
                 started_by: StartedBy::session("sess_1"),
+                permission_mode: nexus_workbench::event::PermissionMode::Auto,
             })
             .await
             .expect("started");
@@ -2085,6 +2086,7 @@ mod tests {
             title: format!("Title with {OLD}"),
             idempotency_key: "k1".into(),
             started_by: StartedBy::session("sess_1"),
+            permission_mode: nexus_workbench::event::PermissionMode::Auto,
         };
         sessions.start(start.clone()).await.expect("child started");
         assert_eq!(start.prompt, format!("Start with {OLD}"));

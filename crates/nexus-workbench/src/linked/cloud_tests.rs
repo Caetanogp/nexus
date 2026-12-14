@@ -238,7 +238,7 @@ async fn a_gateway_child_starts_as_a_cloud_session_under_its_parent() {
         serde_json::to_value(start).expect("body"),
         json!({"repo": "acme/site", "agent": "codex", "model": "gpt-5", "prompt": "Fix the login page.",
                "title": "Fix the login page.", "idempotencyKey": start.idempotency_key,
-               "startedBy": {"kind": "session", "id": "ns_now"}})
+               "startedBy": {"kind": "session", "id": "ns_now"}, "permissionMode": "acceptEdits"})
     );
     assert_eq!(started.id, "cs_1");
     assert_eq!((started.depth, started.agent), (1, SessionAgent::Codex));
@@ -329,6 +329,71 @@ async fn a_cloud_child_keeps_the_parents_checks() {
     assert!(s.gateway.starts.lock().expect("starts").is_empty());
 }
 
+/// The mode Gateway was asked to start the last cloud child in, as the body names it.
+fn sent_mode(s: &Setup) -> Value {
+    let starts = s.gateway.starts.lock().expect("starts");
+    let start = starts.last().expect("a start");
+    serde_json::to_value(start).expect("body")["permissionMode"].clone()
+}
+
+#[tokio::test]
+async fn a_cloud_child_runs_at_most_in_its_parents_mode() {
+    // An Ask-first parent's child asks first too, even when it asks for more.
+    let s = setup("ask-first", true, &["ns_1"], "default");
+    gateway_start(&s, child("Build it.", None)).await.expect("started");
+    assert_eq!(sent_mode(&s), json!("default"));
+    let asked = StartChild {
+        permission_mode: Some(PermissionMode::BypassPermissions),
+        ..child("Build more.", None)
+    };
+    gateway_start(&s, asked).await.expect("started");
+    assert_eq!(sent_mode(&s), json!("default"));
+
+    // A child may ask for less than its parent.
+    let s = setup("lower", true, &["ns_1"], "auto");
+    let asked = StartChild {
+        permission_mode: Some(PermissionMode::AcceptEdits),
+        ..child("Build it.", None)
+    };
+    gateway_start(&s, asked).await.expect("started");
+    assert_eq!(sent_mode(&s), json!("acceptEdits"));
+
+    // Gateway starts no session in Full access for another session: a Full access parent's child runs in Auto.
+    let s = setup("full", true, &["ns_1"], "bypassPermissions");
+    gateway_start(&s, child("Build it.", None)).await.expect("started");
+    assert_eq!(sent_mode(&s), json!("auto"));
+}
+
+#[tokio::test]
+async fn a_cloud_child_keeps_the_subsessions_settings() {
+    // An agent turned off for subsessions.
+    let s = setup("agent-off", true, &["ns_1"], "acceptEdits");
+    {
+        let mut config = s.workbench.inner.config.lock().expect("config");
+        config.subsession_agents = config.subsession_agents.with(SessionAgent::Codex, false);
+    }
+    let refused = gateway_start(&s, child("Build it.", None))
+        .await
+        .expect_err("codex off");
+    assert_eq!(refused.code, OrchCode::AgentNotAllowed);
+    assert!(s.gateway.starts.lock().expect("starts").is_empty());
+
+    // Cross-agent subsessions off: a Claude parent starts only Claude children.
+    let s = setup("cross-agent-off", true, &["ns_1"], "acceptEdits");
+    s.workbench.inner.config.lock().expect("config").cross_agent_off = true;
+    let refused = gateway_start(&s, child("Build it.", None))
+        .await
+        .expect_err("cross-agent off");
+    assert_eq!(refused.code, OrchCode::AgentNotAllowed);
+    assert!(s.gateway.starts.lock().expect("starts").is_empty());
+    let own = StartChild {
+        agent: SessionAgent::Claude,
+        ..child("Build it.", None)
+    };
+    gateway_start(&s, own).await.expect("same agent");
+    assert_eq!(s.gateway.starts.lock().expect("starts").len(), 1);
+}
+
 /// A Gateway session id: `cs_` and 40 hex digits.
 const ID: &str = "cs_abcabcabcabcabcabcabcabcabcabcabcabcabca";
 
@@ -364,6 +429,7 @@ async fn gateway_sessions_post_the_start_and_read_a_refusal() {
         title: "T".into(),
         idempotency_key: "k1".into(),
         started_by: StartedBy::session("ns_1"),
+        permission_mode: PermissionMode::Default,
     };
     let session = sessions.start(start.clone()).await.expect("started");
     assert_eq!((session.id.as_str(), session.state), (ID, CloudState::Starting));

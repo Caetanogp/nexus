@@ -450,6 +450,20 @@ pub(crate) fn mode_refusal(agent: SessionAgent, mode: PermissionMode, ceiling: P
     }))
 }
 
+/// The mode a child of `agent` runs in under `ceiling`: the one asked for, else the ceiling, and never above it.
+/// Refused (`bad_input`) when the agent does not offer that mode ([`mode_refusal`]).
+pub(crate) fn child_mode(
+    agent: SessionAgent,
+    asked: Option<PermissionMode>,
+    ceiling: PermissionMode,
+) -> Result<PermissionMode, OrchError> {
+    let mode = asked.unwrap_or(ceiling).lower(ceiling);
+    match mode_refusal(agent, mode, ceiling) {
+        Some(refusal) => refuse(OrchCode::BadInput, refusal),
+        None => Ok(mode),
+    }
+}
+
 /// Why another agent than `caller`'s is refused when the person turned off "Enable cross-agent subsessions": the
 /// caller starts or schedules only its own agent's: `what` is "starts only {agent} subsessions" or "schedules only
 /// {agent} sessions" with the agent filled in.
@@ -487,6 +501,33 @@ impl Workbench {
                  Subsessions."
             ),
         )
+    }
+
+    /// The agent checks of every subsession start, local or cloud: another agent than the parent's only while
+    /// cross-agent subsessions are on, and only an agent the person left on for subsessions.
+    pub(crate) fn child_agent_allowed(&self, parent: SessionAgent, child: SessionAgent) -> Result<(), OrchError> {
+        if child != parent && self.config().cross_agent_off {
+            return refuse(
+                OrchCode::AgentNotAllowed,
+                cross_agent_refusal(parent, "starts only {agent} subsessions"),
+            );
+        }
+        self.subsession_agent_allowed(child)
+    }
+
+    /// The parent and every session above it, nearest first, and the lowest mode in force among them: a child runs
+    /// under all of them. Refused (`plan_mode`) when that mode is Plan only.
+    pub(crate) fn child_ceiling(
+        &self,
+        parent: &ThreadRecord,
+    ) -> Result<(Vec<ThreadRecord>, PermissionMode), OrchError> {
+        let mut chain = vec![parent.clone()];
+        chain.extend(self.ancestors(parent)?);
+        let ceiling = self.mode_ceiling(&chain).unwrap_or_else(|| self.mode_in_force(parent));
+        if ceiling == PermissionMode::Plan {
+            return refuse(OrchCode::PlanMode, "A session in Plan only can't start other sessions.");
+        }
+        Ok((chain, ceiling))
     }
 
     /// Applies this computer's subsession settings and watched command wake-up limit.
@@ -853,13 +894,7 @@ impl Workbench {
         }
         let trust = self.caller_trusted(parent)?;
         trust.check_target(self, child.project.as_deref())?;
-        // The parent and every session above it, nearest first: a child runs under all of them.
-        let mut chain = vec![parent.clone()];
-        chain.extend(self.ancestors(parent)?);
-        let parent_mode = self.mode_ceiling(&chain).unwrap_or_else(|| self.mode_in_force(parent));
-        if parent_mode == PermissionMode::Plan {
-            return refuse(OrchCode::PlanMode, "A session in Plan only can't start other sessions.");
-        }
+        let (chain, parent_mode) = self.child_ceiling(parent)?;
         let prompt = child.prompt.trim();
         if prompt.is_empty() || prompt.chars().count() > MAX_PROMPT {
             return refuse(
@@ -938,15 +973,8 @@ impl Workbench {
                 ),
             );
         }
-        // Any agent, on either route, unless the person turned cross-agent subsessions off. A child of another agent runs
-        // on that agent's account chosen in Settings ([`child_via`], `account` below).
-        if child.agent != p.agent && self.config().cross_agent_off {
-            return refuse(
-                OrchCode::AgentNotAllowed,
-                cross_agent_refusal(p.agent, "starts only {agent} subsessions"),
-            );
-        }
-        self.subsession_agent_allowed(child.agent)?;
+        // A child of another agent runs on that agent's account chosen in Settings ([`child_via`], `account` below).
+        self.child_agent_allowed(p.agent, child.agent)?;
         // The tree's root is the chain's last session (the parent itself for a root).
         let root_project = chain
             .last()
@@ -974,10 +1002,7 @@ impl Workbench {
         };
         // Another project's default mode is a ceiling too: the agent picked the project, not the person.
         let ceiling = place.mode.map_or(parent_mode, |mode| parent_mode.lower(mode));
-        let mode = child.permission_mode.unwrap_or(ceiling).lower(ceiling);
-        if let Some(refusal) = mode_refusal(child.agent, mode, ceiling) {
-            return refuse(OrchCode::BadInput, refusal);
-        }
+        let mode = child_mode(child.agent, child.permission_mode, ceiling)?;
         let model = child
             .model
             .map(|model| model.trim().to_string())
