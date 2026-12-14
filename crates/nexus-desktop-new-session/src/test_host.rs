@@ -146,4 +146,13 @@ impl NewSessionHost for FakeHost {
     fn pick_detail(&mut self, row: LaunchRow, pick: DetailPick, _: &mut Context<Self>) {
         self.detail_picks.push((row, pick));
     }
+
+    fn launch_menu_body(&self, menu: LaunchMenu, _: bool, _: Palette, _: &mut Context<Self>) -> AnyElement {
+        let id = format!("body-{menu:?}");
+        div()
+            .id(SharedString::from(id.clone()))
+            .debug_selector(move || id.clone())
+            .size(px(40.))
+            .into_any_element()
+    }
 }

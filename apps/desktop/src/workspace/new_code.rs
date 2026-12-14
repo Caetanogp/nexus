@@ -30,14 +30,14 @@ use super::place_links::{LinkNote, MissingRepo};
 pub(super) use super::project_menu::ProjectPick;
 use super::project_menu::{Badge, pick_row};
 use super::usage_meter::{PlanRead, composer_plan_source, unreported_plan_note};
-use super::{Auth, Place, View, Workspace, glyph};
+use super::{Auth, Place, View, Workspace};
 pub(super) use crate::agents::agent_maker;
 use crate::code_run::{AgentAccess, NewSession, Payer};
 use crate::i18n::tr;
 use crate::motion::{self, TweenExt as _};
 use crate::palette::Palette;
 pub(super) use nexus_desktop_new_session::chips::{cloud_closed, toolbar_chip, usage_donut};
-use nexus_desktop_new_session::chips::{context_chip, effort_name, home_note, where_chip};
+use nexus_desktop_new_session::chips::{effort_name, home_note};
 use nexus_desktop_new_session::effort_menu::render_effort_menu;
 pub(super) use nexus_desktop_new_session::form::{
     CodeForm, LaunchList, LaunchRow, LocalProviderChoice, PanelPick, PickerGroup, RowNames, RowPay, SessionPick,
@@ -46,7 +46,6 @@ pub(super) use nexus_desktop_new_session::form::{
 use nexus_desktop_new_session::host::NewSessionHost;
 use nexus_desktop_new_session::machine_menu::{MachineMenu, MachinePick, ServerRow, render_machine_menu};
 pub(super) use nexus_desktop_new_session::menus::{DROP, LaunchMenu, menu_by_chip, menu_under_box, model_panel_width};
-use nexus_desktop_new_session::menus::{drop_for, menu_beside};
 use nexus_desktop_new_session::model_detail::{DetailLook, DetailPick, ModeLook, ProviderLook, render_model_detail};
 use nexus_desktop_new_session::model_panel::{
     PanelParts, enter_hint, panel_keys, render_model_panel, render_model_status,
@@ -55,7 +54,7 @@ use nexus_desktop_new_session::model_row::{ModelRowLook, render_model_row};
 use nexus_desktop_new_session::model_rows::{
     render_auto_any_row, render_empty, render_gap, render_heading, render_more_models_row, render_pinned_note,
 };
-use nexus_desktop_new_session::section_chip::render_section_chip;
+use nexus_desktop_new_session::where_line::{WhereLook, render_where_line};
 use nexus_desktop_new_session::workspace_menu::{WorkspacePick, render_workspace_menu};
 
 mod who_pays;
@@ -1070,10 +1069,7 @@ impl Workspace {
                     .and_then(|id| self.projects.iter().find(|project| &project.id == id))
             })
             .flatten();
-        let open = self.overlay.launch_menu();
         let frosted = self.frosted(cx);
-        self.menu_side.track(open);
-        let side = self.menu_side.side();
         // A chat started in a plain project names it; a cloud session names its repository (`RepoChip`).
         let plain_project = plain
             .then(|| match &self.groups.pending {
@@ -1123,45 +1119,10 @@ impl Workspace {
             super::section_pick::chip_label(self.groups.groups.sections(), self.groups.section_pending.as_deref())
                 .into()
         });
-        let section_chip = shows_section
-            .then(|| render_section_chip(self, project_label.clone(), side, frosted, section_icon, palette, cx));
         let project = project.filter(|_| !self.cloud_ui.on && missing.is_none());
-        // Each chip's frame shrinks with its chip, so a long name truncates and never runs under the right half.
-        let project_chip = div()
-            .relative()
-            .min_w_0()
-            .child(
-                context_chip(
-                    "launch-project",
-                    Lucide::Folder,
-                    project_label,
-                    Some(open == Some(LaunchMenu::Project)),
-                    frosted,
-                    palette,
-                )
-                .when(tier.short_project, |chip| chip.max_w(px(120.)))
-                .menu_trigger(
-                    open == Some(LaunchMenu::Project),
-                    cx,
-                    |this| this.overlay.launch_menu() == Some(LaunchMenu::Project),
-                    |this, window, cx| this.toggle_launch_menu(LaunchMenu::Project, window, cx),
-                ),
-            )
-            .when(open == Some(LaunchMenu::Project), |frame| {
-                frame.child(self.menu_side.measure_chip())
-            })
-            .when_some(
-                motion::presence("launch-project-menu", open == Some(LaunchMenu::Project), cx),
-                |frame, phase| {
-                    let menu = self.menu_side.fit(side, self.render_project_menu(plain, palette, cx));
-                    frame.child(menu_beside(
-                        side,
-                        phase.menu("launch-project-menu", drop_for(side), menu),
-                    ))
-                },
-            );
         let git = project.is_some_and(|project| project.branch.is_some());
-        let workspace_chip = git.then(|| {
+        let cloud = self.cloud_ui.on;
+        let workspace = (git && !cloud).then(|| {
             let host = self.review_host();
             let label: String = match (form.review.on, form.review.number) {
                 (true, Some(number)) => format!("Review {}", host.reference(number)),
@@ -1176,41 +1137,9 @@ impl Workspace {
             } else {
                 Lucide::Folder
             };
-            div()
-                .relative()
-                .min_w_0()
-                .child(
-                    context_chip(
-                        "launch-workspace",
-                        icon,
-                        label.into(),
-                        Some(open == Some(LaunchMenu::Workspace)),
-                        frosted,
-                        palette,
-                    )
-                    .menu_trigger(
-                        open == Some(LaunchMenu::Workspace),
-                        cx,
-                        |this| this.overlay.launch_menu() == Some(LaunchMenu::Workspace),
-                        |this, window, cx| this.toggle_launch_menu(LaunchMenu::Workspace, window, cx),
-                    ),
-                )
-                .when(open == Some(LaunchMenu::Workspace), |frame| {
-                    frame.child(self.menu_side.measure_chip())
-                })
-                .when_some(
-                    motion::presence("launch-workspace-menu", open == Some(LaunchMenu::Workspace), cx),
-                    |frame, phase| {
-                        let menu = self.menu_side.fit(side, self.render_workspace_menu(palette, cx));
-                        frame.child(menu_beside(
-                            side,
-                            phase.menu("launch-workspace-menu", drop_for(side), menu),
-                        ))
-                    },
-                )
+            (icon, SharedString::from(label))
         });
         // Where it runs: the cloud, the project's server, or this computer.
-        let cloud = self.cloud_ui.on;
         let server = project
             .and_then(|project| project.machine.as_deref())
             .or(missing_on.as_deref())
@@ -1225,96 +1154,27 @@ impl Workspace {
         };
         let shows_machine = self.account_gateway().is_some();
         let control_reason = self.account_control_reason();
-        let machine_names: Vec<(SharedString, bool)> = if fitted {
-            shows_machine
+        let measure = fitted.then(|| {
+            let machine_names: Vec<(SharedString, bool)> = shows_machine
                 .then(|| (machine.clone(), true))
                 .into_iter()
                 .chain(control_reason.map(|_| (crate::code::THIS_COMPUTER.into(), false)))
-                .collect()
-        } else {
-            Vec::new()
-        };
-        let machine_chip = div()
-            .relative()
-            .min_w_0()
-            .child(
-                where_chip(
-                    "launch-machine",
-                    machine_icon,
-                    machine,
-                    Some(open == Some(LaunchMenu::Machine)),
-                    frosted,
-                    machine_icon_only,
-                    palette,
-                )
-                .menu_trigger(
-                    open == Some(LaunchMenu::Machine),
-                    cx,
-                    |this| this.overlay.launch_menu() == Some(LaunchMenu::Machine),
-                    |this, window, cx| this.toggle_launch_menu(LaunchMenu::Machine, window, cx),
-                ),
-            )
-            .when(open == Some(LaunchMenu::Machine), |frame| {
-                frame.child(self.menu_side.measure_chip())
-            })
-            .when_some(
-                motion::presence("launch-machine-menu", open == Some(LaunchMenu::Machine), cx),
-                |frame, phase| {
-                    let menu = self.menu_side.fit(side, self.render_machine_menu(palette, cx));
-                    frame.child(menu_beside(
-                        side,
-                        phase.menu("launch-machine-menu", drop_for(side), menu),
-                    ))
-                },
-            );
-        let workspace_chip = workspace_chip.filter(|_| !cloud);
-        // No project: nothing is cloned, so there is no branch to pick.
-        let branch_chip = plain.then(|| {
-            context_chip(
-                "launch-branch",
-                Lucide::GitBranch,
-                "No branch".into(),
-                None,
-                frosted,
-                palette,
-            )
+                .collect();
+            fit.measure_names(machine_names, section_name).into_any_element()
         });
-        // The strip's left half (`composer_strip.rs`): it shrinks before the launch chips on its right do, and its
-        // chips truncate rather than wrap.
-        h_flex()
-            .relative()
-            .min_w_0()
-            .gap(px(2.))
-            .when(fitted, |row| row.child(fit.measure_names(machine_names, section_name)))
-            // What and where sit together; the workspace follows.
-            .child(project_chip)
-            .children(section_chip)
-            .children(branch_chip)
-            .when(shows_machine, |row| row.child(machine_chip))
-            .when_some(control_reason, |row, reason| {
-                row.child(
-                    h_flex()
-                        .id("launch-local-machine")
-                        .debug_selector(|| "launch-local-machine".into())
-                        .flex_none()
-                        .h(px(28.))
-                        .map(|label| {
-                            if machine_icon_only {
-                                label.w(px(28.)).justify_center()
-                            } else {
-                                label.px(px(8.))
-                            }
-                        })
-                        .gap(px(6.))
-                        .text_size(px(13.))
-                        .text_color(palette.faint)
-                        .aria_label(reason)
-                        .tooltip(move |window, cx| Tooltip::new(reason).build(window, cx))
-                        .child(glyph(Lucide::Laptop, palette.faint).size(px(14.)))
-                        .when(!machine_icon_only, |label| label.child(crate::code::THIS_COMPUTER)),
-                )
-            })
-            .children(workspace_chip)
+        let look = WhereLook {
+            plain,
+            project: project_label,
+            short_project: tier.short_project,
+            section: shows_section.then_some(section_icon),
+            machine: shows_machine.then_some((machine_icon, machine)),
+            machine_icon_only,
+            control_reason,
+            workspace,
+            measure,
+            frosted,
+        };
+        render_where_line(self, look, palette, cx)
     }
 
     /// "Runs on" (`MachinePicker`, `nexus_desktop_new_session::machine_menu`): what it shows, read from the window.
@@ -3075,6 +2935,15 @@ impl NewSessionHost for Workspace {
 
     fn pick_panel_model(&mut self, row: LaunchRow, window: &mut Window, cx: &mut Context<Self>) {
         self.pick_model_row(row, window, cx);
+    }
+
+    fn launch_menu_body(&self, menu: LaunchMenu, plain: bool, palette: Palette, cx: &mut Context<Self>) -> AnyElement {
+        match menu {
+            LaunchMenu::Project => self.render_project_menu(plain, palette, cx),
+            LaunchMenu::Machine => self.render_machine_menu(palette, cx),
+            LaunchMenu::Workspace => self.render_workspace_menu(palette, cx),
+            _ => div().into_any_element(),
+        }
     }
 
     fn pick_detail(&mut self, row: LaunchRow, pick: DetailPick, cx: &mut Context<Self>) {

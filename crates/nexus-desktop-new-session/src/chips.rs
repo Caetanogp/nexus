@@ -37,6 +37,7 @@ pub fn where_chip(
 ) -> Stateful<Div> {
     h_flex()
         .id(id)
+        .debug_selector(move || id.into())
         .relative()
         .when(frosted, |chip| {
             chip.child(nexus_desktop_ui::art_glass::frost(
