@@ -476,8 +476,8 @@ mod tests {
         let catalog = catalog_models(SessionAgent::Codex, &raw, None);
         assert_eq!(catalog[0].efforts.len(), 9);
         assert_eq!(catalog[0].efforts.last(), Some(&Effort::Persistent));
-        let model =
-            serde_json::from_value(serde_json::json!({"id": "astra", "name": "Astra", "efforts": levels})).unwrap();
+        let model = serde_json::from_value(serde_json::json!({"id": "astra", "name": "Astra", "efforts": levels}))
+            .expect("valid installed Codex model");
         let installed = installed_models(SessionAgent::Codex, Some(&[model]));
         assert_eq!(installed[0].efforts, catalog[0].efforts);
         let other = catalog_models(SessionAgent::Claude, &raw, None);

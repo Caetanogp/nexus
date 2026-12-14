@@ -103,7 +103,7 @@ fn persistent_is_selectable_after_ultra_in_a_full_codex_picker(cx: &mut TestAppC
                 "id": "astra", "name": "Astra",
                 "efforts": ["low", "medium", "high", "xhigh", "max", "ultra", "persistent"]
             }))
-            .unwrap();
+            .expect("valid Codex picker model");
             let row = LaunchRow {
                 agent: SessionAgent::Codex,
                 model: Some(model.id.clone()),
