@@ -13,6 +13,7 @@
 //!   token differs. The token goes on standard input, never the command line. With `gitCredential` on a machine that
 //!   has a push grant ([`crate::git_push`]), none of that: the token stays off the disk, a sign-in with the same token
 //!   is signed out, and git's helper for github.com is this host, which asks Gateway for a short-lived token per push.
+//!   Without a Desktop token, install the helper and keep the machine's own `gh` sign-in.
 //! - Each agent's first-run marks (nexus-workbench's `cloud_agent`: Claude Code's `hasCompletedOnboarding` and
 //!   `autoUpdates: false` in `~/.claude.json`), so the agent starts without its welcome.
 //!
@@ -119,7 +120,7 @@ pub fn apply(places: &Places, provision: &HostProvision) -> Result<Value, String
             }
         }
     }
-    if let Some(github) = &provision.github {
+    let token = if let Some(github) = &provision.github {
         let line = |value: &Option<String>| {
             value
                 .as_deref()
@@ -133,24 +134,22 @@ pub fn apply(places: &Places, provision: &HostProvision) -> Result<Value, String
         if let Some(email) = line(&github.email) {
             said("gitEmail", git_config(places, "user.email", &email));
         }
-        let token = line(&github.token).filter(|token| !token.chars().any(char::is_whitespace));
-        if let Some(token) = token.as_deref()
-            && use_helper
-        {
-            for (key, outcome) in helper_only(places, token) {
-                said(key, outcome);
-            }
-        } else if let Some(token) = token {
-            let (github, setup_git) = gh_login(places, &token);
-            said("github", github);
-            if let Some(setup_git) = setup_git {
-                said("setupGit", setup_git);
-            }
-        }
-    }
+        line(&github.token).filter(|token| !token.chars().any(char::is_whitespace))
+    } else {
+        None
+    };
     if use_helper {
+        for (key, outcome) in helper_only(places, token.as_deref()) {
+            said(key, outcome);
+        }
         let outcome = crate::git_push::install_gh(&crate::files::Paths::at(places.root.clone()), &places.home);
         said("ghCredential", if outcome.is_ok() { "set" } else { "failed" });
+    } else if let Some(token) = token {
+        let (github, setup_git) = gh_login(places, &token);
+        said("github", github);
+        if let Some(setup_git) = setup_git {
+            said("setupGit", setup_git);
+        }
     }
     for first_run in first_run_files() {
         said(first_run.report, first_run_marks(&places.home, &first_run));
@@ -362,6 +361,14 @@ fn run(mut command: Command, input: Option<&str>) -> Option<(bool, String)> {
         .env("GH_NO_UPDATE_NOTIFIER", "1")
         .env("GH_PROMPT_DISABLED", "1")
         .env("GIT_TERMINAL_PROMPT", "0");
+    // Unit tests give each command a temporary HOME. Keep Git and gh inside it.
+    #[cfg(test)]
+    command
+        .env_remove("GIT_CONFIG_GLOBAL")
+        .env_remove("XDG_CONFIG_HOME")
+        .env_remove("GH_CONFIG_DIR")
+        .env_remove("GH_TOKEN")
+        .env_remove("GITHUB_TOKEN");
     let mut child = command.spawn().ok()?;
     if let (Some(input), Some(mut stdin)) = (input, child.stdin.take()) {
         let _ = stdin.write_all(input.as_bytes());
@@ -444,12 +451,12 @@ fn has_push_grant(places: &Places) -> bool {
     crate::cloud::CloudFile::load(&places.root.join("cloud.json")).is_some_and(|file| file.push.is_some())
 }
 
-/// The GitHub token kept off the disk ([`HostProvision::git_credential`]): `gh` is not signed in, and is signed out
-/// when it holds this same token (the app signed it in before); git's helper for github.com is this binary, in place
-/// of every other one (`gh auth setup-git` left two). Reports `github=helper`, `githubLogout` and `gitHelper`.
-fn helper_only(places: &Places, token: &str) -> Vec<(&'static str, &'static str)> {
+/// Use the host as git's only helper for github.com. Only remove a `gh` login that matches the desktop token.
+/// With no desktop token, leave the machine's own login alone.
+fn helper_only(places: &Places, token: Option<&str>) -> Vec<(&'static str, &'static str)> {
     let mut report = vec![("github", "helper")];
-    if let Some((true, current)) = run(github_token_command(&places.home), None)
+    if let Some(token) = token
+        && let Some((true, current)) = run(github_token_command(&places.home), None)
         && current.trim() == token
     {
         let logout = gh_command(&places.home, &["auth", "logout", "--hostname", crate::git_push::HOST]);
@@ -701,9 +708,46 @@ mod tests {
         let report = apply(&places, &provision).unwrap_or_else(|e| panic!("{e}"));
         // No token: gh is left as it is.
         assert!(report.get("github").is_none());
-        if std::env::var_os("GIT_CONFIG_GLOBAL").is_none() && report["gitName"] == "set" {
+        if report["gitName"] == "set" {
             assert!(read(&dir.join(".gitconfig")).contains("Ada Lovelace"));
             assert_eq!(report["gitEmail"], "set");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_push_grant_installs_the_git_helper_without_a_desktop_token() {
+        let dir = temp("connector");
+        let places = places(&dir);
+        std::fs::create_dir_all(&places.root).expect("host folder");
+        std::fs::write(
+            places.root.join("cloud.json"),
+            r#"{"machineId":"m1","push":{"grant":"sealed"}}"#,
+        )
+        .expect("push grant");
+        let login = dir.join(".config/gh/hosts.yml");
+        std::fs::create_dir_all(dir.join(".config/gh")).expect("GitHub config folder");
+        std::fs::write(&login, "existing login").expect("independent login");
+        for github in [
+            None,
+            Some(Github {
+                name: Some("Ada".into()),
+                email: None,
+                token: None,
+            }),
+        ] {
+            let provision = HostProvision {
+                github,
+                git_credential: true,
+                ..HostProvision::default()
+            };
+            let report = apply(&places, &provision).expect("provision");
+            assert_eq!(report["github"], "helper");
+            assert_eq!(report["gitHelper"], "set");
+            assert!(report.get("githubLogout").is_none());
+            assert_eq!(read(&login), "existing login");
+            let git = read(&dir.join(".gitconfig"));
+            assert!(git.contains("git-credential") && git.contains("useHttpPath"), "{git}");
         }
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -738,7 +782,7 @@ mod tests {
         assert_eq!(report["github"], "helper");
         assert!(report.get("setupGit").is_none());
         assert!(!dir.join(".config/gh/hosts.yml").exists(), "gh was not signed in");
-        if std::env::var_os("GIT_CONFIG_GLOBAL").is_none() && report["gitHelper"] == "set" {
+        if report["gitHelper"] == "set" {
             let git = read(&dir.join(".gitconfig"));
             assert!(git.contains("git-credential") && git.contains("useHttpPath"), "{git}");
             assert!(!git.contains("gho_kept_off_disk"), "{git}");

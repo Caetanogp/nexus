@@ -20,6 +20,10 @@ fn local(home: &Path, bin: &Path) -> Target {
             ("XDG_CONFIG_HOME".into(), home.join(".config").display().to_string()),
             ("CODEX_HOME".into(), home.join(".codex").display().to_string()),
             ("GIT_CONFIG_NOSYSTEM".into(), "1".into()),
+            (
+                "GIT_CONFIG_GLOBAL".into(),
+                home.join(".gitconfig").display().to_string(),
+            ),
             ("PATH".into(), format!("{}:/usr/bin:/bin", bin.display())),
         ],
     }
@@ -352,6 +356,21 @@ async fn a_push_grant_keeps_the_github_token_off_the_disk() {
     assert_eq!(fields.get("github").map(String::as_str), Some("helper"));
     assert_eq!(fields.get("githubLogout"), None);
     assert_eq!(read(&home.join(".gitconfig")), git);
+
+    // A connector-only start must leave an independent machine login alone.
+    let login = dir.path().join("gh-token");
+    std::fs::write(&login, "independent\n").expect("machine login");
+    let connector = Provision {
+        git_credential: true,
+        ..Provision::default()
+    };
+    for setup in [&connector, &token] {
+        let fields = ok_provision(&target, setup).await;
+        assert_eq!(fields.get("github").map(String::as_str), Some("helper"));
+        assert_eq!(fields.get("githubLogout"), None);
+        assert_eq!(read(&login), "independent\n");
+        assert_eq!(calls(dir.path()).matches("--with-token").count(), logins);
+    }
 
     // The switch off: as before.
     let off = Provision {
