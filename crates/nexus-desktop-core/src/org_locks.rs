@@ -106,7 +106,7 @@ impl OrgLocks {
     }
 }
 
-/// The locks in an organization settings body. None of them when the field is absent, which is today's Gateway.
+/// The locks in an organization settings body. None of them when the field is absent.
 pub fn org_locks_of(body: &Value) -> OrgLocks {
     let Some(entries) = body.get(FIELD).and_then(Value::as_array) else {
         return OrgLocks::default();

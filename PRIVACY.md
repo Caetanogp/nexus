@@ -135,6 +135,8 @@ It has its own setting: Settings › Privacy › "Send crash and error reports".
 
 - Setting off (the default): after a crash, the app asks you. You can add a note, send the report, or choose "Do not send".
 - Setting on: the app sends the report without asking.
+- Your organization's owner or admin can lock the setting on or off for its members.
+  Settings then shows who locked it, and you cannot change it. Locked on, the app sends the report without asking.
 - A report is sent only while you are signed in to Nexus Cloud. It goes with your account token.
 
 | Field | Type | Example |
