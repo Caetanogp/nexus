@@ -53,6 +53,12 @@ impl ImportSetupPage {
                 card = card
                     .child(ui::card_rule(palette))
                     .child(ui::card_row().child(ui::note("This setup is empty.", palette)));
+            } else if !matches!(install.adding, Adding::Done(_)) {
+                card = card.child(ui::card_rule(palette)).child(ui::card_row().child(effects(
+                    &contents.plan,
+                    &item.version.to_string(),
+                    palette,
+                )));
             }
         }
         let block = block.child(card);
@@ -136,6 +142,7 @@ impl ImportSetupPage {
                 palette,
             ));
         }
+        lines = lines.child(ui::footnote(copy_note(&item_version(install)), palette));
         card = card.child(ui::card_rule(palette)).child(ui::card_row().child(lines));
         if !install.values.is_empty() && !finished {
             let what = if offer.draft.url.is_some() {
@@ -221,6 +228,48 @@ fn head(item: &Item, palette: Palette) -> Div {
         lines = lines.child(ui::note(item.summary.clone(), palette));
     }
     lines
+}
+
+/// What adding the setup does: what it adds, each command it runs, each value it asks for, and that it is a copy.
+fn effects(plan: &nexus_importers::Plan, version: &str, palette: Palette) -> Div {
+    let effects = nexus_importers::catalog::effects(plan);
+    let mut lines = v_flex()
+        .w_full()
+        .gap(px(4.))
+        .child(ui::label("What adding it does", palette));
+    if !effects.adds.is_empty() {
+        lines = lines.child(ui::footnote(format!("Adds {}.", effects.adds), palette));
+    }
+    for line in &effects.runs {
+        lines = lines.child(
+            h_flex()
+                .gap(px(6.))
+                .child(ui::footnote("Runs", palette))
+                .child(ui::footnote(line.clone(), palette).font_family(ui::MONO)),
+        );
+    }
+    if !effects.asks.is_empty() {
+        lines = lines.child(ui::footnote(
+            format!(
+                "Asks you for {}. Values go to your keychain, never to Nexus or the publisher.",
+                effects.asks.join(", ")
+            ),
+            palette,
+        ));
+    }
+    lines.child(ui::footnote(copy_note(version), palette))
+}
+
+/// An install is a copy at the version shown: the publisher's later changes never land on their own.
+fn copy_note(version: &str) -> String {
+    format!("Adds a copy of version {version}. Later versions are offered, never applied on their own.")
+}
+
+fn item_version(install: &Install) -> String {
+    match &install.item {
+        Load::Ready(item) => item.version.to_string(),
+        _ => String::new(),
+    }
 }
 
 fn kind_label(kind: &str) -> &'static str {

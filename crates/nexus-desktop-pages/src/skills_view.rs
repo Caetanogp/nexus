@@ -22,11 +22,24 @@ impl SkillsPage {
                 Load::Loading => list = list.child(ui::note("Loading your skills…", palette)),
                 Load::Failed(error) => list = list.child(self.failed(error.clone(), cx, palette)),
                 Load::Ready(rows) if rows.is_empty() => {
-                    list = list.child(ui::empty(
-                        "No skills yet",
-                        "Write a SKILL.md here, or import a UTF-8 SKILL.md file.",
-                        palette,
-                    ))
+                    let navigate = self.ctx.navigate.clone();
+                    list = list.child(
+                        ui::empty(
+                            "No skills yet",
+                            "Write a SKILL.md here, import a UTF-8 SKILL.md file, or bring the skills you already use.",
+                            palette,
+                        )
+                        .child(
+                            div().mt(px(6.)).child(
+                                ui::button(
+                                    "skills-bring-setup",
+                                    "Bring your setup from Claude Code, Cursor or Codex",
+                                    palette,
+                                )
+                                .on_click(move |_, window, cx| navigate(super::super::PageId::ImportSetup, window, cx)),
+                            ),
+                        ),
+                    )
                 }
                 Load::Ready(rows) => {
                     for skill in rows {

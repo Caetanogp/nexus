@@ -231,10 +231,52 @@ impl ImportSetupPage {
             .gap(px(8.))
             .child(ui::section_head("Imported", palette))
             .child(card);
+        if self.publishing == Publishing::Available {
+            block = block.child(self.render_bundle(outcome, palette, cx));
+        }
         for problem in &outcome.problems {
             block = block.child(ui::footnote(problem.clone(), palette));
         }
         block
+    }
+}
+
+impl ImportSetupPage {
+    /// The next step after an import: "Publish as a setup", one link for everything it brought.
+    fn render_bundle(&self, outcome: &Outcome, palette: Palette, cx: &mut Context<Self>) -> Div {
+        let Some((_, left)) = super::import_setup::setup_body(outcome) else {
+            return div();
+        };
+        let action: AnyElement = match &self.bundle {
+            None | Some(Published::Failed(_)) => {
+                ui::primary_button("import-setup-publish-setup", "Publish as a setup", palette)
+                    .on_click(cx.listener(|this, _, _, cx| this.publish_setup(cx)))
+                    .into_any_element()
+            }
+            Some(Published::Busy) => ui::note("Publishing…", palette).into_any_element(),
+            Some(Published::Done(Some(link))) => {
+                let link = link.clone();
+                ui::web_link("import-setup-setup-link", "On your profile", palette)
+                    .on_click(move |_, _, cx| crate::external_link::open(&link, cx))
+                    .into_any_element()
+            }
+            Some(Published::Done(None)) => {
+                ui::note("Published. Pick a handle to get its link.", palette).into_any_element()
+            }
+        };
+        let mut lines = v_flex().w_full().gap(px(4.)).child(ui::setting(
+            "Share it as one setup",
+            "Your skills and MCP servers as one link anyone can add, in Nexus, Claude Code, Codex or Cursor. Values and instructions stay private.",
+            action,
+            palette,
+        ));
+        if let Some(Published::Failed(why)) = &self.bundle {
+            lines = lines.child(ui::error_line(why.clone(), palette));
+        }
+        for why in left {
+            lines = lines.child(ui::footnote(format!("Left out of the setup: {why}"), palette));
+        }
+        ui::card_frame(palette).child(ui::card_row().child(lines))
     }
 }
 

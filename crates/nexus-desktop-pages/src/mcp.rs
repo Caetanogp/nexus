@@ -872,7 +872,15 @@ impl Render for McpPage {
                                 "Add another tool with a command or a remote server's URL.",
                                 palette,
                             ))
-                            .child(div().mt(px(6.)).child(add))
+                            .child(h_flex().mt(px(6.)).gap(px(8.)).child(add).child({
+                                let navigate = self.ctx.navigate.clone();
+                                ui::button(
+                                    "mcp-bring-setup",
+                                    "Bring your setup from Claude Code, Cursor or Codex",
+                                    palette,
+                                )
+                                .on_click(move |_, window, cx| navigate(super::PageId::ImportSetup, window, cx))
+                            }))
                             .into_any_element(),
                     ));
                 }

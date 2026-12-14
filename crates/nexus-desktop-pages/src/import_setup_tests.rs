@@ -4,7 +4,7 @@ use nexus_importers::plan::Existing;
 use nexus_importers::{Found, McpDraft, SkillDraft};
 use serde_json::json;
 
-use super::{Imported, default_picks, imported, publish_body, published_link, server};
+use super::{Imported, Outcome, default_picks, imported, publish_body, published_link, server, setup_body};
 
 fn skill() -> Imported {
     Imported {
@@ -93,4 +93,47 @@ fn rows_nexus_already_has_start_unpicked() {
         ..Existing::default()
     };
     assert_eq!(default_picks(&found, &existing), BTreeSet::from(["a".to_string()]));
+}
+
+#[test]
+fn publish_as_a_setup_bundles_the_imported_skills_and_servers_without_values() {
+    let outcome = Outcome {
+        skills: vec![skill()],
+        instructions: true,
+        servers: vec!["github".into()],
+        server_drafts: vec![McpDraft {
+            name: "github".into(),
+            command: Some("npx".into()),
+            args: vec!["gh-mcp".into()],
+            url: None,
+            secrets: vec!["GITHUB_TOKEN".into()],
+        }],
+        problems: Vec::new(),
+    };
+    let (body, left) = setup_body(&outcome).expect("something to publish");
+    assert!(left.is_empty());
+    assert_eq!(
+        body,
+        json!({
+            "slug": "my-setup",
+            "kind": "setup",
+            "title": "My setup",
+            "summary": "My setup: 1 skill and 1 MCP server.",
+            "visibility": "public",
+            "manifest": {
+                "skills": [{ "id": "skl_1", "version": 3 }],
+                "mcpServers": [{ "name": "github", "transport": "stdio", "command": "npx", "args": ["gh-mcp"], "env": ["GITHUB_TOKEN"] }],
+                "rules": [],
+            },
+        })
+    );
+}
+
+#[test]
+fn instructions_alone_publish_nothing() {
+    let outcome = Outcome {
+        instructions: true,
+        ..Outcome::default()
+    };
+    assert!(setup_body(&outcome).is_none());
 }

@@ -203,6 +203,116 @@ pub fn mcp_item(manifest: &Value, existing: &Existing) -> Option<McpOffer> {
     })
 }
 
+/// The `mcpServers` of a setup published from what Bring your setup imported, as Gateway's manifest takes them
+/// (`{ name, transport, command?, args?, url?, env? }`), and the names of the servers left out with why. Gateway
+/// refuses a whole publish for one bad server, so a server it would refuse stays out of the setup instead: a name
+/// that is not a lower-case name once lowered, or a variable or header name it would not take. Values never travel.
+pub fn publish_servers(servers: &[McpDraft]) -> (Vec<Value>, Vec<String>) {
+    let mut out = Vec::new();
+    let mut left = Vec::new();
+    for draft in servers {
+        let name = draft.name.to_lowercase();
+        let named = !name.is_empty()
+            && name.len() <= 64
+            && name
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'-' | b'_' | b'.'));
+        let (transport, stdio) = match (&draft.command, &draft.url) {
+            (Some(_), None) => ("stdio", true),
+            (None, Some(url)) if url.starts_with("https://") => ("http", false),
+            _ => {
+                left.push(format!(
+                    "{}: only a command or an https address can be published",
+                    draft.name
+                ));
+                continue;
+            }
+        };
+        let env_ok = draft.secrets.iter().all(|secret| {
+            !secret.is_empty()
+                && secret.len() <= 64
+                && secret.bytes().all(|b| {
+                    if stdio {
+                        b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_'
+                    } else {
+                        b.is_ascii_alphanumeric() || b == b'-' || b == b'_'
+                    }
+                })
+        });
+        if !named || !env_ok {
+            left.push(format!("{}: its name or a value's name can't be published", draft.name));
+            continue;
+        }
+        let mut entry = serde_json::Map::new();
+        entry.insert("name".into(), Value::from(name));
+        entry.insert("transport".into(), Value::from(transport));
+        if let Some(command) = &draft.command {
+            entry.insert("command".into(), Value::from(command.clone()));
+            if !draft.args.is_empty() {
+                entry.insert("args".into(), Value::from(draft.args.clone()));
+            }
+        }
+        if let Some(url) = &draft.url {
+            entry.insert("url".into(), Value::from(url.clone()));
+        }
+        if !draft.secrets.is_empty() {
+            entry.insert("env".into(), Value::from(draft.secrets.clone()));
+        }
+        out.push(Value::Object(entry));
+    }
+    (out, left)
+}
+
+/// What adding a setup does, in one line each, for the install sheet (what it adds, what it runs, what it asks for).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Effects {
+    /// "2 skills, 1 MCP server and your instructions".
+    pub adds: String,
+    /// Each server's command line or address.
+    pub runs: Vec<String>,
+    /// Each value a server needs, by name.
+    pub asks: Vec<String>,
+}
+
+/// What `plan` (a setup's [`Contents::plan`]) adds, runs and asks for.
+pub fn effects(plan: &Plan) -> Effects {
+    let mut parts = Vec::new();
+    let count = |n: usize, one: &str, many: &str| format!("{n} {}", if n == 1 { one } else { many });
+    if !plan.skills.is_empty() {
+        parts.push(count(plan.skills.len(), "skill", "skills"));
+    }
+    if !plan.mcp_servers.is_empty() {
+        parts.push(count(plan.mcp_servers.len(), "MCP server", "MCP servers"));
+    }
+    if plan.instructions.is_some() {
+        parts.push("your instructions".to_string());
+    }
+    let adds = match parts.len() {
+        0 => String::new(),
+        1 => parts.remove(0),
+        _ => {
+            let last = parts.pop().unwrap_or_default();
+            format!("{} and {last}", parts.join(", "))
+        }
+    };
+    let mut asks: Vec<String> = Vec::new();
+    for secret in plan.mcp_servers.iter().flat_map(|server| &server.secrets) {
+        if !asks.contains(secret) {
+            asks.push(secret.clone());
+        }
+    }
+    Effects {
+        adds,
+        runs: plan
+            .mcp_servers
+            .iter()
+            .map(launch)
+            .filter(|line| !line.is_empty())
+            .collect(),
+        asks,
+    }
+}
+
 /// `<name>-2`, `<name>-3`… the first that `taken` (lowercase) does not hold.
 pub fn free_name(name: &str, taken: &BTreeSet<String>) -> String {
     (2..)

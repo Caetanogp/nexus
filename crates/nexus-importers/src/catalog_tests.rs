@@ -154,3 +154,42 @@ fn a_name_clash_offers_the_next_free_name() {
     assert_eq!(added.command.as_deref(), Some("npx"));
     assert_eq!(offer.draft.name, "sentry", "the item keeps its own name");
 }
+
+#[test]
+fn published_servers_keep_names_of_values_and_leave_out_what_gateway_refuses() {
+    let draft = |name: &str, command: Option<&str>, url: Option<&str>, secrets: &[&str]| McpDraft {
+        name: name.into(),
+        command: command.map(str::to_string),
+        args: if command.is_some() {
+            vec!["-y".into(), "gh-mcp".into()]
+        } else {
+            Vec::new()
+        },
+        url: url.map(str::to_string),
+        secrets: secrets.iter().map(|s| s.to_string()).collect(),
+    };
+    let (servers, left) = publish_servers(&[
+        draft("GitHub", Some("npx"), None, &["GITHUB_TOKEN"]),
+        draft("docs", None, Some("https://docs.example.com/mcp"), &["Authorization"]),
+        draft("plain", None, Some("http://insecure.example.com"), &[]),
+        draft("lower", Some("run"), None, &["token"]),
+    ]);
+    assert_eq!(
+        servers,
+        vec![
+            json!({ "name": "github", "transport": "stdio", "command": "npx", "args": ["-y", "gh-mcp"], "env": ["GITHUB_TOKEN"] }),
+            json!({ "name": "docs", "transport": "http", "url": "https://docs.example.com/mcp", "env": ["Authorization"] }),
+        ]
+    );
+    assert_eq!(left.len(), 2);
+    assert!(left[0].starts_with("plain:") && left[1].starts_with("lower:"));
+}
+
+#[test]
+fn effects_say_what_a_setup_adds_runs_and_asks_for() {
+    let contents = setup(&manifest(), "maya/review-kit", &Existing::default());
+    let effects = effects(&contents.plan);
+    assert_eq!(effects.adds, "2 skills, 2 MCP servers and your instructions");
+    assert_eq!(effects.runs, ["npx -y gh-mcp", "https://docs.example.com/mcp"]);
+    assert_eq!(effects.asks, ["GITHUB_TOKEN"]);
+}

@@ -54,6 +54,8 @@ pub(crate) struct Outcome {
     pub skills: Vec<Imported>,
     pub instructions: bool,
     pub servers: Vec<String>,
+    /// The servers as saved, for "Publish as a setup".
+    pub server_drafts: Vec<McpDraft>,
     /// Rows left out or that failed, with why.
     pub problems: Vec<String>,
 }
@@ -86,6 +88,8 @@ pub(crate) struct ImportSetupPage {
     pub(crate) outcome: Option<Outcome>,
     pub(crate) publishing: Publishing,
     pub(crate) published: BTreeMap<String, Published>,
+    /// "Publish as a setup": everything this import saved, as one item.
+    pub(crate) bundle: Option<Published>,
     /// An item opened from an install link (`import_setup_install.rs`).
     pub(crate) install: Option<super::import_setup_install::Install>,
     _pending: Subscription,
@@ -111,6 +115,7 @@ impl ImportSetupPage {
             outcome: None,
             publishing: Publishing::Unknown,
             published: BTreeMap::new(),
+            bundle: None,
             install: None,
             _pending: pending,
             epoch: 0,
@@ -235,6 +240,7 @@ impl ImportSetupPage {
         self.busy = true;
         self.problem = None;
         self.outcome = None;
+        self.bundle = None;
         let gateway = self.ctx.gateway.clone();
         let executor = cx.background_executor().clone();
         let saved = self.ctx.settings_saved.clone();
@@ -283,6 +289,66 @@ impl ImportSetupPage {
         });
         cx.notify();
     }
+}
+
+impl ImportSetupPage {
+    /// "Publish as a setup": the skills and MCP servers this import saved, as one setup on the person's profile.
+    pub(crate) fn publish_setup(&mut self, cx: &mut Context<Self>) {
+        if !self.current() || matches!(self.bundle, Some(Published::Busy | Published::Done(_))) {
+            return;
+        }
+        let Some((body, _)) = self.outcome.as_ref().and_then(setup_body) else {
+            return;
+        };
+        self.bundle = Some(Published::Busy);
+        let site = self.ctx.gateway.site_url();
+        let request = self
+            .ctx
+            .gateway
+            .request_typed(Verb::Post, nexus_client::profile::ITEMS.into(), Some(body));
+        fetch(cx, request, move |this, result, cx| {
+            this.bundle = Some(match result {
+                Ok(value) => Published::Done(published_link(&site, &value)),
+                Err(error) => Published::Failed(publish_problem(error)),
+            });
+            cx.notify();
+        });
+        cx.notify();
+    }
+}
+
+/// The setup "Publish as a setup" sends: every skill and MCP server the import saved, and what was left out with why.
+/// Instructions stay out: a CLAUDE.md or AGENTS.md is often about one person's machine and projects. None when
+/// nothing can be published.
+pub(crate) fn setup_body(outcome: &Outcome) -> Option<(Value, Vec<String>)> {
+    let skills: Vec<Value> = outcome
+        .skills
+        .iter()
+        .filter(|skill| !skill.id.is_empty())
+        .map(|skill| json!({ "id": skill.id, "version": skill.version }))
+        .collect();
+    let (servers, left) = nexus_importers::catalog::publish_servers(&outcome.server_drafts);
+    if skills.is_empty() && servers.is_empty() {
+        return None;
+    }
+    let count = |n: usize, one: &str, many: &str| format!("{n} {}", if n == 1 { one } else { many });
+    let mut parts = Vec::new();
+    if !skills.is_empty() {
+        parts.push(count(skills.len(), "skill", "skills"));
+    }
+    if !servers.is_empty() {
+        parts.push(count(servers.len(), "MCP server", "MCP servers"));
+    }
+    let summary = format!("My setup: {}.", parts.join(" and "));
+    let body = json!({
+        "slug": "my-setup",
+        "kind": "setup",
+        "title": "My setup",
+        "summary": summary,
+        "visibility": "public",
+        "manifest": { "skills": skills, "mcpServers": servers, "rules": [] },
+    });
+    Some((body, left))
 }
 
 /// The rows picked when the list opens: those picked by default that add something to Nexus.
@@ -366,6 +432,7 @@ pub(crate) async fn save(
     if !plan.mcp_servers.is_empty() {
         let names: Vec<String> = plan.mcp_servers.iter().map(|server| server.name.clone()).collect();
         let servers = plan.mcp_servers;
+        let drafts = servers.clone();
         let written = executor
             .spawn(async move {
                 let mut all = crate::desktop_settings::load().mcp_servers;
@@ -374,7 +441,10 @@ pub(crate) async fn save(
             })
             .await;
         match written {
-            Ok(()) => outcome.servers = names,
+            Ok(()) => {
+                outcome.servers = names;
+                outcome.server_drafts = drafts;
+            }
             Err(error) => outcome.problems.push(format!("MCP servers: {error}")),
         }
     }
