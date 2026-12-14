@@ -140,6 +140,7 @@ impl Workspace {
             SidebarEvent::OpenInbox => self.open_inbox(window, cx),
             SidebarEvent::OpenLibrary => self.open_library(window, cx),
             SidebarEvent::OpenBot(id) => self.open_bot(id, cx),
+            SidebarEvent::NewBot => self.open_new_bot(window, cx),
             SidebarEvent::OpenChat(chat) => self.open(chat, window, cx),
             SidebarEvent::PreloadChat(id) => self.preload_chat(id, cx),
             SidebarEvent::LoadArchived => self.load_archived(cx),

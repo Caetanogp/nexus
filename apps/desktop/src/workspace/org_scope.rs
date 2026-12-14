@@ -24,7 +24,32 @@ use crate::gateway::Account;
 use crate::models::bots::{Bots, BotsGateway};
 use crate::models::gateway_projects::ProjectsGateway;
 use crate::models::projects_mode::{self, ProjectsEvent, ProjectsMode};
+use crate::pages::bot_new::{NewBotEvent, NewBotForm};
 use gpui_kit::*;
+
+/// The open New bot dialog and the window's hold on what it says (dropped with it).
+pub(super) struct NewBotOpen {
+    pub(super) entity: Entity<NewBotForm>,
+    _events: Subscription,
+}
+
+impl NewBotOpen {
+    /// An open dialog on an empty form, for the Esc tests.
+    #[cfg(test)]
+    pub(super) fn sample(window: &mut Window, cx: &mut Context<Workspace>) -> Self {
+        let bots = cx.new(|_| Bots::default());
+        let setup = crate::pages::bot_new::NewBotSetup {
+            org_name: "Acme".into(),
+            admin: false,
+            projects: Vec::new(),
+            timezone: "UTC".into(),
+        };
+        Self {
+            entity: cx.new(|cx| NewBotForm::new(bots, setup, window, cx)),
+            _events: Subscription::new(|| {}),
+        }
+    }
+}
 
 /// The organization a window shows, and what it read for that organization alone: who is signed in there, and who pays
 /// and what was spent. It is its own model: `enter` and `leave` are the only ways the organization changes, and each
@@ -270,8 +295,11 @@ impl Workspace {
             _ => {}
         }
         // A bot's page stays only while bots show for this organization.
-        if matches!(self.view, View::Bot(_)) && bots.read(cx).org().is_none() {
-            self.set_view(View::Chat, cx);
+        if bots.read(cx).org().is_none() {
+            if matches!(self.view, View::Bot(_)) {
+                self.set_view(View::Chat, cx);
+            }
+            self.overlay.close_new_bot();
         }
     }
 
@@ -292,6 +320,78 @@ impl Workspace {
         let page = cx.new(|cx| crate::pages::bots::BotPage::new(bots, id.to_string(), org_name, cx));
         self.set_view(View::Bot(page), cx);
         cx.notify();
+    }
+
+    /// New bot: the dialog over the window (canvas 02). Only while bots show; the organization's Gateway projects are
+    /// where the bot can work, and only an admin may pick the company as its owner.
+    pub(super) fn open_new_bot(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(bots) = self.org_scope.bots.clone().filter(|_| self.bots_shown(cx)) else {
+            return;
+        };
+        let account = self.org_scope.account(cx);
+        let org_name: SharedString = account
+            .map(|account| account.org_name.clone().into())
+            .unwrap_or_default();
+        let admin = account.is_some_and(|account| matches!(account.role.as_str(), "owner" | "admin"));
+        let projects = self
+            .org_scope
+            .projects_mode
+            .read(cx)
+            .gateway_projects()
+            .map(|listed| {
+                listed
+                    .projects
+                    .iter()
+                    .map(|project| crate::pages::bot_new::ProjectChoice {
+                        id: project.id.clone(),
+                        name: project.name.clone(),
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        let setup = crate::pages::bot_new::NewBotSetup {
+            org_name,
+            admin,
+            projects,
+            timezone: crate::pages::bot_new::local_timezone(),
+        };
+        let entity = cx.new(|cx| crate::pages::bot_new::NewBotForm::new(bots, setup, window, cx));
+        let events = cx.subscribe_in(&entity, window, |this, _, event: &NewBotEvent, _, cx| {
+            this.overlay.close_new_bot();
+            if let NewBotEvent::Made(id) = event {
+                this.open_bot(id, cx);
+            }
+            cx.notify();
+        });
+        self.open_overlay(super::overlay::Overlay::NewBot(NewBotOpen {
+            entity: entity.clone(),
+            _events: events,
+        }));
+        entity.update(cx, |form, cx| form.focus(window, cx));
+        cx.notify();
+    }
+
+    /// The New bot dialog over the window, while it is open.
+    pub(super) fn render_new_bot(&self) -> Option<AnyElement> {
+        let open = self.overlay.new_bot()?;
+        Some(deferred(open.entity.clone()).with_priority(3).into_any_element())
+    }
+
+    /// While New bot is open it takes every key, so no window shortcut fires under it, and Escape goes to the form:
+    /// it closes the Add menu or a trigger sheet first, then the dialog. `false` when the dialog is closed.
+    pub(super) fn new_bot_key(&mut self, key: &Keystroke, cx: &mut Context<Self>) -> bool {
+        let Some(entity) = self.overlay.new_bot().map(|open| open.entity.clone()) else {
+            return false;
+        };
+        if key.key == "escape" && !key.modifiers.modified() {
+            let closed_panel = entity.update(cx, |form, cx| form.close_panel(cx));
+            if !closed_panel && !entity.read(cx).busy(cx) {
+                self.overlay.close_new_bot();
+                cx.notify();
+            }
+            cx.stop_propagation();
+        }
+        true
     }
 
     /// Whether the window shows bots now: the model exists (`NEXUS_UI_BOTS`) and entered an organization, which it does

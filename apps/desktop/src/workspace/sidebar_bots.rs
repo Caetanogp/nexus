@@ -37,10 +37,25 @@ pub(super) fn group(
         .flex()
         .flex_col()
         .gap(px(1.))
-        .child(group_head("Bots", palette).mt(px(4.)));
+        .child(
+            group_head("Bots", palette).mt(px(4.)).child(
+                div()
+                    .id("sidebar-new-bot")
+                    .ml_auto()
+                    .size(px(20.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded(px(5.))
+                    .cursor_pointer()
+                    .hover(|style| style.bg(palette.hover))
+                    .child(glyph(Lucide::Plus, palette.faint).size(px(14.)))
+                    .on_click(sb.ask(SidebarEvent::NewBot)),
+            ),
+        );
     if shown.is_empty() {
-        // Still reading, or no bots yet: one quiet row says where bots go. Making one comes with the New bot form.
-        group = group.child(make_a_bot(palette));
+        // Still reading, or no bots yet: one quiet row says where bots go, and opens New bot.
+        group = group.child(make_a_bot(palette).on_click(sb.ask(SidebarEvent::NewBot)));
     }
     for bot in shown {
         let status = model.status(&bot.id).unwrap_or(BotStatus::Idle);

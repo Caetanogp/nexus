@@ -11,6 +11,7 @@ pub mod agent_questions;
 pub mod attached_files;
 pub mod bots;
 pub mod bots_rows;
+pub mod bots_triggers;
 pub mod code_blocks;
 pub mod code_picker;
 pub mod code_sessions;

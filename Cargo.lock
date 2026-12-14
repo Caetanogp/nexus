@@ -6025,6 +6025,7 @@ dependencies = [
  "futures",
  "gpui-kit",
  "gpui-pre",
+ "iana-time-zone",
  "libc",
  "log",
  "nexus-agent-memory",

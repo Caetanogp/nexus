@@ -143,3 +143,65 @@ fn a_bot_row_opens_its_page_and_rows_read_their_state(cx: &mut TestAppContext) {
         assert!(!matches!(&workspace.view, View::Bot(_)));
     });
 }
+
+#[gpui_kit::test]
+fn new_bot_checks_the_form_makes_the_bot_and_opens_it(cx: &mut TestAppContext) {
+    use crate::workspace::overlay::OverlaySlot;
+    let backend = BackendProbe::new();
+    {
+        let mut answers = backend.answers.lock().expect("fixture answers");
+        answers.push((
+            crate::gateway::Verb::Get,
+            nexus_client::bots::BOTS.into(),
+            json!({"bots": []}),
+        ));
+        answers.push((
+            crate::gateway::Verb::Post,
+            nexus_client::bots::BOTS.into(),
+            bot_json("bot_n", "Triage", "person"),
+        ));
+    }
+    let (workspace, cx) = fixture(cx, &backend);
+    workspace.update(cx, |workspace, cx| {
+        workspace.org_scope.bots = Some(cx.new(|_| Bots::default()));
+        workspace.org_scope.put_account(Some(account_with_bots(true)), cx);
+    });
+    cx.run_until_parked();
+
+    let form = workspace.update_in(cx, |workspace, window, cx| {
+        workspace.on_sidebar_event(&SidebarEvent::NewBot, window, cx);
+        workspace.overlay.new_bot().expect("the dialog opened").entity.clone()
+    });
+    // A member: the company is not offered as the owner. An empty form names the field to fix and sends nothing.
+    form.update(cx, |form, cx| {
+        assert!(!form.company_allowed());
+        form.submit(cx);
+        assert_eq!(form.error(), Some(crate::models::bots_rows::NewBotError::NoName.line()));
+    });
+    let posts = |backend: &BackendProbe| {
+        let sent = backend.sent.lock().expect("fixture sent");
+        sent.iter()
+            .filter(|(verb, path, _)| *verb == crate::gateway::Verb::Post && path.starts_with(nexus_client::bots::BOTS))
+            .cloned()
+            .collect::<Vec<_>>()
+    };
+    assert!(posts(&backend).is_empty());
+
+    form.update_in(cx, |form, window, cx| {
+        form.prefill("Triage", "Sort new issues", window, cx);
+        form.submit(cx);
+    });
+    cx.run_until_parked();
+    let sent = posts(&backend);
+    assert_eq!(sent.len(), 1);
+    let body = sent[0].2.clone().expect("a body");
+    assert_eq!(
+        (body["name"].as_str(), body["agent"].as_str()),
+        (Some("Triage"), Some("claude"))
+    );
+    assert!(body["avatar"].is_string(), "the look is saved");
+    workspace.update(cx, |workspace, cx| {
+        assert!(workspace.overlay.new_bot().is_none(), "the dialog closed");
+        assert!(matches!(&workspace.view, View::Bot(page) if page.read(cx).id() == "bot_n"));
+    });
+}
