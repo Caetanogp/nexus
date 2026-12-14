@@ -1065,6 +1065,40 @@ impl Workspace {
         })
     }
 
+    /// The where line's project chip. A chat started in a plain project names it. A session Gateway starts from a
+    /// project (`CloudUi::project_start`) names that project, not the repository it opens on. Another cloud session
+    /// names its repository (`RepoChip`), as does a repository with no copy here; else the folder picked.
+    pub(super) fn where_project_label(&self, plain: bool, cx: &App) -> SharedString {
+        if plain {
+            let named = match &self.groups.pending {
+                Some(crate::project_groups::Home::Plain(id)) => {
+                    self.groups.groups.projects.iter().find(|project| &project.id == id)
+                }
+                _ => None,
+            };
+            return named.map_or_else(|| "No project".into(), |project| project.name.clone().into());
+        }
+        if let Some(project) = self.project_start(cx) {
+            return project.name.into();
+        }
+        let repo = if self.cloud_ui.on {
+            self.cloud_ui.repo.as_ref()
+        } else {
+            self.cloud_ui.missing_repo(cx)
+        };
+        if let Some(repo) = repo {
+            return repo.name.clone().into();
+        }
+        if self.cloud_ui.on {
+            return "Pick a repository".into();
+        }
+        self.code_form
+            .project
+            .as_ref()
+            .and_then(|id| self.projects.iter().find(|project| &project.id == id))
+            .map_or_else(|| "Pick a project".into(), |project| project.name.clone().into())
+    }
+
     /// The where line under the composer: the project, where it runs and the workspace. Who pays is in the model
     /// panel. Each chip opens its menu 8px under it. `plain`: no project, so the row reads "No project", "No branch" and
     /// the machine. `in_strip`: the line shares the strip with the launch chips, so a crowded strip drops the machine's
@@ -1085,15 +1119,6 @@ impl Workspace {
             })
             .flatten();
         let frosted = self.frosted(cx);
-        // A chat started in a plain project names it; a cloud session names its repository (`RepoChip`).
-        let plain_project = plain
-            .then(|| match &self.groups.pending {
-                Some(crate::project_groups::Home::Plain(id)) => {
-                    self.groups.groups.projects.iter().find(|project| &project.id == id)
-                }
-                _ => None,
-            })
-            .flatten();
         let cloud_repo = (!plain && self.cloud_ui.on)
             .then(|| self.cloud_ui.repo.as_ref())
             .flatten();
@@ -1104,14 +1129,7 @@ impl Workspace {
             .is_some()
             .then(|| self.cloud_ui.missing_on(cx).map(String::from))
             .flatten();
-        let project_label: SharedString = match (project, plain_project, cloud_repo.or(missing.as_ref())) {
-            (_, Some(named), _) => named.name.clone().into(),
-            (_, _, Some(repo)) => repo.name.clone().into(),
-            _ if !plain && self.cloud_ui.on => "Pick a repository".into(),
-            (Some(project), _, _) => project.name.clone().into(),
-            (None, _, _) if plain => "No project".into(),
-            (None, _, _) => "Pick a project".into(),
-        };
+        let project_label = self.where_project_label(plain, cx);
         // A session with a repository picks its section; one with none goes where it always went (`section_pick.rs`).
         let has_repository = if self.cloud_ui.on {
             cloud_repo.is_some()

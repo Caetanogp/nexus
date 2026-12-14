@@ -409,6 +409,75 @@ fn a_refused_start_comes_back_here_with_the_message(cx: &mut TestAppContext) {
     });
 }
 
+/// The where line's project chip, as New session draws it.
+fn project_chip(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> String {
+    workspace.read_with(cx, |workspace, cx| workspace.where_project_label(false, cx).to_string())
+}
+
+/// A session Gateway starts from a project names the project, not the repository it opens on. A repository picked
+/// alone names the repository, and this computer names the folder.
+#[gpui_kit::test]
+fn the_project_chip_names_the_project_a_session_starts_from(cx: &mut TestAppContext) {
+    // A fixed agent catalog: New session reads none from the code thread.
+    let _agents = crate::code_run::fixture_agents(Vec::new());
+    let (workspace, backend, cx) = window(cx);
+    gateway_ready(&workspace, &backend, "ok", "ok", cx);
+    open_in(&workspace, "f-web", cx);
+    assert_eq!(project_start(&workspace, cx).as_deref(), Some("web"));
+    assert_eq!(project_chip(&workspace, cx), "Web App", "the project, not acme/web");
+    workspace.update_in(cx, |workspace, window, cx| {
+        let repo = CloudRepo {
+            name: "acme/notes".into(),
+            url: "https://github.com/acme/notes".into(),
+            private: false,
+            pushed_at: None,
+        };
+        workspace.pick_repo(repo, window, cx);
+    });
+    assert_eq!(project_start(&workspace, cx), None);
+    assert_eq!(
+        project_chip(&workspace, cx),
+        "acme/notes",
+        "a repository alone names itself"
+    );
+    open_in(&workspace, "f-web", cx);
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.run_picked(false, cx);
+        workspace.run_on(None, window, cx);
+    });
+    assert_eq!(project_chip(&workspace, cx), "f-web", "this computer: the folder");
+}
+
+/// The project's "+" with no copy here opens New session in the project, on its first repository: the chip names the
+/// project, not that repository.
+#[gpui_kit::test]
+fn the_plus_with_no_copy_here_names_the_project(cx: &mut TestAppContext) {
+    // A fixed agent catalog: New session reads none from the code thread.
+    let _agents = crate::code_run::fixture_agents(Vec::new());
+    let (workspace, backend, cx) = window(cx);
+    gateway(&workspace, &backend, "acme", cx);
+    answer(&backend, &setup("web"), Ok(status("ok")), cx);
+    answer(&backend, &setup("pay"), Ok(status("ok")), cx);
+    workspace.update_in(cx, |workspace, window, cx| {
+        let lead = workspace
+            .gateway_view(cx)
+            .expect("Gateway mode")
+            .leads()
+            .into_iter()
+            .find(|lead| lead.name == "Web App")
+            .expect("Web App's group");
+        workspace.open_new_in_gateway(&lead, None, window, cx);
+    });
+    cx.run_until_parked();
+    assert!(on_cloud(&workspace, cx), "the project's cloud default");
+    workspace.read_with(cx, |workspace, _| {
+        let repo = workspace.cloud_ui.repo.as_ref().map(|repo| repo.name.clone());
+        assert_eq!(repo.as_deref(), Some("acme/web"), "it opens on the first repository");
+    });
+    assert_eq!(project_start(&workspace, cx).as_deref(), Some("web"));
+    assert_eq!(project_chip(&workspace, cx), "Web App");
+}
+
 #[gpui_kit::test]
 fn a_project_session_shows_in_its_project_and_is_not_local(cx: &mut TestAppContext) {
     // A fixed agent catalog: New session reads none from the code thread.
