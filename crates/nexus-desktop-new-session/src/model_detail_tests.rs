@@ -89,3 +89,44 @@ fn each_control_asks_the_window_to_pick_it_for_the_row(cx: &mut TestAppContext) 
         ]
     );
 }
+
+#[gpui_kit::test]
+fn persistent_is_selectable_after_ultra_in_a_full_codex_picker(cx: &mut TestAppContext) {
+    use nexus_desktop_models::effort::options;
+    use nexus_workbench::agent_models::Model;
+
+    cx.update(gpui_kit::init);
+    let (view, cx) = cx.add_window_view(|_, _| {
+        FakeHost::showing(|_, cx| {
+            let mut look = look(true);
+            let model: Model = serde_json::from_value(serde_json::json!({
+                "id": "astra", "name": "Astra",
+                "efforts": ["low", "medium", "high", "xhigh", "max", "ultra", "persistent"]
+            }))
+            .unwrap();
+            let row = LaunchRow {
+                agent: SessionAgent::Codex,
+                model: Some(model.id.clone()),
+            };
+            look.efforts = options(row.agent, &[model], row.model.as_deref());
+            div()
+                .w(px(320.))
+                .child(render_model_detail(row, look, FakeHost::palette(), cx))
+                .into_any_element()
+        })
+    });
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    let button = cx
+        .debug_bounds("launch-effort-persistent")
+        .expect("Persistent is visible");
+    cx.simulate_click(button.center(), Modifiers::none());
+    view.read_with(cx, |host, _| {
+        assert_eq!(
+            host.detail_picks[0].1,
+            DetailPick::Effort {
+                effort: Some(Effort::Persistent),
+                in_session: true
+            }
+        );
+    });
+}

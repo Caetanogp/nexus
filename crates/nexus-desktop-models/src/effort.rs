@@ -4,7 +4,7 @@ use nexus_workbench::event::{Effort, SessionAgent, Via};
 use nexus_workbench::harness::harness;
 
 /// The reasoning levels (`contract.ts`'s `EFFORTS`), without the model's default.
-pub const EFFORTS: [(Effort, &str); 8] = [
+pub const EFFORTS: [(Effort, &str); 9] = [
     (Effort::Disabled, "None"),
     (Effort::Minimal, "Minimal"),
     (Effort::Low, "Low"),
@@ -13,6 +13,7 @@ pub const EFFORTS: [(Effort, &str); 8] = [
     (Effort::Xhigh, "XHigh"),
     (Effort::Max, "Max"),
     (Effort::Ultra, "Ultra"),
+    (Effort::Persistent, "Persistent"),
 ];
 
 /// A model id without its maker's prefix (`anthropic/claude-opus-5-5` as `claude-opus-5-5`).
@@ -70,6 +71,7 @@ pub fn options(agent: SessionAgent, models: &[Model], selected: Option<&str>) ->
         .iter()
         .copied()
         .filter(|(effort, _)| match model {
+            Some(_) if *effort == Effort::Persistent && agent != SessionAgent::Codex => false,
             Some(model) => model.efforts.contains(effort),
             None => harness(agent).usual_efforts().contains(effort),
         })

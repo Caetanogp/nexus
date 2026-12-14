@@ -55,7 +55,7 @@ export interface ClaudeTrust {
   opencode?: ClaudeSettingsFound;
 }
 /** The agent's reasoning effort on each turn. */
-export type Effort = "none" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max" | "ultra";
+export type Effort = "none" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max" | "ultra" | "persistent";
 
 /**
  * How model calls are paid: through Nexus Gateway (the default), or the person's own Claude subscription. The core
@@ -1898,4 +1898,5 @@ export const EFFORTS: { effort: Effort | null; label: string }[] = [
   { effort: "xhigh", label: "XHigh" },
   { effort: "max", label: "Max" },
   { effort: "ultra", label: "Ultra" },
+  { effort: "persistent", label: "Persistent" },
 ];

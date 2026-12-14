@@ -1570,7 +1570,7 @@ impl Workbench {
                  effort. Set the sessions it was started under to Default, or {alternative}."
             ));
         }
-        Err(match self.effort_under_all(agent, Some(Effort::Max), &ancestors) {
+        Err(match allowed {
             Some(top) => format!(
                 "This session can't run at a higher effort than the sessions it was started under: one is at {} \
                  effort. Raise that session's effort first.",
@@ -1780,6 +1780,9 @@ mod tests {
         assert_eq!(effort_under(Some(Low), Some(High)), Some(Low));
         // Under an explicit effort, the model's default is that effort.
         assert_eq!(effort_under(None, Some(Low)), Some(Low));
+        assert_eq!(effort_under(None, Some(Persistent)), None);
+        assert_eq!(effort_under(Some(Persistent), Some(Persistent)), Some(Persistent));
+        assert_eq!(effort_under(Some(Persistent), Some(Ultra)), Some(Ultra));
         // Under the model's default, a lower effort only.
         assert_eq!(effort_under(Some(Low), None), Some(Low));
         assert_eq!(effort_under(Some(Medium), None), Some(Medium));
@@ -1806,6 +1809,7 @@ mod tests {
         assert_eq!(effort_across(Claude, Some(Max), Some(Minimal)), Some(Low));
         // Codex's ultra is above it: no ceiling, and the default stays the default.
         assert_eq!(effort_across(Claude, None, Some(Ultra)), None);
+        assert_eq!(effort_across(Claude, None, Some(Persistent)), None);
         assert_eq!(effort_across(Claude, Some(Max), Some(Ultra)), Some(Max));
         // Under an ancestor on its default, as for the same agent.
         assert_eq!(effort_across(Codex, Some(High), None), None);
@@ -1824,7 +1828,7 @@ mod tests {
         }
         assert_eq!(effort_across(Grok, None, Some(Disabled)), Some(Low));
         assert_eq!(effort_across(Grok, Some(High), Some(Minimal)), Some(Low));
-        for above in [Max, Ultra] {
+        for above in [Max, Ultra, Persistent] {
             assert_eq!(effort_across(Grok, None, Some(above)), None);
             assert_eq!(effort_across(Grok, Some(High), Some(above)), Some(High));
             assert_eq!(effort_across(Grok, Some(Xhigh), Some(above)), Some(Xhigh));
@@ -1842,7 +1846,7 @@ mod tests {
         }
         assert_eq!(effort_across(Antigravity, None, Some(Disabled)), Some(Low));
         assert_eq!(effort_across(Antigravity, Some(High), Some(Minimal)), Some(Low));
-        for above in [Max, Ultra] {
+        for above in [Max, Ultra, Persistent] {
             assert_eq!(effort_across(Antigravity, None, Some(above)), None);
             assert_eq!(effort_across(Antigravity, Some(High), Some(above)), Some(High));
         }

@@ -8,9 +8,10 @@ Chats restore saved images and files. **Retry attachments** retries missing ones
 
 ## Sessions, projects and worktrees
 
-- A project is a local or server folder, or a cloned repository. Add a project lists folders as the person types.
-- Sessions run one agent at a time. GPUI uses main worktrees unless defaults override them.
-- GPUI's model picker switches Claude Code and Codex, confirming context and payer. Speed sets fast mode; Codex's needs a ChatGPT plan.
+- Projects use local or server folders or clones. Add a project lists matching folders.
+- Sessions run one agent at a time, on main worktrees by default.
+- Confirm context and payer when switching Claude Code and Codex. Codex needs a ChatGPT plan for Speed › Fast.
+- Codex offers Reasoning › Persistent on some models. Default turns it off.
 - Worktree moves include uncommitted changes.
 - Permission modes set approvals. Your modes follow `agent`.
 - Settings › App can archive sessions whose PR merged.

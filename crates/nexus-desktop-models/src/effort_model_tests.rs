@@ -2,6 +2,36 @@ use super::{ModelEffort, effort_after_model_change, tests::model};
 use nexus_workbench::event::{Effort, SessionAgent};
 
 #[test]
+fn persistent_requires_a_codex_model_that_lists_it() {
+    let models = [
+        model("astra", &[Effort::Ultra, Effort::Persistent]),
+        model("sol", &[Effort::High]),
+    ];
+    for selected in [None, Some("openai/astra")] {
+        assert_eq!(
+            super::options(SessionAgent::Codex, &models, selected),
+            [(Effort::Ultra, "Ultra"), (Effort::Persistent, "Persistent")]
+        );
+    }
+    for (agent, id) in [
+        (SessionAgent::Codex, "sol"),
+        (SessionAgent::Codex, "unknown"),
+        (SessionAgent::Codex, "auto"),
+        (SessionAgent::Claude, "astra"),
+    ] {
+        assert_eq!(
+            effort_after_model_change(
+                agent,
+                &models,
+                Some(id),
+                ModelEffort::Unlinked(Some(Effort::Persistent))
+            ),
+            None
+        );
+    }
+}
+
+#[test]
 fn keeps_a_level_the_new_model_offers() {
     let models = [model("reasoner", &[Effort::High])];
     assert_eq!(

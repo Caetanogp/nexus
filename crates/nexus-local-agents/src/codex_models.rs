@@ -92,6 +92,23 @@ mod tests {
     use super::*;
 
     #[test]
+    fn keeps_persistent_only_on_models_that_advertise_it() {
+        let models = parse(
+            r#"{"models":[
+              {"slug":"astra","visibility":"list",
+               "supported_reasoning_levels":[{"effort":"ultra"},{"effort":"persistent"},{"effort":"unknown"}]},
+              {"slug":"sol","visibility":"list","supported_reasoning_levels":[{"effort":"ultra"}]}
+            ]}"#,
+        )
+        .expect("catalog");
+        assert_eq!(
+            serde_json::json!(models[0].efforts),
+            serde_json::json!(["ultra", "persistent"])
+        );
+        assert_eq!(models[1].efforts, [Effort::Ultra]);
+    }
+
+    #[test]
     fn reads_visible_models_in_priority_order_with_their_own_efforts() {
         let models = parse(
             r#"{"models":[

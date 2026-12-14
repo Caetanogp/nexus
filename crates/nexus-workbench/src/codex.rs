@@ -115,7 +115,8 @@ impl Steer {
 struct Changes {
     mode: Option<PermissionMode>,
     model: Option<String>,
-    effort: Option<Effort>,
+    /// Some(None) clears an explicit level. None keeps the thread's choice.
+    effort: Option<Option<Effort>>,
     /// Fast mode on or off: `serviceTier`, which the thread keeps for the turns after.
     fast: Option<bool>,
 }
@@ -574,9 +575,11 @@ impl Driver {
         }
         let effort_changed = changes.effort.is_some();
         if let Some(effort) = changes.effort {
-            self.effort = Some(effort);
+            self.effort = effort;
         }
-        if !self.model.is_empty() && (self.mode == PermissionMode::Plan || mode_changed) {
+        // A null top-level effort keeps Codex's previous value. Send the full settings to leave Persistent.
+        let reset_effort = changes.effort == Some(None);
+        if !self.model.is_empty() && (self.mode == PermissionMode::Plan || mode_changed || reset_effort) {
             params["collaborationMode"] = json!({
                 "mode": collaboration_mode(self.mode),
                 "settings": {"model": self.model, "reasoning_effort": self.effort.map(|effort| effort.as_str()), "developer_instructions": null}
@@ -1559,7 +1562,7 @@ impl Protocol for Driver {
                 ack(request)
             }
             Say::Effort { request, effort } => {
-                self.changes.effort = effort;
+                self.changes.effort = Some(effort);
                 ack(request)
             }
             Say::Fast { request, on } => {
@@ -1953,7 +1956,7 @@ mod tests {
 
     #[test]
     fn preserves_each_high_effort_in_launch_overrides_and_turn_requests() {
-        for effort in [Effort::Xhigh, Effort::Max, Effort::Ultra] {
+        for effort in [Effort::Xhigh, Effort::Max, Effort::Ultra, Effort::Persistent] {
             assert!(args(None, Some(effort)).contains(&format!("model_reasoning_effort=\"{}\"", effort.as_str())));
             let mut c = codex(false);
             c.open();
@@ -2919,6 +2922,33 @@ mod tests {
         assert!(start.get("model").is_none());
         assert!(start.get("effort").is_none());
         assert_eq!(c.model, "gpt-next-test");
+    }
+
+    #[test]
+    fn default_clears_persistent_on_the_next_turn_even_when_the_model_changes() {
+        let mut c = codex(false);
+        running(&mut c);
+        c.say(Say::Effort {
+            request: "on".into(),
+            effort: Some(Effort::Persistent),
+        });
+        let start = written(&c.say(user("Continue")));
+        assert_eq!(start[0]["params"]["effort"], "persistent");
+        c.turn = Turn::Idle;
+        c.say(Say::Model {
+            request: "model".into(),
+            model: Some("sol".into()),
+        });
+        c.say(Say::Effort {
+            request: "default".into(),
+            effort: None,
+        });
+        let start = written(&c.say(user("Next")));
+        let mode = &start[0]["params"]["collaborationMode"];
+        assert_eq!(mode["mode"], "default");
+        assert_eq!(mode["settings"]["model"], "sol");
+        assert_eq!(mode["settings"].get("reasoning_effort"), Some(&Value::Null));
+        assert_eq!(c.effort, None);
     }
 
     #[test]

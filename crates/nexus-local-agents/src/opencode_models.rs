@@ -151,7 +151,7 @@ fn parse(text: &str) -> Option<Vec<Model>> {
                 .into_iter()
                 .flatten()
                 .filter_map(|variant| variant.get("id").and_then(Value::as_str).and_then(Effort::parse))
-                .filter(|effort| *effort != Effort::Ultra)
+                .filter(|effort| !matches!(effort, Effort::Ultra | Effort::Persistent))
                 .collect();
             efforts.sort();
             efforts.dedup();
@@ -177,7 +177,7 @@ mod tests {
         let models = parse(
             r#"{"location":{"directory":"/home"},"data":[
             {"id":"gpt-5.5","providerID":"opencode","type":"chat","name":"GPT-5.5","enabled":true,"status":"active",
-             "variants":[{"id":"high"},{"id":"none"},{"id":"low"},{"id":"xhigh"},{"id":"medium"},{"id":"custom"}]},
+             "variants":[{"id":"high"},{"id":"none"},{"id":"low"},{"id":"xhigh"},{"id":"medium"},{"id":"persistent"},{"id":"custom"}]},
             {"id":"glm-5.3","providerID":"opencode-go","type":"chat","name":"GLM-5.3","variants":[]},
             {"id":"glm-5.3","providerID":"opencode","type":"chat","name":"GLM-5.3"},
             {"id":"qwen3.5:latest","providerID":"ollama","type":"chat","name":"Qwen3.5 9B"},

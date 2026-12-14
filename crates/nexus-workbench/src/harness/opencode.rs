@@ -78,7 +78,7 @@ pub(crate) const ACP_PROFILE: Profile = Profile {
     levels: Some(ThinkingLevels {
         option: "effort",
         value: |effort| match effort {
-            Effort::Ultra => None,
+            Effort::Ultra | Effort::Persistent => None,
             effort => Some(effort.as_str()),
         },
         unsupported: Cow::Borrowed("OpenCode takes only the reasoning levels its model lists."),

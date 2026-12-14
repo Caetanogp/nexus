@@ -236,6 +236,7 @@ fn reasoning_levels_are_opencodes_variant_ids() {
     assert_eq!((levels.value)(Effort::Xhigh), Some("xhigh"));
     assert_eq!((levels.value)(Effort::Max), Some("max"));
     assert_eq!((levels.value)(Effort::Ultra), None);
+    assert_eq!((levels.value)(Effort::Persistent), None);
 }
 
 #[test]

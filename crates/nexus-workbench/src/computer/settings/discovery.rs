@@ -42,6 +42,15 @@ fn model_id(agent: SessionAgent, value: &str) -> String {
 fn valid_model(id: &str) -> bool {
     !id.is_empty() && id.chars().count() <= 256 && !id.chars().any(char::is_control)
 }
+// Deduplicating the finite Effort enum bounds the list without dropping a model's highest level.
+fn model_efforts(agent: SessionAgent, mut efforts: Vec<Effort>) -> Vec<Effort> {
+    if agent != SessionAgent::Codex {
+        efforts.retain(|level| *level != Effort::Persistent);
+    }
+    efforts.sort();
+    efforts.dedup();
+    efforts
+}
 fn installed_models(agent: SessionAgent, models: Option<&[crate::agent_models::Model]>) -> Vec<ModelChoice> {
     let mut seen = HashSet::new();
     models
@@ -52,14 +61,10 @@ fn installed_models(agent: SessionAgent, models: Option<&[crate::agent_models::M
             if !valid_model(&id) || !seen.insert(id.clone()) {
                 return None;
             }
-            let mut efforts = m.efforts.clone();
-            efforts.sort();
-            efforts.dedup();
-            efforts.truncate(8);
             Some(ModelChoice {
                 id,
                 name: label(&m.name, 256),
-                efforts,
+                efforts: model_efforts(agent, m.efforts.clone()),
             })
         })
         .take(128)
@@ -88,7 +93,7 @@ fn catalog_models(
                     model_id(agent, &m.id) == id || m.resolved_id.as_ref().is_some_and(|r| model_id(agent, r) == id)
                 })
             });
-            let mut efforts = m
+            let efforts = m
                 .pointer("/reasoning/efforts")
                 .and_then(Value::as_array)
                 .map(|values| {
@@ -98,13 +103,10 @@ fn catalog_models(
                         .collect::<Vec<_>>()
                 })
                 .unwrap_or_else(|| native.map(|m| m.efforts.clone()).unwrap_or_default());
-            efforts.sort();
-            efforts.dedup();
-            efforts.truncate(8);
             Some(ModelChoice {
                 id: id.into(),
                 name: label(m["name"].as_str().unwrap_or(id), 256),
-                efforts,
+                efforts: model_efforts(agent, efforts),
             })
         })
         .take(128)
@@ -455,6 +457,32 @@ pub(crate) async fn check_spawn_payer(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn model_choices_keep_every_distinct_codex_level() {
+        let levels = serde_json::json!([
+            "none",
+            "minimal",
+            "low",
+            "medium",
+            "high",
+            "xhigh",
+            "max",
+            "ultra",
+            "persistent",
+            "low"
+        ]);
+        let raw = serde_json::json!({"data": [{"id": "openai/astra", "reasoning": {"efforts": levels}}]});
+        let catalog = catalog_models(SessionAgent::Codex, &raw, None);
+        assert_eq!(catalog[0].efforts.len(), 9);
+        assert_eq!(catalog[0].efforts.last(), Some(&Effort::Persistent));
+        let model =
+            serde_json::from_value(serde_json::json!({"id": "astra", "name": "Astra", "efforts": levels})).unwrap();
+        let installed = installed_models(SessionAgent::Codex, Some(&[model]));
+        assert_eq!(installed[0].efforts, catalog[0].efforts);
+        let other = catalog_models(SessionAgent::Claude, &raw, None);
+        assert!(!other[0].efforts.contains(&Effort::Persistent));
+    }
 
     #[test]
     fn choices_apply_only_the_requested_agent_profile() {

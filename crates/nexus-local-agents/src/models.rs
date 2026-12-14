@@ -33,6 +33,8 @@ pub enum Effort {
     Xhigh,
     Max,
     Ultra,
+    /// Codex's long-running mode. Only models that advertise it can use it.
+    Persistent,
 }
 
 impl Effort {
@@ -46,6 +48,7 @@ impl Effort {
             Effort::Xhigh => "xhigh",
             Effort::Max => "max",
             Effort::Ultra => "ultra",
+            Effort::Persistent => "persistent",
         }
     }
 
@@ -59,6 +62,7 @@ impl Effort {
             "xhigh" => Some(Effort::Xhigh),
             "max" => Some(Effort::Max),
             "ultra" => Some(Effort::Ultra),
+            "persistent" => Some(Effort::Persistent),
             _ => None,
         }
     }

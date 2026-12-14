@@ -7,12 +7,12 @@ use std::time::Duration;
 use serde::Deserialize;
 
 /// The `reasoning_effort` value Grok sets.
-/// Low, medium, high and xhigh map to themselves. It sets no `none`, `minimal`, `max`, or `ultra`.
+/// Low, medium, high and xhigh map to themselves. It sets no other levels.
 pub fn reasoning_effort(effort: crate::models::Effort) -> Option<&'static str> {
     use crate::models::Effort;
     match effort {
         Effort::Low | Effort::Medium | Effort::High | Effort::Xhigh => Some(effort.as_str()),
-        Effort::Disabled | Effort::Minimal | Effort::Max | Effort::Ultra => None,
+        Effort::Disabled | Effort::Minimal | Effort::Max | Effort::Ultra | Effort::Persistent => None,
     }
 }
 

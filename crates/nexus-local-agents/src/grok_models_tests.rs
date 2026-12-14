@@ -186,6 +186,7 @@ fn kept_levels_are_exactly_the_ones_the_session_can_set() {
             {"value": "xhigh"},
             {"value": "max"},
             {"value": "ultra"},
+            {"value": "persistent"},
             {"value": "ultra-think"}
         ]
     });

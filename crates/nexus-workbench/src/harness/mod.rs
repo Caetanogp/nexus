@@ -377,6 +377,8 @@ pub trait Harness: Sync {
 /// never a higher one.
 pub(crate) fn effort_under(effort: Option<Effort>, ceiling: Option<Effort>) -> Option<Effort> {
     match (effort, ceiling) {
+        // Persistent requires an explicit choice on a capable model. Never turn it on for a child by default.
+        (None, Some(Effort::Persistent)) => None,
         (Some(effort), Some(ceiling)) => Some(effort.min(ceiling)),
         (None, ceiling) => ceiling,
         (Some(effort), None) => (effort <= Effort::Medium).then_some(effort),

@@ -95,6 +95,7 @@ fn parse(message: &Value) -> Option<Vec<Model>> {
             .into_iter()
             .flatten()
             .filter_map(|level| level.as_str().and_then(Effort::parse))
+            .filter(|effort| *effort != Effort::Persistent)
             .collect();
         models.push(Model {
             id: id.into(),
@@ -133,7 +134,7 @@ mod tests {
     #[test]
     fn reads_new_models_and_alias_capabilities_without_a_name_allowlist() {
         let response = json!({"response":{"subtype":"success","response":{"models":[
-            {"value":"opus","resolvedModel":"claude-opus-next","displayName":"Next Opus", "supportedEffortLevels":["low","high","xhigh","max"]},
+            {"value":"opus","resolvedModel":"claude-opus-next","displayName":"Next Opus", "supportedEffortLevels":["low","high","xhigh","max","persistent"]},
             {"value":"claude-new-family","displayName":"New family", "supportedEffortLevels":["medium"]},
             {"value":"haiku","supportsEffort":false,"resolvedModel":""},
             {"value":"opus"}, {}

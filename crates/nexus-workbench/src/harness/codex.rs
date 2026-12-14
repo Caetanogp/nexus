@@ -122,7 +122,7 @@ impl Harness for Codex {
         effort_under(effort, ceiling)
     }
 
-    /// Offered when the model's own list is unknown: every level from Low to Ultra.
+    /// Without a model list, offer Low through Ultra. Only offer Persistent when Codex lists it.
     fn usual_efforts(&self) -> &'static [Effort] {
         &[
             Effort::Low,
