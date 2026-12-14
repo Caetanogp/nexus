@@ -569,6 +569,50 @@ fn writes_are_off_offline_and_nothing_is_queued(cx: &mut TestAppContext) {
     );
 }
 
+/// The Verifying chip's arc turns: it is a running mark over the sidebar's list, as a running session's. It was a
+/// still icon.
+#[gpui_kit::test]
+fn the_verifying_chips_arc_turns(cx: &mut TestAppContext) {
+    let (workspace, backend, cx) = fixture(cx);
+    gateway(&workspace, &backend, "acme", cx);
+    answer(&backend, &setup("web"), Ok(setup_answer("verifying", Some(5))), cx);
+    assert!(drawn(cx, "project-status-verifying"));
+    let shown = workspace.read_with(cx, |workspace, cx| workspace.sidebar.state(cx).marks.shown());
+    assert!(
+        shown
+            .iter()
+            .any(|(id, status)| id.starts_with("project-setup-") && *status == crate::code::Status::Running),
+        "the chip's arc moves over the list: {shown:?}"
+    );
+}
+
+/// A status read that fails while a check runs keeps the poll: the next one reads again, and the chip follows the
+/// check to its end. A failed read stopped the poll, and the chip stayed on Verifying.
+#[gpui_kit::test]
+fn a_failed_status_read_keeps_polling_a_running_check(cx: &mut TestAppContext) {
+    let (workspace, backend, cx) = fixture(cx);
+    gateway(&workspace, &backend, "acme", cx);
+    answer(&backend, &setup("web"), Ok(setup_answer("verifying", Some(5))), cx);
+    let mode = workspace.read_with(cx, |workspace, _| workspace.org_scope.projects_mode.clone());
+    // The poll's timer fires (the clock is not moved: other polls would fire too).
+    mode.update(cx, |mode, cx| mode.poll_now_for_test(cx));
+    cx.run_until_parked();
+    assert!(waits(&backend, &setup("web")), "the poll reads a running check again");
+    answer(&backend, &setup("web"), offline(), cx);
+    assert!(
+        mode.read_with(cx, |mode, _| mode.polling_for_test()),
+        "a failed read keeps the poll"
+    );
+    mode.update(cx, |mode, cx| mode.poll_now_for_test(cx));
+    cx.run_until_parked();
+    answer(&backend, &setup("web"), Ok(setup_answer("ok", Some(5))), cx);
+    let status = workspace.read_with(cx, |workspace, cx| {
+        workspace.org_scope.projects_mode.read(cx).setup_status("web")
+    });
+    assert_eq!(status, Some(SetupStatus::Ok));
+    assert!(drawn(cx, "project-status-ready"));
+}
+
 #[gpui_kit::test]
 fn the_four_chips_show_and_a_folded_project_keeps_failed(cx: &mut TestAppContext) {
     let (workspace, backend, cx) = fixture(cx);

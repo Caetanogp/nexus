@@ -191,6 +191,7 @@ pub(super) fn status_slot(link: Option<CloudLink>, palette: Palette) -> Option<A
     let setup = link.setup.filter(has_setup)?;
     let status = setup.status?;
     let tip = chip_tip(&setup);
+    let mark_id = format!("project-setup-{}", link.row);
     let chip = h_flex()
         .id(id)
         .debug_selector(move || format!("project-status-{}", chip_key(status)))
@@ -214,7 +215,7 @@ pub(super) fn status_slot(link: Option<CloudLink>, palette: Palette) -> Option<A
                 .child("Not checked"),
             SetupStatus::Verifying => chip
                 .px(px(6.))
-                .child(Icon::new(Lucide::LoaderCircle).size(px(12.)).text_color(palette.muted))
+                .child(verifying_mark(&mark_id, palette))
                 .child("Verifying"),
             SetupStatus::Failed => chip
                 .px(px(6.))
@@ -230,6 +231,14 @@ pub(super) fn status_slot(link: Option<CloudLink>, palette: Palette) -> Option<A
         })
         .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx));
     Some(chip.into_any_element())
+}
+
+/// The Verifying chip's arc: a running session's spinner (`sidebar_marks`). In the sidebar's list it turns over the
+/// list, so its frames never draw the sidebar again; anywhere else it turns in place. A plain icon stood still.
+fn verifying_mark(id: &str, palette: Palette) -> AnyElement {
+    use crate::code::Status;
+    super::sidebar_marks::still(id, Status::Running, palette)
+        .unwrap_or_else(|| super::sidebar_marks::moving(id, Status::Running, palette))
 }
 
 /// Whether the project has a setup of its own to show a status for: one saved, or one the Gateway checked. A project

@@ -383,6 +383,9 @@ impl ProjectsMode {
                 }
                 this.store.parts.status_reads.remove(&project);
                 let Ok(value) = answer else {
+                    // A failed read keeps the last status: a check still running is read again at the next poll.
+                    // Returning without the poll left the chip on Verifying until the app restarted.
+                    this.schedule_poll(cx);
                     return;
                 };
                 let setup = parse_setup(&value);
@@ -413,14 +416,17 @@ impl ProjectsMode {
             cx.background_executor()
                 .timer(nexus_desktop_services::wakeups::pace(VERIFY_POLL, cx))
                 .await;
-            let _ = this.update(cx, |this, cx| {
-                this.store.parts.poll = None;
-                let running: Vec<String> = this.verifying().cloned().collect();
-                for id in running {
-                    this.read_status(&id, cx);
-                }
-            });
+            let _ = this.update(cx, |this, cx| this.poll_now(cx));
         }));
+    }
+
+    /// The poll's turn: read each running check's status again. Each answer schedules the next turn.
+    fn poll_now(&mut self, cx: &mut Context<Self>) {
+        self.store.parts.poll = None;
+        let running: Vec<String> = self.verifying().cloned().collect();
+        for id in running {
+            self.read_status(&id, cx);
+        }
     }
 
     /// The setup status a write's answer gives (`POST .../setup/versions` and `.../check` answer the setup).
@@ -434,6 +440,16 @@ impl ProjectsMode {
     /// A chip's status without a read, for the view tests.
     pub fn set_setup_for_test(&mut self, id: &str, setup: Setup) {
         self.store.parts.statuses.insert(id.to_string(), setup);
+    }
+
+    /// Run the poll's turn now, as its timer does.
+    pub fn poll_now_for_test(&mut self, cx: &mut Context<Self>) {
+        self.poll_now(cx);
+    }
+
+    /// Whether a later poll turn is scheduled.
+    pub fn polling_for_test(&self) -> bool {
+        self.store.parts.poll.is_some()
     }
 }
 
