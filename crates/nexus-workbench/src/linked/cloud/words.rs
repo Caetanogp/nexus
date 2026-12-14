@@ -122,6 +122,7 @@ fn refusal_words(code: CloudStartRefusal) -> &'static str {
         Overloaded => "Nexus is handling too many requests. Wait a moment and try again.",
         PayerMismatch => "Use the parent's payment option for this subsession or leave it unset.",
         PayerUnsupported => "This payment option can't start here. Pick Nexus credits in the model menu.",
+        PermissionModeAboveParent => "A subsession can't run above its parent's permission mode. Choose a lower one.",
         PaymentPastDue => "Your organization's payment is past due. Ask an owner for help.",
         PersonOnly => "A cloud session needs your own Nexus sign-in. Sign in and try again.",
         PersonalConnectorsBlocked => "Your organization blocks personal GitHub connections. Ask an admin for access.",

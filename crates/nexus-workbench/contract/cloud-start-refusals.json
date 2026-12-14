@@ -35,6 +35,7 @@
             "operator_header_refused",
             "payer_mismatch",
             "payer_unsupported",
+            "permission_mode_above_parent",
             "project_id_unsupported",
             "repo_and_project",
             "start_options_need_cloud",
