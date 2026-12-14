@@ -5769,6 +5769,7 @@ dependencies = [
  "gpui-kit",
  "gpui-pre",
  "log",
+ "nexus-desktop-composer",
  "nexus-desktop-sessions",
  "nexus-desktop-ui",
 ]
