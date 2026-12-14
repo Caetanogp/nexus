@@ -16,24 +16,7 @@ use super::code_view::CodeView;
 use super::find_query::Query;
 use crate::code::Block;
 
-/// One thing find opened to show a match.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) enum Opening {
-    /// A card or a fold: `fold_open[key] = true`.
-    Fold(Key),
-    /// A card's earlier steps: `fold_all` holds the card.
-    Earlier(i64),
-    /// A tool row, by call: `open_tools`.
-    Tool(String),
-    /// A tool row's whole output, for a match past the lines it shows: `all_output`.
-    AllOutput(String),
-    /// A failed tool row's error, by call: `open_errors`.
-    Failed(String),
-    /// A thought, by its key: `thoughts_open`.
-    Thought(i64),
-    /// A sub-agent's row, by call: `open_agents`.
-    Agent(String),
-}
+pub(super) use nexus_desktop_code_view::find::Opening;
 
 /// What decides whether a block draws: the transcript and the rows open in it, as `CodeView` holds them.
 pub(super) struct Shown<'a> {

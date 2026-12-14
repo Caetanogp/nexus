@@ -23,9 +23,15 @@ nexus-workbench = { path = "../nexus-workbench", features = ["opencode"] }
 # The automatic Browser's rules (`auto_browser.rs`).
 nexus-desktop-services = { path = "../nexus-desktop-services" }
 tokio = { version = "=1.53.3", features = ["rt-multi-thread", "sync", "time", "process", "io-util", "macros"] }
+# Find's query (`find_query.rs`) and its parts (`find.rs`).
+regex = "=1.13.1"
+unicode-normalization = "=0.1.26"
+smallvec = "1"
 # A move that waited on a page that never came.
 log = { version = "=0.4.35", features = ["std"] }
 
 [dev-dependencies]
+# Blocks built in find's tests (`find.rs`).
+serde_json = { version = "=1.0.157", features = ["preserve_order"] }
 # GPUI's test platform for the pinned prompt's drawing test (`scrollback.rs`).
 gpui-pre = { version = "=0.3.11", features = ["test-support"] }

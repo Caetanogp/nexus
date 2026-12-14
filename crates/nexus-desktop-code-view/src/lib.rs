@@ -1,10 +1,10 @@
 //! The open Code session (`apps/desktop/ARCHITECTURE.md`, step 8). It starts with what the transcript shows while the
 //! reader is scrolled up (`scrollback.rs`) and the keys that move from prompt to prompt (`nav.rs`), which reach the
 //! app's `CodeView` through [`nav::NavView`]. Then the view's small states (`state.rs`), a jump to an event
-//! (`jump.rs`), what the view keeps per turn and message (`answer_files.rs`, `auto_page.rs`, `sent_images.rs`), and
-//! the cards and helpers it holds (`start_card.rs`, `action_card.rs`, `agent_switch.rs`, `auto_browser.rs`,
-//! `cite.rs`). The app's `workspace/code_view.rs` still holds the view, draws these and drives them; its files
-//! re-export what moved here at the old paths.
+//! (`jump.rs`), what the view keeps per turn and message (`answer_files.rs`, `auto_page.rs`, `sent_images.rs`), the
+//! cards and helpers it holds (`start_card.rs`, `action_card.rs`, `agent_switch.rs`, `auto_browser.rs`, `cite.rs`),
+//! and find's state, rules and query (`find.rs`, `find_query.rs`). The app's `workspace/code_view.rs` still holds the
+//! view, draws these and drives them; its files re-export what moved here at the old paths.
 
 pub mod action_card;
 pub mod agent_switch;
@@ -12,6 +12,8 @@ pub mod answer_files;
 pub mod auto_browser;
 pub mod auto_page;
 pub mod cite;
+pub mod find;
+pub mod find_query;
 pub mod jump;
 pub mod nav;
 pub mod scrollback;

@@ -5774,7 +5774,11 @@ dependencies = [
  "nexus-desktop-sessions",
  "nexus-desktop-ui",
  "nexus-workbench",
+ "regex",
+ "serde_json",
+ "smallvec",
  "tokio",
+ "unicode-normalization",
 ]
 
 [[package]]
