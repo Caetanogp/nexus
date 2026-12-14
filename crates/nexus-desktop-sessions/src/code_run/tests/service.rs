@@ -1645,7 +1645,6 @@ pub fn signed_out_gpui_finishes_a_subscription_turn_with_gateway_closed() {
             .env("FAKE_CLAUDE_DIR", memory)
             .env("FAKE_CLAUDE_INIT_MCP", "db")
             .env("FAKE_CLAUDE_MCP_LAUNCHER", built("NEXUS_HOST_BIN"))
-            .env("NEXUS_CLAUDE_BIN", built("NEXUS_FAKE_CLAUDE_BIN"))
             .output()
             .expect("run isolated GPUI test");
         assert!(
@@ -1657,6 +1656,9 @@ pub fn signed_out_gpui_finishes_a_subscription_turn_with_gateway_closed() {
         assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed"));
         return;
     }
+    // Test agents ignore binary overrides. Replace the version-only stand-in on this child's private PATH.
+    let claude = test_agents::bin().join(format!("claude{}", std::env::consts::EXE_SUFFIX));
+    std::fs::copy(built("NEXUS_FAKE_CLAUDE_BIN"), claude).expect("install fake Claude for the subscription turn");
     let mode = crate::local_providers_opt_in::from_env();
     assert!(mode.enabled());
     let root = root("own-local-byo");
