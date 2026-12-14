@@ -1,7 +1,7 @@
 use super::*;
 use crate::api::{CreateArgs, WorktreeArgs};
 use crate::event::{PermissionMode, SessionAgent, ThreadStatus, Via};
-use crate::session_sync::{Backend, ContentPolicy};
+use crate::session_sync::Backend;
 use base64::Engine as _;
 use sha2::{Digest, Sha256};
 use std::time::Duration;
@@ -221,6 +221,9 @@ impl Api {
         };
         tokio::select! {_=stop.changed()=>{},_=heartbeats=>{},_=requests=>{},_=link=>{}}
     }
+    /// Whether Remote control is on here. The policy check is the one Phone control and the device link use: a brief
+    /// read failure keeps the last policy read, so a network blip neither turns Remote control off nor moves its
+    /// generation (each change of `enabled` does), which would refuse every request a phone has on its way.
     pub(super) async fn computer_enabled(&self, backend: &dyn Backend) -> bool {
         let wb = self.workbench();
         wb.sync_current(backend)
@@ -229,10 +232,7 @@ impl Api {
                 .store()
                 .control_enabled_in(backend.identity(), backend.device_trust())
                 .unwrap_or(false)
-            && matches!(
-                wb.sync_policy(backend).await,
-                Ok(ContentPolicy::UserOnly | ContentPolicy::UserAndOrgAdmins)
-            )
+            && wb.control_policy_allows(backend).await
     }
     /// Sends the decisions on phones' pairing that wait. A local read when none waits.
     async fn publish_pairings(&self) {
