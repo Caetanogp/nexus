@@ -26,6 +26,13 @@ pub fn auto_rotate_by_default(agent: SessionAgent) -> bool {
         .is_some_and(|folders| folders.auto_rotate_by_default)
 }
 
+/// Claude Code's turn error when its folder has no sign-in: "Not logged in · Please run /login". A session stays on its
+/// signed-out account, and `/login` cannot run inside a Nexus session, so this text alone is a dead end.
+pub fn reads_signed_out(error: &str) -> bool {
+    let error = error.trim_start();
+    error.starts_with("Not logged in") || error.contains("Please run /login")
+}
+
 /// An account as last seen: its email, whether it is signed in, and how much of its limits it has used (0 to 100).
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Seen {
@@ -224,13 +231,36 @@ impl Accounts {
         account.clone()
     }
 
-    /// The session log's line when a session runs on `to` instead of `from`.
-    pub fn moved(&self, from: &Option<String>, to: &Option<String>) -> String {
-        let (own, plan) = harness(self.agent)
+    /// The turn error a session on the signed-out `account` shows in place of [`reads_signed_out`]'s text: which
+    /// login it is, where to sign it in again, and that the session did not move.
+    pub fn signed_out(&self, account: &Option<String>) -> String {
+        let (own, plan) = self.names();
+        let name = self
+            .seen
+            .get(account)
+            .and_then(|seen| seen.email.clone())
+            .unwrap_or_else(|| match account {
+                None => own.into(),
+                Some(_) => format!("This session's {plan} account"),
+            });
+        format!(
+            "{name} is signed out. Open Settings, then Agents and plans, and select Sign in on its row. Then send \
+             your message again. Nexus keeps this session on that account and does not move it to another login."
+        )
+    }
+
+    /// The agent's own login and its plan's name, as the session log says them.
+    fn names(&self) -> (&'static str, &'static str) {
+        harness(self.agent)
             .accounts()
             .map_or(("Claude Code's own login", "Claude"), |folders| {
                 (folders.own_login, crate::accounts::plan(self.agent))
-            });
+            })
+    }
+
+    /// The session log's line when a session runs on `to` instead of `from`.
+    pub fn moved(&self, from: &Option<String>, to: &Option<String>) -> String {
+        let (own, plan) = self.names();
         let name = |account: &Option<String>| {
             self.seen
                 .get(account)
@@ -401,6 +431,35 @@ mod tests {
         // Removed from the computer: the best of the others, Claude Code's own login when nothing is known.
         assert_eq!(known.choose(&Some("a_2".into()), true), None);
         assert_eq!(Accounts::default().choose(&Some("a_2".into()), true), None);
+    }
+
+    #[test]
+    fn a_signed_out_session_says_which_login_and_where_to_sign_in() {
+        // Claude Code's own words for a folder with no sign-in; other failures keep their text.
+        assert!(reads_signed_out("Not logged in · Please run /login"));
+        assert!(reads_signed_out("  Please run /login to continue"));
+        assert!(!reads_signed_out("API Error: 402 budget exceeded"));
+        assert!(!reads_signed_out(""));
+
+        let mut signed_out = plan(Some("a_1"), "b@x.com", 0.0, 0.0);
+        signed_out.signed_in = false;
+        let known = accounts(&[plan(None, "a@x.com", 50.0, 0.0), signed_out]);
+        // A lost login keeps its email: the line names it.
+        let lost = known.signed_out(&Some("a_1".into()));
+        assert!(lost.starts_with("b@x.com is signed out."));
+        assert!(lost.contains("Agents and plans") && lost.contains("Sign in"));
+        assert!(lost.contains("does not move it"));
+        // An account never probed, or never signed in, has no email: the line still says which one.
+        assert!(
+            known
+                .signed_out(&Some("a_9".into()))
+                .starts_with("This session's Claude account is signed out.")
+        );
+        assert!(
+            Accounts::default()
+                .signed_out(&None)
+                .starts_with("Claude Code's own login is signed out.")
+        );
     }
 
     #[test]
