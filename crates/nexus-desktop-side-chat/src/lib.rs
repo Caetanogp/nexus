@@ -384,6 +384,9 @@ impl SideChat {
             self.summary = summary;
         }
         if !events.is_empty() {
+            if self.allow_partial_stream {
+                crate::stream::settle(&self.summary.id, events.iter().map(|stored| &stored.event));
+            }
             if !self.allow_partial_stream
                 && events.iter().any(|event| {
                     matches!(

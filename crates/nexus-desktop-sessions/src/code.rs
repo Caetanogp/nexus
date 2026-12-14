@@ -620,6 +620,7 @@ impl CodeReader {
                 self.reader.events_after(thread_id, from - 1)?
             }
         };
+        crate::stream::settle(thread_id, events.iter().map(|stored| &stored.event));
         Ok(Transcript::of(
             events
                 .into_iter()

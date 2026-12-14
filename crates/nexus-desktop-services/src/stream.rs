@@ -63,8 +63,8 @@ impl Streams {
         true
     }
 
-    /// Takes a session's stored event: a message's final text replaces its stream, a turn's end drops what is left of the
-    /// main answer, and a sub-agent's end what is left of its own.
+    /// Takes a live event. Final text replaces its draft. A turn boundary drops main drafts.
+    /// A sub-agent's end drops its own drafts.
     /// True when what the session shows changed.
     pub fn event(&mut self, thread: &str, event: &WbEvent) -> bool {
         let Some(messages) = self.0.get_mut(thread) else {
@@ -76,8 +76,8 @@ impl Streams {
                 let key = draft_key(id, parent.as_deref());
                 messages.retain(|draft| draft.key != key)
             }
-            // A turn's end drops the main answer's drafts; a sub-agent may write on past it (`store.ts`'s `ingest`).
-            WbEvent::TurnEnd { .. } => messages.retain(|draft| draft.key.contains(SEP)),
+            // A sub-agent may keep writing across turns.
+            WbEvent::TurnStart { .. } | WbEvent::TurnEnd { .. } => messages.retain(|draft| draft.key.contains(SEP)),
             // A sub-agent's end drops its own drafts.
             WbEvent::Task {
                 status,
@@ -95,6 +95,23 @@ impl Streams {
             self.0.remove(thread);
         }
         changed
+    }
+
+    /// Remove drafts whose final text appears in a transcript read.
+    pub fn settle<'a>(&mut self, thread: &str, events: impl IntoIterator<Item = &'a WbEvent>) {
+        let Some(messages) = self.0.get_mut(thread) else {
+            return;
+        };
+        for event in events {
+            if let WbEvent::Text { id, parent, .. } = event {
+                let key = draft_key(id, parent.as_deref());
+                messages.retain(|draft| draft.key != key);
+                if messages.is_empty() {
+                    self.0.remove(thread);
+                    break;
+                }
+            }
+        }
     }
 
     /// What session `thread` is still writing, its messages one after the other; None when nothing streams.
@@ -151,6 +168,13 @@ pub fn delta(delta: &Delta) -> bool {
 /// Takes a stored event into [`streams`]. True when what a session shows changed.
 pub fn event(thread: &str, event: &WbEvent) -> bool {
     streams().lock().is_ok_and(|mut streams| streams.event(thread, event))
+}
+
+/// Remove drafts in [`streams`] whose final text appears in a transcript read.
+pub fn settle<'a>(thread: &str, events: impl IntoIterator<Item = &'a WbEvent>) {
+    if let Ok(mut streams) = streams().lock() {
+        streams.settle(thread, events);
+    }
 }
 
 /// What session `thread` is still writing.
@@ -236,6 +260,69 @@ mod tests {
         assert!(streams.delta(&delta("m", "🦀", Some(0))));
         assert!(streams.delta(&delta("m", "?", Some(2))));
         assert_eq!(streams.text("t").as_deref(), Some("🦀?"));
+    }
+
+    #[test]
+    fn a_new_turn_drops_main_drafts_when_the_previous_turn_never_ended_live() {
+        let mut streams = Streams::default();
+        assert!(streams.delta(&delta("m1", "previous answer", None)));
+        let mut sub = delta("s1", "still writing", None);
+        sub.parent = Some("task_1".into());
+        assert!(streams.delta(&sub));
+
+        assert!(streams.event(
+            "t",
+            &WbEvent::TurnStart {
+                turn_id: "turn-2".into(),
+            },
+        ));
+
+        assert_eq!(streams.text("t"), None);
+        assert_eq!(streams.agent_text("t", "task_1").as_deref(), Some("still writing"));
+    }
+
+    #[test]
+    fn a_transcript_read_drops_only_drafts_with_matching_final_text() {
+        let mut streams = Streams::default();
+        assert!(streams.delta(&delta("main", "finished main", None)));
+        assert!(streams.delta(&delta("shared", "unfinished main", None)));
+        let mut sub = delta("shared", "finished sub-agent", None);
+        sub.parent = Some("task_1".into());
+        assert!(streams.delta(&sub));
+        sub.parent = Some("task_2".into());
+        sub.text = "unfinished sub-agent".into();
+        assert!(streams.delta(&sub));
+
+        streams.settle(
+            "t",
+            &[
+                WbEvent::Text {
+                    id: "main".into(),
+                    text: "finished main answer".into(),
+                    parent: None,
+                },
+                WbEvent::Text {
+                    id: "shared".into(),
+                    text: "finished sub-agent answer".into(),
+                    parent: Some("task_1".into()),
+                },
+                WbEvent::TurnEnd {
+                    turn_id: "older-turn".into(),
+                    status: nexus_workbench::event::TurnStatus::Interrupted,
+                    cost_usd: None,
+                    duration_ms: 1,
+                    error: None,
+                    cursor: None,
+                },
+            ],
+        );
+
+        assert_eq!(streams.text("t").as_deref(), Some("unfinished main"));
+        assert_eq!(streams.agent_text("t", "task_1"), None);
+        assert_eq!(
+            streams.agent_text("t", "task_2").as_deref(),
+            Some("unfinished sub-agent")
+        );
     }
 
     #[test]

@@ -739,9 +739,12 @@ impl Machines {
         }
         // Reducing a long transcript must not hold the mutex that UI status reads use.
         answer.map(|answer| {
-            answer.map(|(events, more)| Transcript {
-                more,
-                ..Transcript::of(events)
+            answer.map(|(events, more)| {
+                crate::stream::settle(thread, events.iter().map(|(_, _, event)| event));
+                Transcript {
+                    more,
+                    ..Transcript::of(events)
+                }
             })
         })
     }
