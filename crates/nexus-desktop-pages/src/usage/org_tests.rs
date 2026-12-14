@@ -20,8 +20,8 @@ use super::org_model::{
     route_label, served,
 };
 use super::{Adoption, Me, Range, TABS, Tab, UsagePage};
+use crate::Load;
 use crate::gateway::Verb;
-use crate::pages::Load;
 
 const MEMBER: &[&str] = &["spend.read_own"];
 const MANAGER: &[&str] = &["spend.read_own", "spend.read_all", "artifacts.manage_all"];

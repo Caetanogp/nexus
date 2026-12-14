@@ -8,8 +8,8 @@ use serde_json::Value;
 
 use super::format::text_of;
 use super::model::usd_decimal;
-use crate::pages::Load;
-use crate::pages::ui;
+use crate::Load;
+use crate::ui;
 
 pub(super) const NOT_MEASURED: &str = "Not measured";
 
