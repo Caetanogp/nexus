@@ -59,6 +59,38 @@ fn the_open_action_is_a_button_apart_from_the_status_lines(cx: &mut TestAppConte
     );
 }
 
+#[gpui_kit::test]
+fn the_card_lists_every_pull_request_with_the_open_ones_first(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let pull = |number: u64, state: &str| {
+        pull_request::parse(serde_json::json!({
+            "number": number, "title": format!("Change {number}"), "state": state, "isDraft": false,
+            "url": format!("https://github.com/example/repo/pull/{number}"), "mergeable": "MERGEABLE",
+            "headRefName": format!("branch-{number}"), "baseRefName": "main"
+        }))
+        .unwrap()
+    };
+    // The newest merged, two older still open: the watch's order, newest first.
+    let pulls = vec![pull(30, "MERGED"), pull(20, "OPEN"), pull(10, "OPEN")];
+    let summary = Summary::of(&pulls[1]);
+    let (_, cx) = cx.add_window_view(|_, _| Preview {
+        watch: PullWatch {
+            status: Some(pulls[1].clone()),
+            pulls,
+            ..PullWatch::default()
+        },
+        summary,
+        palette: Palette::for_choice(crate::palette::ThemeChoice::Dark, WindowAppearance::Dark),
+    });
+    cx.run_until_parked();
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    let merged = cx.debug_bounds("pull-list-row-30").expect("a row for #30");
+    for open in ["pull-list-row-20", "pull-list-row-10"] {
+        let row = cx.debug_bounds(open).expect(open);
+        assert!(row.top() < merged.top(), "{open} is open: it sits above the merged one");
+    }
+}
+
 struct Preview {
     watch: PullWatch,
     summary: Summary,

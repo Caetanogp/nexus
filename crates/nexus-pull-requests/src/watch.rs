@@ -498,7 +498,7 @@ fn upsert(pulls: &mut Vec<PullRequestStatus>, status: &PullRequestStatus) {
 }
 
 /// Something on an open pull request for the person to fix: a failed check, a review asking for changes, a conflict.
-fn fixable(status: &PullRequestStatus) -> bool {
+pub(crate) fn fixable(status: &PullRequestStatus) -> bool {
     status.state == "OPEN"
         && (failing(status).next().is_some()
             || changes_requested(status).next().is_some()

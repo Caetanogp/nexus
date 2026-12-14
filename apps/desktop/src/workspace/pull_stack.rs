@@ -19,7 +19,7 @@ use nexus_pull_requests::stack::{self, Group};
 use crate::palette::Palette;
 use crate::workspace::code_dock::menu_item_hover;
 use crate::workspace::glyph;
-use crate::workspace::session_menu::pull_color;
+use crate::workspace::session_menu::{pull_color, pull_icon};
 
 /// What a row does when the person clicks it: show that pull request.
 pub(super) type Pick = Rc<dyn Fn(String, &mut Window, &mut App)>;
@@ -59,9 +59,11 @@ pub(super) fn word_color(tone: Tone, palette: Palette) -> Hsla {
     }
 }
 
-/// The rail's column: a dot in the state's hue, with the line to the row above and below when it joins them.
-fn rail(color: Hsla, above: bool, below: bool, height: f32, palette: Palette) -> Div {
+/// The rail's column: a dot in the state's hue, or the state's `icon` in it, with the line to the row above and below
+/// when it joins them.
+fn rail(color: Hsla, icon: Option<Lucide>, above: bool, below: bool, height: f32, palette: Palette) -> Div {
     let half = height / 2.;
+    let clear = if icon.is_some() { 7. } else { 0. };
     let line = |top: f32, h: f32| {
         div()
             .absolute()
@@ -79,9 +81,19 @@ fn rail(color: Hsla, above: bool, below: bool, height: f32, palette: Palette) ->
         .flex()
         .items_center()
         .justify_center()
-        .when(above, |rail| rail.child(line(0., half)))
-        .when(below, |rail| rail.child(line(half, half)))
-        .child(div().size(px(8.)).rounded_full().bg(color))
+        // Around an icon the line stops short of it: a line through the icon would cross its strokes.
+        .when(above, |rail| rail.child(line(0., half - clear)))
+        .when(below, |rail| rail.child(line(half + clear, half - clear)))
+        .child(match icon {
+            Some(icon) => div()
+                .size(px(14.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(glyph(icon, color).size(px(12.)))
+                .into_any_element(),
+            None => div().size(px(8.)).rounded_full().bg(color).into_any_element(),
+        })
 }
 
 /// The session's pull requests: each stack under a quiet "Stack of N", top first and ending at its trunk; the ones
@@ -96,7 +108,12 @@ pub(super) fn pull_list(
     let height = density.row();
     let mut list = v_flex().gap(px(6.));
     let mut ix = 0usize;
-    for group in stack::groups(pulls) {
+    let mut groups = stack::groups(pulls);
+    // The sidebar's card lists them all to read at a glance: what is left to do on top.
+    if density == Density::Compact {
+        nexus_pull_requests::aggregate::open_first(&mut groups);
+    }
+    for group in groups {
         let mut column = v_flex();
         if group.stacked() {
             column = column.child(group_head(&group, density, palette));
@@ -110,15 +127,25 @@ pub(super) fn pull_list(
             let above = group.stacked() && at > 0;
             let below = group.stacked() && (at < last || trunk);
             let picked = chosen == Some(pull.url.as_str());
+            let selector = format!("pull-list-row-{}", pull.number);
             let mut line = h_flex()
                 .id(("pull-list-row", ix))
+                .debug_selector(move || selector)
                 .h(px(height))
                 .px(px(6.))
                 .gap(px(8.))
                 .rounded(px(6.))
                 .text_size(px(density.text()))
                 .when(picked, |line| line.bg(palette.menu_hover))
-                .child(rail(pull_color(badge, palette), above, below, height, palette))
+                .child(rail(
+                    pull_color(badge, palette),
+                    // The sidebar's card has no other word for the state's kind: its icon stands in the dot's place.
+                    (density == Density::Compact).then(|| pull_icon(badge)),
+                    above,
+                    below,
+                    height,
+                    palette,
+                ))
                 .child(
                     div()
                         .flex_none()

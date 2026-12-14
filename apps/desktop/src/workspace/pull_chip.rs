@@ -106,10 +106,15 @@ impl Workspace {
         // This computer watches its own sessions and its SSH servers'; a cloud session has only its link.
         let watched = self.watches_pull(session);
         let watch = watched.then(|| crate::pr_watch::known(&session.id)).flatten();
-        let shown = watch.as_ref().and_then(|watch| watch.status.clone());
-        if let (false, Some(shown)) = (session.review, shown) {
+        let linked = watch.as_ref().and_then(|watch| watch.status.clone());
+        if let (false, Some(linked)) = (session.review, linked) {
             let pulls = watch.as_ref().map(chip::session_pulls).unwrap_or_default();
-            return Some(self.render_chip(session, shown, pulls, palette, cx));
+            // The chip stands for all of them (`nexus_pull_requests::aggregate`): never Merged while one is open.
+            let shown = watched
+                .then(|| crate::pr_watch::aggregate(&session.id))
+                .flatten()
+                .map_or_else(|| linked.clone(), |all| all.lead.clone());
+            return Some(self.render_chip(session, shown, &linked.url, pulls, palette, cx));
         }
         if let Some(url) = session.pull_request.clone() {
             return Some(self.render_pull_link(session, url, palette, cx));
@@ -228,10 +233,12 @@ impl Workspace {
             .into_any_element()
     }
 
+    /// `shown`: the pull request the chip draws; `linked`: the session's own one, which the page opens with no URL.
     fn render_chip(
         &self,
         session: &CodeSession,
         shown: PullRequestStatus,
+        linked: &str,
         pulls: Vec<PullRequestStatus>,
         palette: Palette,
         cx: &mut Context<Self>,
@@ -307,7 +314,7 @@ impl Workspace {
                     .find(|pull| Some(pull.url.as_str()) == picked)
                     .cloned()
                     .unwrap_or_else(|| shown.clone());
-                Some(self.render_pulls_card(session, &shown, &pull, &pulls, palette, cx))
+                Some(self.render_pulls_card(session, linked, &pull, &pulls, palette, cx))
             }
             _ => None,
         };
@@ -317,7 +324,7 @@ impl Workspace {
     fn render_pulls_card(
         &self,
         session: &CodeSession,
-        shown: &PullRequestStatus,
+        linked: &str,
         pull: &PullRequestStatus,
         pulls: &[PullRequestStatus],
         palette: Palette,
@@ -362,7 +369,7 @@ impl Workspace {
             let this = cx.entity().downgrade();
             let card_id = id.clone();
             let picked_url = pull.url.clone();
-            let shown_url = shown.url.clone();
+            let shown_url = linked.to_string();
             let pick: Pick = std::rc::Rc::new(move |url, window, cx| {
                 this.update(cx, |this, cx| match row_click(&url, &picked_url, &shown_url) {
                     RowClick::Open { page_url } => {
@@ -543,7 +550,7 @@ impl Workspace {
                 )),
             );
         }
-        let page_url = (pull.url != shown.url).then(|| pull.url.clone());
+        let page_url = (pull.url != linked).then(|| pull.url.clone());
         let url = pull.url.clone();
         actions = actions.child(if crate::pull_page::has_page(&pull.url) {
             submit_button("pulls-card-page", "Checks, comments and merge", true, palette).on_click(cx.listener(

@@ -28,6 +28,7 @@ use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
 
 use nexus_desktop_core::notify::{Moment, Notifier};
 use nexus_desktop_core::settings::Settings;
+use nexus_pull_requests::aggregate::Aggregate;
 use nexus_pull_requests::watch::{Changed, PullWatch, Shell, Watches, on_workbench};
 use nexus_workbench::Workbench;
 use nexus_workbench::event::ThreadSummary;
@@ -45,6 +46,8 @@ pub use nexus_pull_requests::over_service::OverService as Service;
 struct Known {
     watch: PullWatch,
     summary: Option<Arc<nexus_pull_requests::summary::Summary>>,
+    /// All of the session's pull requests in one mark, worked out when the watch changes, not in a frame.
+    aggregate: Option<Arc<Aggregate>>,
 }
 
 struct Held {
@@ -355,11 +358,19 @@ fn put(watch: PullWatch) -> bool {
         .status
         .as_ref()
         .map(|pull| Arc::new(nexus_pull_requests::summary::Summary::of(pull)));
+    let aggregate = Aggregate::of(&nexus_pull_requests::chip::session_pulls(&watch)).map(Arc::new);
     let changed = held().known.lock().is_ok_and(|mut known| {
         if known.get(&watch.thread_id).is_some_and(|known| known.watch == watch) {
             return false;
         }
-        known.insert(watch.thread_id.clone(), Known { watch, summary });
+        known.insert(
+            watch.thread_id.clone(),
+            Known {
+                watch,
+                summary,
+                aggregate,
+            },
+        );
         true
     });
     if changed && let Ok(mut listeners) = held().listeners.lock() {
@@ -392,6 +403,11 @@ pub fn summary(thread_id: &str) -> Option<(PullWatch, Arc<nexus_pull_requests::s
     let known = held().known.lock().ok()?;
     let known = known.get(thread_id)?;
     Some((known.watch.clone(), known.summary.clone()?))
+}
+
+/// All of the session's pull requests in one mark (`nexus_pull_requests::aggregate`); None before the watch read one.
+pub fn aggregate(thread_id: &str) -> Option<Arc<Aggregate>> {
+    held().known.lock().ok()?.get(thread_id)?.aggregate.clone()
 }
 
 /// Whether the session's pull request needs the person: a failed check, a review that asks for changes or a conflict
@@ -481,6 +497,28 @@ mod tests {
             Some(1_800),
             "a read with no time keeps the last one"
         );
+    }
+
+    #[test]
+    fn the_watch_keeps_its_pull_requests_in_one_mark() {
+        use nexus_pull_requests::badge::Badge;
+        let pull = |number: u64, state: &str| {
+            nexus_pull_requests::pull_request::parse(json!({
+                "number": number, "title": "Sample", "state": state, "isDraft": false,
+                "url": format!("https://github.com/example/repo/pull/{number}"), "mergeable": "MERGEABLE"
+            }))
+            .unwrap()
+        };
+        assert!(aggregate("pr-watch-aggregate").is_none());
+        put(PullWatch {
+            thread_id: "pr-watch-aggregate".into(),
+            status: Some(pull(3, "MERGED")),
+            pulls: vec![pull(3, "MERGED"), pull(2, "OPEN")],
+            ..PullWatch::default()
+        });
+        let all = aggregate("pr-watch-aggregate").unwrap();
+        assert_eq!(all.badge, Badge::Open, "one still open: not merged");
+        assert_eq!(all.count().as_deref(), Some("1/2"));
     }
 
     #[test]
