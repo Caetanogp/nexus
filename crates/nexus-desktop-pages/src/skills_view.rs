@@ -1,5 +1,6 @@
 //! Native Skills controls, separated from asynchronous API state.
 use super::super::{Load, palette, ui};
+use super::publish::Mark;
 use super::{Scope, SkillsPage, model};
 use crate::palette::Palette;
 use gpui_kit::component::input::Textarea;
@@ -46,10 +47,14 @@ impl SkillsPage {
                             .on_click(cx.listener(move |this, _, _, cx| this.select(id.clone(), cx)))
                             .into_any_element()
                         };
+                        let mut head = h_flex().gap(px(8.)).items_center().child(open);
+                        if self.publishing.published(skill) {
+                            head = head.child(ui::pill("Published", palette));
+                        }
                         list = list.child(
                             ui::card(palette)
                                 .gap(px(4.))
-                                .child(open)
+                                .child(head)
                                 .child(ui::note(skill.description.clone(), palette))
                                 .child(ui::note(
                                     format!("Version {} · {}", skill.latest_version, skill.updated_at),
@@ -222,6 +227,13 @@ impl SkillsPage {
                                 .on_click(cx.listener(|this, _, window, cx| this.begin_promotion(window, cx))),
                         );
                     }
+                    if let Load::Ready(detail) = &selection.detail {
+                        let (control, failed) = publish_control(&detail.skill, self, palette, cx);
+                        actions = actions.child(control);
+                        if let Some(why) = failed {
+                            panel = panel.child(ui::error_line(why, palette));
+                        }
+                    }
                 } else {
                     panel = panel.child(ui::note(
                         "Library skills are read-only. Only approved versions appear here.",
@@ -270,6 +282,47 @@ impl SkillsPage {
             }
         }
         panel
+    }
+}
+
+/// Publish as setup, Publishing…, or the published mark with its link. Also returns the last failure.
+fn publish_control(
+    skill: &model::Skill,
+    page: &SkillsPage,
+    palette: Palette,
+    cx: &mut Context<SkillsPage>,
+) -> (AnyElement, Option<SharedString>) {
+    match page.publishing.mark(skill) {
+        Mark::Hidden => (div().into_any_element(), None),
+        Mark::Busy => (
+            ui::disabled_button("skill-publish", "Publishing…", palette).into_any_element(),
+            None,
+        ),
+        Mark::Live(Some(link)) => (
+            ui::web_link("skill-published-link", "Published · View on the web", palette)
+                .on_click(move |_, _, cx| crate::external_link::open(&link, cx))
+                .into_any_element(),
+            None,
+        ),
+        Mark::Live(None) => (
+            ui::note("Published. Pick a handle to get its link.", palette).into_any_element(),
+            None,
+        ),
+        mark @ (Mark::Ready | Mark::Failed(_)) => {
+            let failed = match mark {
+                Mark::Failed(why) => Some(why.into()),
+                _ => None,
+            };
+            let skill = skill.clone();
+            let button = if page.busy {
+                ui::disabled_button("skill-publish", "Publish as setup", palette).into_any_element()
+            } else {
+                ui::button("skill-publish", "Publish as setup", palette)
+                    .on_click(cx.listener(move |this, _, _, cx| this.publish(skill.clone(), cx)))
+                    .into_any_element()
+            };
+            (button, failed)
+        }
     }
 }
 

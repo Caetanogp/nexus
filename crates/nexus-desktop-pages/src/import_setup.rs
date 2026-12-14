@@ -416,7 +416,7 @@ pub(crate) fn published_link(site: &str, value: &Value) -> Option<String> {
     Some(format!("{}/{handle}/{slug}", site.trim_end_matches('/')))
 }
 
-fn publish_problem(error: nexus_client::Error) -> String {
+pub(crate) fn publish_problem(error: nexus_client::Error) -> String {
     match &error {
         nexus_client::Error::Core(core) if core.status == 409 => {
             "You already published something with this name.".into()

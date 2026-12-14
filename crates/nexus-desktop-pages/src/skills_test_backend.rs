@@ -54,6 +54,11 @@ impl Backend for BackendFixture {
         Box::pin(async move { answer.await.map_err(|error| error.to_string()) })
     }
     fn request_typed(&self, verb: Verb, path: String, body: Option<Value>) -> DetailedRequest {
+        // These fixtures run against a Gateway without the catalog; `skills_publish_tests` covers publishing.
+        if path == nexus_client::profile::ITEMS {
+            let off = nexus_client::error::core_error(404, &serde_json::json!({"error":{"code":"not_found"}}));
+            return Box::pin(async move { Err(off.into()) });
+        }
         let (answer, result) = oneshot::channel();
         let consumed = Arc::new(AtomicBool::new(false));
         self.pending.lock().unwrap().push(Pending {
