@@ -6082,6 +6082,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "nexus-desktop-resources"
+version = "0.1.0"
+dependencies = [
+ "gpui-kit",
+ "gpui-pre",
+ "log",
+ "nexus-desktop-services",
+ "nexus-resources",
+]
+
+[[package]]
 name = "nexus-desktop-rich-text"
 version = "0.1.0"
 dependencies = [
