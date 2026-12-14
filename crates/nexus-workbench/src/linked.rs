@@ -417,12 +417,13 @@ fn refuse<T>(code: OrchCode, message: impl Into<String>) -> Result<T, OrchError>
     Err(OrchError::new(code, message))
 }
 
-/// The route a subsession of `agent` runs on: its parent's, except that an agent Gateway has no route for
-/// (`billing.gateway` is None, as for Antigravity) runs on the person's own sign-in to that agent.
+/// The built-in agent always uses Gateway. Coding agents inherit the parent's route, except those
+/// without a Gateway route, which use their own sign-in.
 pub(crate) fn child_via(agent: SessionAgent, parent: Via) -> Via {
     match agent.coding() {
+        None => Via::Nexus,
         Some(coding) if coding.entry().billing.gateway.is_none() => Via::Subscription,
-        _ => parent,
+        Some(_) => parent,
     }
 }
 
@@ -615,8 +616,8 @@ impl Workbench {
     /// higher than that project's default mode. It may start subsessions of its own, up to the depth limit, which
     /// counts from the tree's root across projects.
     ///
-    /// The child has the parent's organization and route (the person's own sign-in for an agent Gateway has no route
-    /// for, [`child_via`]), the parent's account when it runs the same agent (else that agent's account chosen in Settings), and the
+    /// The child keeps the parent's organization. Its route follows [`child_via`].
+    /// It keeps the parent's account for the same agent, else that agent's account chosen in Settings, and the
     /// asked mode and effort brought under its parent's and every ancestor's.
     /// With `key`, a retry returns the child the first call started.
     pub async fn start_child(&self, parent_id: &str, child: StartChild) -> Result<ThreadSummary, OrchError> {
@@ -1889,9 +1890,16 @@ mod tests {
         assert!(!plan_only_labels(defaults.with(SessionAgent::Antigravity, false)).contains(&"Antigravity"));
         for parent in [Via::Nexus, Via::Subscription] {
             assert_eq!(child_via(SessionAgent::Antigravity, parent), Via::Subscription);
-            for agent in [SessionAgent::Claude, SessionAgent::Codex, SessionAgent::Nexus] {
+            for agent in [SessionAgent::Claude, SessionAgent::Codex] {
                 assert_eq!(child_via(agent, parent), parent, "{agent:?}");
             }
+        }
+    }
+
+    #[test]
+    fn the_builtin_agent_uses_gateway_under_either_parent_route() {
+        for parent in [Via::Nexus, Via::Subscription] {
+            assert_eq!(child_via(SessionAgent::Nexus, parent), Via::Nexus);
         }
     }
 

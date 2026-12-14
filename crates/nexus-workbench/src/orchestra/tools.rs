@@ -132,6 +132,9 @@ pub(crate) fn list(on: SubsessionAgents) -> Vec<Value> {
             if plan_only.len() == 1 { "runs" } else { "run" }
         );
     }
+    if on.allows(SessionAgent::Nexus) {
+        route += " Nexus's built-in agent always runs through Nexus Gateway.";
+    }
     let session_id =
         json!({"type": "string", "description": "A subsession this session started (start_session's session_id)."});
     let mut tools = vec![
@@ -868,7 +871,8 @@ mod tests {
             assert!(
                 description.contains("through Nexus when this session runs through Nexus, else on the person's own")
                     && description.contains("Antigravity")
-                    && description.contains("on the person's own sign-in."),
+                    && description.contains("on the person's own sign-in.")
+                    && description.contains("Nexus's built-in agent always runs through Nexus Gateway."),
                 "{name}: {description}"
             );
         }
@@ -947,7 +951,12 @@ mod tests {
             });
         let tools = list(gateway_only);
         let start = tools[0]["description"].as_str().expect("start description");
-        assert!(start.contains("which must be signed in. Nexus first asks"), "{start}");
+        assert!(
+            start.contains(
+                "which must be signed in. Nexus's built-in agent always runs through Nexus Gateway. Nexus first asks"
+            ),
+            "{start}"
+        );
     }
 
     /// A stop is a pause; a replaced, cancelled or finished subsession is archived; this session is archived or handed
