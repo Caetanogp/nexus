@@ -13,6 +13,7 @@
 pub mod breakdown;
 mod classify;
 pub mod cli;
+pub mod disk;
 pub mod history;
 mod model;
 mod procfs;
