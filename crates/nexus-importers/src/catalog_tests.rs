@@ -101,3 +101,56 @@ fn a_long_description_is_cut_at_a_word_for_the_row() {
     assert!(detail.chars().count() <= DETAIL_MAX + 1);
     assert_eq!(contents.plan.skills[0].description, long.trim());
 }
+
+fn sentry() -> Value {
+    json!({
+        "server": {
+            "name": "sentry", "transport": "stdio", "command": "npx",
+            "args": ["-y", "@sentry/mcp-server", "--token", "sk-live-abc"],
+            "env": ["SENTRY_ACCESS_TOKEN", "SENTRY_ACCESS_TOKEN", " "]
+        },
+        "description": "Issues and traces from Sentry.",
+        "repository": "https://github.com/getsentry/sentry-mcp"
+    })
+}
+
+#[test]
+fn an_mcp_item_is_one_server_with_names_to_fill() {
+    let offer = mcp_item(&sentry(), &Existing::default()).expect("test value");
+    assert_eq!(offer.name(), "sentry");
+    assert_eq!(offer.add_as, None);
+    assert_eq!(offer.draft.secrets, ["SENTRY_ACCESS_TOKEN"]);
+    assert_eq!(offer.detail, "npx -y @sentry/mcp-server");
+    assert_eq!(offer.notes.len(), 1, "{:?}", offer.notes);
+    assert!(offer.notes.iter().all(|note| !note.starts_with("Needs a value")));
+
+    let remote = json!({ "server": { "name": "docs", "transport": "http", "url": "https://mcp.example.com/mcp", "env": ["Authorization"] } });
+    let offer = mcp_item(&remote, &Existing::default()).expect("test value");
+    assert_eq!(offer.detail, "https://mcp.example.com/mcp");
+    assert_eq!(offer.draft.url.as_deref(), Some("https://mcp.example.com/mcp"));
+    assert_eq!(offer.draft.secrets, ["Authorization"]);
+
+    assert!(mcp_item(&json!({ "skills": [] }), &Existing::default()).is_none());
+    assert!(
+        mcp_item(
+            &json!({ "server": { "name": "x", "transport": "stdio" } }),
+            &Existing::default()
+        )
+        .is_none()
+    );
+}
+
+#[test]
+fn a_name_clash_offers_the_next_free_name() {
+    let existing = Existing {
+        mcp_servers: vec!["Sentry".into(), "sentry-2".into()],
+        ..Existing::default()
+    };
+    let offer = mcp_item(&sentry(), &existing).expect("test value");
+    assert_eq!(offer.add_as.as_deref(), Some("sentry-3"));
+    assert_eq!(offer.name(), "sentry-3");
+    let added = offer.to_add();
+    assert_eq!(added.name, "sentry-3");
+    assert_eq!(added.command.as_deref(), Some("npx"));
+    assert_eq!(offer.draft.name, "sentry", "the item keeps its own name");
+}

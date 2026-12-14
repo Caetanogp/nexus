@@ -40,6 +40,7 @@ fn shows_what_adding_brings_only_for_a_setup() {
         link: Ok(link.clone()),
         item: Load::Ready(item(kind)),
         adding: Adding::Idle,
+        values: Vec::new(),
     };
     let contents = install("setup").contents(&Existing::default()).expect("test value");
     assert_eq!(contents.rows.len(), 1);
@@ -51,4 +52,30 @@ fn shows_what_adding_brings_only_for_a_setup() {
             .starts_with("## From maya/kit: Style")
     );
     assert!(install("theme").contents(&Existing::default()).is_none());
+}
+
+#[test]
+fn an_mcp_item_installs_here_as_one_server() {
+    let link = install_link::read("nexus://install/nexus/sentry").expect("test value");
+    let item = Item::of(&json!({
+        "kind": "mcp", "title": "Sentry", "owner": { "handle": "nexus" },
+        "manifest": { "server": { "name": "sentry", "transport": "stdio", "command": "npx", "args": ["-y", "@sentry/mcp-server"], "env": ["SENTRY_ACCESS_TOKEN"] } }
+    }))
+    .expect("test value");
+    assert!(item.installs_here());
+    let install = Install {
+        link: Ok(link),
+        item: Load::Ready(item),
+        adding: Adding::Idle,
+        values: Vec::new(),
+    };
+    assert!(install.contents(&Existing::default()).is_none(), "not a setup");
+    let offer = install.mcp(&Existing::default()).expect("test value");
+    assert_eq!(offer.name(), "sentry");
+    assert_eq!(offer.draft.secrets, ["SENTRY_ACCESS_TOKEN"]);
+    let taken = Existing {
+        mcp_servers: vec!["sentry".into()],
+        ..Existing::default()
+    };
+    assert_eq!(install.mcp(&taken).expect("test value").name(), "sentry-2");
 }

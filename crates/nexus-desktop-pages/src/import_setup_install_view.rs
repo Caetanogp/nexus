@@ -32,7 +32,7 @@ impl ImportSetupPage {
                 card.child(ui::card_rule(palette))
                     .child(ui::card_row().child(ui::setting(
                         "Add it on the web",
-                        "Desktop adds setups. Themes and bots install from their page.",
+                        "Desktop adds setups and MCP servers. Themes and bots install from their page.",
                         open,
                         palette,
                     ))),
@@ -42,6 +42,9 @@ impl ImportSetupPage {
             Load::Ready(existing) => existing.clone(),
             _ => Existing::default(),
         };
+        if item.is_mcp() {
+            return self.render_mcp(install, card, block, web, &existing, palette, cx);
+        }
         if let Some(contents) = install.contents(&existing) {
             for row in &contents.rows {
                 card = card.child(ui::card_rule(palette)).child(content_row(row, palette));
@@ -83,6 +86,115 @@ impl ImportSetupPage {
     }
 }
 
+impl ImportSetupPage {
+    /// An MCP item: the server, a field per value it needs, and Add to Nexus (or "Add as <name>-2" on a name clash).
+    #[allow(clippy::too_many_arguments)]
+    fn render_mcp(
+        &self,
+        install: &Install,
+        mut card: Div,
+        block: Div,
+        web: String,
+        existing: &Existing,
+        palette: Palette,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let Some(offer) = install.mcp(existing) else {
+            return block
+                .child(card)
+                .child(ui::error_line("This MCP server has nothing Nexus can run.", palette));
+        };
+        let mut lines = v_flex()
+            .w_full()
+            .min_w_0()
+            .gap(px(2.))
+            .child(
+                h_flex()
+                    .gap(px(8.))
+                    .child(
+                        div()
+                            .text_size(px(13.))
+                            .text_color(palette.foreground)
+                            .child(offer.draft.name.clone()),
+                    )
+                    .child(ui::pill(
+                        if offer.draft.url.is_some() { "Remote" } else { "Local" },
+                        palette,
+                    )),
+            )
+            .child(ui::footnote(offer.detail.clone(), palette).font_family(ui::MONO));
+        for note in &offer.notes {
+            lines = lines.child(ui::footnote(note.clone(), palette));
+        }
+        let finished = matches!(install.adding, Adding::Done(_));
+        if let Some(name) = offer.add_as.as_ref().filter(|_| !finished) {
+            lines = lines.child(ui::footnote(
+                format!(
+                    "A server named {} is already in Nexus. Add this one as {name}, or leave yours as it is.",
+                    offer.draft.name
+                ),
+                palette,
+            ));
+        }
+        card = card.child(ui::card_rule(palette)).child(ui::card_row().child(lines));
+        if !install.values.is_empty() && !finished {
+            let what = if offer.draft.url.is_some() {
+                "Headers"
+            } else {
+                "Environment variables"
+            };
+            let mut fields = v_flex().w_full().gap(px(6.)).child(ui::label(what, palette));
+            for (secret, input) in &install.values {
+                fields = fields.child(
+                    h_flex()
+                        .gap(px(6.))
+                        .items_center()
+                        .child(
+                            div()
+                                .w(px(200.))
+                                .flex_none()
+                                .text_size(px(13.))
+                                .font_family(ui::MONO)
+                                .text_color(palette.foreground)
+                                .child(secret.clone()),
+                        )
+                        .child(div().flex_1().min_w(px(0.)).child(ui::input_box(input, palette))),
+                );
+            }
+            fields = fields.child(ui::footnote(
+                "Values go to your keychain, never to Nexus. Leave one empty to fill it in later in Settings › MCP servers.",
+                palette,
+            ));
+            card = card.child(ui::card_rule(palette)).child(ui::card_row().child(fields));
+        }
+        let block = block.child(card);
+        if let Adding::Done(outcome) = &install.adding {
+            return block.child(done(outcome, palette, cx));
+        }
+        let ready = matches!(self.existing, Load::Ready(_));
+        let label = match &offer.add_as {
+            Some(name) => format!("Add as {name}"),
+            None => "Add to Nexus".to_string(),
+        };
+        let button = match (&install.adding, ready) {
+            (Adding::Busy, _) => ui::disabled_button("install-add", "Adding…", palette),
+            (_, false) => ui::disabled_button("install-add", label, palette),
+            (_, true) => ui::primary_button("install-add", label, palette)
+                .on_click(cx.listener(|this, _, _, cx| this.add_install(cx))),
+        };
+        let mut block = block.child(
+            h_flex().gap(px(8.)).items_center().child(button).child(
+                ui::ghost_button("install-view-web", "View on the web", palette)
+                    .on_click(move |_, _, cx| crate::external_link::open(&web, cx)),
+            ),
+        );
+        if let Adding::Failed(why) = &install.adding {
+            block = block.child(ui::error_line(why.clone(), palette));
+        }
+        block
+    }
+}
+
 /// Title, kind and version, who published it, and its summary.
 fn head(item: &Item, palette: Palette) -> Div {
     let mut lines = v_flex().gap(px(2.)).w_full().child(
@@ -116,6 +228,7 @@ fn kind_label(kind: &str) -> &'static str {
         "setup" => "Setup",
         "theme" => "Theme",
         "bot" => "Bot",
+        "mcp" => "MCP server",
         _ => "Item",
     }
 }

@@ -11,8 +11,9 @@ use super::{Load, PageId, palette, ui};
 use crate::palette::Palette;
 
 impl Render for ImportSetupPage {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = palette(cx);
+        self.make_value_fields(window, cx);
         if !self.current() {
             return ui::empty(
                 "Sign-in changed",

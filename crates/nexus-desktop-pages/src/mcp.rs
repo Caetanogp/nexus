@@ -263,6 +263,17 @@ pub(crate) fn save_list(servers: Vec<McpServer>) -> Result<(), String> {
     write(servers, Values::new()).map(|_| ())
 }
 
+/// Add `server` at the end of the list with the values typed for it (an MCP item from an install link). Refuses a
+/// name the list already has, whatever its case: the install view offers a free name first.
+pub(crate) fn add_one(server: McpServer, given: Values) -> Result<(), String> {
+    let mut servers = crate::desktop_settings::load().mcp_servers;
+    if servers.iter().any(|s| s.name.eq_ignore_ascii_case(&server.name)) {
+        return Err(format!("Nexus already has a server named {}.", server.name));
+    }
+    servers.push(server);
+    write(servers, given).map(|_| ())
+}
+
 /// The open editor: `index` None for a new server.
 struct Editor {
     index: Option<usize>,

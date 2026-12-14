@@ -3,11 +3,14 @@
 //! (`GET /v1/catalog/<handle>/<item>`) and, when the person presses Add to Nexus, records the install
 //! (`POST …/install`) and saves the pinned manifest the way an import saves its plan.
 //!
-//! Desktop adds setups (skills, MCP servers, rules). Themes and bots open on the web, which installs them.
+//! Desktop adds setups (skills, MCP servers, rules) and MCP server items. An MCP item shows what it runs and an empty
+//! field for each value it needs (never filled in for the person); a name Nexus already has is refused, with an
+//! "Add as <name>-2" choice instead. Themes and bots open on the web, which installs them.
 
+use gpui_kit::component::input::InputState;
 use gpui_kit::*;
 use nexus_desktop_core::install_link::{self, InstallLink};
-use nexus_importers::catalog::{self, Contents};
+use nexus_importers::catalog::{self, Contents, McpOffer};
 use nexus_importers::plan::Existing;
 use serde_json::{Value, json};
 
@@ -61,9 +64,13 @@ impl Item {
         })
     }
 
-    /// Desktop adds setups only.
+    /// Desktop adds setups and MCP servers.
     pub(crate) fn installs_here(&self) -> bool {
-        self.kind == "setup"
+        self.kind == "setup" || self.is_mcp()
+    }
+
+    pub(crate) fn is_mcp(&self) -> bool {
+        self.kind == "mcp"
     }
 }
 
@@ -80,16 +87,41 @@ pub(crate) struct Install {
     pub link: Result<InstallLink, String>,
     pub item: Load<Item>,
     pub adding: Adding,
+    /// An MCP item's value fields, one per variable or header it names, made when the page first draws the item.
+    pub values: Vec<(String, Entity<InputState>)>,
 }
 
 impl Install {
     /// What adding it would do now, against what Nexus has.
     pub(crate) fn contents(&self, existing: &Existing) -> Option<Contents> {
         match (&self.link, &self.item) {
-            (Ok(link), Load::Ready(item)) if item.installs_here() => {
+            (Ok(link), Load::Ready(item)) if item.kind == "setup" => {
                 Some(catalog::setup(&item.manifest, &link.name(), existing))
             }
             _ => None,
+        }
+    }
+
+    /// An MCP item's server, against the servers Nexus has.
+    pub(crate) fn mcp(&self, existing: &Existing) -> Option<McpOffer> {
+        match &self.item {
+            Load::Ready(item) if item.is_mcp() => catalog::mcp_item(&item.manifest, existing),
+            _ => None,
+        }
+    }
+
+    /// The values typed for the server added as `name`, nothing for an empty field.
+    pub(crate) fn typed(&self, name: &str, cx: &App) -> nexus_desktop_services::mcp::Values {
+        let typed: std::collections::BTreeMap<String, String> = self
+            .values
+            .iter()
+            .map(|(secret, input)| (secret.clone(), input.read(cx).value().to_string()))
+            .filter(|(_, value)| !value.is_empty())
+            .collect();
+        if typed.is_empty() {
+            Default::default()
+        } else {
+            [(name.to_string(), typed)].into()
         }
     }
 }
@@ -114,6 +146,7 @@ impl ImportSetupPage {
             link: link.clone(),
             item,
             adding: Adding::Idle,
+            values: Vec::new(),
         });
         if let Ok(link) = link {
             let request = self.ctx.gateway.request_typed(
@@ -138,6 +171,26 @@ impl ImportSetupPage {
         cx.notify();
     }
 
+    /// An MCP item's value fields, once the item is read: empty and masked, one per name.
+    pub(crate) fn make_value_fields(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(install) = self.install.as_mut() else { return };
+        if !install.values.is_empty() {
+            return;
+        }
+        let Some(offer) = install.mcp(&Existing::default()) else {
+            return;
+        };
+        install.values = offer
+            .draft
+            .secrets
+            .iter()
+            .map(|secret| {
+                let input = cx.new(|cx| InputState::new(window, cx).masked(true).placeholder("Value"));
+                (secret.clone(), input)
+            })
+            .collect();
+    }
+
     /// Add to Nexus: record the install, then save its pinned manifest.
     pub(crate) fn add_install(&mut self, cx: &mut Context<Self>) {
         if !self.current() || self.busy {
@@ -153,6 +206,12 @@ impl ImportSetupPage {
         let Load::Ready(existing) = &self.existing else { return };
         let existing = existing.clone();
         let link = link.clone();
+        // An MCP item: the name it goes in under and the values typed for it, read now, before the fields can change.
+        let mcp = item.is_mcp();
+        let values = install
+            .mcp(&existing)
+            .map(|offer| install.typed(offer.name(), cx))
+            .unwrap_or_default();
         install.adding = Adding::Busy;
         self.busy = true;
         let body = match &link.referrer {
@@ -171,6 +230,13 @@ impl ImportSetupPage {
                 )
                 .await;
             let result = match answer {
+                Ok(value) if mcp => {
+                    let manifest = value.get("manifest").cloned().unwrap_or(Value::Null);
+                    match catalog::mcp_item(&manifest, &existing) {
+                        Some(offer) => Ok(add_server(&offer, values, &executor).await),
+                        None => Err("Nexus answered with no server to add.".into()),
+                    }
+                }
                 Ok(value) => {
                     let manifest = value.get("manifest").cloned().unwrap_or(Value::Null);
                     let plan = catalog::setup(&manifest, &link.name(), &existing).plan;
@@ -197,6 +263,27 @@ impl ImportSetupPage {
         })
         .detach();
         cx.notify();
+    }
+}
+
+/// Save an MCP item's server under its free name, with the values typed for it.
+async fn add_server(
+    offer: &McpOffer,
+    values: nexus_desktop_services::mcp::Values,
+    executor: &BackgroundExecutor,
+) -> Outcome {
+    let server = super::import_setup::server(offer.to_add());
+    let name = server.name.clone();
+    let written = executor.spawn(async move { crate::mcp::add_one(server, values) }).await;
+    match written {
+        Ok(()) => Outcome {
+            servers: vec![name],
+            ..Outcome::default()
+        },
+        Err(error) => Outcome {
+            problems: vec![format!("MCP server {name}: {error}")],
+            ..Outcome::default()
+        },
     }
 }
 
