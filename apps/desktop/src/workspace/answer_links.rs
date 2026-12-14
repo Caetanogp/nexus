@@ -8,14 +8,11 @@
 //! checkpoint (`nexus_workbench::turn_files`), read from git here or through the server's `wb_turn_files`, so they show
 //! once the turn has ended. A server's session shows no media chips: its files are not on this computer.
 
-use std::collections::HashMap;
-
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::{Icon, h_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use nexus_workbench::changes_source::ChangesSource;
-use nexus_workbench::turn_files::TurnFile;
 
 use super::slash::Glyph;
 use super::{View, Workspace};
@@ -25,9 +22,7 @@ use crate::palette::Palette;
 
 pub(super) use nexus_desktop_sessions::answer_links::{Chip, answer_of, chips, is_video, media_in, media_kind, row_of};
 
-/// The turns' files read so far, by turn; None while one is being read.
-#[derive(Default)]
-pub(super) struct AnswerFiles(HashMap<i64, Option<Vec<TurnFile>>>);
+pub(super) use nexus_desktop_code_view::answer_files::AnswerFiles;
 
 fn file_name(path: &str) -> &str {
     path.rsplit('/').next().unwrap_or(path)
@@ -46,7 +41,7 @@ impl Workspace {
             .blocks
             .iter()
             .filter_map(|block| match block {
-                Block::Turn { seq, .. } if !view.answer_files.0.contains_key(seq) => Some(*seq),
+                Block::Turn { seq, .. } if !view.answer_files.asked(*seq) => Some(*seq),
                 _ => None,
             })
             .collect();
@@ -64,7 +59,7 @@ impl Workspace {
             return;
         }
         for turn in &turns {
-            view.answer_files.0.insert(*turn, None);
+            view.answer_files.reading(*turn);
         }
         let read = cx.background_executor().spawn({
             let thread = thread.clone();
@@ -111,7 +106,7 @@ impl Workspace {
                     {
                         view.list.remeasure_items(ix..ix + 1);
                     }
-                    view.answer_files.0.insert(turn, Some(files));
+                    view.answer_files.read(turn, files);
                 }
                 cx.notify();
             });
@@ -138,7 +133,7 @@ impl Workspace {
         }
         let files = answer
             .turn
-            .and_then(|turn| view.answer_files.0.get(&turn).cloned().flatten())
+            .and_then(|turn| view.answer_files.files(turn))
             .unwrap_or_default();
         let chips = chips(&answer, &files);
         if chips.is_empty() {

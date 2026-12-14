@@ -18,6 +18,8 @@ nexus-desktop-ui = { path = "../nexus-desktop-ui" }
 nexus-desktop-sessions = { path = "../nexus-desktop-sessions" }
 # A message edited in place (`state.rs`).
 nexus-desktop-composer = { path = "../nexus-desktop-composer" }
+# A turn's changed files (`answer_files.rs`).
+nexus-workbench = { path = "../nexus-workbench", features = ["opencode"] }
 # A move that waited on a page that never came.
 log = { version = "=0.4.35", features = ["std"] }
 
