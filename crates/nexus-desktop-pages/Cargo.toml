@@ -67,6 +67,7 @@ nexus-desktop-voice = { path = "../nexus-desktop-voice", features = ["test-suppo
 nexus-desktop-gateway = { path = "../nexus-desktop-gateway", features = ["test-support"] }
 gpui-pre = { version = "=0.3.11", features = ["test-support"] }
 nexus-cloud = { path = "../nexus-cloud", features = ["fake"] }
+rusqlite = "0.41.1"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

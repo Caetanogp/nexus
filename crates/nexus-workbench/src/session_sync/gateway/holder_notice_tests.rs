@@ -162,6 +162,17 @@ impl Fixture {
 
     /// A runner on the laptop that never opted in to Gateway's list: it follows approvals.
     async fn runner_under_approvals(&self) -> GatewayBackend {
+        self.connected().await.asking_new_devices()
+    }
+
+    /// A runner on the laptop that follows Gateway's list and has not turned the rollout setting on.
+    async fn runner_not_asking(&self) -> GatewayBackend {
+        let backend = self.connected().await;
+        backend.keys.trust_gateway(&backend.owner).expect("opted in");
+        backend
+    }
+
+    async fn connected(&self) -> GatewayBackend {
         GatewayBackend::connect(
             Client::new(ClientOptions::new(&self.url)),
             "scope".into(),
@@ -590,4 +601,61 @@ fn under_approvals_a_new_holder_or_new_keys_count_as_allowed_and_a_refusal_stand
         ids(&["dev_laptop", "dev_phone", "dev_tablet"])
     );
     assert!(holder_notice::waiting(&keys, "owner").expect("waiting").is_empty());
+}
+
+#[tokio::test]
+async fn a_waiting_or_refused_device_cannot_control_this_computer() {
+    let (laptop, phone, tablet) = (DeviceKey::generate(), DeviceKey::generate(), DeviceKey::generate());
+    let fixture = Fixture::new(
+        &laptop,
+        &[
+            ("dev_phone", "Ada's phone", &phone),
+            ("dev_tablet", "Ada's tablet", &tablet),
+        ],
+    )
+    .await;
+    let runner = fixture.runner().await;
+    let thread = thread();
+    runner
+        .prepare(&thread, None, ContentPolicy::UserOnly)
+        .await
+        .expect("synced");
+    // Both wait: neither may send a command.
+    assert!(runner.controllers().is_empty());
+    holder_notice::answer(&runner.keys, &runner.owner, "dev_phone", &code(&phone), true).expect("allowed");
+    holder_notice::answer(&runner.keys, &runner.owner, "dev_tablet", &code(&tablet), false).expect("refused");
+    runner
+        .prepare(&thread, None, ContentPolicy::UserOnly)
+        .await
+        .expect("synced");
+    // The allowed phone controls this computer; the refused tablet does not.
+    assert_eq!(runner.controllers(), ["dev_phone"]);
+}
+
+#[tokio::test]
+async fn without_the_rollout_setting_every_trusted_device_gets_keys_as_before() {
+    let (laptop, phone) = (DeviceKey::generate(), DeviceKey::generate());
+    let fixture = Fixture::new(&laptop, &[("dev_phone", "Ada's phone", &phone)]).await;
+    let runner = fixture.runner_not_asking().await;
+    runner
+        .prepare(&thread(), None, ContentPolicy::UserOnly)
+        .await
+        .expect("synced");
+    assert_eq!(fixture.copies_for("dev_phone"), 1);
+    assert!(
+        holder_notice::all(&runner.keys, &runner.owner)
+            .expect("notices")
+            .is_empty()
+    );
+    assert_eq!(runner.controllers(), ["dev_phone"]);
+}
+
+#[test]
+fn the_rollout_setting_is_off_unless_it_says_one_or_true() {
+    let set = |value: Option<&'static str>| ask_before_sharing(&|_| value.map(str::to_string));
+    assert!(!set(None));
+    assert!(!set(Some("")));
+    assert!(!set(Some("0")));
+    assert!(set(Some("1")));
+    assert!(set(Some(" true ")));
 }

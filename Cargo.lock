@@ -6052,6 +6052,7 @@ dependencies = [
  "notify",
  "qrcodegen",
  "regex",
+ "rusqlite",
  "serde",
  "serde_json",
  "tempfile",

@@ -6,7 +6,7 @@
 //! Under approvals (`DeviceTrust::Approvals`) each holder carries an approval the person made after comparing its code:
 //! that approval is their answer, so the holder counts as allowed with no notice. A refusal made here still stands.
 //!
-//! The answer is kept per person on a Gateway and per holder, with the keys the person saw. A holder that comes back
+//! The upgrade shortcut trusts on first use, once: `holds_a_copy` looks at the holder's id alone, because a stored copy\n//! does not keep the recipient key. On the first pass after an upgrade, a holder with no row whose id is in any stored\n//! `holders` is recorded as allowed with the keys Gateway lists now, even if they changed since the copy. A holder\n//! that comes back with other keys after that is asked about.\n//!\n//! The answer is kept per person on a Gateway and per holder, with the keys the person saw. A holder that comes back
 //! with other keys is a new holder: it waits again under Gateway's trust. A holder that already holds a copy from this
 //! computer, from a build before these answers, counts as allowed: its first copy is behind it.
 //!
@@ -207,9 +207,9 @@ impl KeyStore {
 
     /// Records `holder` as allowed when this computer has no answer for it yet: the person approved it here by its
     /// code. The approval is the person's latest answer, so a waiting or refused row with the same keys is allowed too.
-    /// A row for other keys stays as it is: the approval was not for them.
-    pub(crate) fn allow_holder(&self, owner: &str, holder: &Holder, name: &str) -> Result<(), &'static str> {
-        check(self.lock().execute(
+    /// A row for other keys stays as it is: the approval was not for them, and this returns false.
+    pub(crate) fn allow_holder(&self, owner: &str, holder: &Holder, name: &str) -> Result<bool, &'static str> {
+        let changed = check(self.lock().execute(
             "insert into sync_holder_choices (owner, device_id, encryption, signing, name, choice)
              values (?1, ?2, ?3, ?4, ?5, 'accepted')
              on conflict (owner, device_id) do update set choice = 'accepted'
@@ -223,7 +223,7 @@ impl KeyStore {
                 name
             ],
         ))?;
-        Ok(())
+        Ok(changed == 1)
     }
 
     /// Records the person's answer for `holder`, only while it is recorded with the same keys: an answer is for the

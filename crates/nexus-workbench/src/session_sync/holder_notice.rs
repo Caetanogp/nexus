@@ -110,7 +110,7 @@ fn normalized(code: &str) -> String {
 
 /// Records that the person allowed device `id` with these keys (base64url, as Gateway lists them) before session sync
 /// saw it: they approved it on this computer after comparing its code, so this computer does not ask again. A device
-/// already answered keeps the person's answer.
+/// already answered keeps the person's answer. False when a row for other keys stood and nothing was written.
 pub fn allow_approved(
     keys: &KeyStore,
     owner: &str,
@@ -118,7 +118,7 @@ pub fn allow_approved(
     name: &str,
     encryption: &str,
     signing: &str,
-) -> Result<(), AnswerError> {
+) -> Result<bool, AnswerError> {
     let key = |text: &str| super::trust::key32(text).ok_or(AnswerError::Mismatch);
     let holder = super::trust::Holder {
         id: id.to_string(),

@@ -84,6 +84,17 @@ pub struct GatewayBackend {
     /// Tests of Gateway's protocol stand for a person who allows every device at once (`allowing_every_holder`).
     #[cfg(test)]
     allow_every_holder: bool,
+    /// Whether a new device waits for the person's answer before it gets key copies from this computer. Off unless
+    /// `NEXUS_ASK_BEFORE_SHARING_KEYS` is `1` or `true`: until then every trusted device gets copies, as before.
+    ask_new_devices: bool,
+}
+
+/// Whether the rollout setting `NEXUS_ASK_BEFORE_SHARING_KEYS` is on. Off by default.
+fn ask_before_sharing(var: &dyn Fn(&str) -> Option<String>) -> bool {
+    matches!(
+        var("NEXUS_ASK_BEFORE_SHARING_KEYS").as_deref().map(str::trim),
+        Some("1") | Some("true")
+    )
 }
 
 /// The trusted devices a verified directory named.
@@ -289,6 +300,13 @@ impl GatewayBackend {
         self
     }
 
+    /// For tests of the person's answers: this computer asks before a new device gets key copies.
+    #[cfg(test)]
+    pub(super) fn asking_new_devices(mut self) -> Self {
+        self.ask_new_devices = true;
+        self
+    }
+
     /// For tests of Gateway's protocol: each device that waits for the person's answer is allowed at once.
     #[cfg(test)]
     pub(super) fn allowing_every_holder(mut self) -> Self {
@@ -305,6 +323,11 @@ impl GatewayBackend {
         answer: &Value,
         trust: DeviceTrust,
     ) -> std::result::Result<BTreeSet<String>, String> {
+        if !self.ask_new_devices {
+            return Ok(std::iter::once(trusted.me.id.clone())
+                .chain(trusted.holders.iter().map(|holder| holder.id.clone()))
+                .collect());
+        }
         let names = listed_names(answer);
         let admitted = self
             .keys
@@ -374,6 +397,7 @@ impl GatewayBackend {
             cache: cache::Cache::default(),
             #[cfg(test)]
             allow_every_holder: false,
+            ask_new_devices: ask_before_sharing(&|name| std::env::var(name).ok()),
         };
         // The device list's trust, read now so the Remote control default is right before the first sync. An
         // unanswered read leaves approvals, and the next read of the list sets it.
@@ -561,11 +585,14 @@ impl GatewayBackend {
             seen.gained += 1;
         }
         seen.ids = ids;
-        // A command opens only with a holder's signing key: a recovery key sends none.
+        // A command opens only with a holder's signing key: a recovery key sends none. A device that waits for the
+        // person's answer, or that they refused here, sends none either: only an admitted holder controls this computer.
         seen.controllers = trusted
             .holders
             .iter()
-            .filter(|holder| holder.id != trusted.me.id && holder.keys.signing.is_some())
+            .filter(|holder| {
+                holder.id != trusted.me.id && holder.keys.signing.is_some() && admitted.contains(&holder.id)
+            })
             .map(|holder| holder.id.clone())
             .collect();
     }
