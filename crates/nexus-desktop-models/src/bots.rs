@@ -11,6 +11,8 @@
 //! - Sidebar: [`Bots::sidebar`] (Nexus pinned, the other bots by name), [`Bots::status`] for each row's dot.
 //! - Bot page, Overview: [`Bots::bot`], [`Bots::status`], [`Bots::runs`] after [`Bots::load_runs`];
 //!   [`Bots::set_paused`] for Pause and Resume.
+//! - Bot page, Chat: [`Bots::chat`] after [`Bots::open_chat`]; [`Bots::send`] and [`Bots::sending`] for the box
+//!   (`bots_chat.rs`).
 //! - Bot page, memory timeline: [`Bots::memory`] after [`Bots::load_memory`].
 //! - New bot form: the view keeps a [`NewBot`](super::bots_rows::NewBot) draft and calls [`Bots::create`].
 //!   While it sends, [`Bots::creating`] is [`WriteState::Sending`]. It ends with [`BotsEvent::Created`] or
@@ -31,6 +33,10 @@ use nexus_desktop_services::gateway_call::{DetailedRequest, Verb};
 use serde_json::Value;
 
 use super::bots_rows::{NewBot, NewBotError, Sidebar, Status, sidebar, status};
+
+#[path = "bots_chat.rs"]
+pub mod chat;
+pub use chat::Chat;
 
 /// The Gateway calls the bots model makes, for the account it reads. Paths come from `nexus_client::bots`. The
 /// window's account Gateway answers them; tests use a fake.
@@ -103,6 +109,8 @@ pub enum BotsEvent {
     Created(String),
     /// Bot `id` was paused or resumed, or the change failed ([`Bots::toggling`]).
     Updated(String),
+    /// Bot `id`'s chat was read, or a message to it was sent or failed ([`Bots::chat`], [`Bots::sending`]).
+    Chat(String),
 }
 
 /// What a running call is for. A new call for the same thing replaces the old one, which stops.
@@ -114,6 +122,10 @@ enum Call {
     Create,
     Toggle(String),
     Save(String),
+    Chat(String),
+    Send(String),
+    /// The wait before a live chat is read again.
+    Follow(String),
 }
 
 /// One window's bots for one organization.
@@ -127,6 +139,8 @@ pub struct Bots {
     creating: WriteState,
     toggling: HashMap<String, WriteState>,
     saving: HashMap<String, WriteState>,
+    chats: HashMap<String, Load<Chat>>,
+    sending: HashMap<String, WriteState>,
     calls: HashMap<Call, Task<()>>,
 }
 

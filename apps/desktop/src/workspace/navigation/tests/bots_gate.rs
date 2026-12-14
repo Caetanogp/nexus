@@ -192,8 +192,18 @@ fn new_bot_checks_the_form_makes_the_bot_and_opens_it(cx: &mut TestAppContext) {
         form.submit(cx);
     });
     cx.run_until_parked();
-    let sent = posts(&backend);
+    let all = posts(&backend);
+    let sent: Vec<_> = all
+        .iter()
+        .filter(|(_, path, _)| path == nexus_client::bots::BOTS)
+        .collect();
     assert_eq!(sent.len(), 1);
+    // The bot's page opens on its chat, which asks for the bot's one session.
+    assert!(
+        all.iter()
+            .any(|(_, path, _)| *path == nexus_client::bot_sessions::sessions("bot_n")),
+        "the chat opened"
+    );
     let body = sent[0].2.clone().expect("a body");
     assert_eq!(
         (body["name"].as_str(), body["agent"].as_str()),

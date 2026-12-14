@@ -436,3 +436,7 @@ fn bots_show_only_with_the_desktop_flag_and_bots_on_for_the_sign_in() {
     assert!(shown(true, Some(true), false));
     assert!(!shown(true, Some(false), true));
 }
+
+/// The chat tests share this file's fake Gateway.
+#[path = "bots_chat_tests.rs"]
+mod chat;
