@@ -121,6 +121,36 @@ fn members_load_when_the_tab_opens_and_name_each_row(cx: &mut TestAppContext) {
     assert!(!drawn(cx, "project-page"));
 }
 
+/// The page fills the main area over a session. The closed Workbench's overview sits in a conversation's right gutter,
+/// so it goes while the page is open, rather than lie over the page's head.
+#[gpui_kit::test]
+fn the_page_over_a_session_hides_the_workbench_overview(cx: &mut TestAppContext) {
+    let (workspace, backend, cx) = fixture(cx);
+    gateway(&workspace, &backend, "acme", cx);
+    workspace.update_in(cx, |workspace, window, cx| {
+        let mut view = super::code_view::CodeView::new("s1".into(), window, cx);
+        view.loaded = true;
+        workspace.view = super::View::Code(view);
+        workspace.side.fixture_session("s1");
+        workspace.side.open = false;
+    });
+    cx.simulate_resize(gpui_kit::size(gpui_kit::px(1920.), gpui_kit::px(1080.)));
+    cx.run_until_parked();
+    assert!(
+        drawn(cx, "workbench-overview-terminal"),
+        "the session shows the overview"
+    );
+    let page = open(&workspace, "gw:web", Tab::Setup, cx);
+    assert!(drawn(cx, "project-page"));
+    assert!(!drawn(cx, "workbench-overview-terminal"), "the page hides it");
+    page.update_in(cx, |page, window, cx| page.escape(window, cx));
+    cx.run_until_parked();
+    assert!(
+        drawn(cx, "workbench-overview-terminal"),
+        "closing the page brings it back"
+    );
+}
+
 #[gpui_kit::test]
 fn an_organization_admin_with_a_row_gets_a_tag_and_no_control(cx: &mut TestAppContext) {
     let (workspace, backend, cx) = fixture(cx);
@@ -511,6 +541,36 @@ fn each_setup_state_draws(cx: &mut TestAppContext) {
     answer(&backend, &setup("web"), refused(500, "internal"), cx);
     answer(&backend, &setup_versions("web"), refused(500, "internal"), cx);
     assert!(drawn(cx, "project-setup-status"), "what it showed stays");
+}
+
+/// A check that found no script at all: no secret fixes that, so an admin is offered Write a setup, which opens the
+/// editor, and a failed script keeps its fixes with Edit beside them.
+#[gpui_kit::test]
+fn a_check_that_found_no_script_offers_to_write_one(cx: &mut TestAppContext) {
+    let (workspace, backend, cx) = fixture(cx);
+    gateway(&workspace, &backend, "acme", cx);
+    let none = json!({"projectId": "web", "status": "failed", "currentVersion": null, "script": null,
+        "failedStep": "No setup script: add .agents/setup to acme/web, or save a setup for the project"});
+    answer(&backend, &setup("web"), Ok(none.clone()), cx);
+    let page = open(&workspace, "gw:web", Tab::Setup, cx);
+    answer(&backend, &setup("web"), Ok(none), cx);
+    answer(&backend, &setup_versions("web"), Ok(json!({"data": []})), cx);
+    assert!(drawn(cx, "project-setup-failed"));
+    assert!(drawn(cx, "project-setup-write"), "Write a setup is offered");
+    assert!(!drawn(cx, "project-setup-add-secret"), "no secret is suggested");
+    page.update_in(cx, |page, window, cx| page.edit_setup(String::new(), window, cx));
+    assert!(drawn(cx, "project-setup-editor"));
+    // A saved script that failed: the secret, the session, Edit and Check again.
+    page.update(cx, |page, cx| {
+        page.editor = None;
+        page.retry(cx);
+    });
+    cx.run_until_parked();
+    answer(&backend, &setup("web"), Ok(setup_answer("failed", Some(5))), cx);
+    answer(&backend, &setup_versions("web"), Ok(versions()), cx);
+    assert!(drawn(cx, "project-setup-add-secret"));
+    assert!(drawn(cx, "project-setup-edit"), "a failed script can be edited");
+    assert!(!drawn(cx, "project-setup-write"));
 }
 
 #[gpui_kit::test]
