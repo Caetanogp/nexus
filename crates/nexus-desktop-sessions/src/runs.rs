@@ -334,6 +334,21 @@ impl Runs {
         }
     }
 
+    /// Stop the running turn of a session on a server or a cloud machine, and how the call ended: `None` on this
+    /// computer, where the runner stops it at once. A sleeping cloud machine wakes first, so the answer can take minutes.
+    /// An answer is not the turn's end: the session's list says when it stopped (`code_stop.rs`).
+    pub fn interrupt_answered(&self, thread_id: String) -> Option<BoxFuture<'static, Result<(), String>>> {
+        let Runs::There(relay) = self else {
+            return None;
+        };
+        let read = relay.request("wb_interrupt", json!({ "threadId": thread_id }));
+        Some(settle_here(read, |answer| match answer {
+            Settled::Answered(Ok(_)) => Ok(()),
+            Settled::Answered(Err(error)) => Err(crate::machine_view::plain_error(&error)),
+            Settled::Lost | Settled::TimedOut => Err("The server's answer was lost.".into()),
+        }))
+    }
+
     /// Only a frozen local browser owner can use this retained Stop path.
     pub fn interrupt_guarded(&self, thread_id: String, valid: crate::services::browser_calls::Guard) {
         if !matches!(self.source(), Source::Local { .. }) {

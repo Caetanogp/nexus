@@ -638,11 +638,13 @@ impl Workspace {
         if self.stop_focused_agent(cx) {
             return;
         }
+        // On a server or a cloud machine, the composer says "Stopping…" until the turn ends (`code_stop.rs`).
         if let View::Code(view) = &self.view
             && self.code_running()
-            && let Some(runs) = self.runs(&view.id)
+            && self.runs(&view.id).is_some()
         {
-            runs.interrupt(view.id.clone());
+            let id = view.id.clone();
+            self.stop_code_turn(id, cx);
             return;
         }
         if self.stop_gateway_chat(window, cx) {

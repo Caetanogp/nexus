@@ -37,6 +37,8 @@ pub(super) struct CodeSessionState {
     pub(super) voice: super::session_voice::SessionVoice,
     /// Gateway's sessions, which file children under their parents on any machine (`code/cloud_children.rs`).
     pub(super) gateway_tree: crate::code::cloud_children::GatewayTree,
+    /// The Stops pressed on sessions that run on a server or a cloud machine, until each turn ends (`code_stop.rs`).
+    pub(super) stops: nexus_desktop_core::agent_children::Stops,
     /// Each session's or project's commands in tests, in place of the runner (`runs.rs`).
     #[cfg(test)]
     pub(super) run_fixtures: HashMap<String, super::runs::Runs>,
@@ -59,6 +61,7 @@ impl CodeSessionState {
             crew_lines: HashMap::new(),
             voice: Default::default(),
             gateway_tree: Default::default(),
+            stops: Default::default(),
             #[cfg(test)]
             run_fixtures: HashMap::new(),
         }
