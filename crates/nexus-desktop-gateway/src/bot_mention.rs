@@ -1,5 +1,6 @@
-//! An @-mention of a bot in the Gateway chat, behind `NEXUS_DESKTOP_BOTS`: `@name text` sends `text` to that bot's
-//! session instead of the chat, and the answer is the run's card, drawn as the chat draws any answer.
+//! An @-mention of a bot in the Gateway chat, while the window shows bots (`ChatChoices::bots`): `@name text` sends
+//! `text` to that bot's session instead of the chat, and the answer is the run's card, drawn as the chat draws any
+//! answer.
 //!
 //! The pure half lives here: reading the mention, finding the bot, drawing the card and knowing when a run has
 //! settled. [`super::Gateway::ask`] does the round trip.

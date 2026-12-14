@@ -9,6 +9,7 @@ use gpui_kit::{Context, Entity, Task, TestAppContext, VisualTestContext, Window,
 use serde_json::json;
 use std::{cell::RefCell, rc::Rc, sync::Arc};
 mod artifact_refs;
+mod bots_gate;
 mod layout;
 mod open_focus;
 mod search_column;

@@ -5,6 +5,13 @@ use nexus_client::bots::{
     Bot, BotOwnerKind, BotPauseReason, BotPays, BotRun, BotRunStatus, BotRunsOn, CreateBotRequest,
 };
 
+/// Whether the window shows bots for a sign-in: the desktop's `NEXUS_UI_BOTS` is on (`flag`), and bots are on for the
+/// sign-in. The client's `NEXUS_BOTS` decides that when it says on or off (`switch`); unset, Gateway's
+/// `features.bots` does (`served`). Off, nothing shows and no bot route is called.
+pub fn shown(flag: bool, switch: Option<bool>, served: bool) -> bool {
+    flag && switch.unwrap_or(served)
+}
+
 /// The sidebar's bots: the person's Nexus pinned on top, and the other bots under it by name.
 #[derive(Debug, Default, PartialEq)]
 pub struct Sidebar<'a> {

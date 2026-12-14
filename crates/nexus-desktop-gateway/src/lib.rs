@@ -85,6 +85,9 @@ pub struct ChatChoices {
     pub web_search: bool,
     /// The session's `webSearch` differs from [`ChatChoices::web_search`]: set it first (`PATCH`), as Nexus UI does.
     pub patch_web_search: bool,
+    /// The window shows bots for this sign-in (`bots_rows::shown`): an `@name` prompt goes to that bot
+    /// (`bot_mention`). Off, the prompt goes to the chat as written and no bot route is called.
+    pub bots: bool,
 }
 
 impl OpenedChat {
@@ -311,6 +314,8 @@ pub struct Account {
     pub role: String,
     /// What the role allows (`members.manage`), which decides the Settings rows they see.
     pub permissions: Vec<String>,
+    /// Gateway serves bots to this sign-in (`features.bots`, [`nexus_client::bots::served`]).
+    pub bots_served: bool,
 }
 
 impl Account {
@@ -354,6 +359,7 @@ impl Account {
                 .and_then(Value::as_array)
                 .map(|list| list.iter().filter_map(Value::as_str).map(String::from).collect())
                 .unwrap_or_default(),
+            bots_served: nexus_client::bots::served(me),
             org,
         })
     }
@@ -2343,7 +2349,7 @@ impl Gateway {
             let answered = async {
                 chat_authority(&auth, expected)?;
                 // An @-mention of a bot goes to that bot's session, and its run card is the answer (`bot_mention`).
-                if crate::services::config::bots_enabled()
+                if choices.bots
                     && let Some((name, text)) = bot_mention::parse(&prompt)
                     && let Some(card) = bot_round_trip(&client, &gateway, &auth, expected, turn, name, text).await?
                 {
@@ -3651,6 +3657,7 @@ mod tests {
             team: Some("growth".into()),
             web_search: true,
             patch_web_search: false,
+            bots: false,
         };
         gateway.ask(1, None, "What shipped?".into(), None, Default::default(), choices);
         let seen = drain(&mut events);
@@ -3700,6 +3707,7 @@ mod tests {
             team: None,
             web_search: false,
             patch_web_search: true,
+            bots: false,
         };
         gateway.ask(
             2,

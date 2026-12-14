@@ -1,9 +1,10 @@
 //! The bots of the organization a window shows: the list, each bot's runs and memory, and the New bot form's send.
 //! State with no view. The sidebar and the bot page read it; they never call Gateway for bots themselves.
 //!
-//! The app makes one [`Bots`] per window only while the bots switch is on (`config::bots_enabled`,
-//! `NEXUS_DESKTOP_BOTS=on`), and follows the window's organization scope with it: [`Bots::enter`] on an account read,
-//! [`Bots::leave`] on every way out. With the switch off there is no model and nothing reads bots.
+//! The app makes one [`Bots`] per window only while the bots UI is on (`config::bots_enabled`, `NEXUS_UI_BOTS`), and
+//! follows the window's account with it: [`Bots::enter`] on an account read that has bots on
+//! ([`shown`](super::bots_rows::shown)), [`Bots::leave`] on one that has them off and on every way out. With the flag
+//! off there is no model and nothing reads bots.
 //!
 //! For the screens:
 //!

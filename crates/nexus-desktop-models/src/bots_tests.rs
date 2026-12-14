@@ -335,3 +335,17 @@ fn a_company_bot_never_pays_with_a_plan_and_a_runner_goes_only_with_byoc() {
     .expect("checks out");
     assert_eq!(byoc.runner_id.as_deref(), Some("r1"));
 }
+
+#[test]
+fn bots_show_only_with_the_desktop_flag_and_bots_on_for_the_sign_in() {
+    use crate::bots_rows::shown;
+    // The desktop flag off hides bots whatever Gateway or the client switch say.
+    assert!(!shown(false, None, true));
+    assert!(!shown(false, Some(true), true));
+    // On, Gateway's `features.bots` decides while the client switch is unset.
+    assert!(shown(true, None, true));
+    assert!(!shown(true, None, false));
+    // The client switch overrides Gateway both ways.
+    assert!(shown(true, Some(true), false));
+    assert!(!shown(true, Some(false), true));
+}

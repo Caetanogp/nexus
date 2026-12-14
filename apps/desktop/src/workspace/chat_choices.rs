@@ -93,6 +93,7 @@ impl Workspace {
                 team,
                 web_search,
                 patch_web_search,
+                bots: self.bots_shown(cx),
             },
             flag,
         )

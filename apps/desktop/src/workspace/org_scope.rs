@@ -129,8 +129,8 @@ pub(super) struct OrgWindow {
     /// The window's own state for the organization's projects: a name being edited in its row, and the project page
     /// over the main area (`project_ui.rs`).
     pub(super) project_ui: super::project_ui::ProjectUi,
-    /// The organization's bots (`models/bots.rs`), only while `NEXUS_DESKTOP_BOTS=on`. It follows `Changed` and `Left`
-    /// itself (`follow_org`), so `leave_org` does not list it.
+    /// The organization's bots (`models/bots.rs`), only while `NEXUS_UI_BOTS` is on. It follows each account read and
+    /// `Left` itself (`follow_org`, `sync_bots`), so `leave_org` does not list it.
     pub(super) bots: Option<Entity<Bots>>,
 }
 
@@ -230,6 +230,7 @@ impl Workspace {
             cx.observe(scope, |this, _, cx| {
                 this.team_presence_changed(cx);
                 this.read_chat_skills(cx);
+                this.sync_bots(cx);
                 cx.notify();
             }),
             cx.subscribe(scope, |this, _, event, cx| match event {
@@ -242,15 +243,41 @@ impl Workspace {
                         bots.update(cx, |bots, cx| bots.leave(cx));
                     }
                 }
-                OrgScopeEvent::Changed { to, .. } => {
-                    let gateway = this.account_gateway();
-                    if let (Some(bots), Some(gateway)) = (this.org_scope.bots.clone(), gateway) {
-                        let gateway = Rc::new(gateway) as Rc<dyn BotsGateway>;
-                        bots.update(cx, |bots, cx| bots.enter(to.clone(), gateway, cx));
-                    }
-                }
+                OrgScopeEvent::Changed { .. } => {}
             }),
         ]
+    }
+
+    /// The bots model follows the account: it enters the organization when bots show for this sign-in
+    /// (`bots_rows::shown`), and leaves it when they do not. Without the model (`NEXUS_UI_BOTS` off) this does nothing.
+    /// Entering the organization it already shows only takes the new gateway.
+    pub(super) fn sync_bots(&mut self, cx: &mut Context<Self>) {
+        let Some(bots) = self.org_scope.bots.clone() else {
+            return;
+        };
+        let account = self.org_scope.account(cx);
+        let org = account
+            .filter(|account| {
+                crate::models::bots_rows::shown(true, crate::services::config::bots_override(), account.bots_served)
+            })
+            .map(|account| account.org.clone());
+        match (org, self.account_gateway()) {
+            (Some(org), Some(gateway)) => {
+                let gateway = Rc::new(gateway) as Rc<dyn BotsGateway>;
+                bots.update(cx, |bots, cx| bots.enter(org, gateway, cx));
+            }
+            _ if bots.read(cx).org().is_some() => bots.update(cx, |bots, cx| bots.leave(cx)),
+            _ => {}
+        }
+    }
+
+    /// Whether the window shows bots now: the model exists (`NEXUS_UI_BOTS`) and entered an organization, which it does
+    /// only where bots are on for the sign-in ([`Workspace::sync_bots`]).
+    pub(super) fn bots_shown(&self, cx: &App) -> bool {
+        self.org_scope
+            .bots
+            .as_ref()
+            .is_some_and(|bots| bots.read(cx).org().is_some())
     }
 
     /// The window's account is `org`'s now (its first account, or a switch): new sessions start on the agent accounts
