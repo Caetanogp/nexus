@@ -160,8 +160,9 @@ fn reaches(on_machine: bool, here: bool) -> bool {
 }
 
 impl Workspace {
-    /// Where the form's commands for session `id` go: this computer's runner, or the session's machine ([`reaches`]).
-    fn pr_runs(&self, id: &str) -> Option<Runs> {
+    /// Where the git panel's and the form's commands for session `id` go: this computer's runner, or the session's
+    /// machine ([`reaches`]).
+    pub(in crate::workspace) fn git_runs(&self, id: &str) -> Option<Runs> {
         let on_machine = self.session_by_id(id)?.machine.is_some();
         self.runs(id)
             .filter(|runs| reaches(on_machine, matches!(runs, Runs::Here(_))))
@@ -200,7 +201,7 @@ impl Workspace {
             _subscriptions: vec![submit],
         });
         // The base it goes into, from the worktree's state: here, or on the session's machine.
-        match self.pr_runs(id) {
+        match self.git_runs(id) {
             Some(runs) => {
                 let answer = GitCall::State.send_on(&runs, id.to_string(), None);
                 let id = id.to_string();
@@ -300,7 +301,7 @@ impl Workspace {
             return;
         }
         let id = form.id.clone();
-        let Some(runs) = self.pr_runs(&id) else {
+        let Some(runs) = self.git_runs(&id) else {
             return;
         };
         let here = matches!(runs, Runs::Here(_));
@@ -433,7 +434,7 @@ impl Workspace {
         let busy = matches!(session.status, Status::Running | Status::NeedsYou);
         // While the GitHub CLI's fix is the way on, it is the form's one white button; the form submits after it.
         let setup = matches!(&form.problem, Some(Problem::Setup(block)) if block.runs_here());
-        let form_runs = self.pr_runs(&session.id);
+        let form_runs = self.git_runs(&session.id);
         let here = !matches!(form_runs, Some(Runs::There(_)));
         let runs = form_runs.is_some();
         let can = runs && !form.working && !busy && !setup && !form.title.read(cx).value().trim().is_empty();

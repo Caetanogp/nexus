@@ -53,7 +53,7 @@ impl GitCall {
 
     /// Ask session `thread`'s folder, or `repo` inside it, wherever the session runs: this computer's runner, or its
     /// machine. A machine's command has no time limit, since a sleeping cloud machine wakes first.
-    pub(super) fn send_on(
+    pub(in crate::workspace) fn send_on(
         self,
         runs: &Runs,
         thread: String,
