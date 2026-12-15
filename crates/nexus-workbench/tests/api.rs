@@ -1844,6 +1844,40 @@ async fn a_project_is_renamed_over_the_wire() {
     let _ = std::fs::remove_dir_all(&s.root);
 }
 
+/// A folder the person adds in the app (`own`) and the empty workspace start trusted for their own settings. A folder
+/// an agent's tool adds keeps the question, and adding a folder again never undoes Don't trust.
+#[tokio::test]
+async fn the_persons_own_projects_start_trusted() {
+    let s = setup("own-trust");
+    let trusted = |project: &Value| {
+        let id = project["id"].as_str().unwrap_or_default().to_string();
+        let api = &s.api;
+        async move { call(api, "wb_project_claude_trust", json!({ "projectId": id })).await["trusted"].clone() }
+    };
+    let by_tool = call(&s.api, "wb_project_add", json!({ "path": s.repo })).await;
+    assert_eq!(trusted(&by_tool).await, Value::Null);
+
+    let mine = s.root.join("mine");
+    std::fs::create_dir_all(&mine).unwrap_or_else(|e| panic!("{e}"));
+    let own = call(&s.api, "wb_project_add", json!({ "path": mine, "own": true })).await;
+    assert_eq!(trusted(&own).await, json!(true));
+
+    let default = call(&s.api, "wb_project_default", json!({})).await;
+    assert_eq!(trusted(&default).await, json!(true));
+
+    let id = by_tool["id"].clone();
+    call(
+        &s.api,
+        "wb_project_claude_trust_set",
+        json!({ "projectId": id, "trusted": false }),
+    )
+    .await;
+    let again = call(&s.api, "wb_project_add", json!({ "path": s.repo, "own": true })).await;
+    assert_eq!(trusted(&again).await, json!(false));
+    s.api.workbench().shutdown().await;
+    let _ = std::fs::remove_dir_all(&s.root);
+}
+
 /// `wb_project_clone` clones into the chosen folder under the machine's home, opens the clone as a project, and stops
 /// answering its progress once it ends.
 #[tokio::test]

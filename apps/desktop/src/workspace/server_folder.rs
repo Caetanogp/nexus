@@ -150,7 +150,7 @@ impl ServerFolder {
         }
         self.adding = true;
         self.problem = None;
-        let answer = crate::machines::get().call(&self.machine, "wb_project_add", json!({ "path": path }));
+        let answer = crate::machines::get().call(&self.machine, "wb_project_add", json!({ "path": path, "own": true }));
         cx.spawn_in(window, async move |this, cx| {
             let answer = answer
                 .map(|answer| answer.unwrap_or_else(|_| Err("The server's answer was lost.".into())))

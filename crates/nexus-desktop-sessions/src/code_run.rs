@@ -1778,7 +1778,7 @@ impl CodeRunner {
         let authority = self.source_guard();
         self.run(move |api| async move {
             let result = api
-                .project_add_guarded(path.to_string_lossy().into_owned(), Some(&*authority))
+                .project_add_guarded(path.to_string_lossy().into_owned(), true, Some(&*authority))
                 .await;
             let event = match result {
                 Ok(project) => CodeEvent::ProjectAdded {
@@ -1806,7 +1806,7 @@ impl CodeRunner {
     pub fn add_project_at(&self, path: String) -> futures::channel::oneshot::Receiver<Result<String, String>> {
         let authority = self.source_guard();
         self.ask(move |api| async move {
-            api.project_add_guarded(path, Some(&*authority))
+            api.project_add_guarded(path, true, Some(&*authority))
                 .await
                 .map(|project| project.id)
         })

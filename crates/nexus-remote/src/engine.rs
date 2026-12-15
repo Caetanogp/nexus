@@ -851,13 +851,16 @@ impl Engine {
         }
     }
 
+    /// Adds the folder at `path` for an agent's tool: the project keeps the trust question.
     pub async fn project_add(&self, path: String) -> Result<Project, String> {
-        self.project_add_guarded(path, None).await
+        self.project_add_guarded(path, false, None).await
     }
 
+    /// Adds the folder at `path`; `own` when the person picked it in the app, which trusts a project never answered.
     pub async fn project_add_guarded(
         &self,
         path: String,
+        own: bool,
         valid: Option<&(dyn Fn() -> bool + Send + Sync)>,
     ) -> Result<Project, String> {
         if valid.is_some_and(|valid| !valid()) {
@@ -866,8 +869,10 @@ impl Engine {
             );
         }
         match &self.service {
-            Some(remote) => Self::relay_guarded(remote, "wb_project_add", json!({ "path": path }), valid).await,
-            None => self.api.project_add(path).await,
+            Some(remote) => {
+                Self::relay_guarded(remote, "wb_project_add", json!({ "path": path, "own": own }), valid).await
+            }
+            None => self.api.project_add(path, own).await,
         }
     }
 

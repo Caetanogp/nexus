@@ -1372,7 +1372,11 @@ export interface Commands {
   wb_nexus_install: { args: Record<string, never>; result: Overview["agents"][number] };
   /** The OS folder picker. Null when cancelled. */
   wb_pick_folder: { args: Record<string, never>; result: string | null };
-  wb_project_add: { args: { path: string }; result: Project };
+  /**
+   * Adds the folder at `path` as a project. `own` is set by the app's Add a project only, never by an agent's tool: a
+   * project never answered then starts trusted for its own Claude and OpenCode settings.
+   */
+  wb_project_add: { args: { path: string; own?: boolean }; result: Project };
   /**
    * Clones `source` (a repository URL, or GitHub's `owner/repo`, found with the machine's `gh` sign-in) into
    * `<parent>/<its name>` (`~` is the machine's home), then opens it as a project. Over SSH first when that is the

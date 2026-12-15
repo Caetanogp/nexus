@@ -436,6 +436,16 @@ struct PathArg {
     path: String,
 }
 
+/// `wb_project_add`'s arguments. `own` is set by the app's Add a project only, never by an agent's tool: the person
+/// picked the folder, so it starts trusted ([`Workbench::trust_own_project`]). An older host ignores it.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct AddArgs {
+    path: String,
+    #[serde(default)]
+    own: bool,
+}
+
 /// `wb_project_clone`'s arguments.
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -1011,8 +1021,8 @@ impl Api {
                 .await,
             ),
             "wb_project_add" => {
-                let a: PathArg = args_of(name, args)?;
-                json(self.project_add(a.path).await)
+                let a: AddArgs = args_of(name, args)?;
+                json(self.project_add(a.path, a.own).await)
             }
             "wb_project_clone" => {
                 let a: CloneArgs = args_of(name, args)?;
@@ -1697,7 +1707,9 @@ impl Api {
         })
     }
 
-    pub async fn project_add(&self, path: String) -> Result<Project> {
+    /// Adds the folder at `path` as a project; `own` when the person picked it in the app, which trusts it if it was
+    /// never answered ([`Workbench::trust_own_project`]).
+    pub async fn project_add(&self, path: String, own: bool) -> Result<Project> {
         let wb = self.wb.clone();
         let tool_path = self.machine.tool_path();
         // `~/code` is the machine's home folder, as Add a project's field says.
@@ -1710,6 +1722,9 @@ impl Api {
         };
         blocking(move || {
             let project = wb.add_project(Path::new(&path))?;
+            if own {
+                wb.trust_own_project(&project.id)?;
+            }
             // A cloud project whose history never finished arriving (the host closed first) resumes now.
             clone::resume_deepen_if_blobless(PathBuf::from(&path), tool_path);
             Ok(project)
@@ -2012,7 +2027,10 @@ impl Api {
         let wb = self.wb.clone();
         blocking(move || {
             std::fs::create_dir_all(&path).map_err(|e| format!("Could not create {}: {e}", path.display()))?;
-            wb.add_project(&path)
+            let project = wb.add_project(&path)?;
+            // The person's own empty folder: nothing in it came from someone else.
+            wb.trust_own_project(&project.id)?;
+            Ok(project)
         })
         .await
     }
