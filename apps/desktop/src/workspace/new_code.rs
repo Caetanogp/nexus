@@ -1705,7 +1705,7 @@ impl Workspace {
     /// under its source.
     fn agent_groups(&self, agent: SessionAgent) -> Vec<PickerGroup> {
         use super::code_picker::Source;
-        if self.chat_picker() && agent == SessionAgent::Nexus {
+        if agent == SessionAgent::Nexus && self.nexus_session_agent().is_some() {
             let models = self.gateway_models();
             return vec![PickerGroup {
                 default: default_name(&models),

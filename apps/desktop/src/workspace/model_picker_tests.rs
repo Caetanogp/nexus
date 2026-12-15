@@ -2,14 +2,19 @@
 
 use super::{CodeForm, LaunchMenu, LaunchRow, PanelPick};
 use crate::model::ModelChoice;
+use crate::workspace::code_dock::Menu;
+use crate::workspace::harness::RemoteHarness;
 use crate::workspace::overlay::{Overlay, OverlaySlot};
+use crate::workspace::runs::{Runs, Source};
 use crate::workspace::{Auth, View, Workspace, machine_source::MachineSource};
+use futures::channel::oneshot;
 use gpui_kit::{Entity, Focusable, Keystroke, TestAppContext, VisualTestContext};
 use nexus_workbench::{
     api::AgentInfo,
-    event::{Effort, PermissionMode, SessionAgent},
+    event::{Effort, PermissionMode, SessionAgent, Via},
 };
-use std::sync::Arc;
+use serde_json::{Value, json};
+use std::sync::{Arc, Mutex};
 
 #[path = "model_picker_update_tests.rs"]
 mod updates;
@@ -1274,4 +1279,378 @@ fn a_long_model_list_builds_only_the_rows_on_screen_and_the_cursor_reveals_the_l
         row.top() >= list.top() && row.bottom() <= list.bottom(),
         "the cursor's row is inside the list: {row:?} in {list:?}"
     );
+}
+
+const MACHINE: &str = "builder-machine";
+
+#[derive(Clone, Default)]
+struct MachineCalls {
+    calls: Arc<Mutex<Vec<(&'static str, Value)>>>,
+}
+
+impl MachineCalls {
+    fn runs(&self, source: Source) -> Runs {
+        let calls = self.calls.clone();
+        Runs::deferred_source(
+            source,
+            Arc::new(move |name, args| {
+                calls.lock().unwrap().push((name, args));
+                let (send, receive) = oneshot::channel();
+                let _ = send.send(if name == "wb_thread_update" || name == "wb_thread_switch_agent" {
+                    Ok(Value::Null)
+                } else {
+                    Err("No transcript in this fixture".into())
+                });
+                receive
+            }),
+        )
+    }
+
+    fn sent(&self, name: &str) -> Vec<Value> {
+        self.calls
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(called, _)| *called == name)
+            .map(|(_, args)| args.clone())
+            .collect()
+    }
+}
+
+fn gateway_model(id: &str, name: &str, status: &str, allowed: bool) -> ModelChoice {
+    let maker = id.split('/').next().unwrap_or("nexus");
+    ModelChoice::from_json(&json!({
+        "id": id,
+        "name": name,
+        "owned_by": maker,
+        "status": status,
+        "allowed": allowed,
+        "surfaces": ["chat"],
+        "pricing": { "output": 10.0 },
+    }))
+    .unwrap_or_else(|| panic!("gateway model {id}"))
+}
+
+fn deferred_fixture(cx: &mut TestAppContext) -> (Entity<Workspace>, &mut VisualTestContext) {
+    cx.update(gpui_kit::init);
+    let gateway = crate::workspace::navigation::test_backend::BackendProbe::new();
+    let (_send, events) = futures::channel::mpsc::unbounded();
+    let (_arrive, arrivals) = futures::channel::mpsc::unbounded();
+    let (workspace, cx) = cx.add_window_view(|window, cx| {
+        let mut workspace = Workspace::with_machine_source(
+            Arc::new(gateway),
+            events,
+            arrivals,
+            false,
+            MachineSource::isolated(),
+            window,
+            cx,
+        );
+        workspace._code_poll = gpui_kit::Task::ready(());
+        workspace
+    });
+    (workspace, cx)
+}
+
+fn existing_nexus_picker(cx: &mut TestAppContext, source: Source, machine: Option<&str>) {
+    let _settings = crate::paths::IsolatedAppSettings::new();
+    let nexus = agent(SessionAgent::Nexus, &[]);
+    let _agents = crate::code_run::fixture_agents(vec![nexus.clone()]);
+    let (workspace, cx) = deferred_fixture(cx);
+    let calls = MachineCalls::default();
+    let id = "nexus-gateway-picker";
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.code_form = CodeForm::default();
+        workspace.code_form.org = None;
+        workspace.auth = Auth::SignedIn;
+        // Actual Gateway catalog rows: provider-qualified ids, denied rows and coming-soon rows.
+        workspace.models = vec![
+            gateway_model("nexus/auto", "Auto", "supported", true),
+            gateway_model("anthropic/claude-opus-5.5", "Opus 5.5", "supported", true),
+            gateway_model("openai/gpt-5.2", "GPT-5.2", "supported", true),
+            gateway_model("anthropic/claude-denied", "Denied model", "supported", false),
+            gateway_model("openai/gpt-soon", "Coming soon", "coming_soon", true),
+        ];
+        workspace.code_agents = vec![nexus];
+        workspace.code_state.run_fixtures.insert(id.into(), calls.runs(source));
+        let thread = serde_json::from_value(json!({
+            "id": id, "projectId": "picker-project", "title": "Fixture", "agent": "nexus",
+            "model": "anthropic/claude-opus-5.5", "permissionMode": "default", "effort": null,
+            "via": "nexus", "status": "idle", "costUsd": 0.0, "nexusSessions": [],
+            "contextTokens": null, "contextWindow": null, "createdAt": 0, "updatedAt": 1,
+            "archived": false,
+        }))
+        .expect("fixture thread");
+        let mut session = crate::code::CodeSession::of(thread);
+        session.machine = machine.map(str::to_owned);
+        workspace.projects = vec![crate::code::CodeProject {
+            id: "picker-project".into(),
+            name: "Fixture".into(),
+            branch: None,
+            pinned: false,
+            remotes: Vec::new(),
+            sessions: vec![session],
+            machine: machine.map(str::to_owned),
+            added_at: 0,
+            empty_workspace: false,
+        }];
+        if let Some(machine) = machine {
+            workspace.code_form.harness = Some(RemoteHarness {
+                machine: machine.into(),
+                agents: vec![agent(SessionAgent::Nexus, &[])],
+                error: None,
+                checking: true,
+                check_started: Some(std::time::Instant::now()),
+            });
+        }
+        let mut view = crate::workspace::code_view::CodeView::new(id.into(), window, cx);
+        view.dock.menu = Some(Menu::Model);
+        workspace.view = View::Code(view);
+        workspace.prepare_model_search(window, cx);
+
+        if machine.is_some() {
+            workspace.code_form.harness.as_mut().unwrap().agents.clear();
+            assert!(workspace.launch_rows(cx).is_empty(), "waiting runtime hides rows");
+            workspace.pick_model_row(
+                LaunchRow {
+                    agent: SessionAgent::Nexus,
+                    model: Some("openai/gpt-5.2".into()),
+                },
+                window,
+                cx,
+            );
+            assert!(calls.sent("wb_thread_update").is_empty());
+            workspace.code_form.harness.as_mut().unwrap().agents = vec![agent(SessionAgent::Nexus, &[])];
+            workspace.code_form.harness.as_mut().unwrap().error = Some("offline".into());
+            assert!(workspace.launch_rows(cx).is_empty(), "runtime error hides rows");
+            workspace.code_form.harness.as_mut().unwrap().error = None;
+        }
+
+        let rows = workspace.launch_rows(cx);
+        let ids: Vec<Option<&str>> = rows.iter().map(|row| row.model.as_deref()).collect();
+        assert!(
+            ids.contains(&Some("anthropic/claude-opus-5.5")),
+            "the Gateway Opus row is listed: {ids:?}"
+        );
+        assert!(
+            ids.contains(&Some("openai/gpt-5.2")),
+            "the Gateway GPT row is listed: {ids:?}"
+        );
+        assert!(!ids.contains(&Some("anthropic/claude-denied")), "{ids:?}");
+        assert!(!ids.contains(&Some("openai/gpt-soon")), "{ids:?}");
+        assert!(!ids.contains(&Some("nexus/auto")), "{ids:?}");
+
+        for denied in ["anthropic/claude-denied", "openai/gpt-soon"] {
+            workspace.pick_model_row(
+                LaunchRow {
+                    agent: SessionAgent::Nexus,
+                    model: Some(denied.into()),
+                },
+                window,
+                cx,
+            );
+        }
+        assert!(calls.sent("wb_thread_update").is_empty(), "denied rows cannot update");
+
+        let gpt = LaunchRow {
+            agent: SessionAgent::Nexus,
+            model: Some("openai/gpt-5.2".into()),
+        };
+        workspace.pick_model_row(gpt.clone(), window, cx);
+        assert_eq!(calls.sent("wb_thread_update").len(), 1);
+        // A closed session menu ignores a stale click.
+        workspace.pick_model_row(gpt, window, cx);
+        assert_eq!(calls.sent("wb_thread_update").len(), 1);
+        if let View::Code(view) = &mut workspace.view {
+            view.dock.menu = Some(Menu::Model);
+        }
+        workspace.pick_model_row(
+            LaunchRow {
+                agent: SessionAgent::Nexus,
+                model: Some("anthropic/claude-opus-5.5".into()),
+            },
+            window,
+            cx,
+        );
+        let updates = calls.sent("wb_thread_update");
+        assert_eq!(updates.len(), 2, "one thread update per pick");
+        assert_eq!(updates[0]["threadId"], id);
+        assert_eq!(updates[0]["model"], "openai/gpt-5.2");
+        assert_eq!(updates[1]["threadId"], id);
+        assert_eq!(updates[1]["model"], "anthropic/claude-opus-5.5");
+        assert_eq!(workspace.code_session().expect("session").agent, SessionAgent::Nexus);
+        assert!(calls.sent("wb_thread_switch_agent").is_empty(), "no agent handoff");
+    });
+    cx.run_until_parked();
+}
+
+#[gpui_kit::test]
+fn existing_nexus_session_picker_switches_gateway_models_on_local_runner(cx: &mut TestAppContext) {
+    existing_nexus_picker(
+        cx,
+        Source::Local {
+            data: "nexus-picker-store".into(),
+            scope: "fixture-org".into(),
+        },
+        None,
+    );
+}
+
+#[gpui_kit::test]
+fn existing_nexus_session_picker_switches_gateway_models_on_machine_runner(cx: &mut TestAppContext) {
+    existing_nexus_picker(cx, Source::Machine(MACHINE.into()), Some(MACHINE));
+}
+
+#[cfg(debug_assertions)]
+#[gpui_kit::test]
+fn cloud_codex_refused_plan_keeps_confirmation_even_with_skip_notice(cx: &mut TestAppContext) {
+    let _agents = crate::code_run::fixture_agents(Vec::new());
+    let (workspace, cx) = deferred_fixture(cx);
+    let calls = MachineCalls::default();
+    let id = "cloud-codex-switch";
+    let click = |cx: &mut VisualTestContext, selector: &'static str| {
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let bounds = cx
+            .debug_bounds(selector)
+            .unwrap_or_else(|| panic!("missing {selector}"));
+        cx.simulate_click(bounds.center(), gpui_kit::Modifiers::none());
+    };
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.code_form = CodeForm::default();
+        workspace.code_form.org = None;
+        workspace.code_form.remembered = json!({ "skipAgentSwitchNotice": true });
+        workspace.auth = Auth::SignedIn;
+        workspace.code_list.error = None;
+        workspace.code_list.loaded = true;
+        workspace.cloud_machines = vec![crate::code::cloud_children::tests::machine(
+            MACHINE,
+            "cs_chat",
+            crate::cloud::CloudState::Ready,
+        )];
+        workspace.code_form.harness = Some(RemoteHarness {
+            machine: MACHINE.into(),
+            agents: vec![
+                agent(SessionAgent::Claude, &["opus"]),
+                agent(SessionAgent::Codex, &["gpt-5"]),
+            ],
+            error: None,
+            checking: true,
+            check_started: Some(std::time::Instant::now()),
+        });
+        workspace
+            .code_state
+            .run_fixtures
+            .insert(id.into(), calls.runs(Source::Machine(MACHINE.into())));
+        let thread = serde_json::from_value(json!({
+            "id": id, "projectId": "cloud-project", "title": "Cloud fixture", "agent": "claude",
+            "model": "opus", "permissionMode": "default", "effort": null, "via": "subscription",
+            "status": "idle", "costUsd": 0.0, "nexusSessions": [], "contextTokens": null,
+            "contextWindow": null, "createdAt": 0, "updatedAt": 1, "archived": false,
+        }))
+        .expect("fixture thread");
+        let mut session = crate::code::CodeSession::of(thread);
+        session.machine = Some(MACHINE.into());
+        workspace.projects = vec![crate::code::CodeProject {
+            id: "cloud-project".into(),
+            name: "Cloud fixture".into(),
+            branch: None,
+            pinned: false,
+            remotes: Vec::new(),
+            sessions: vec![session],
+            machine: Some(MACHINE.into()),
+            added_at: 0,
+            empty_workspace: false,
+        }];
+        let mut view = crate::workspace::code_view::CodeView::new(id.into(), window, cx);
+        view.dock.menu = Some(Menu::Model);
+        workspace.view = View::Code(view);
+
+        let codex = LaunchRow {
+            agent: SessionAgent::Codex,
+            model: Some("gpt-5".into()),
+        };
+        assert!(workspace.launch_rows(cx).contains(&codex), "cloud Codex row");
+        workspace.pick_model_row(codex, window, cx);
+        let switch = match &workspace.view {
+            View::Code(view) => view.agent_switch.as_ref().expect("confirmation stays open"),
+            _ => panic!("code view"),
+        };
+        assert!(!switch.busy, "skip notice cannot auto-confirm a refused cloud plan");
+        assert_eq!(switch.target.via, Via::Subscription, "payer is not silently changed");
+        assert!(
+            calls.sent("wb_thread_switch_agent").is_empty(),
+            "no refused plan switch is sent"
+        );
+    });
+    click(cx, "agent-switch-cancel");
+    workspace.update_in(cx, |workspace, window, cx| {
+        assert!(matches!(&workspace.view, View::Code(view) if view.agent_switch.is_none()));
+        assert!(calls.sent("wb_thread_switch_agent").is_empty(), "cancel sends nothing");
+        if let View::Code(view) = &mut workspace.view {
+            view.dock.menu = Some(Menu::Model);
+        }
+        workspace.pick_model_row(
+            LaunchRow {
+                agent: SessionAgent::Codex,
+                model: Some("gpt-5".into()),
+            },
+            window,
+            cx,
+        );
+        assert!(matches!(&workspace.view, View::Code(view) if view.agent_switch.as_ref().is_some_and(|s| !s.busy)));
+        workspace.confirm_agent_switch(cx);
+        assert!(
+            calls.sent("wb_thread_switch_agent").is_empty(),
+            "My plan is refused for cloud Codex"
+        );
+        let switch = match &workspace.view {
+            View::Code(view) => view.agent_switch.as_ref(),
+            _ => None,
+        };
+        assert!(
+            switch.is_some_and(|s| !s.busy && s.target.via == Via::Subscription),
+            "the choice stays open with the original payer"
+        );
+    });
+    let refusal_visible = |cx: &mut VisualTestContext| {
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.debug_bounds("agent-switch-plan-refusal").is_some()
+    };
+    assert!(refusal_visible(cx));
+    click(cx, "agent-switch-payer-subscription");
+    assert!(refusal_visible(cx), "the same payer must keep the refusal visible");
+    click(cx, "agent-switch-payer-nexus");
+    assert!(!refusal_visible(cx));
+    let warning = "The switch's answer was lost. Refresh this session before retrying.";
+    workspace.update_in(cx, |workspace, _, _| {
+        let View::Code(view) = &mut workspace.view else {
+            panic!("code view")
+        };
+        view.agent_switch.as_mut().expect("confirmation").error = Some(warning.into());
+    });
+    click(cx, "agent-switch-payer-subscription");
+    assert!(refusal_visible(cx), "the refusal must return with My plan");
+    workspace.update_in(cx, |workspace, _, _| {
+        let View::Code(view) = &workspace.view else {
+            panic!("code view")
+        };
+        assert_eq!(
+            view.agent_switch.as_ref().expect("confirmation").error.as_deref(),
+            Some(warning)
+        );
+    });
+    click(cx, "agent-switch-payer-nexus");
+    click(cx, "agent-switch-confirm");
+    workspace.update_in(cx, |_, _, _| {
+        let sent = calls.sent("wb_thread_switch_agent");
+        assert_eq!(sent.len(), 1, "one switch after the Organization choice");
+        assert_eq!(sent[0]["threadId"], id);
+        assert_eq!(sent[0]["expectedAgent"], "claude");
+        assert_eq!(sent[0]["agent"], "codex");
+        assert_eq!(sent[0]["model"], "gpt-5");
+        assert_eq!(sent[0]["via"], "nexus");
+    });
+    cx.run_until_parked();
 }
