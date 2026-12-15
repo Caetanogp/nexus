@@ -14,8 +14,8 @@
 //!
 //! **Versions.** The hello carries the host's version and protocol. Another protocol: [`Status::NeedsUpdate`], and
 //! nothing else works until [`Remote::update`] ("Update now"). The same protocol but another version ([`replaces`]): an idle host
-//! (no session working or waiting) is updated at once, silently; a busy one keeps serving and the status says which
-//! version is waiting ([`Status::Connected`]'s `update`). When this app's own version is not published, the host on
+//! (no session working or waiting, and no cloud machine setup running) is updated at once, silently; a busy one keeps
+//! serving and the status says which version is waiting ([`Status::Connected`]'s `update`). When this app's own version is not published, the host on
 //! the machine stands in for it ([`crate::install`]) and is not replaced.
 //!
 //! **Errors that do not heal.** A try that fails for a reason waiting cannot fix (Gateway refused the sign-in, no host
@@ -615,6 +615,8 @@ impl Inner {
                 .ok()
                 .and_then(|s| s.get("sessions").and_then(Value::as_array).map(Vec::is_empty))
                 .unwrap_or(false);
+            // The machine's own setup runs with no session open: stopping the host would cut it off.
+            let idle = idle && !setup_running(&connection).await;
             // The latch records an attempt, so only an idle host (one we really try) takes it.
             let tried = !idle
                 || self
@@ -818,6 +820,20 @@ async fn run(inner: Arc<Inner>) {
         }
     }
 }
+
+/// Whether the host clones or sets up the cloud machine's repository now (`wb_cloud_setup`). False for a host with no
+/// such call, which has no machine setup.
+async fn setup_running(connection: &Connection) -> bool {
+    let setup = connection.call("wb_cloud_setup", Value::Null).await;
+    let state = setup
+        .ok()
+        .and_then(|setup| setup.get("state").and_then(Value::as_str).map(str::to_owned));
+    matches!(state.as_deref(), Some("cloning" | "setup"))
+}
+
+#[cfg(test)]
+#[path = "machine_setup_tests.rs"]
+mod setup_tests;
 
 #[cfg(test)]
 mod tests {
