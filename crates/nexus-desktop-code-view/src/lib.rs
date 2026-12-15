@@ -16,6 +16,7 @@ pub mod auto_browser;
 pub mod auto_page;
 pub mod cite;
 pub mod dock;
+pub mod dock_parts;
 pub mod find;
 pub mod find_query;
 pub mod jump;

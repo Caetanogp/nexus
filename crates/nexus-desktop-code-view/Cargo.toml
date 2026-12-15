@@ -36,6 +36,8 @@ smallvec = "1"
 nexus-desktop-models = { path = "../nexus-desktop-models" }
 # A `start_session` call's input (`subsession_card/block.rs`).
 serde_json = { version = "=1.0.157", features = ["preserve_order"] }
+# The permission modes' words and order, the Stop tooltip (`dock_parts.rs`).
+nexus-desktop-agents = { path = "../nexus-desktop-agents" }
 # A move that waited on a page that never came.
 log = { version = "=0.4.35", features = ["std"] }
 
