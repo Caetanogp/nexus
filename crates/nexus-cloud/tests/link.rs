@@ -67,6 +67,7 @@ async fn prepares_the_machine_and_keeps_secrets_off_the_command_line() {
         git_credential: false,
         claude_md: Some("# On a cloud machine\n\nSay the port.\n".into()),
         keep_agent_env: false,
+        personal: None,
     };
     let fields = provision(&target, &first).await.unwrap_or_else(|e| panic!("{e}"));
     let root = home.join(".nexus/host");

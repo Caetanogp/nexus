@@ -74,8 +74,11 @@ pub fn build(ctx: Ctx, window: &mut Window, cx: &mut App) -> Option<AnyView> {
                 }
             }
         });
+        let device = ctx.device.clone();
+        let personal = cx.new(|cx| super::cloud_personal::CloudPersonal::new(device, cx));
         let mut page = CloudPage {
             ctx,
+            personal,
             account: None,
             saved: Setup::default(),
             machines: crate::machines::get().cloud(),
@@ -156,6 +159,8 @@ struct CloudPage {
     code: Option<(String, String)>,
     /// The machine the GitHub sign-in runs on.
     signing_on: Option<String>,
+    /// The switch that copies the person's own instructions and skills to the machines.
+    personal: Entity<super::cloud_personal::CloudPersonal>,
     _subscription: Subscription,
     _changes: Task<()>,
 }
@@ -844,7 +849,9 @@ impl Render for CloudPage {
                             "Codex needs nothing here: on Cloud it runs on Team API. Your ChatGPT sign-in stays on \
                              this computer.",
                             palette,
-                        )));
+                        )))
+                        .child(ui::section_head("Your agent setup", palette))
+                        .child(self.personal.clone());
                 }
             }
         }

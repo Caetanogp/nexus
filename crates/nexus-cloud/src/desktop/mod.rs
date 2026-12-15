@@ -706,6 +706,29 @@ pub fn agent_env(claude: Option<String>) -> Option<String> {
     (!lines.is_empty()).then_some(lines)
 }
 
+/// The person's own instructions and skills for their machine (`nexus_workbench::personal_files`), read off the async
+/// threads: this computer's when `on` (Settings › Cloud), else every agent with nothing, so the machine removes an
+/// earlier copy. None when the home folder is unknown: the machine keeps what it has.
+async fn personal_files(on: bool) -> Option<nexus_workbench::personal_files::PersonalFiles> {
+    use nexus_workbench::personal_files::{PersonalFiles, gather};
+    if !on {
+        return Some(PersonalFiles::none());
+    }
+    let home = std::env::var_os("HOME")
+        .filter(|home| !home.is_empty())
+        .map(PathBuf::from)?;
+    let files = tokio::task::spawn_blocking(move || gather(&home, |var| std::env::var_os(var)))
+        .await
+        .ok()?;
+    if !files.left_out.is_empty() {
+        eprintln!(
+            "nexus-cloud: {} of your agent files stayed on this computer (too large, not text, or a key in them)",
+            files.left_out.len()
+        );
+    }
+    Some(files)
+}
+
 /// What the agents are told on a cloud machine, in their own block of `~/.claude/CLAUDE.md` and `~/.codex/AGENTS.md`
 /// (the person's text there stays): where they run, the browser it has, how the person sees a dev server, and how the work leaves the machine.
 pub const AGENT_INSTRUCTIONS: &str = "\
@@ -2548,6 +2571,8 @@ impl Inner {
             let value = String::from_utf8_lossy(&output.stdout).trim().to_string();
             (output.status.success() && !value.is_empty()).then_some(value)
         };
+        let personal = personal_files(self.env.settings().cloud_personal_files_on()).await;
+        self.still(owner)?;
         Ok(Provision {
             agent_env: agent_env(secrets.claude),
             keep_agent_env: !secrets.account.claude_cleared,
@@ -2557,6 +2582,7 @@ impl Inner {
             github_token: secrets.github,
             git_credential: crate::link::git_credential_on(),
             claude_md: Some(AGENT_INSTRUCTIONS.into()),
+            personal,
         })
     }
 

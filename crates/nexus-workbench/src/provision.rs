@@ -14,6 +14,8 @@
 //! - `gitCredential`: true (sent only then) asks the host to keep the token off the machine's disk when Gateway gave
 //!   the machine a push grant: no `gh auth login`, git asks the host's own helper, which gets a short-lived token from
 //!   Gateway for each push. A machine without a push grant signs `gh` in as before. An older host ignores it.
+//! - `personal`: the person's own instructions and skills ([`crate::personal_files`]), sent only then. Null leaves
+//!   the machine's copy as it is.
 
 use serde::{Deserialize, Serialize};
 
@@ -47,6 +49,10 @@ pub struct HostProvision {
     /// Keep the GitHub token off the disk of a machine that has a push grant (the module's `gitCredential`).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub git_credential: bool,
+    /// The person's own instructions and skills from this computer ([`crate::personal_files`]). Sent only then: null
+    /// leaves what an earlier connect wrote, and every agent with nothing removes it. An older host ignores it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub personal: Option<crate::personal_files::PersonalFiles>,
 }
 
 /// The person's GitHub sign-in and git identity.
@@ -74,6 +80,7 @@ impl std::fmt::Debug for HostProvision {
             .field("mcp", &presence(&self.mcp))
             .field("instructions", &presence(&self.instructions))
             .field("git_credential", &self.git_credential)
+            .field("personal", &self.personal)
             .finish()
     }
 }
@@ -106,6 +113,7 @@ mod tests {
             mcp: Some("{\"key\":\"mcp_secret\"}".into()),
             instructions: None,
             git_credential: false,
+            personal: None,
         };
         let shown = format!("{provision:?}");
         for secret in ["tok_secret", "env_secret", "mcp_secret"] {
@@ -132,6 +140,16 @@ mod tests {
             serde_json::to_value(HostProvision::default()).unwrap_or_default(),
             json!({ "github": null, "agentEnv": null, "mcp": null, "instructions": null })
         );
+        let personal: HostProvision = serde_json::from_value(json!({
+            "personal": { "agents": [{ "agent": "claude", "instructions": "Mine", "skills": [
+                { "path": "a/SKILL.md", "text": "A" }
+            ] }] },
+        }))
+        .unwrap_or_default();
+        let agents = personal.personal.map(|p| p.agents).unwrap_or_default();
+        assert_eq!(agents.len(), 1);
+        assert_eq!(agents[0].instructions.as_deref(), Some("Mine"));
+        assert_eq!(agents[0].skills[0].path, "a/SKILL.md");
         let helper: HostProvision = serde_json::from_value(json!({ "gitCredential": true })).unwrap_or_default();
         assert!(helper.git_credential);
         assert_eq!(

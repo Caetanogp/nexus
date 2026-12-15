@@ -85,6 +85,11 @@ pub struct Settings {
     /// Whether OpenCode may run the built-in Nexus server's read-only tools without asking.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub opencode_allow_mcp_reads: Option<bool>,
+    /// Settings › Cloud's switch: whether this computer copies the person's own agent instructions and skills
+    /// (`~/.claude/CLAUDE.md`, `~/.claude/skills`, Codex's) to their cloud machines on every connect. Default true
+    /// ([`Settings::cloud_personal_files_on`]). Off, the next connect removes the copy.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cloud_personal_files: Option<bool>,
     /// Whether Code sessions show a system notification when they finish or need the person. Default true.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session_notifications: Option<bool>,
@@ -403,6 +408,11 @@ impl Settings {
     /// Antigravity's Sandbox switch: off unless the person turned it on.
     pub fn antigravity_sandboxed(&self) -> bool {
         self.antigravity_sandbox.unwrap_or(false)
+    }
+
+    /// Settings › Cloud's copy of the person's own instructions and skills: on unless the person turned it off.
+    pub fn cloud_personal_files_on(&self) -> bool {
+        self.cloud_personal_files.unwrap_or(true)
     }
 
     pub fn opencode_allows_mcp_reads(&self) -> bool {
@@ -1110,6 +1120,19 @@ mod tests {
         assert!(!settings.archives_merged(), "off by default");
         let on: Settings = serde_json::from_str(r#"{"archiveMerged":true}"#).expect("the setting reads");
         assert!(on.archives_merged());
+    }
+
+    /// The cloud copy of the person's files is on by default, and a file without the switch writes nothing for it.
+    #[test]
+    fn cloud_personal_files_are_on_unless_turned_off() {
+        let empty: Settings = serde_json::from_str("{}").expect("empty settings read");
+        assert!(empty.cloud_personal_files_on());
+        assert_eq!(
+            serde_json::to_value(&empty).expect("the settings serialize"),
+            serde_json::json!({})
+        );
+        let off: Settings = serde_json::from_str(r#"{"cloudPersonalFiles":false}"#).expect("the setting reads");
+        assert!(!off.cloud_personal_files_on());
     }
 
     /// The Sandbox switch is off by default, and a file written before it existed reads with it off.

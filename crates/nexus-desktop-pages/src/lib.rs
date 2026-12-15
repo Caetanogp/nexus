@@ -77,6 +77,7 @@ mod billing;
 mod catalog_browse;
 mod catalog_browse_view;
 mod cloud;
+mod cloud_personal;
 mod co_author;
 mod connectors;
 mod design_systems;

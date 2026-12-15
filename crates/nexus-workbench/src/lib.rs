@@ -110,6 +110,7 @@ pub mod output_files;
 pub mod output_media;
 pub mod owner;
 pub mod page;
+pub mod personal_files;
 pub mod picker_values;
 pub mod plan_book;
 pub mod plan_steps;
