@@ -23,6 +23,7 @@ use super::org_scope::NewBotOpen;
 use super::page_card_menu::CardMenu;
 use super::search::PaletteOpen;
 use super::session_menu::SessionMenu;
+use super::sidebar_bot_menu::BotMenu;
 use gpui_kit::Context;
 
 // One per window, set on a click or a key, so its size is not worth a `Box` on the big variants.
@@ -45,6 +46,8 @@ pub(super) enum Overlay {
     ChatMenu(ChatMenu),
     /// A chat row's menu.
     RowMenu(RowMenu),
+    /// A bot row's menu (`sidebar_bot_menu.rs`).
+    BotMenu(BotMenu),
     /// A page card's More menu (`page_card_menu.rs`).
     CardMenu(CardMenu),
     /// One of the new session's menus (project, workspace, machine, model, background).
@@ -247,6 +250,7 @@ slots! {
         SectionMenu(String): section_menu, section_menu_mut, close_section_menu;
         SessionMenu(SessionMenu): session_menu, session_menu_mut, close_session_menu;
         RowMenu(RowMenu): row_menu, row_menu_mut, close_row_menu;
+        BotMenu(BotMenu): bot_menu, bot_menu_mut, close_bot_menu;
         CardMenu(CardMenu): card_menu, card_menu_mut, close_card_menu;
         LinkPopup(LinkPopup): link_popup, link_popup_mut, close_link_popup;
         ImageViewer(ImageViewer): image_viewer, image_viewer_mut, close_image_viewer;

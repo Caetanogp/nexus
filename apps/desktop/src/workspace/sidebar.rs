@@ -434,7 +434,15 @@ impl Workspace {
                                 View::Bot(page) => Some(page.read(cx).id().to_string()),
                                 _ => None,
                             };
-                            groups.extend(super::sidebar_bots::group(bots, open.as_deref(), sb, palette, cx));
+                            groups.extend(super::sidebar_bots::group(
+                                self,
+                                bots,
+                                open.as_deref(),
+                                sb,
+                                palette,
+                                window,
+                                cx,
+                            ));
                         }
                         // The sidebar's order: the sections, then one group per project. The chats in no project
                         // and the sessions in the empty workspace are in the default section (`session_sections.rs`).

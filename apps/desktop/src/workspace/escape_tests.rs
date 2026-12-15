@@ -121,6 +121,10 @@ fn every_overlay(window: &mut gpui_kit::Window, cx: &mut gpui_kit::Context<Works
         Overlay::ImageViewer(ImageViewer::sample()),
         Overlay::Feedback(crate::workspace::feedback_dialog::FeedbackOpen::sample(window, cx)),
         Overlay::NewBot(crate::workspace::org_scope::NewBotOpen::sample(window, cx)),
+        Overlay::BotMenu(crate::workspace::sidebar_bot_menu::BotMenu {
+            id: "bot".into(),
+            confirm: false,
+        }),
         Overlay::AssistantMenu,
         Overlay::ConversationList,
         Overlay::CardMenu(crate::workspace::page_card_menu::CardMenu {
@@ -136,7 +140,7 @@ fn every_overlay(window: &mut gpui_kit::Window, cx: &mut gpui_kit::Context<Works
     every
 }
 
-const KINDS: usize = 27;
+const KINDS: usize = 28;
 
 fn kind(overlay: &Overlay) -> usize {
     match overlay {
@@ -167,6 +171,7 @@ fn kind(overlay: &Overlay) -> usize {
         Overlay::SectionMenu(_) => 24,
         Overlay::SubsessionMenu(_) => 25,
         Overlay::NewBot(_) => 26,
+        Overlay::BotMenu(_) => 27,
     }
 }
 

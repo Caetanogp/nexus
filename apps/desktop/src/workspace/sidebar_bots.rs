@@ -5,6 +5,8 @@
 //! not listed: while this group shows, the Assistant has no row in the sidebar, and its shortcut and the palette
 //! open it.
 
+use std::time::Instant;
+
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::h_flex;
 use gpui_kit::prelude::*;
@@ -13,8 +15,10 @@ use nexus_client::bots::{Bot, BotOwnerKind};
 use nexus_desktop_ui::facet::{Look, facet};
 
 use super::folder_motion::Transition;
-use super::glyph;
+use super::row_exit;
 use super::sidebar::{ROW, ROW_TEXT, Sidebar, SidebarEvent, group_head, loudest, state_slot, status_mark};
+use super::sidebar_bot_menu::BotMenu;
+use super::{Workspace, glyph};
 use crate::code::Status;
 use crate::models::bots::Bots;
 use crate::models::bots_rows::Status as BotStatus;
@@ -30,16 +34,23 @@ const GAP: f32 = 1.;
 /// drawn or asked. Its head folds it as a section's does (`Sidebar::fold_section`), and while folded shows its bots'
 /// loudest state.
 pub(super) fn group(
+    ws: &Workspace,
     bots: &Entity<Bots>,
     selected: Option<&str>,
     sb: &Sidebar,
     palette: Palette,
-    cx: &App,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
 ) -> Option<AnyElement> {
     let model = bots.read(cx);
     model.org()?;
     let rows = model.sidebar();
     let (shown, more) = rows.shown();
+    // Each row's bot and state, held apart from the model so the rows can take the window's listeners.
+    let shown: Vec<(Bot, BotStatus)> = shown
+        .iter()
+        .map(|bot| ((*bot).clone(), model.status(&bot.id).unwrap_or(BotStatus::Idle)))
+        .collect();
     let folded = sb.folded_sections.contains(FOLD);
     let expansion = sb
         .section_fold_motion
@@ -67,19 +78,25 @@ pub(super) fn group(
             let row = make_a_bot(palette).on_click(sb.ask(SidebarEvent::NewBot));
             drawn.push(row.into_any_element());
         }
-        for bot in shown {
-            let status = model.status(&bot.id).unwrap_or(BotStatus::Idle);
+        for (bot, status) in &shown {
             let picked = selected == Some(bot.id.as_str());
-            let row = bot_row(bot, status, picked, palette).on_click(sb.ask(SidebarEvent::OpenBot(bot.id.clone())));
-            drawn.push(row.into_any_element());
+            drawn.push(menu_row(ws, bot, *status, picked, sb, palette, window, cx));
         }
         if more > 0 {
             drawn.push(all_bots(more, palette).into_any_element());
         }
         drawn
     });
-    // Every row is one height, so the group folds from its real height.
-    let height = (ROW + GAP) * drawn.len() as f32;
+    // Every row is one height, so the group folds from its real height; a deleted bot's row folds away first.
+    let now = Instant::now();
+    let others = drawn.len().saturating_sub(shown.len());
+    let height = (ROW + GAP) * others as f32
+        + GAP * shown.len() as f32
+        + sb.row_exits.height(
+            shown.iter().map(|(bot, _)| (bot.id.as_str(), ROW)),
+            now,
+            cx.reduce_motion(),
+        );
     let contents = div()
         .flex()
         .flex_col()
@@ -175,7 +192,40 @@ fn trailing(id: &str, status: BotStatus, palette: Palette) -> Option<AnyElement>
     Some(status_mark(&format!("bot-{id}"), session_status(status)?, palette))
 }
 
-/// One bot's row: its mark (turning while it works), its name, and its state.
+/// One bot's row with its "…" menu (`sidebar_bot_menu.rs`): the name field while it is renamed, else the row, whose
+/// "…" takes the state's place on hover, opened by a click on "…" or a right-click. A deleted bot's row fades and
+/// folds (`row_exit.rs`).
+#[allow(clippy::too_many_arguments)]
+fn menu_row(
+    ws: &Workspace,
+    bot: &Bot,
+    status: BotStatus,
+    picked: bool,
+    sb: &Sidebar,
+    palette: Palette,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) -> AnyElement {
+    if let Some(field) = BotMenu::bot_rename_row(ws, &bot.id, palette, cx) {
+        return field;
+    }
+    let group = SharedString::from(format!("sidebar-bot-row-{}", bot.id));
+    let mark = state_slot(trailing(&bot.id, status, palette)).into_any_element();
+    let tail = BotMenu::bot_row_tail(ws, bot, group.clone(), mark, palette, cx);
+    let row = bot_row(bot, status, picked, palette)
+        .group(group)
+        .child(tail)
+        .on_click(sb.ask(SidebarEvent::OpenBot(bot.id.clone())))
+        .on_mouse_down(MouseButton::Right, BotMenu::open_bot_menu_listener(&bot.id, cx))
+        .children(BotMenu::render_bot_menu(ws, bot, palette, cx))
+        .into_any_element();
+    match sb.row_exits.frame(&bot.id, Instant::now(), cx.reduce_motion()) {
+        Some(frame) => row_exit::draw(row, &bot.id, ROW, frame, palette, window),
+        None => row,
+    }
+}
+
+/// One bot's row: its mark (turning while it works), its name, and its company glyph. Its tail is the caller's.
 fn bot_row(bot: &Bot, status: BotStatus, picked: bool, palette: Palette) -> Stateful<Div> {
     let look = Look::of(bot.avatar.as_deref(), &bot.id);
     let mark_color = if picked { palette.foreground } else { palette.icon };
@@ -193,7 +243,6 @@ fn bot_row(bot: &Bot, status: BotStatus, picked: bool, palette: Palette) -> Stat
         .when(bot.owner_kind == BotOwnerKind::Company, |row| {
             row.child(glyph(Lucide::Building2, palette.faint).size(px(12.)))
         })
-        .child(state_slot(trailing(&bot.id, status, palette)))
 }
 
 /// "Make a bot", quiet: the group's one row while there are no bots.

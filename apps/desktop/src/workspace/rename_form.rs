@@ -1,5 +1,5 @@
-//! The title field while a session or chat is renamed in place: a Code session's row or its top bar title, a chat's
-//! row, or the open chat's title. The field is its own view (`RenameForm`). It owns its input and tells the window
+//! The title field while a session, chat or bot is renamed in place: a Code session's row or its top bar title, a
+//! chat's row, a bot's row, or the open chat's title. The field is its own view (`RenameForm`). It owns its input and tells the window
 //! with a `RenameEvent`. The window holds one `RenameSlot` with what is renamed, the form and the subscription, so
 //! only one title is ever being renamed. Enter submits the trimmed title; leaving the field cancels.
 
@@ -16,6 +16,8 @@ pub(super) enum RenameTarget {
     Session { id: String, in_title: bool },
     /// A chat's sidebar row.
     ChatRow(String),
+    /// A bot's sidebar row, by the bot's id (`sidebar_bot_menu.rs`).
+    BotRow(String),
     /// The open chat's title in the top bar.
     ChatTitle,
 }
@@ -115,6 +117,14 @@ impl RenameSlot {
     pub(super) fn chat_row(&self, id: &str) -> Option<&Entity<RenameForm>> {
         match &self.target {
             RenameTarget::ChatRow(open) if open == id => Some(&self.form),
+            _ => None,
+        }
+    }
+
+    /// The form when it renames bot `id`'s row.
+    pub(super) fn bot_row(&self, id: &str) -> Option<&Entity<RenameForm>> {
+        match &self.target {
+            RenameTarget::BotRow(open) if open == id => Some(&self.form),
             _ => None,
         }
     }
