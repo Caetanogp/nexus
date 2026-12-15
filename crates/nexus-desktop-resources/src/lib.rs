@@ -8,12 +8,16 @@
 //!   numbers from them.
 //! - [`session_rules`]: which sessions the Sessions tab lists; [`session_list`]: each row's state, words, filter and
 //!   sort.
+//! - [`free_plan`]: what a "Free disk" confirmation does and says.
 //! - [`sheet_rules`]: the session sheet's metrics, words, open groups and sparkline.
 
 mod bulk;
+mod disk_list;
 pub mod disk_rules;
 pub mod disk_scan;
 mod disk_tab;
+mod free_dialog;
+pub mod free_plan;
 pub mod host;
 pub mod page;
 pub mod sampling;
@@ -27,6 +31,8 @@ mod widgets;
 
 #[cfg(test)]
 mod bulk_tests;
+#[cfg(test)]
+mod disk_tab_tests;
 #[cfg(test)]
 mod page_tests;
 #[cfg(test)]

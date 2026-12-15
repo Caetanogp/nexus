@@ -106,6 +106,14 @@ impl ResourcesPage {
             .filter(|line| !line.row.archived)
             .map(|line| line.row.id.clone())
             .collect();
+        // "Stop and free disk…": stop the live ones, then remove each worktree that can go (board S3).
+        let ids: Vec<&str> = picked.iter().map(|line| line.row.id.as_str()).collect();
+        let free = self.free_plan_for(&ids, &live, cx);
+        let free_label = if live.is_empty() {
+            "Free disk…"
+        } else {
+            "Stop and free disk…"
+        };
         let bar = h_flex()
             .debug_selector(|| "resources-bulk".into())
             .h(px(52.))
@@ -141,6 +149,16 @@ impl ResourcesPage {
                             this.clear_selection(cx);
                         },
                     )),
+                )
+            })
+            .when(!free.is_empty(), |bar| {
+                bar.child(
+                    bulk_button("resources-bulk-free", Lucide::BrushCleaning, free_label, palette).on_click(
+                        cx.listener(move |this, _, _, cx| {
+                            this.ask_to_free(free.clone(), cx);
+                            this.clear_selection(cx);
+                        }),
+                    ),
                 )
             })
             .when(!open.is_empty(), |bar| {
@@ -190,7 +208,7 @@ impl ResourcesPage {
 }
 
 /// A 16 px box: empty, a dash for some, a check for all.
-fn check_box(
+pub(crate) fn check_box(
     id: impl Into<gpui_kit::ElementId>,
     state: HeaderBox,
     palette: Palette,

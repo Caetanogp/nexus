@@ -46,6 +46,12 @@ pub struct ResourcesPage {
     pub(crate) sessions_ui: crate::sessions_tab::SessionsUi,
     /// The session sheet, when one is open.
     pub(crate) sheet: Option<crate::sheet::Sheet>,
+    /// The Disk tab's sort, menus and picked worktrees.
+    pub(crate) disk_ui: crate::disk_tab::DiskUi,
+    /// The "Free disk" confirmation, open or running.
+    pub(crate) freeing: Option<crate::free_dialog::Freeing>,
+    /// What the last run freed, for the line where the suggestions were.
+    pub(crate) freed: Option<crate::free_dialog::Freed>,
     focus: FocusHandle,
     _subscriptions: Vec<Subscription>,
     _holds: Option<Task<()>>,
@@ -86,6 +92,9 @@ impl ResourcesPage {
             sessions: Vec::new(),
             sessions_ui: Default::default(),
             sheet: None,
+            disk_ui: Default::default(),
+            freeing: None,
+            freed: None,
             focus: cx.focus_handle(),
             _subscriptions: subscriptions,
             _holds: None,
@@ -289,14 +298,18 @@ impl Render for ResourcesPage {
         let sheet = (self.tab == Tab::Sessions)
             .then(|| self.render_sheet(palette, cx))
             .flatten();
+        let dialog = self.render_free_dialog(palette, cx);
         v_flex()
             .id("resources-page")
             .debug_selector(|| "resources-page".into())
             .key_context("ResourcesPage")
             .track_focus(&self.focus)
-            // Esc closes the sheet, then clears the picked rows, as the bulk bar's ✕. ↑ ↓ move the sheet.
+            // The free-disk dialog takes Enter and Esc first. Esc then closes the sheet, then clears the picked rows,
+            // as the bulk bar's ✕. ↑ ↓ move the sheet.
             .on_key_down(cx.listener(|this, event: &gpui_kit::KeyDownEvent, _, cx| {
                 match event.keystroke.key.as_str() {
+                    "enter" if this.freeing.is_some() => this.run_free(cx),
+                    "escape" if this.freeing.is_some() => this.cancel_free(cx),
                     "escape" if this.sheet.is_some() => this.close_sheet(cx),
                     "escape" if !this.sessions_ui.selection.is_empty() => this.clear_selection(cx),
                     "up" if this.sheet.is_some() => this.step_sheet(-1, cx),
@@ -321,5 +334,6 @@ impl Render for ResourcesPage {
             )
             .children(bulk)
             .children(sheet)
+            .children(dialog)
     }
 }

@@ -455,6 +455,21 @@ impl ResourcesPage {
                     )),
                 )
             })
+            // A stopped row whose worktree can go offers "Free disk" (S1). It asks first.
+            .when(!line.state.live(), |acts| {
+                let free = self.free_plan_for(&[id.as_str()], &[], cx);
+                if free.is_empty() {
+                    return acts;
+                }
+                acts.child(
+                    pill(SharedString::from(format!("resources-free-{id}")), "Free disk", palette).on_click(
+                        cx.listener(move |this, _, _, cx| {
+                            cx.stop_propagation();
+                            this.ask_to_free(free.clone(), cx);
+                        }),
+                    ),
+                )
+            })
             .child(
                 div()
                     .id(SharedString::from(format!("resources-more-anchor-{id}")))
@@ -535,6 +550,8 @@ impl ResourcesPage {
         };
         let close = |this: &mut Self| this.sessions_ui.menu = None;
         let subsessions = crate::session_rules::below(&id, &self.sessions).len();
+        let stop: Vec<String> = line.state.live().then(|| id.clone()).into_iter().collect();
+        let free = self.free_plan_for(&[id.as_str()], &stop, cx);
         menu_box("resources-row-menu", 300., palette)
             .on_mouse_down_out(cx.listener(move |this, _, _, cx| {
                 close(this);
@@ -571,6 +588,23 @@ impl ResourcesPage {
                             cx.notify();
                         },
                     )))
+            })
+            // "Stop and free disk…" (S2), or "Free disk…" once it stopped: the same confirmation as the Disk tab's.
+            .when(!free.is_empty(), |menu| {
+                let live = line.state.live();
+                let label = if live { "Stop and free disk…" } else { "Free disk…" };
+                let sub = format!(
+                    "Also removes the {} worktree. The branch stays.",
+                    disk_size(free.bytes())
+                );
+                menu.child(
+                    item("free", Lucide::BrushCleaning, label, Some(sub)).on_click(cx.listener(
+                        move |this, _, _, cx| {
+                            close(this);
+                            this.ask_to_free(free.clone(), cx);
+                        },
+                    )),
+                )
             })
             .when(!line.row.archived, |menu| {
                 let id = id.clone();

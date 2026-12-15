@@ -83,7 +83,7 @@ impl ResourcesPage {
             .cloned()
     }
 
-    fn clear_output(&mut self, path: String, cx: &mut Context<Self>) {
+    pub(crate) fn clear_output(&mut self, path: String, cx: &mut Context<Self>) {
         if let Some(sheet) = &mut self.sheet {
             sheet.clearing = true;
             sheet.error = None;
@@ -554,7 +554,7 @@ impl ResourcesPage {
                 .text_color(palette.muted)
                 .child("This session has no worktree on this computer.");
         };
-        let Some(size) = worktree.size else {
+        let Some(size) = worktree.size.clone() else {
             return v_flex()
                 .text_size(px(12.5))
                 .text_color(palette.muted)
@@ -570,6 +570,8 @@ impl ResourcesPage {
         let output = size.output_total();
         let path = worktree.listed.path.clone();
         let live = worktree.listed.live;
+        let stop: Vec<String> = worktree.listed.thread_id.iter().filter(|_| live).cloned().collect();
+        let free = crate::free_plan::remove(&[&worktree], &stop);
         v_flex()
             .gap(px(12.))
             .child(
@@ -626,37 +628,60 @@ impl ResourcesPage {
                         .child(can_go.reason()),
                 )
             })
-            .when(output > 0, |split| {
-                let label = if sheet.clearing {
-                    "Clearing…".to_string()
-                } else {
-                    format!("Clear build output · {}", disk_size(output))
-                };
-                split.child(
-                    h_flex().child(
-                        h_flex()
-                            .id("resources-sheet-clear")
-                            .debug_selector(|| "resources-sheet-clear".into())
-                            .h(px(26.))
-                            .px(px(10.))
-                            .gap(px(6.))
-                            .rounded_full()
-                            .border_1()
-                            .border_color(palette.border)
-                            .text_size(px(12.))
-                            .font_weight(FontWeight::MEDIUM)
-                            .when(live || sheet.clearing, |button| button.opacity(0.5))
-                            .when(!live && !sheet.clearing, |button| {
-                                button
-                                    .cursor_pointer()
-                                    .hover(|style| style.bg(palette.hover))
-                                    .on_click(cx.listener(move |this, _, _, cx| this.clear_output(path.clone(), cx)))
-                            })
-                            .child(glyph(Lucide::Eraser, palette.icon))
-                            .child(label),
-                    ),
-                )
-            })
+            .child(
+                h_flex()
+                    .gap(px(6.))
+                    .when(output > 0, |acts| {
+                        let label = if sheet.clearing {
+                            "Clearing…".to_string()
+                        } else {
+                            format!("Clear build output · {}", disk_size(output))
+                        };
+                        acts.child(
+                            h_flex()
+                                .id("resources-sheet-clear")
+                                .debug_selector(|| "resources-sheet-clear".into())
+                                .h(px(26.))
+                                .px(px(10.))
+                                .gap(px(6.))
+                                .rounded_full()
+                                .border_1()
+                                .border_color(palette.border)
+                                .text_size(px(12.))
+                                .font_weight(FontWeight::MEDIUM)
+                                .when(live || sheet.clearing, |button| button.opacity(0.5))
+                                .when(!live && !sheet.clearing, |button| {
+                                    button.cursor_pointer().hover(|style| style.bg(palette.hover)).on_click(
+                                        cx.listener(move |this, _, _, cx| this.clear_output(path.clone(), cx)),
+                                    )
+                                })
+                                .child(glyph(Lucide::Eraser, palette.icon))
+                                .child(label),
+                        )
+                    })
+                    // "Free disk…" removes the worktree and keeps the branch, after the same confirmation as the Disk
+                    // tab's. While the agent runs it stops it first.
+                    .when(!free.is_empty(), |acts| {
+                        acts.child(
+                            h_flex()
+                                .id("resources-sheet-free")
+                                .debug_selector(|| "resources-sheet-free".into())
+                                .h(px(26.))
+                                .px(px(10.))
+                                .gap(px(6.))
+                                .rounded_full()
+                                .border_1()
+                                .border_color(palette.border)
+                                .text_size(px(12.))
+                                .font_weight(FontWeight::MEDIUM)
+                                .cursor_pointer()
+                                .hover(|style| style.bg(palette.hover))
+                                .child(glyph(Lucide::Trash, palette.icon))
+                                .child(if live { "Stop and free disk…" } else { "Free disk…" })
+                                .on_click(cx.listener(move |this, _, _, cx| this.ask_to_free(free.clone(), cx))),
+                        )
+                    }),
+            )
     }
 }
 
