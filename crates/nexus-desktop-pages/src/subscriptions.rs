@@ -50,7 +50,11 @@ const BOOK_TICK: Duration = Duration::from_secs(1);
 
 /// Whose plan an agent runs on.
 pub fn vendor(agent: SessionAgent) -> &'static str {
-    agent.coding().map_or("Nexus", |agent| agent.entry().identity.plan)
+    match agent.kind() {
+        nexus_workbench::event::SessionKind::Coding(agent) => agent.entry().identity.plan,
+        nexus_workbench::event::SessionKind::Nexus => "Nexus",
+        nexus_workbench::event::SessionKind::Acp => "Unavailable",
+    }
 }
 
 /// Who pays a session on the person's own plan (`Your Google AI plan`), as its facts and the agent switch name it.
@@ -219,7 +223,7 @@ fn plan_env(agent: SessionAgent) -> HashMap<String, String> {
 }
 
 /// The agent's profile, whose settings are shared with each new extra account.
-fn agent_home(agent: SessionAgent) -> PathBuf {
+fn agent_home(agent: SessionAgent) -> Option<PathBuf> {
     accounts::profile_dir(agent, &home(), &|name| std::env::var(name).ok())
 }
 
@@ -406,7 +410,10 @@ pub fn probe_each(
 /// with a work and a personal login sees both and picks one. Listing chooses nothing, and a profile the
 /// person removed stays removed.
 fn adopt_profiles(root: &Path, agent: SessionAgent) {
-    for profile in accounts::discover(agent, &home(), &agent_home(agent), &[]) {
+    let Some(profile_home) = agent_home(agent) else {
+        return;
+    };
+    for profile in accounts::discover(agent, &home(), &profile_home, &[]) {
         if let Err(error) = accounts::adopt(root, agent, &profile) {
             eprintln!("nexus-desktop-gpui: could not list {}: {error}", profile.display());
         }

@@ -799,7 +799,7 @@ impl Store {
         db.busy_timeout(std::time::Duration::from_secs(5)).map_err(sql)?;
         db.execute_batch(SCHEMA).map_err(sql)?;
         db.execute_batch(session_sync::SCHEMA).map_err(sql)?;
-        db.execute_batch(custom::SCHEMA).map_err(sql)?;
+        custom::initialize(&db)?;
         db.execute_batch(code_control::SCHEMA).map_err(sql)?;
         code_control::migrate(&db)?;
         db.execute_batch(computer::SCHEMA).map_err(sql)?;
@@ -1415,6 +1415,7 @@ impl Store {
 
     pub fn insert_thread(&self, record: &ThreadRecord) -> Result<()> {
         let s = &record.summary;
+        crate::local_acp::require_builtin(s.agent)?;
         self.db
             .execute(
                 "insert into threads (id, project_id, scope, title, agent, model, permission_mode, via, status, cost_usd,
@@ -1563,6 +1564,7 @@ impl Store {
     /// a record read before the person's message cannot move it back. Receipt updates own `delivered_seq`.
     pub fn save_thread(&self, record: &ThreadRecord) -> Result<()> {
         let s = &record.summary;
+        crate::local_acp::require_builtin(s.agent)?;
         let changed=self.db
             .prepare_cached(
                 "update threads set title = ?2, model = ?3, permission_mode = ?4, via = ?5, status = ?6, cost_usd = ?7,

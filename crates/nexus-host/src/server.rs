@@ -364,6 +364,12 @@ impl Server {
                 answer: Answer::Error("Only the desktop app can use the signed-out service.".into()),
             };
         }
+        if let Err(reason) = nexus_workbench::api::check_legacy_create(&request.call, &request.args) {
+            return Reply {
+                id: request.id,
+                answer: Answer::Error(reason),
+            };
+        }
         if let Some(runners) = &self.runners {
             runners.note(&request.call, &mut request.args);
         }

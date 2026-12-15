@@ -287,6 +287,9 @@ impl AgentFiles {
     }
 
     fn refusal(&self, agent: SessionAgent, via: Via, check_default_login: bool) -> Option<String> {
+        if let Err(reason) = nexus_workbench::local_acp::require_builtin(agent) {
+            return Some(reason);
+        }
         if crate::cloud::CloudFile::load(&self.root.join(CLOUD_FILE)).is_none() {
             return agent.local_launch_refusal();
         }

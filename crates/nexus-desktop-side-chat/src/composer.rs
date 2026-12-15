@@ -150,7 +150,7 @@ impl SideChat {
         .detach();
     }
     pub fn gateway_models(&mut self, models: &[crate::model::ModelChoice]) {
-        if self.summary.agent.coding().is_none() {
+        if self.summary.agent == SessionAgent::Nexus {
             self.models = models
                 .iter()
                 .filter(|m| m.usable)

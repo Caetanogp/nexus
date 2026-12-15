@@ -270,6 +270,9 @@ impl AgentAccess {
     /// What pays on `via`, in the payer chip's words (`payerOf` in `harness-menu.tsx`): the plan ("Claude plan"),
     /// the organization's key, Nexus credits, or none yet.
     pub fn payer(&self, agent: SessionAgent, via: Via, org: &str) -> (Payer, String) {
+        if agent == SessionAgent::Acp {
+            return (Payer::None, "Unavailable".into());
+        }
         if self.answer.is_none() {
             return (Payer::Checking, "Checking…".into());
         }
@@ -2354,8 +2357,10 @@ async fn launch_local(
             .await
         }
         LocalLaunch::Subscription(admission) => {
-            if let Some(dir) = &request.account_dir {
-                accounts::share(dir, agent, &agent_home(agent, &env));
+            if let Some(dir) = &request.account_dir
+                && let Some(home) = agent_home(agent, &env)
+            {
+                accounts::share(dir, agent, &home);
             }
             nexus_workbench::agent_launch::local_subscription(admission, &request, program, env, |launch| {
                 let servers = crate::mcp::session_servers(&crate::desktop_settings::load());
@@ -2553,6 +2558,9 @@ impl Host for GpuiHost {
     }
 
     fn launch(&self, request: LaunchRequest) -> BoxFuture<'static, Result<Launch, String>> {
+        if let Err(reason) = nexus_workbench::local_acp::require_builtin(request.agent) {
+            return Box::pin(async move { Err(reason) });
+        }
         let (client, signed_out) = self.launch_client();
         let scope = self.session_scope();
         let data = self.data.clone();
@@ -2607,7 +2615,7 @@ impl Host for GpuiHost {
                 ));
             }
             // Nexus's own agent is no coding agent: it runs the nexus CLI.
-            if request.agent.coding().is_none() {
+            if request.agent == SessionAgent::Nexus {
                 // Checked at every start, never from a cache: a `nexus` installed or replaced since counts now.
                 let mut env = commit_environment(agent_env()).await;
                 if request.memory_sharing == nexus_agent_memory::Sharing::Off
@@ -2834,7 +2842,9 @@ impl Host for GpuiHost {
                         },
                     };
                     if let Some(dir) = &request.account_dir {
-                        accounts::share(dir, request.agent, &agent_home(request.agent, &env));
+                        if let Some(home) = agent_home(request.agent, &env) {
+                            accounts::share(dir, request.agent, &home);
+                        }
                         if let Some(variable) = accounts::account_variable(request.agent) {
                             env.insert(variable.into(), dir.to_string_lossy().into_owned());
                         }
@@ -2968,12 +2978,20 @@ impl Host for GpuiHost {
 /// live fields take to the windows' reads.
 #[cfg(any(test, feature = "test-support"))]
 pub fn push_thread_for_test(thread: nexus_workbench::event::ThreadSummary) {
+    let host = fixture_host(Arc::new(|| None));
+    let payload = serde_json::to_value(&thread).expect("a summary serializes");
+    let pushed = serde_json::from_value(payload).expect("the push reads back");
+    host.emit(Emit::Thread(Box::new(pushed)));
+}
+
+#[cfg(any(test, feature = "test-support"))]
+fn fixture_host(client: crate::backend::SessionClient) -> GpuiHost {
     let (events, _) = unbounded();
-    let host = GpuiHost {
+    GpuiHost {
         local_providers_opt_in: LocalProvidersOptIn::Disabled,
         sign_in: Arc::new(RwLock::new(SignIn {
             gateway: String::new(),
-            client: Arc::new(|| None),
+            client,
         })),
         scope: Arc::default(),
         source_generation: std::sync::atomic::AtomicU64::new(0),
@@ -2985,10 +3003,7 @@ pub fn push_thread_for_test(thread: nexus_workbench::event::ThreadSummary) {
         agents: Default::default(),
         app: OnceLock::new(),
         sync: Arc::default(),
-    };
-    let payload = serde_json::to_value(&thread).expect("a summary serializes");
-    let pushed = serde_json::from_value(payload).expect("the push reads back");
-    host.emit(Emit::Thread(Box::new(pushed)));
+    }
 }
 
 /// The background service's sessions with their live fields (`wb_threads`). Not `wb_overview`: that one also checks
@@ -3274,10 +3289,10 @@ async fn subscription_check(client: Option<Client>) -> Result<bool, String> {
 /// An agent on this computer: where it is and its version, its models not read yet.
 fn agent_info(agent: SessionAgent) -> AgentInfo {
     // Nexus's own agent is no coding agent: it is the nexus CLI.
-    if agent.coding().is_none() {
+    if agent == SessionAgent::Nexus {
         return nexus_runtime::info(&nexus_runtime::select(&agent_env()));
     }
-    let path = find(agent);
+    let path = agent.coding().and_then(|_| find(agent));
     let version = path.as_deref().and_then(version);
     AgentInfo {
         agent,
@@ -3520,7 +3535,7 @@ pub fn shell() -> Shell {
 }
 
 /// The agent's profile, whose settings extra accounts share, resolved with the launch environment.
-fn agent_home(agent: SessionAgent, env: &HashMap<String, String>) -> PathBuf {
+fn agent_home(agent: SessionAgent, env: &HashMap<String, String>) -> Option<PathBuf> {
     accounts::profile_dir(agent, &home(), &|name| env.get(name).cloned())
 }
 
@@ -3581,6 +3596,35 @@ pub mod tests {
     use nexus_client::agent_entries::Agent as ClientAgent;
 
     mod sign_in;
+
+    #[tokio::test]
+    async fn custom_acp_refuses_desktop_launch_before_reading_credentials() {
+        let host = fixture_host(Arc::new(|| panic!("custom ACP cannot read Desktop credentials")));
+        for via in [Via::Nexus, Via::Subscription] {
+            let request = LaunchRequest {
+                thread_id: "fixture".into(),
+                agent: SessionAgent::Acp,
+                cwd: PathBuf::new(),
+                model: None,
+                via,
+                required_payer: None,
+                provider: None,
+                account_dir: None,
+                args: Vec::new(),
+                scope: "|".into(),
+                prompt_counts: None,
+                memory_sharing: Default::default(),
+            };
+            assert_eq!(
+                host.launch(request).await.unwrap_err(),
+                nexus_workbench::local_acp::LOCAL_ONLY
+            );
+            assert_eq!(
+                AgentAccess::default().payer(SessionAgent::Acp, via, "Org").0,
+                Payer::None
+            );
+        }
+    }
 
     #[tokio::test]
     async fn a_failed_subscription_check_is_an_error_and_not_plans_turned_off() {

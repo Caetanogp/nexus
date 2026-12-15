@@ -20,6 +20,7 @@ pub mod agent_sandbox;
 pub mod agent_switch;
 pub mod agents;
 pub mod allowance;
+pub mod local_acp;
 pub mod local_provider;
 pub mod opencode_config;
 pub use nexus_local_agents::antigravity_models;
@@ -329,6 +330,11 @@ pub trait Host: Send + Sync + 'static {
     /// An opaque sign-in identity for session-choice preferences. None always asks and cannot remember choices.
     fn session_choice_identity(&self) -> Option<String> {
         None
+    }
+    /// Run once with the trusted Desktop account, held stable for the operation.
+    /// Acquire the owner before the callback takes the workbench store lock.
+    fn with_local_acp_owner(&self, _f: &mut dyn FnMut(&str, acp_profile::LocalScope)) -> Result<()> {
+        Err(local_acp::LOCAL_ONLY.into())
     }
     /// A credential fingerprint for recovery, captured at launch. Never return a credential or a mutable account name.
     fn update_recovery_identity(&self) -> Option<String> {
@@ -1328,6 +1334,7 @@ struct Inner {
     host: Arc<dyn Host>,
     agent_models: Option<Arc<agent_models::Cache>>,
     config: Mutex<Config>,
+    custom_recovery: Option<Mutex<local_acp::Recovery>>,
     live: Mutex<HashMap<String, Arc<Live>>>,
     shutting_down: std::sync::atomic::AtomicBool,
     /// Set under `live` before an update installs; agent launch checks it under the same lock.
@@ -2182,6 +2189,7 @@ impl Workbench {
                 host,
                 agent_models,
                 config: Mutex::new(config),
+                custom_recovery: owner.then(Mutex::default),
                 live: Mutex::new(HashMap::new()),
                 shutting_down: std::sync::atomic::AtomicBool::new(false),
                 update_restart: std::sync::atomic::AtomicBool::new(false),
@@ -3375,6 +3383,7 @@ impl Workbench {
         guard: Option<CreationGuard>,
         expected_scope: Option<&api::StartAuthority>,
     ) -> Result<ThreadSummary> {
+        local_acp::require_builtin(new.agent)?;
         if let Some(scope) = expected_scope {
             self.check_start_scope(scope)?;
         }
@@ -3544,6 +3553,7 @@ impl Workbench {
         guard: Option<CreationGuard>,
         expected_scope: Option<&api::StartAuthority>,
     ) -> Result<ThreadSummary> {
+        local_acp::require_builtin(new.agent)?;
         if new.provider.is_some() {
             self.check_saved_provider_creation(guard.as_ref())?;
             if new.parent.is_some() {

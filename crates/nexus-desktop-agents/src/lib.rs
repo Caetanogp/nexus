@@ -12,6 +12,7 @@ mod claude;
 mod codex;
 #[cfg(feature = "grok")]
 mod grok;
+mod local_acp;
 pub mod modes;
 mod nexus;
 mod opencode;
@@ -133,6 +134,7 @@ pub fn ui(agent: SessionAgent) -> &'static dyn AgentUi {
         SessionAgent::Claude => &claude::Claude,
         SessionAgent::Codex => &codex::Codex,
         SessionAgent::Nexus => &nexus::Nexus,
+        SessionAgent::Acp => &nexus_workbench::local_acp::Acp,
         SessionAgent::Antigravity => &antigravity::Antigravity,
         #[cfg(feature = "grok")]
         SessionAgent::Grok => &grok::Grok,
@@ -187,6 +189,30 @@ mod tests {
                 #[cfg(feature = "grok")]
                 SessionAgent::Grok,
             ]
+        );
+    }
+
+    #[test]
+    fn custom_acp_has_no_plan_or_server_controls() {
+        let ui = ui(SessionAgent::Acp);
+        let settings = Settings::default();
+        assert_eq!(ui.plan_name(Some("unverified")), "Unavailable");
+        assert!(ui.plan_usage_section_title().is_none());
+        assert!(ui.chosen_account(&settings).is_none());
+        assert!(!ui.switches_accounts(&settings));
+        assert!(ui.sign_out_args().is_none());
+        assert!(ui.login_args(None, Mode::Browser).is_err());
+        assert!(ui.server_setup("fixture").is_none());
+        assert_eq!(
+            modes::mode_for_agent(
+                SessionAgent::Acp,
+                Some(nexus_workbench::event::PermissionMode::BypassPermissions)
+            ),
+            nexus_workbench::event::PermissionMode::Default
+        );
+        assert_eq!(
+            modes::mode_words(SessionAgent::Acp, nexus_workbench::event::PermissionMode::Default).0,
+            "Agent managed"
         );
     }
 

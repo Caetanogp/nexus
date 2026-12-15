@@ -1492,6 +1492,9 @@ impl Workspace {
     /// An agent that can't run here is a row under the models, in the panel's "not set up" fold.
     pub(super) fn render_launch_right(&self, palette: Palette, cx: &mut Context<Self>) -> AnyElement {
         let form = &self.code_form;
+        if form.agent == SessionAgent::Acp {
+            return div().into_any_element();
+        }
         let tier = self.composer.state(cx).layout.strip;
         let model: SharedString = self.launch_chip_model().into();
         // The effort has its own chip after the model, hidden for a model without effort and in a narrow box, where the
@@ -1885,7 +1888,7 @@ impl Workspace {
     fn nexus_session_agent(&self) -> Option<SessionAgent> {
         self.session_pick()
             .map(|(agent, _)| agent)
-            .filter(|agent| agent.coding().is_none())
+            .filter(|agent| *agent == SessionAgent::Nexus)
     }
 
     /// The model panel's list, with the same readiness and catalog guards as selection, and how many of its rows are

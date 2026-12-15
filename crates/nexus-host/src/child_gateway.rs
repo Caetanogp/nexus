@@ -23,6 +23,7 @@ impl CloudSessions for CloudChildren {
     fn start(&self, mut start: CloudStart) -> BoxFuture<'static, Result<CloudSession, CloudRefusal>> {
         let (gateway, secrets) = (self.0.clone(), self.1.clone());
         Box::pin(async move {
+            start.check_agent()?;
             let redactor = secrets.snapshot().await.map_err(unavailable)?;
             redactor.content(&mut start.prompt).map_err(unavailable)?;
             redactor.content(&mut start.title).map_err(unavailable)?;

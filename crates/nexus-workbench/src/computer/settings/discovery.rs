@@ -17,26 +17,26 @@ struct GatewayChoices {
 fn label(s: &str, limit: usize) -> String {
     s.chars().filter(|c| !c.is_control()).take(limit).collect()
 }
-fn vendor(agent: SessionAgent) -> &'static str {
-    match agent {
+fn vendor(agent: SessionAgent) -> Option<&'static str> {
+    Some(match agent {
         SessionAgent::Claude => "anthropic",
         SessionAgent::Codex => "openai",
         SessionAgent::Nexus => "nexus",
+        SessionAgent::Acp => return None,
         SessionAgent::Antigravity => "google",
         #[cfg(feature = "grok")]
         SessionAgent::Grok => "xai",
         #[cfg(feature = "opencode")]
         SessionAgent::Opencode => "opencode",
-    }
+    })
 }
 fn agent_name(agent: SessionAgent) -> &'static str {
     crate::driver::label(agent)
 }
 fn model_id(agent: SessionAgent, value: &str) -> String {
-    if value.contains('/') || agent == SessionAgent::Nexus {
-        value.into()
-    } else {
-        format!("{}/{}", vendor(agent), value)
+    match vendor(agent) {
+        Some(vendor) if !value.contains('/') && agent != SessionAgent::Nexus => format!("{vendor}/{value}"),
+        _ => value.into(),
     }
 }
 fn valid_model(id: &str) -> bool {

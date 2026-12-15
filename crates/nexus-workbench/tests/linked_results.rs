@@ -93,6 +93,7 @@ async fn happy_wait(name: &str, agent: SessionAgent) {
         SessionAgent::Claude => "Message 1 of this session.",
         SessionAgent::Codex => "Message 1 of this thread.",
         // Not among the agents this test runs.
+        SessionAgent::Acp => unreachable!("custom sessions cannot be linked"),
         #[cfg(feature = "grok")]
         SessionAgent::Grok => unreachable!("not among the agents this test runs"),
         #[cfg(feature = "opencode")]

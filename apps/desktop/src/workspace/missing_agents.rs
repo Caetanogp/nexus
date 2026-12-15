@@ -97,12 +97,14 @@ impl Workspace {
         self.close_launch_menu(cx);
         // The side pane follows the new session's project first, so its Terminal is on the right machine.
         self.sync_side(window, cx);
-        let command = terminal_command(
+        let Some(command) = terminal_command(
             agent,
             self.gateway.url(),
             server.as_ref().map(|(id, ssh)| (id.as_str(), ssh.as_str())),
             self.side_server(),
-        );
+        ) else {
+            return;
+        };
         let name = format!("Install {}", label(agent));
         self.run_in_side_terminal(&command, Some(&name), window, cx);
     }
@@ -285,7 +287,9 @@ impl Workspace {
         let server = self
             .missing_server()
             .map(|server| (server.id.as_str(), server.ssh.as_str()));
-        let shown = terminal_command(agent, self.gateway.url(), server, None);
+        let Some(shown) = terminal_command(agent, self.gateway.url(), server, None) else {
+            return div();
+        };
         let copy = shown.clone();
         let button = |id: &'static str, text: String, primary: bool| {
             div()

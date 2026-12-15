@@ -808,6 +808,9 @@ impl Host for HeadlessHost {
     }
 
     fn launch(&self, request: LaunchRequest) -> BoxFuture<'static, Result<Launch, String>> {
+        if let Err(reason) = nexus_workbench::local_acp::require_builtin(request.agent) {
+            return Box::pin(async move { Err(reason) });
+        }
         // A wake writes a fresh token: this launch uses it at once, not on the next heartbeat.
         self.reload_credentials();
         let sign_in = self.current();
@@ -1662,7 +1665,7 @@ mod tests {
         if let Some(grok) = SessionAgent::parse("grok") {
             assert!(local_only.contains(&grok));
         }
-        for agent in local_only {
+        for agent in local_only.into_iter().chain([SessionAgent::Acp]) {
             for on_server in [true, false] {
                 let host = HeadlessHost::new(
                     None,
@@ -1692,6 +1695,10 @@ mod tests {
                     .ok()
                     .flatten()
                     .unwrap_or_default();
+                if agent == SessionAgent::Acp {
+                    assert_eq!(error, nexus_workbench::local_acp::LOCAL_ONLY);
+                    continue;
+                }
                 assert_eq!(
                     error.contains("must start on this computer"),
                     on_server,

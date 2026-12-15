@@ -221,7 +221,7 @@ impl Machine for SlowDiscovery {
                 #[cfg(feature = "grok")]
                 SessionAgent::Grok => Some(one_model("grok-model")),
                 SessionAgent::Claude => Some(one_model("claude-model")),
-                SessionAgent::Nexus => None,
+                SessionAgent::Nexus | SessionAgent::Acp => None,
             }
         })
     }
@@ -501,19 +501,21 @@ async fn a_sessions_files_are_read_and_searched_inside_its_folder_only() {
 async fn a_session_that_never_starts_leaves_no_attachments_folder() {
     let s = setup("files-failed");
     let project = call(&s.api, "wb_project_add", json!({ "path": s.repo })).await;
-    // Files are saved before the arguments are checked: an unknown agent fails after them.
-    let created = s
-        .api
-        .call(
-            "wb_thread_create_files",
-            json!({
-                "projectId": project["id"], "agent": "nope", "model": null, "permissionMode": "default",
-                "effort": null, "via": "nexus", "text": "Read this", "images": [], "worktree": null,
-                "files": [{ "name": "notes.txt", "data": "aGk=" }]
-            }),
-        )
-        .await;
-    assert!(created.is_err());
+    let args = json!({
+        "projectId": project["id"], "agent": "nope", "model": null, "permissionMode": "default",
+        "effort": null, "via": "nexus", "text": "Read this", "images": [], "worktree": null,
+        "files": [{ "name": "notes.txt", "data": "aGk=" }]
+    });
+    assert!(s.api.call("wb_thread_create_files", args.clone()).await.is_err());
+    let mut custom = args.clone();
+    custom["agent"] = json!("acp");
+    let mut builtin_with_profile = args;
+    builtin_with_profile["agent"] = json!("claude");
+    builtin_with_profile["profileId"] = json!(nexus_workbench::acp_profile::ProfileId::generate().to_string());
+    for request in [custom, builtin_with_profile] {
+        let refused = s.api.call("wb_thread_create_files", request).await;
+        assert_eq!(refused.err().as_deref(), Some(nexus_workbench::local_acp::LOCAL_ONLY));
+    }
     let root = s.root.join("home/.nexus/attachments");
     assert_eq!(std::fs::read_dir(&root).map(Iterator::count).unwrap_or_default(), 0);
     s.api.workbench().shutdown().await;

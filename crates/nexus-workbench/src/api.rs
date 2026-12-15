@@ -139,6 +139,22 @@ pub struct CreateArgs {
     pub name: Option<String>,
 }
 
+/// Refuse custom starts before a host reserves resources for a legacy request.
+pub fn check_legacy_create(name: &str, args: &Value) -> Result<()> {
+    if matches!(
+        name,
+        "wb_thread_create" | "wb_thread_create_files" | "wb_thread_create_bound" | "wb_thread_create_once"
+    ) {
+        if args.get("profileId").is_some() {
+            return Err(crate::local_acp::LOCAL_ONLY.into());
+        }
+        if let Some(agent) = args.get("agent").and_then(Value::as_str) {
+            crate::local_acp::require_builtin_wire(agent)?;
+        }
+    }
+    Ok(())
+}
+
 /// Authority captured when the desktop composer submits a new thread.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct StartAuthority {
@@ -822,6 +838,7 @@ impl Api {
     /// [`Workbench`] holds. Call [`Workbench::set_scope`] before each command (the app does it in `bench()`), or a
     /// host would see no sessions or another organization's.
     pub async fn call(&self, name: &str, args: Value) -> Result<Value> {
+        check_legacy_create(name, &args)?;
         match name {
             "wb_computer_list" => json(self.computer_list().await),
             "wb_computer_remove_from_list" => {

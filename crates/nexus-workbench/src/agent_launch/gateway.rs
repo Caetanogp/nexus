@@ -59,6 +59,7 @@ impl Start<'_> {
         Setup: Future<Output = Result<HostSetup, String>>,
     {
         let request = self.request;
+        crate::local_acp::require_builtin(request.agent)?;
         let agent = request
             .agent
             .coding()

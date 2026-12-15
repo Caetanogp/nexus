@@ -513,6 +513,9 @@ impl CodeForm {
     /// Switch to `agent`, with the model, effort and payer last picked for it, or the project's model when its default
     /// is this agent (`modelFor`).
     pub fn take_agent(&mut self, agent: SessionAgent) {
+        if agent == SessionAgent::Acp {
+            return;
+        }
         if mode_preference_agent(self.agent) != mode_preference_agent(agent) {
             self.mode = self.saved_mode(agent);
         }
@@ -572,7 +575,7 @@ impl CodeForm {
             // Antigravity has no Gateway route: its plan, or nothing.
             _ if plan_only(agent) => Via::Subscription,
             // Nexus's own agent is no coding agent: it runs on Gateway only.
-            _ if agent.coding().is_none() || !self.plans_allowed() => Via::Nexus,
+            _ if agent == SessionAgent::Nexus || !self.plans_allowed() => Via::Nexus,
             Some(access) => pick.unwrap_or_else(|| access.default_via(agent)),
             None => Via::Nexus,
         };
@@ -764,6 +767,9 @@ impl CodeForm {
     /// The agent Gateway named for "Auto · any agent": the form runs it on Auto, paid as [`CodeForm::across_via`]. Not a
     /// pick of the person's, so nothing of that agent's saved choices, its payer included, replaces Auto.
     pub fn take_auto_agent(&mut self, agent: SessionAgent) {
+        if agent == SessionAgent::Acp {
+            return;
+        }
         if mode_preference_agent(self.agent) != mode_preference_agent(agent) {
             self.mode = self.saved_mode(agent);
         }
@@ -796,6 +802,9 @@ impl CodeForm {
 
     /// A plan runs its own agent, with that agent's saved model and effort.
     pub fn pick_plan(&mut self, agent: SessionAgent) {
+        if agent == SessionAgent::Acp {
+            return;
+        }
         self.provider = None;
         if self.provider_selection_error().is_some() {
             self.first_provider = Some(FirstProvider::Selected);
@@ -818,7 +827,7 @@ impl CodeForm {
             };
         }
         // Nexus's own agent is no coding agent: it runs on Gateway only.
-        if self.agent.coding().is_none() {
+        if self.agent == SessionAgent::Nexus {
             return Via::Nexus;
         }
         // Antigravity has no Gateway route; with plans off, the launch says so.
@@ -913,4 +922,22 @@ pub fn listed_models(models: &[nexus_workbench::agent_models::Model]) -> Vec<nex
         })
         .cloned()
         .collect()
+}
+
+#[cfg(test)]
+mod local_acp_tests {
+    use super::*;
+    use core::prelude::v1::test;
+
+    #[test]
+    fn custom_acp_cannot_replace_the_builtin_form_selection() {
+        let mut form = CodeForm::default();
+        form.take_agent(SessionAgent::Codex);
+        form.take_agent(SessionAgent::Acp);
+        form.take_auto_agent(SessionAgent::Acp);
+        form.pick_plan(SessionAgent::Acp);
+        assert_eq!(form.agent, SessionAgent::Codex);
+        assert_eq!(form.model, None);
+        assert_eq!(form.via, None);
+    }
 }

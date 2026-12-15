@@ -104,6 +104,7 @@ pub fn find(agent: SessionAgent, env: &HashMap<String, String>, cwd: &Path) -> O
             .ok()
             .flatten(),
         SessionKind::Nexus => crate::nexus_runtime::select(env).ready().map(Path::to_path_buf),
+        SessionKind::Acp => None,
     }
 }
 
@@ -112,12 +113,13 @@ pub fn find(agent: SessionAgent, env: &HashMap<String, String>, cwd: &Path) -> O
 fn provider_model(agent: SessionAgent, model: &str) -> String {
     match agent.kind() {
         SessionKind::Coding(client) => agents::provider_model_id(client, model),
-        SessionKind::Nexus => model.to_string(),
+        SessionKind::Nexus | SessionKind::Acp => model.to_string(),
     }
 }
 
 /// The model the agent should run, by Gateway's rules, as the desktop app and `nexus claude` decide it.
 pub async fn choose_model(client: &Client, agent: SessionAgent, asked: Option<&str>) -> Result<Option<String>, String> {
+    crate::local_acp::require_builtin(agent)?;
     let name = agent.as_str();
     if agents::is_auto_name(asked) {
         let check = client

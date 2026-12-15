@@ -9,7 +9,7 @@ fn parsed(agent: ValueRef<'_>, via: ValueRef<'_>) -> Option<(SessionAgent, Via)>
     ))
 }
 
-fn display(value: ValueRef<'_>) -> String {
+pub(super) fn display(value: ValueRef<'_>) -> String {
     match value {
         ValueRef::Text(bytes) if let Ok(text) = std::str::from_utf8(bytes) => text.to_owned(),
         ValueRef::Text(bytes) | ValueRef::Blob(bytes) => {

@@ -137,6 +137,7 @@ impl Host for TestHost {
                 env!("CARGO_BIN_EXE_fake-codex"),
                 [("FAKE_CODEX_DIR".to_string(), memory)],
             ),
+            SessionAgent::Acp => return Box::pin(async { Err("custom ACP protocol is unavailable".into()) }),
             SessionAgent::Nexus => (
                 env!("CARGO_BIN_EXE_fake-nexus"),
                 [("FAKE_NEXUS_DIR".to_string(), memory)],

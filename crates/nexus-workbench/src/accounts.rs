@@ -43,6 +43,7 @@ pub fn account_variable(agent: SessionAgent) -> Option<&'static str> {
     match agent.kind() {
         SessionKind::Coding(coding) => coding.entry().profile.var,
         SessionKind::Nexus => Some("NEXUS_CONFIG_DIR"),
+        SessionKind::Acp => None,
     }
 }
 
@@ -53,8 +54,9 @@ pub fn variable(agent: SessionAgent) -> &'static str {
 }
 
 /// The agent's profile, using the catalog's supported override and the caller's home-folder fallback.
-pub fn profile_dir(agent: SessionAgent, home: &Path, env: &dyn Fn(&str) -> Option<String>) -> PathBuf {
-    match agent.kind() {
+pub fn profile_dir(agent: SessionAgent, home: &Path, env: &dyn Fn(&str) -> Option<String>) -> Option<PathBuf> {
+    Some(match agent.kind() {
+        SessionKind::Acp => return None,
         SessionKind::Coding(coding) => nexus_local_agents::profile_dir(coding, &|name| {
             if name == "HOME" {
                 home.to_str().map(String::from)
@@ -68,11 +70,15 @@ pub fn profile_dir(agent: SessionAgent, home: &Path, env: &dyn Fn(&str) -> Optio
             .filter(|dir| !dir.is_empty())
             .map(PathBuf::from)
             .unwrap_or_else(|| home.join(".nexus")),
-    }
+    })
 }
 
 pub(crate) fn plan(agent: SessionAgent) -> &'static str {
-    agent.coding().map_or("Nexus", |coding| coding.entry().identity.plan)
+    match agent.kind() {
+        SessionKind::Coding(coding) => coding.entry().identity.plan,
+        SessionKind::Nexus => "Nexus",
+        SessionKind::Acp => "Unavailable",
+    }
 }
 
 /// The data folder of the Desktop app and its background service.
@@ -94,7 +100,9 @@ pub fn memory_profiles(
     home: &Path,
     env: &dyn Fn(&str) -> Option<String>,
 ) -> Vec<PathBuf> {
-    let default = profile_dir(agent, home, env);
+    let Some(default) = profile_dir(agent, home, env) else {
+        return Vec::new();
+    };
     let mut profiles = vec![default];
     if let Some(root) = root
         && crate::harness::harness(agent).accounts().is_some()
@@ -278,6 +286,7 @@ fn holds_login(agent: SessionAgent, dir: &Path) -> bool {
 /// A new account of `agent` in `root`, sharing what `home` (the agent's own folder) has. It is signed out until the
 /// agent's login runs with its folder.
 pub fn add(root: &Path, agent: SessionAgent, home: &Path) -> Result<String> {
+    crate::local_acp::require_builtin(agent)?;
     let id = format!("a_{}", crate::now_ms());
     let parent = root.join(agent.as_str());
     let dir = parent.join(&id);
@@ -375,12 +384,15 @@ mod tests {
             (SessionAgent::Antigravity, ".gemini/antigravity-cli"),
             (SessionAgent::Nexus, ".nexus"),
         ] {
-            assert_eq!(profile_dir(agent, home, &|_| None), home.join(folder));
-            assert_eq!(profile_dir(agent, home, &|_| Some(String::new())), home.join(folder));
+            assert_eq!(profile_dir(agent, home, &|_| None), Some(home.join(folder)));
+            assert_eq!(
+                profile_dir(agent, home, &|_| Some(String::new())),
+                Some(home.join(folder))
+            );
         }
         for agent in [SessionAgent::Claude, SessionAgent::Codex, SessionAgent::Nexus] {
             let env = |name: &str| (Some(name) == account_variable(agent)).then(|| "/accounts/other".to_string());
-            assert_eq!(profile_dir(agent, home, &env), PathBuf::from("/accounts/other"));
+            assert_eq!(profile_dir(agent, home, &env), Some(PathBuf::from("/accounts/other")));
         }
         let env = |name: &str| match name {
             "ANTIGRAVITY_ACCOUNT_DIR" => Some("/unsupported".into()),
@@ -389,11 +401,17 @@ mod tests {
         };
         assert_eq!(
             profile_dir(SessionAgent::Antigravity, home, &env),
-            home.join(".gemini/antigravity-cli")
+            Some(home.join(".gemini/antigravity-cli"))
         );
         assert_eq!(
             profile_dir(SessionAgent::Claude, Path::new(""), &|_| None),
-            PathBuf::from(".claude")
+            Some(PathBuf::from(".claude"))
+        );
+        assert_eq!(
+            profile_dir(SessionAgent::Acp, home, &|_| panic!(
+                "custom profile cannot read legacy overrides"
+            )),
+            None
         );
     }
 

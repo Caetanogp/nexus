@@ -22,10 +22,13 @@ pub enum SessionAgent {
     Opencode,
     #[cfg(feature = "grok")]
     Grok,
+    /// Local profile dispatch tag. A bare tag cannot identify a session on the legacy wire.
+    #[serde(skip)]
+    Acp,
 }
 
 impl SessionAgent {
-    /// Every agent, in the order the app lists them.
+    /// Built-in session agents, in the order the app lists them.
     pub const ALL: [SessionAgent; 4 + cfg!(feature = "opencode") as usize + cfg!(feature = "grok") as usize] = [
         SessionAgent::Claude,
         SessionAgent::Codex,
@@ -42,6 +45,7 @@ impl SessionAgent {
             SessionAgent::Claude => "claude",
             SessionAgent::Codex => "codex",
             SessionAgent::Nexus => "nexus",
+            SessionAgent::Acp => "acp",
             SessionAgent::Antigravity => "antigravity",
             #[cfg(feature = "opencode")]
             SessionAgent::Opencode => "opencode",
@@ -50,6 +54,7 @@ impl SessionAgent {
         }
     }
 
+    /// Parse an agent id on built-in request and storage paths. ACP requires a local profile.
     pub fn parse(value: &str) -> Option<SessionAgent> {
         match value {
             "claude" => Some(SessionAgent::Claude),
@@ -77,6 +82,7 @@ impl SessionAgent {
             SessionAgent::Claude => SessionKind::Coding(nexus_agents::Agent::Claude),
             SessionAgent::Codex => SessionKind::Coding(nexus_agents::Agent::Codex),
             SessionAgent::Nexus => SessionKind::Nexus,
+            SessionAgent::Acp => SessionKind::Acp,
             SessionAgent::Antigravity => SessionKind::Coding(nexus_agents::Agent::Antigravity),
             #[cfg(feature = "opencode")]
             SessionAgent::Opencode => SessionKind::Coding(nexus_agents::Agent::Opencode),
@@ -87,16 +93,20 @@ impl SessionAgent {
 
     /// Whether Nexus offers this agent for local sessions on this platform.
     pub fn supported_on_current_platform(self) -> bool {
-        self.coding().is_none_or(|agent| {
-            agent
-                .entry()
-                .session
-                .supports_platform(nexus_agents::Platform::current())
-        })
+        self != Self::Acp
+            && self.coding().is_none_or(|agent| {
+                agent
+                    .entry()
+                    .session
+                    .supports_platform(nexus_agents::Platform::current())
+            })
     }
 
     /// Why Nexus refuses to start this agent locally, if it does.
     pub fn local_launch_refusal(self) -> Option<String> {
+        if self == Self::Acp {
+            return Some(crate::local_acp::LOCAL_ONLY.into());
+        }
         self.coding()
             .and_then(|agent| agent.entry().platform_refusal(nexus_agents::Platform::current()))
     }
@@ -113,21 +123,21 @@ impl SessionAgent {
             .and_then(|agent| agent.entry().session.permission_settings)
     }
 
-    /// The coding agent it is, whose facts `nexus-agents` holds. None: Nexus's own agent.
+    /// The coding agent it is, when it belongs to the catalog.
     pub fn coding(self) -> Option<nexus_agents::Agent> {
         match self.kind() {
             SessionKind::Coding(coding) => Some(coding),
-            SessionKind::Nexus => None,
+            SessionKind::Nexus | SessionKind::Acp => None,
         }
     }
 }
 
-/// What a session agent is: a coding agent of the catalog, or Nexus's own agent. A session agent that is neither, such
-/// as a custom ACP agent, needs a new kind and a [`crate::harness::Harness`] of its own.
+/// Which route owns a session agent's capabilities and launch.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SessionKind {
     Coding(nexus_agents::Agent),
     Nexus,
+    Acp,
 }
 
 impl TryFrom<nexus_agents::Agent> for SessionAgent {
@@ -1422,8 +1432,8 @@ mod tests {
 
     /// Each variant's place in [`SessionAgent::ALL`]. The match lists every variant, so a new one does not build here
     /// until it has a place, and `PLACES` counts the arms.
-    fn place(agent: SessionAgent) -> usize {
-        match agent {
+    fn place(agent: SessionAgent) -> Option<usize> {
+        Some(match agent {
             SessionAgent::Claude => 0,
             SessionAgent::Codex => 1,
             SessionAgent::Nexus => 2,
@@ -1432,7 +1442,8 @@ mod tests {
             SessionAgent::Opencode => 4,
             #[cfg(feature = "grok")]
             SessionAgent::Grok => 4 + cfg!(feature = "opencode") as usize,
-        }
+            SessionAgent::Acp => return None,
+        })
     }
     const PLACES: usize = 4 + cfg!(feature = "opencode") as usize + cfg!(feature = "grok") as usize;
 
@@ -1440,9 +1451,9 @@ mod tests {
     #[test]
     fn session_agent_all_lists_every_variant() {
         assert_eq!(SessionAgent::ALL.len(), PLACES);
+        assert_eq!(place(SessionAgent::Acp), None);
         for (index, agent) in SessionAgent::ALL.into_iter().enumerate() {
-            assert_eq!(place(agent), index);
-            assert_eq!(SessionAgent::ALL[place(agent)], agent);
+            assert_eq!(place(agent), Some(index));
         }
     }
 
@@ -1492,6 +1503,7 @@ mod tests {
             SessionAgent::Claude => SessionKind::Coding(nexus_agents::Agent::Claude),
             SessionAgent::Codex => SessionKind::Coding(nexus_agents::Agent::Codex),
             SessionAgent::Nexus => SessionKind::Nexus,
+            SessionAgent::Acp => SessionKind::Acp,
             SessionAgent::Antigravity => SessionKind::Coding(nexus_agents::Agent::Antigravity),
             #[cfg(feature = "opencode")]
             SessionAgent::Opencode => SessionKind::Coding(nexus_agents::Agent::Opencode),

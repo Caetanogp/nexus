@@ -72,6 +72,7 @@ impl GatewayCloud {
     /// GitHub token; without one, Gateway uses the GitHub connection saved in Nexus, else refuses with 409
     /// `github_connection_required`.
     pub async fn start_session(&self, start: &SessionStart, github: Option<&str>) -> Result<CloudSession> {
+        nexus_workbench::local_acp::require_builtin_wire(&start.agent).map_err(Error::Other)?;
         let mut headers = Vec::new();
         if let Some(github) = github.map(str::trim).filter(|github| !github.is_empty()) {
             headers.push((GITHUB_TOKEN_HEADER.to_string(), github.to_string()));
@@ -108,6 +109,7 @@ impl Cloud {
     /// person's machines. Asked again with the same key, Gateway answers the same session. A refusal keeps Gateway's
     /// code, so the app can say why.
     pub async fn start_session(&self, start: &SessionStart) -> Result<Started> {
+        nexus_workbench::local_acp::require_builtin_wire(&start.agent).map_err(Error::Other)?;
         let inner = &self.inner;
         let owner = inner.owner().map_err(Error::Other)?;
         // A sync waits, so it never forgets the machine between Gateway's answer and the save.
