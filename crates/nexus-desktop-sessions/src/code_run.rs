@@ -1241,6 +1241,8 @@ impl CodeRunner {
         {
             reload_linked_limits(&self.runtime, remote);
         }
+        // Servers and cloud machines get them too, now and each time one connects (`machines/subsession_settings.rs`).
+        machines.hand_subsessions(settings.subsessions());
         apply_accounts(workbench, settings);
         nexus_workbench::attribution::set_agent_footer(settings.pr_footer_for(None));
         workbench.set_reply_streaming(settings.reply_streaming());

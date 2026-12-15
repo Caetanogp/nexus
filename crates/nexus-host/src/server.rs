@@ -418,6 +418,14 @@ impl Server {
                     None => Answer::Error("Only the local desktop service can reload linked-session limits.".into()),
                 },
             },
+            nexus_workbench::orchestra::handed_subsessions::SUBSESSIONS_CALL => Reply {
+                id: request.id,
+                answer: match crate::subsession_settings::take(self.api.workbench(), self.local.is_some(), request.args)
+                {
+                    Ok(()) => Answer::Ok(Value::Null),
+                    Err(error) => Answer::Error(error),
+                },
+            },
             nexus_workbench::WORKTREE_ROOTS_CALL => Reply {
                 id: request.id,
                 answer: match self.worktree_roots(request.args) {
@@ -1128,6 +1136,29 @@ mod tests {
             .await;
         assert_eq!(reply.answer, Answer::Ok(Value::Null));
         assert_eq!(workbench.watch_notice_limit().cap(), Some(27));
+    }
+
+    /// A server or a cloud machine takes the app's subsession settings; the app's own service refuses them, because it
+    /// reads Settings itself.
+    #[tokio::test]
+    async fn a_server_takes_the_apps_subsession_settings() {
+        async fn handed(server: &Server) -> Reply {
+            let call = Request {
+                id: 1,
+                call: nexus_workbench::orchestra::handed_subsessions::SUBSESSIONS_CALL.into(),
+                args: json!({"on": true, "watchNoticeLimit": 27, "limits": {"maxStarts": 2, "maxDepth": 3}}),
+            };
+            server.answer(call, Peer::Relayed).await
+        }
+        let mut server = local_service(false);
+        assert!(
+            matches!(handed(&server).await.answer, Answer::Error(_)),
+            "the app's service"
+        );
+        server.local = None;
+        assert_eq!(handed(&server).await.answer, Answer::Ok(Value::Null));
+        // The ceiling itself is `capped`'s, tested in nexus-workbench.
+        assert_eq!(server.api.workbench().watch_notice_limit().cap(), Some(27));
     }
 
     async fn local_hello(server: &Server, peer: Peer, pending: bool) -> Result<(), String> {

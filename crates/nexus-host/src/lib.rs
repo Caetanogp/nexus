@@ -45,6 +45,7 @@ pub mod service;
 pub mod session_runner;
 pub mod session_sync;
 pub mod setup_check;
+mod subsession_settings;
 #[cfg(test)]
 mod test_http;
 
@@ -119,7 +120,8 @@ pub async fn serve(
 }
 
 /// The limits on a standalone host's subsessions. It reads no Settings and often runs unattended, so it keeps a
-/// ceiling of its own: the limits hosts had before limits became optional in the app, its $20 spend cap included.
+/// ceiling of its own: the limits hosts had before limits became optional in the app, its $20 spend cap included. The
+/// app's Settings can tighten them when it connects, never loosen them (`subsession_settings.rs`).
 pub const SERVER_LIMITS: nexus_workbench::Limits = nexus_workbench::Limits {
     max_depth: Some(1),
     max_live_children: Some(4),
@@ -313,6 +315,10 @@ pub async fn serve_as(
     }
     if shells.is_some() {
         features.push(nexus_workbench::shell_pty::FEATURE.into());
+    }
+    // A server or a cloud machine takes the app's subsession settings under its own ceiling.
+    if local.is_none() {
+        features.push(nexus_workbench::orchestra::handed_subsessions::SUBSESSIONS_FEATURE.into());
     }
     // A server runs native sessions (`/v1/sessions`) when Gateway starts them on it: it holds each one's runner lease,
     // as this machine. The app's own service runs none.

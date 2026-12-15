@@ -318,7 +318,7 @@ fn answer(fake: &Fake, call: &str, args: &Value) -> Result<Value, String> {
             host.setup_retries += 1;
             Ok(host.setup[0].clone())
         }
-        "host_mcp_servers" | "host_app_reply" => {
+        "host_mcp_servers" | "host_app_reply" | "host_subsessions" => {
             host.handed.push((call.to_string(), args.clone()));
             Ok(Value::Null)
         }

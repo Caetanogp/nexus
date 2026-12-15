@@ -8,6 +8,7 @@
 
 pub mod actions;
 pub mod grant;
+pub mod handed_subsessions;
 pub mod http;
 pub(crate) use http::{CREW_INSTRUCTIONS, REPORT_INSTRUCTIONS, TERMINAL_INSTRUCTIONS};
 pub mod bots;
