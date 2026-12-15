@@ -3,6 +3,7 @@
 mod catalog;
 mod cloud;
 mod exchange;
+mod queue;
 mod repository;
 mod sharing;
 mod startup;
@@ -11,6 +12,7 @@ pub mod tools;
 pub use catalog::{Counts, ScopeLabel, checkout_gone, saved_by, scope_label};
 pub use cloud::{COPY_BYTES, COPY_NOTES, CloudNotes, CopyMark};
 pub use exchange::{NativeEntry, markdown};
+pub use queue::{Applied, Change, ChangeQueue, QUEUE_BYTES, QUEUE_CHANGES, QueuedChange};
 pub use repository::Repository;
 pub use sharing::{Destination, Sharing};
 
@@ -20,7 +22,7 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
-use uuid::Uuid;
+pub use uuid::Uuid;
 
 /// Keep the existing eight KiB prompt budget when including full note bodies.
 pub const INJECTION_LIMIT: usize = 8 * 1024;

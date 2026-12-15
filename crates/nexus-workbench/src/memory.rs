@@ -52,7 +52,7 @@ fn tools<'a>(session: &'a Session, write: Option<Writer<'a>>) -> Vec<LocalTool<'
 }
 
 /// One write of a cloud session, relayed to the person's app on the run's socket (`address`, `token`), as the app
-/// answers it. The machine's host answers [`NO_APP`] at once when no app is connected.
+/// answers it. With no app connected, the machine's host keeps the change and says so ([`kept`]).
 pub fn relay_write(address: &SocketAddr, token: &str, name: &str, arguments: &Value) -> Value {
     let message = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
                          "params": {"name": name, "arguments": arguments}});
@@ -74,9 +74,19 @@ fn written(reply: Result<String, String>) -> Value {
     tool_result(&json!({"message": format!("The note was not saved: {error}")}), true)
 }
 
-/// What the machine's host answers a relayed write while no app of the person's is connected.
+/// What the machine's host answers a relayed write while no app of the person's is connected and it keeps no changes.
 pub fn no_app(message: &Value) -> Value {
     json!({"jsonrpc": "2.0", "id": message["id"], "result": tool_result(&json!({"message": NO_APP}), true)})
+}
+
+/// What the machine's host answers a relayed write it handled itself: `result` is the kept change's answer, or why it
+/// was not kept.
+pub fn kept(message: &Value, result: Result<Value, String>) -> Value {
+    let result = match result {
+        Ok(value) => tool_result(&value, false),
+        Err(text) => tool_result(&json!({ "message": text }), true),
+    };
+    json!({"jsonrpc": "2.0", "id": message["id"], "result": result})
 }
 
 #[cfg(test)]

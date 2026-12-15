@@ -53,6 +53,11 @@ pub(super) struct Held {
 }
 
 impl Held {
+    /// The runner's handles, once it set them.
+    pub(super) fn tools(&self) -> Option<ServerTools> {
+        self.tools.clone()
+    }
+
     /// The store's folder, once the session runner set the tools: where this computer's projects are read.
     pub(super) fn data(&self) -> Option<PathBuf> {
         self.tools.as_ref().map(|tools| tools.data.clone())

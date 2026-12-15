@@ -21,6 +21,17 @@ pub const CLOUD_REFUSAL: &str = "This cloud session can't save, edit or forget n
 /// What `remember`, `edit` and `forget` answer in a cloud session while no app of the person's is connected to the
 /// machine: a cloud session writes the person's notes through their app.
 pub const NO_APP: &str = "The note was not saved: a cloud session saves, edits and forgets notes through the person's Nexus app, and no app of theirs is connected to this machine now. Ask the person to open Nexus on their computer, then try again.";
+/// What a cloud session's write answers when the machine kept it for the person's app (`crate::queue`).
+pub const QUEUED: &str = "Kept on this machine. It reaches the person's notes when their Nexus app next connects to this machine, and recall here shows it meanwhile. If they changed or deleted the note in the app by then, their version stays.";
+/// What a cloud session's write answers when no more changes fit the machine's queue ([`crate::QUEUE_CHANGES`],
+/// [`crate::QUEUE_BYTES`]).
+pub const QUEUE_FULL: &str = "The note was not saved: no Nexus app of the person's has taken this machine's earlier note changes, and it keeps no more than 100 changes or 64 KB of them. Ask the person to open Nexus on their computer, then try again.";
+/// What a cloud session's write answers when the change alone is over [`crate::QUEUE_BYTES`].
+pub const TOO_LARGE: &str = "The note was not saved: it is larger than the 64 KB of note changes this machine keeps for the person's Nexus app. Save a shorter note, or ask the person to open Nexus on their computer, then try again.";
+pub(crate) const NO_TEXT: &str = "Enter text for the memory.";
+pub(crate) const NOT_FOUND: &str = "That shared memory entry was not found.";
+pub(crate) const NO_REPOSITORY: &str = "Open a Git repository to save a repository memory.";
+pub(crate) const CHOOSE_SCOPE: &str = "Choose shared or repository memory.";
 /// The tools a cloud session hands to the person's app ([`Session::for_cloud_write`]).
 pub const WRITES: [&str; 3] = ["remember", "edit", "forget"];
 
@@ -106,7 +117,7 @@ pub(crate) fn cloud_guidance(server: &str, names: ToolNames, claude: bool, left_
             "This session can't save notes: `{remember}`, `{edit}` and `{forget}` refuse here. When the person asks to remember something, tell them so, and that they can save it from a session on their computer."
         ),
         ToolNames::Bare | ToolNames::ServerQualified => format!(
-            "`{remember}`, `{edit}` and `{forget}` change the person's notes on their computer, through their Nexus app, and the copy here follows. When the person asks to remember something, call `{remember}` before confirming that it was saved. They work only while the person's app is connected to this machine: otherwise they refuse, nothing is saved, and you tell the person so."
+            "`{remember}`, `{edit}` and `{forget}` change the person's notes on their computer, through their Nexus app, and the copy here follows. When the person asks to remember something, call `{remember}` before confirming that it was saved. While no app of theirs is connected to this machine, it keeps the change and hands it to the app at the next connect: the result says so, and you tell the person."
         ),
     };
     let mut guidance = format!(
@@ -288,18 +299,12 @@ impl Session {
             return self.call_on_copy(name, args);
         }
         let repository = self.repository.as_ref();
-        let id = || {
-            args["id"]
-                .as_str()
-                .and_then(|id| Uuid::parse_str(id).ok())
-                .ok_or_else(|| "Enter a shared memory entry ID.".to_string())
-        };
         let result = match name {
             "remember" => return self.remember(args),
             "recall" => return self.recall(args),
             "edit" => {
-                let id = id()?;
-                let text = args["text"].as_str().ok_or("Enter text for the memory.")?;
+                let id = note_id(args)?;
+                let text = args["text"].as_str().ok_or(NO_TEXT)?;
                 match self.store.edit(repository, self.sharing, id, text) {
                     Ok(true) => Ok(json!({"id": id, "edited": true})),
                     Ok(false) => return Err(self.not_found(id)),
@@ -307,7 +312,7 @@ impl Session {
                 }
             }
             "forget" => {
-                let id = id()?;
+                let id = note_id(args)?;
                 match self.store.forget(repository, self.sharing, id) {
                     Ok(true) => Ok(json!({"deleted": true})),
                     // An ID kept where the session can't see stays, and the agent learns where it is.
@@ -347,13 +352,8 @@ impl Session {
     }
 
     fn remember(&self, args: &Value) -> Result<Value, String> {
-        let text = args["text"].as_str().ok_or("Enter text for the memory.")?;
-        let in_repository = || {
-            self.repository
-                .as_ref()
-                .map(Repository::scope)
-                .ok_or("Open a Git repository to save a repository memory.")
-        };
+        let text = args["text"].as_str().ok_or(NO_TEXT)?;
+        let in_repository = || self.repository.as_ref().map(Repository::scope).ok_or(NO_REPOSITORY);
         let scope = match (optional_string(args, "scope")?, self.sharing) {
             (Some("personal"), _) => return Err(PERSONAL_REFUSAL.into()),
             (Some("repository"), _) | (None, Sharing::Repository) => in_repository()?,
@@ -365,7 +365,7 @@ impl Session {
                         .into(),
                 );
             }
-            _ => return Err("Choose shared or repository memory.".into()),
+            _ => return Err(CHOOSE_SCOPE.into()),
         };
         let name = optional_string(args, "name")?.map(str::to_owned);
         let description = optional_string(args, "description")?.map(str::to_owned);
@@ -434,8 +434,7 @@ impl Session {
     }
 
     fn not_found(&self, id: Uuid) -> String {
-        self.where_else(id)
-            .unwrap_or_else(|| "That shared memory entry was not found.".into())
+        self.where_else(id).unwrap_or_else(|| NOT_FOUND.into())
     }
 
     /// Where a note this session can't see is kept, in plain words. None: there is no such note.
@@ -473,7 +472,15 @@ fn saved_where(scope: &Scope) -> String {
     }
 }
 
-fn optional_string<'a>(args: &'a Value, key: &str) -> Result<Option<&'a str>, String> {
+/// The entry ID a call names.
+pub(crate) fn note_id(args: &Value) -> Result<Uuid, String> {
+    args["id"]
+        .as_str()
+        .and_then(|id| Uuid::parse_str(id).ok())
+        .ok_or_else(|| "Enter a shared memory entry ID.".to_string())
+}
+
+pub(crate) fn optional_string<'a>(args: &'a Value, key: &str) -> Result<Option<&'a str>, String> {
     match args.get(key) {
         None | Some(Value::Null) => Ok(None),
         Some(Value::String(value)) => Ok(Some(value)),

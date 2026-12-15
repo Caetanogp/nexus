@@ -34,6 +34,12 @@ pub const CALL: &str = "host_provision";
 /// empty copy removes it. The call is idempotent.
 pub const MEMORY_CALL: &str = "host_memory";
 
+/// `host_memory_changes`: a cloud session's note changes made while no app was connected, one at a time and oldest
+/// first (`nexus_agent_memory::QueuedChange`). `{ "done": <id> | null }` removes the change the app is done with and
+/// answers `{ "scope", "next": <change> | null }`. `scope` is the machine's organization (`<gateway>|<org>`). The app
+/// asks at each connect, before it sends a fresh copy. An older host does not know the call.
+pub const MEMORY_CHANGES_CALL: &str = "host_memory_changes";
+
 /// The first line of the app's block in an agent's instructions file. The rest of the file is the person's.
 pub const BLOCK_BEGIN: &str =
     "<!-- nexus-cloud:begin. Written by the Nexus app on every connect: changes inside this block are replaced. -->";

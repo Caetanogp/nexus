@@ -32,6 +32,7 @@ pub mod git_push;
 pub mod local;
 pub mod local_sync;
 pub mod mcp;
+pub mod memory_queue;
 pub mod outputs;
 pub mod personal_files;
 mod plan_accounts;
@@ -289,6 +290,8 @@ pub async fn serve_as(
     let log = store.reader();
     // And for the native sessions' crew members: each runs in its lead's session ([`session_runner`]).
     let lineage = store.reader();
+    // And for a cloud machine's kept note changes: which agent made each one, and where ([`memory_queue`]).
+    let sessions = store.reading()?;
     let machine = Arc::new(HeadlessMachine {
         home: home.clone(),
         host: host.clone(),
@@ -407,6 +410,10 @@ pub async fn serve_as(
                 && let Some(relay) = &relay
             {
                 relay.write_secrets_in(paths.dir.join("secret-files"));
+            }
+            // A cloud machine keeps its agents' note changes while no app is connected.
+            if let Some(relay) = relay.as_ref().filter(|_| on_cloud) {
+                relay.keep_memory(Arc::new(memory_queue::MemoryQueue::of_machine(&paths, sessions)));
             }
             if !on_cloud || relay.is_some() {
                 host.set_app_tools(

@@ -377,7 +377,7 @@ fn startup_instructions_on_a_copy_show_the_notes_and_say_they_are_read_only() {
 
     let guidance = machine.launch_guidance("nexus", true);
     assert!(guidance.contains("through their Nexus app"), "{guidance}");
-    assert!(guidance.contains("nothing is saved"), "{guidance}");
+    assert!(guidance.contains("at the next connect"), "{guidance}");
     assert!(guidance.contains("select:mcp__nexus__recall"), "{guidance}");
     assert!(guidance.contains("select:mcp__nexus__remember"), "{guidance}");
     let startup = machine

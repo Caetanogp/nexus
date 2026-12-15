@@ -6,7 +6,9 @@
 //! The copy follows this computer's project on the session's repository, as a cloud start's does
 //! (`workspace/cloud_memory.rs`): its Memory choice, Shared with no such project, and this repository only when the
 //! choice can't be read. Each connect of a cloud machine sends it a fresh copy too, so notes saved here meanwhile
-//! reach it.
+//! reach it. Before that copy, this build takes the changes the machine kept while no app was connected (`queued.rs`).
+
+mod queued;
 
 use std::path::Path;
 
@@ -167,6 +169,7 @@ impl Machines {
     /// Cloud machine `machine` connected and its sessions were read: it gets a fresh copy of the notes, so a note
     /// saved here since its last copy reaches it.
     pub(super) async fn refresh_memory(&self, machine: &str) {
+        self.take_queued_notes(machine).await;
         let Some(data) = self.server_tools.lock().ok().and_then(|held| held.data()) else {
             return;
         };

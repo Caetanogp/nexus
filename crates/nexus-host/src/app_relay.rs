@@ -12,7 +12,8 @@
 //! Gateway's relay. On a cloud machine, several of the person's apps may be connected: the first answer wins.
 //!
 //! A cloud session's `remember`, `edit` and `forget` go the same way (`MEMORY_TOOLS`): the app writes the person's
-//! notes and sends a fresh copy first. With no app connected, the agent hears at once that the note was not saved.
+//! notes and sends a fresh copy first. With no app connected, a cloud machine keeps the change for the next connect
+//! ([`crate::memory_queue`]).
 //!
 //! The agents also get the MCP servers from the app's Settings, with their keychain values, which the app hands the
 //! service in its sign-in and again when Settings saves the list ([`AppTools::set_servers`]).
@@ -105,6 +106,8 @@ pub struct AppRelay {
     /// whose app writes them on its own computer.
     secret_files: std::sync::OnceLock<PathBuf>,
     written: Mutex<Vec<(String, PathBuf)>>,
+    /// On a cloud machine: the note changes made while no app is connected ([`AppRelay::keep_memory`]).
+    memory: std::sync::OnceLock<Arc<crate::memory_queue::MemoryQueue>>,
 }
 
 impl AppRelay {
@@ -123,6 +126,7 @@ impl AppRelay {
             current,
             secret_files: std::sync::OnceLock::new(),
             written: Mutex::default(),
+            memory: std::sync::OnceLock::new(),
         });
         let weak: Weak<AppRelay> = Arc::downgrade(&relay);
         std::thread::Builder::new()
@@ -182,6 +186,21 @@ impl AppRelay {
         let _ = self.secret_files.set(base);
     }
 
+    /// On a cloud machine: the note changes made while no app is connected wait in `queue`.
+    pub fn keep_memory(&self, queue: Arc<crate::memory_queue::MemoryQueue>) {
+        let _ = self.memory.set(queue);
+    }
+
+    /// The organization the host is signed in to now (`<gateway>|<org>`).
+    pub(crate) fn scope(&self) -> String {
+        (self.current)().0
+    }
+
+    /// The note changes that wait for the app, on a cloud machine ([`AppRelay::keep_memory`]).
+    pub fn memory_queue(&self) -> Option<Arc<crate::memory_queue::MemoryQueue>> {
+        self.memory.get().cloned()
+    }
+
     /// The run `run` ended: its credentials go, and the app hears it.
     pub fn end_run(&self, run: &str) {
         lock(&self.written).retain(|(of, path)| {
@@ -231,6 +250,12 @@ impl AppRelay {
     fn ask(&self, grant: Grant, input: &Value) -> Value {
         let message = &input["message"];
         let memory = input["tools"] == MEMORY_TOOLS;
+        if memory
+            && let Some(queue) = self.memory.get()
+            && let Some(kept) = queue.answer(&grant.thread, message, self.hub.clients() > 0)
+        {
+            return kept;
+        }
         if self.hub.clients() == 0 {
             if memory {
                 return nexus_workbench::memory::no_app(message);

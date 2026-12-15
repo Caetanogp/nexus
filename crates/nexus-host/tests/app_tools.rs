@@ -466,3 +466,100 @@ async fn a_relayed_client_cannot_hand_mcp_servers_or_answer_tool_calls() {
     }
     panic!("not every hand-off was answered");
 }
+
+/// On a cloud machine, the changes its agents made while no app was connected go to the app Gateway relays, oldest
+/// first, and only to it. A fresh copy of the notes keeps showing the ones that still wait.
+#[tokio::test]
+async fn only_a_relayed_app_takes_a_cloud_machines_kept_note_changes() {
+    use nexus_host::app_relay::{AppRelay, AppTools, Current};
+    use nexus_host::gateway::HeadlessHost;
+    use nexus_host::memory_queue::MemoryQueue;
+    use nexus_host::server::Server;
+    use nexus_workbench::api::{Answer, Request};
+    use nexus_workbench::provision::{MEMORY_CALL, MEMORY_CHANGES_CALL};
+
+    let running = start("apptools-kept-notes");
+    std::fs::write(running.root.join("cloud.json"), br#"{"machineId":"cm_test"}"#).expect("cloud.json");
+    let host = Arc::new(HeadlessHost::new(
+        None,
+        running.root.clone(),
+        running.hub.clone(),
+        nexus_workbench::process::Shell::sh(),
+        true,
+        nexus_workbench::provider::LocalProvidersOptIn::Disabled,
+    ));
+    let current: Current = Arc::new(|| ("gw|acme".to_string(), "me".to_string()));
+    // A hub of its own: no app is connected to it.
+    let relay = AppRelay::bind(nexus_host::server::Hub::new(), current).expect("bind");
+    relay.keep_memory(Arc::new(MemoryQueue::new(
+        running.root.join("memory-queue.json"),
+        running.root.join(nexus_host::files::MEMORY_COPY),
+        Arc::new(|_: &str| None),
+    )));
+    host.set_app_tools(AppTools::new(env!("CARGO_BIN_EXE_nexus-host").into(), relay.clone()));
+    let server = Server {
+        api: running.api.clone(),
+        hub: running.hub.clone(),
+        token: common::TOKEN.into(),
+        info: running.server.info.clone(),
+        local: None,
+        provision: Some(nexus_host::provision::Places::with_vars(
+            running.root.clone(),
+            running.root.join("home"),
+            |_| None,
+        )),
+        shells: None,
+        runners: None,
+        tools_host: Some(host),
+    };
+    let token = relay.grant("t1", "gw|acme", "ns_1", "me");
+    for text in ["first", "second"] {
+        let (address, token) = (relay.address(), token.clone());
+        let kept = tokio::task::spawn_blocking(move || {
+            nexus_workbench::memory::relay_write(&address, &token, "remember", &json!({ "text": text }))
+        });
+        let kept = kept.await.expect("answered");
+        assert_ne!(kept["isError"], true, "{kept}");
+    }
+
+    let ask = async |call: &str, args: Value, peer: Peer| {
+        let request = Request {
+            id: 1,
+            call: call.into(),
+            args,
+        };
+        match server.answer(request, peer).await.answer {
+            Answer::Ok(value) => Ok(value),
+            Answer::Error(error) => Err(error),
+        }
+    };
+    assert!(
+        ask(MEMORY_CHANGES_CALL, json!({}), Peer::Local).await.is_err(),
+        "a process on the machine takes nothing"
+    );
+    let first = ask(MEMORY_CHANGES_CALL, json!({ "done": null }), Peer::Relayed)
+        .await
+        .expect("the oldest");
+    assert_eq!(first["scope"], "gw|acme");
+    assert_eq!(first["next"]["change"]["text"], "first");
+    // Asked again without an answer to it, the same change comes.
+    let again = ask(MEMORY_CHANGES_CALL, json!({}), Peer::Relayed).await;
+    assert_eq!(again.as_ref(), Ok(&first));
+    let done = json!({ "done": first["next"]["id"] });
+    let second = ask(MEMORY_CHANGES_CALL, done, Peer::Relayed).await.expect("the next");
+    assert_eq!(second["next"]["change"]["text"], "second");
+
+    // An app that takes no more sends its copy: what still waits stays readable.
+    ask(MEMORY_CALL, json!({ "notes": [] }), Peer::Relayed)
+        .await
+        .expect("the copy");
+    let copy = nexus_agent_memory::Store::new(running.root.join(nexus_host::files::MEMORY_COPY));
+    let notes = copy.all_entries().expect("read").entries;
+    assert_eq!(
+        notes.iter().map(|note| note.text.as_str()).collect::<Vec<_>>(),
+        ["second"]
+    );
+    let done = json!({ "done": second["next"]["id"] });
+    let none = ask(MEMORY_CHANGES_CALL, done, Peer::Relayed).await.expect("none");
+    assert_eq!(none["next"], Value::Null);
+}

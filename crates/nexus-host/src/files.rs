@@ -84,6 +84,11 @@ impl Paths {
         self.dir.join(MEMORY_COPY)
     }
 
+    /// On a cloud machine only: the note changes that wait for the person's app ([`crate::memory_queue`]).
+    pub fn memory_queue(&self) -> PathBuf {
+        self.dir.join("memory-queue.json")
+    }
+
     /// On a cloud machine only: where its own setup at boot stands (nexus-workbench `cloud_setup`).
     pub fn setup(&self) -> PathBuf {
         self.dir.join("setup.json")

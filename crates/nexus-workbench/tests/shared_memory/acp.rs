@@ -40,7 +40,7 @@ async fn opencode_reads_the_cloud_copy_with_read_only_guidance() {
     assert_present(&prompt, "");
     assert!(prompt.contains("This cloud session has a read-only copy"), "{prompt}");
     assert!(prompt.contains("through their Nexus app"), "{prompt}");
-    assert!(prompt.contains("nothing is saved"), "{prompt}");
+    assert!(prompt.contains("at the next connect"), "{prompt}");
     cleanup(s).await;
 }
 

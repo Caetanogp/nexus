@@ -5,7 +5,7 @@
 //! of a run's servers for an agent that takes them in its session. Each is `nexus_workbench`'s, as the desktop app runs
 //! them, so the host stays a static binary with no keychain or GUI code. On a cloud machine the built-in server also
 //! has the shared memory tools on the notes' read-only copy (`crate::cloud_tools`). Their writes go to the person's
-//! app through the host's socket (`nexus_workbench::memory::relay_write`).
+//! app through the host's socket (`nexus_workbench::memory::relay_write`), or wait there for it (`crate::memory_queue`).
 
 use std::path::PathBuf;
 use std::time::Duration;
