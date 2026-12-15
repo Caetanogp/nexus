@@ -23,7 +23,10 @@ use crate::leaving::{Entry, Leaving};
 use crate::page::ResourcesPage;
 use crate::page_motion;
 use crate::selection::Selection;
-use crate::session_list::{self, Figures, Filter, Inputs, Line, Sort, State, memory_words as memory, percent};
+use crate::session_list::{
+    self, Figures, Filter, Inputs, Line, Measuring, Reading, Sort, State, memory_words as memory, percent,
+};
+use crate::status::{LoadStatus, StatusAction, TabCount, placeholder};
 use crate::widgets::empty_state;
 
 /// The footer under the list.
@@ -38,6 +41,10 @@ const WORKTREE_W: f32 = 72.;
 const WHEN_W: f32 = 68.;
 const ACTIONS_W: f32 = 108.;
 const ROW_H: f32 = 48.;
+/// The placeholders' widths in the number cells (board L1).
+const CPU_BAR: f32 = 24.;
+const MEMORY_BAR: f32 = 40.;
+const WORKTREE_BAR: f32 = 36.;
 
 /// The tab's own state: the filter, find, the sort and which menu is open.
 #[derive(Default)]
@@ -58,18 +65,66 @@ pub struct SessionsUi {
     _find_changed: Option<Subscription>,
 }
 
+/// The status while the first sample is out (board L1).
+pub const MEASURING: &str = "Measuring memory and CPU…";
+/// The status once samples land.
+pub const LIVE: &str = "Live · every 2 s";
+/// The status off Linux, where Nexus has no process table to read (board L3).
+pub const NOT_MEASURED: &str = "Memory and CPU not measured on this computer";
+/// The status when reading the process table failed on Linux.
+pub const READ_FAILED: &str = "Couldn't read memory and CPU";
+/// The line under a figure that can't be measured off Linux.
+pub const LINUX_ONLY: &str = "Nexus reads each process's use on Linux only.";
+/// The line under a figure when reading failed on Linux.
+pub const READ_FAILED_LINE: &str = "Nexus couldn't read this computer's processes.";
+
+/// The placeholder rows drawn before the session list is read.
+const WAITING_ROWS: usize = 3;
+
 impl ResourcesPage {
-    /// The Sessions tab's count in the tab row.
-    pub(crate) fn sessions_count(&self, _: &gpui_kit::App) -> crate::status::TabCount {
-        crate::status::TabCount::Text(self.session_count().to_string().into())
+    /// Where the sampler is: waiting for its first sample, sampling, or stopped by an error.
+    pub(crate) fn measuring(&self, cx: &gpui_kit::App) -> Measuring {
+        let sampling = self.sampling.read(cx);
+        if sampling.error().is_some() || self.sampling_failed.is_some() {
+            Measuring::Failed
+        } else if sampling.latest().is_some() {
+            Measuring::Live
+        } else {
+            Measuring::Waiting
+        }
     }
 
-    /// The Sessions tab's status at the tab row's right end. None draws nothing.
-    pub(crate) fn sessions_status(&self, _: &gpui_kit::App) -> Option<crate::status::LoadStatus> {
-        None
+    /// The Sessions tab's count in the tab row: nothing until the list is read.
+    pub(crate) fn sessions_count(&self, _: &gpui_kit::App) -> TabCount {
+        if !self.sessions_read {
+            return TabCount::Hidden;
+        }
+        TabCount::Text(self.session_count().to_string().into())
     }
 
-    /// "Try again" in the Sessions tab's status: read the session list again.
+    /// The Sessions tab's status at the tab row's right end (boards L1 and L3).
+    pub(crate) fn sessions_status(&self, cx: &gpui_kit::App) -> Option<LoadStatus> {
+        Some(match self.measuring(cx) {
+            Measuring::Waiting => LoadStatus::Working {
+                text: MEASURING.into(),
+                progress: None,
+            },
+            Measuring::Live => LoadStatus::Done {
+                text: LIVE.into(),
+                action: None,
+            },
+            Measuring::Failed if cfg!(target_os = "linux") => LoadStatus::Problem {
+                text: READ_FAILED.into(),
+                action: Some(("Try again".into(), StatusAction::RetrySessions)),
+            },
+            Measuring::Failed => LoadStatus::Problem {
+                text: NOT_MEASURED.into(),
+                action: None,
+            },
+        })
+    }
+
+    /// "Try again" in the Sessions tab's status: read the session list again. The sampler is not restarted yet.
     pub(crate) fn retry_sessions(&mut self, cx: &mut Context<Self>) {
         self.refresh_sessions(cx);
         cx.notify();
@@ -92,21 +147,28 @@ impl ResourcesPage {
 
     /// Every listed session with its numbers, and the figures.
     pub(crate) fn session_lines(&self, cx: &gpui_kit::App) -> (Vec<Line>, Figures) {
+        let measuring = self.measuring(cx);
         let sampling = self.sampling.read(cx);
         let latest = sampling.latest();
         let usage = latest.map(|latest| latest.sessions.clone()).unwrap_or_default();
-        let worktrees: HashMap<String, u64> = self
-            .disk
-            .read(cx)
+        let disk = self.disk.read(cx);
+        let worktrees: HashMap<String, Option<u64>> = disk
             .rows()
             .iter()
-            .filter_map(|row| Some((row.listed.thread_id.clone()?, row.size.as_ref()?.total())))
+            .filter_map(|row| {
+                Some((
+                    row.listed.thread_id.clone()?,
+                    row.size.as_ref().map(|size| size.total()),
+                ))
+            })
             .collect();
         let lines = session_list::lines(&Inputs {
             rows: &self.sessions,
             holds: &self.holds,
             usage: &usage,
             worktrees: &worktrees,
+            disk_listed: disk.listed(),
+            measuring,
         });
         let system = latest.map(|latest| latest.system.clone()).unwrap_or_default();
         let figures = session_list::figures(
@@ -135,7 +197,8 @@ impl ResourcesPage {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        if self.session_count() == 0 {
+        // "No sessions" only once the list is read: before that, the frame waits with placeholders (board L1).
+        if self.sessions_read && self.session_count() == 0 {
             return empty_state(
                 Lucide::Cpu,
                 "No sessions hold anything here",
@@ -145,10 +208,26 @@ impl ResourcesPage {
             .into_any_element();
         }
         self.ensure_find(window, cx);
+        let measuring = self.measuring(cx);
+        let looks = Looks {
+            measuring,
+            read: self.sessions_read,
+            linux: cfg!(target_os = "linux"),
+        };
+        if !self.sessions_read {
+            let toolbar = self.render_toolbar(None, measuring, palette, cx).into_any_element();
+            let list = self.render_waiting_list(palette, cx).into_any_element();
+            return v_flex()
+                .child(render_figures(Figures::default(), looks, palette))
+                .child(toolbar)
+                .child(list)
+                .into_any_element();
+        }
         let (lines, figures) = self.session_lines(cx);
         let counts = session_list::counts(&lines);
         let ui = &self.sessions_ui;
-        let shown = session_list::shown(lines, ui.filter, &ui.find_text, ui.sort);
+        let sort = session_list::sort_in_use(ui.sort, measuring);
+        let shown = session_list::shown(lines, ui.filter, &ui.find_text, sort);
         self.sessions_ui.shown = shown.iter().map(|line| line.row.id.clone()).collect();
         // Prune against the shown rows, not every listed one: a row the filter or find hides drops out of the pick,
         // so the bar's count and its Stop and Archive cover only rows the person sees.
@@ -156,8 +235,8 @@ impl ResourcesPage {
         let visible: Vec<&str> = ui.shown.iter().map(String::as_str).collect();
         ui.selection.keep_only(&visible);
         // A row that leaves while the view stays (it stopped holding anything, it was archived) fades and folds. A
-        // new filter, find or sort redraws the list at once.
-        let view = format!("{:?}|{:?}|{}", ui.filter, ui.sort, ui.find_text);
+        // new filter, find or sort redraws the list at once, as does the switch to the picked sort once numbers exist.
+        let view = format!("{:?}|{:?}|{}", ui.filter, sort, ui.find_text);
         let keyed = shown.iter().map(|line| (line.row.id.clone(), line.clone())).collect();
         let now = cx.background_executor().now();
         if ui.leaving.update(&view, keyed, now, !cx.reduce_motion()) {
@@ -165,10 +244,12 @@ impl ResourcesPage {
         }
         let entries = self.sessions_ui.leaving.entries();
         let cores = figures.cores.max(1);
-        let list = self.render_list(&entries, cores, palette, cx).into_any_element();
-        let toolbar = self.render_toolbar(counts, palette, cx).into_any_element();
+        let list = self.render_list(&entries, cores, sort, palette, cx).into_any_element();
+        let toolbar = self
+            .render_toolbar(Some(counts), measuring, palette, cx)
+            .into_any_element();
         v_flex()
-            .child(render_figures(figures, palette))
+            .child(render_figures(figures, looks, palette))
             .child(toolbar)
             .child(list)
             .child(
@@ -182,8 +263,16 @@ impl ResourcesPage {
             .into_any_element()
     }
 
-    fn render_toolbar(&self, counts: [usize; 4], palette: Palette, cx: &mut Context<Self>) -> impl IntoElement {
+    /// The filter, find and sort. No counts (the list is not read yet) draws the segments without numbers.
+    fn render_toolbar(
+        &self,
+        counts: Option<[usize; 4]>,
+        measuring: Measuring,
+        palette: Palette,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let ui = &self.sessions_ui;
+        let counts = counts.map(|counts| counts.map(Some)).unwrap_or([None; 4]);
         let segments = Filter::ALL.into_iter().zip(counts).map(|(filter, n)| {
             let on = ui.filter == filter;
             h_flex()
@@ -203,12 +292,14 @@ impl ResourcesPage {
                     segment.hover(|style| style.text_color(palette.foreground))
                 })
                 .child(filter.label())
-                .child(
-                    div()
-                        .text_color(palette.faint)
-                        .font_weight(FontWeight::NORMAL)
-                        .child(n.to_string()),
-                )
+                .when_some(n, |segment, n| {
+                    segment.child(
+                        div()
+                            .text_color(palette.faint)
+                            .font_weight(FontWeight::NORMAL)
+                            .child(n.to_string()),
+                    )
+                })
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.sessions_ui.filter = filter;
                     cx.notify();
@@ -243,13 +334,14 @@ impl ResourcesPage {
                         .child(div().flex_1().min_w(px(0.)).child(Input::new(&find).appearance(false))),
                 )
             })
-            .child(self.render_sort(palette, cx))
+            .child(self.render_sort(measuring, palette, cx))
     }
 
-    fn render_sort(&self, palette: Palette, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_sort(&self, measuring: Measuring, palette: Palette, cx: &mut Context<Self>) -> impl IntoElement {
         let ui = &self.sessions_ui;
         let open = ui.sort_open;
-        let picked = ui.sort;
+        // With no numbers on this computer, Memory and CPU read as the Worktree sort they fall back to.
+        let picked = session_list::sort_in_use(ui.sort, measuring).unwrap_or(ui.sort);
         div()
             .relative()
             .child(
@@ -305,23 +397,58 @@ impl ResourcesPage {
             })
     }
 
-    fn render_list(
+    /// The list's frame before the session list is read: the header and a few placeholder rows (board L1).
+    fn render_waiting_list(&self, palette: Palette, cx: &mut Context<Self>) -> impl IntoElement {
+        let rows = (0..WAITING_ROWS).map(|ix| {
+            let cell = |width: f32, bar: f32| {
+                h_flex()
+                    .w(px(width))
+                    .flex_none()
+                    .justify_end()
+                    .child(placeholder(bar, 8., palette))
+            };
+            h_flex()
+                .debug_selector(move || format!("resources-session-waiting-{ix}"))
+                .h(px(ROW_H))
+                .px(px(12.))
+                .gap(px(8.))
+                .when(ix > 0, |row| row.border_t_1().border_color(palette.border))
+                .child(div().w(px(crate::bulk::CHECK_W)).flex_none())
+                .child(
+                    v_flex()
+                        .flex_1()
+                        .min_w(px(0.))
+                        .gap(px(6.))
+                        .child(placeholder(160., 10., palette))
+                        .child(placeholder(110., 8., palette)),
+                )
+                .child(h_flex().w(px(STATE_W)).flex_none().child(placeholder(72., 8., palette)))
+                .child(cell(CPU_W, 24.))
+                .child(cell(MEMORY_W, 40.))
+                .child(cell(WORKTREE_W, 36.))
+                .child(cell(WHEN_W, 28.))
+                .child(div().w(px(ACTIONS_W)).flex_none())
+        });
+        v_flex()
+            .debug_selector(|| "resources-sessions-list".into())
+            .border_1()
+            .border_color(palette.border)
+            .rounded(px(radius::CONTROL))
+            .overflow_hidden()
+            .child(self.render_list_header(&[], None, palette, cx))
+            .children(rows)
+    }
+
+    /// The column heads. `sorted` marks the sort in use; none marks nothing.
+    fn render_list_header(
         &self,
-        shown: &[Entry<Line>],
-        cores: u32,
+        here: &[Line],
+        sorted: Option<Sort>,
         palette: Palette,
         cx: &mut Context<Self>,
-    ) -> impl IntoElement {
-        let sorted = self.sessions_ui.sort;
-        let here: Vec<Line> = shown
-            .iter()
-            .filter_map(|entry| match entry {
-                Entry::Here(line) => Some(line.clone()),
-                Entry::Going(..) => None,
-            })
-            .collect();
+    ) -> gpui_kit::Div {
         let head = |label: &'static str, sort: Option<Sort>, width: Option<f32>| {
-            let on = sort == Some(sorted);
+            let on = sort.is_some() && sort == sorted;
             h_flex()
                 .when_some(width, |cell, width| cell.w(px(width)).flex_none().justify_end())
                 .when(width.is_none(), |cell| cell.flex_1().min_w(px(0.)))
@@ -332,14 +459,14 @@ impl ResourcesPage {
                     cell.child(glyph(Lucide::ArrowDown, palette.foreground).size(px(12.)))
                 })
         };
-        let header = h_flex()
+        h_flex()
             .h(px(32.))
             .px(px(12.))
             .gap(px(8.))
             .text_size(px(12.))
             .border_b_1()
             .border_color(palette.border)
-            .child(self.render_header_box(&here, palette, cx))
+            .child(self.render_header_box(here, palette, cx))
             .child(head("Session", Some(Sort::Name), None))
             .child(
                 div()
@@ -352,7 +479,25 @@ impl ResourcesPage {
             .child(head("Memory", Some(Sort::Memory), Some(MEMORY_W)))
             .child(head("Worktree", Some(Sort::Worktree), Some(WORKTREE_W)))
             .child(head("Last active", Some(Sort::LastActive), Some(WHEN_W)))
-            .child(div().w(px(ACTIONS_W)).flex_none());
+            .child(div().w(px(ACTIONS_W)).flex_none())
+    }
+
+    fn render_list(
+        &self,
+        shown: &[Entry<Line>],
+        cores: u32,
+        sorted: Option<Sort>,
+        palette: Palette,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let here: Vec<Line> = shown
+            .iter()
+            .filter_map(|entry| match entry {
+                Entry::Here(line) => Some(line.clone()),
+                Entry::Going(..) => None,
+            })
+            .collect();
+        let header = self.render_list_header(&here, sorted, palette, cx).into_any_element();
         let rows: Vec<AnyElement> = if shown.is_empty() {
             vec![
                 div()
@@ -410,17 +555,48 @@ impl ResourcesPage {
                 .text_color(if zero { palette.faint } else { palette.foreground })
                 .child(text)
         };
-        // Memory ticks over `UI_LONG`: a session that stops drains to nothing (board X1).
+        // A live row's numbers wait with a placeholder until the first sample; a stopped row keeps its real 0. With no
+        // numbers on this computer, both read "–" (boards L1 and L3).
+        let wait = |what: &'static str, width: f32| {
+            h_flex()
+                .justify_end()
+                .debug_selector({
+                    let id = id.clone();
+                    move || format!("resources-wait-{what}-{id}")
+                })
+                .child(placeholder(width, 8., palette))
+        };
         let rss = line.usage.rss_mb;
-        let memory_cell = page_motion::tick(
-            ElementId::Name(format!("resources-memory-{id}").into()),
-            f64::from(rss),
-            |mb| memory(mb.round() as u64),
-        )
-        .into_any_element();
+        let cpu = line.usage.cpu / cores as f32;
+        // Memory's first value fades in; later ones tick over `UI_LONG`, so a session that stops drains to nothing.
+        let (memory_cell, cpu_cell) = match line.reading {
+            Reading::Unknown => ("–".into_any_element(), "–".into_any_element()),
+            reading => {
+                let known = reading == Reading::Known;
+                (
+                    page_motion::tick_once_known(
+                        format!("resources-memory-{id}"),
+                        known.then_some(f64::from(rss)),
+                        wait("memory", MEMORY_BAR),
+                        |mb| memory(mb.round() as u64),
+                    ),
+                    if known {
+                        percent(cpu).into_any_element()
+                    } else {
+                        wait("cpu", CPU_BAR).into_any_element()
+                    },
+                )
+            }
+        };
+        let known = line.reading == Reading::Known;
+        // The worktree waits while its size is measured, and reads "–" only when the session has none.
+        let worktree_cell = match (line.worktree, line.worktree_waiting) {
+            (Some(bytes), _) => disk_size(bytes).into_any_element(),
+            (None, true) => wait("worktree", WORKTREE_BAR).into_any_element(),
+            (None, false) => "–".into_any_element(),
+        };
         let picked = self.sessions_ui.selection.has(&id);
         let picking = !self.sessions_ui.selection.is_empty();
-        let cpu = line.usage.cpu / cores as f32;
         let when = if line.state == State::Working {
             "now".to_string()
         } else {
@@ -477,17 +653,16 @@ impl ResourcesPage {
                             .child(line.detail.clone()),
                     ),
             )
-            .child(state_cell(&id, line.state, cx.reduce_motion(), palette))
-            .child(num(percent(cpu).into_any_element(), cpu.round() <= 0., CPU_W))
-            .child(num(memory_cell, rss == 0, MEMORY_W))
-            .child(num(
-                line.worktree
-                    .map(disk_size)
-                    .unwrap_or_else(|| "–".into())
-                    .into_any_element(),
-                line.worktree.is_none(),
-                WORKTREE_W,
+            .child(state_cell(
+                &id,
+                line.state,
+                self.holds_read,
+                cx.reduce_motion(),
+                palette,
             ))
+            .child(num(cpu_cell, !known || cpu.round() <= 0., CPU_W))
+            .child(num(memory_cell, !known || rss == 0, MEMORY_W))
+            .child(num(worktree_cell, line.worktree.is_none(), WORKTREE_W))
             .child(
                 div()
                     .w(px(WHEN_W))
@@ -686,9 +861,45 @@ impl ResourcesPage {
     }
 }
 
-/// The three figures over the list, divided by hairlines (board S1).
-fn render_figures(figures: Figures, palette: Palette) -> impl IntoElement {
-    let fig = |first: bool, label: &'static str, value: AnyElement, small: String, meter: Vec<f32>| {
+/// What the figures can show yet.
+#[derive(Clone, Copy)]
+struct Looks {
+    measuring: Measuring,
+    /// The session list is read: "Agents working" can show.
+    read: bool,
+    linux: bool,
+}
+
+/// The three figures over the list, divided by hairlines (board S1). Before their numbers exist they wait with
+/// placeholders (L1); with no numbers on this computer, Memory and CPU say so (L3).
+fn render_figures(figures: Figures, looks: Looks, palette: Palette) -> impl IntoElement {
+    let wait = |what: &'static str| {
+        div()
+            .debug_selector(move || format!("resources-figure-wait-{what}"))
+            .h(px(28.))
+            .flex()
+            .items_center()
+            .child(placeholder(64., 14., palette))
+    };
+    let not_measured = |what: &'static str| {
+        div()
+            .debug_selector(move || format!("resources-figure-unmeasured-{what}"))
+            .text_color(palette.muted)
+            .child("Not measured")
+            .into_any_element()
+    };
+    let note = match (looks.measuring, looks.linux) {
+        (Measuring::Failed, true) => Some(READ_FAILED_LINE),
+        (Measuring::Failed, false) => Some(LINUX_ONLY),
+        _ => None,
+    };
+    let live = looks.measuring == Measuring::Live;
+    let fig = |first: bool,
+               label: &'static str,
+               value: AnyElement,
+               small: String,
+               meter: Vec<f32>,
+               note: Option<&'static str>| {
         v_flex()
             .flex_1()
             .min_w(px(0.))
@@ -709,26 +920,37 @@ fn render_figures(figures: Figures, palette: Palette) -> impl IntoElement {
                     )
                     .child(div().text_size(px(13.)).text_color(palette.muted).child(small)),
             )
-            .child(
-                h_flex()
-                    .mt(px(6.))
-                    .h(px(4.))
-                    .rounded(px(2.))
-                    .overflow_hidden()
-                    .bg(palette.selected)
-                    // Each fill eases to its share over `UI_LONG` (board X1).
-                    .children(meter.into_iter().enumerate().map(|(ix, share)| {
-                        page_motion::share_width(
-                            ElementId::Name(format!("resources-meter-{label}-{ix}").into()),
-                            share,
-                            div().flex_none().bg(if ix == 0 {
-                                palette.muted
-                            } else {
-                                palette.icon.opacity(0.55)
-                            }),
-                        )
-                    })),
-            )
+            .when_some(note, |fig, note| {
+                fig.child(
+                    div()
+                        .mt(px(2.))
+                        .text_size(px(12.))
+                        .text_color(palette.faint)
+                        .child(note),
+                )
+            })
+            .when(note.is_none(), |fig| {
+                fig.child(
+                    h_flex()
+                        .mt(px(6.))
+                        .h(px(4.))
+                        .rounded(px(2.))
+                        .overflow_hidden()
+                        .bg(palette.selected)
+                        // Each fill eases to its share over `UI_LONG` (board X1).
+                        .children(meter.into_iter().enumerate().map(|(ix, share)| {
+                            page_motion::share_width(
+                                ElementId::Name(format!("resources-meter-{label}-{ix}").into()),
+                                share,
+                                div().flex_none().bg(if ix == 0 {
+                                    palette.muted
+                                } else {
+                                    palette.icon.opacity(0.55)
+                                }),
+                            )
+                        })),
+                )
+            })
     };
     let loaded_share = |n: usize| {
         if figures.loaded == 0 {
@@ -739,24 +961,55 @@ fn render_figures(figures: Figures, palette: Palette) -> impl IntoElement {
     };
     let idle = figures.loaded.saturating_sub(figures.working);
     let cpu = figures.cpu.unwrap_or(0.);
+    // "Agents working" needs no sample: it shows once the list is read.
+    let working = if looks.read {
+        figures.working.to_string().into_any_element()
+    } else {
+        wait("working").into_any_element()
+    };
+    let memory_value = match looks.measuring {
+        Measuring::Failed => not_measured("memory"),
+        measuring => page_motion::tick_once_known(
+            "resources-figure-memory",
+            (measuring == Measuring::Live).then_some(figures.memory_mb as f64),
+            wait("memory"),
+            |mb| memory(mb.round() as u64),
+        ),
+    };
+    let cpu_value = match (looks.measuring, figures.cpu) {
+        (Measuring::Failed, _) => not_measured("cpu"),
+        (Measuring::Live, None) => "–".into_any_element(),
+        (measuring, cpu) => page_motion::tick_once_known(
+            "resources-figure-cpu",
+            cpu.filter(|_| measuring == Measuring::Live).map(f64::from),
+            wait("cpu"),
+            |cpu| percent(cpu as f32),
+        ),
+    };
     h_flex()
         .debug_selector(|| "resources-figures".into())
         .mb(px(20.))
         .child(fig(
             true,
             "Agents working",
-            figures.working.to_string().into_any_element(),
-            format!("of {} loaded", figures.loaded),
-            vec![loaded_share(figures.working), loaded_share(idle)],
+            working,
+            if looks.read {
+                format!("of {} loaded", figures.loaded)
+            } else {
+                String::new()
+            },
+            if looks.read {
+                vec![loaded_share(figures.working), loaded_share(idle)]
+            } else {
+                Vec::new()
+            },
+            None,
         ))
         .child(fig(
             false,
             "Memory used by sessions",
-            page_motion::tick("resources-figure-memory", figures.memory_mb as f64, |mb| {
-                memory(mb.round() as u64)
-            })
-            .into_any_element(),
-            if figures.memory_total_mb > 0 {
+            memory_value,
+            if live && figures.memory_total_mb > 0 {
                 format!(
                     "{} of {}",
                     percent(figures.memory_share()),
@@ -765,27 +1018,31 @@ fn render_figures(figures: Figures, palette: Palette) -> impl IntoElement {
             } else {
                 String::new()
             },
-            vec![figures.memory_share() / 100.],
+            if live {
+                vec![figures.memory_share() / 100.]
+            } else {
+                Vec::new()
+            },
+            note,
         ))
         .child(fig(
             false,
             "CPU, last minute",
-            match figures.cpu {
-                Some(cpu) => page_motion::tick("resources-figure-cpu", f64::from(cpu), |cpu| percent(cpu as f32))
-                    .into_any_element(),
-                None => "–".into_any_element(),
-            },
-            if figures.cores > 0 {
+            cpu_value,
+            if live && figures.cores > 0 {
                 format!("of {} cores", figures.cores)
             } else {
                 String::new()
             },
-            vec![cpu / 100.],
+            if live { vec![cpu / 100.] } else { Vec::new() },
+            note,
         ))
 }
 
-/// The State column: the live mark and the words.
-fn state_cell(id: &str, state: State, still: bool, palette: Palette) -> impl IntoElement {
+/// The State column: the live mark and the words. Until the first idle-holds answer, "Loaded" is followed by a
+/// placeholder where its reason will land (board L1).
+fn state_cell(id: &str, state: State, holds_read: bool, still: bool, palette: Palette) -> impl IntoElement {
+    let waits_for_hold = !holds_read && state == State::Loaded(None);
     h_flex()
         .w(px(STATE_W))
         .flex_none()
@@ -804,6 +1061,16 @@ fn state_cell(id: &str, state: State, still: bool, palette: Palette) -> impl Int
             &state.label(),
             div().truncate().child(state.label()),
         ))
+        .when(waits_for_hold, |cell| {
+            cell.child(
+                div()
+                    .debug_selector({
+                        let id = id.to_string();
+                        move || format!("resources-wait-hold-{id}")
+                    })
+                    .child(placeholder(56., 8., palette)),
+            )
+        })
 }
 
 /// The live mark: filled while working, a ring while loaded, a faint ring after. A working dot breathes over `PULSE`

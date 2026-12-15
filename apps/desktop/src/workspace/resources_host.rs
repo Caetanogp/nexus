@@ -8,6 +8,7 @@ use gpui_kit::*;
 use nexus_desktop_models::code_sessions::{CodeSession, Status};
 use nexus_desktop_resources::disk_scan::Roots;
 use nexus_desktop_resources::host::{Reply, ResourcesHost, SessionRow};
+use nexus_desktop_resources::page::ResourcesPage;
 use nexus_workbench::cleanup::Listed;
 use nexus_workbench::idle_hold::Hold;
 
@@ -39,6 +40,42 @@ pub(super) fn row(project: &str, session: &CodeSession) -> SessionRow {
         background: session.background_total,
         updated_at: session.updated_at,
     }
+}
+
+/// What the page's rows read from the window, hashed: the same hash means the same rows. It reads each field once and
+/// allocates nothing, so it can run on every notify of the window.
+fn fingerprint(workspace: &Workspace) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    let session = |hasher: &mut std::collections::hash_map::DefaultHasher, session: &CodeSession| {
+        session.id.hash(hasher);
+        session.title.hash(hasher);
+        session.project_id.hash(hasher);
+        session.machine.is_none().hash(hasher);
+        session.has_worktree.hash(hasher);
+        session.branch.hash(hasher);
+        session.parent.hash(hasher);
+        matches!(session.status, Status::Running).hash(hasher);
+        session.live.hash(hasher);
+        session.archived.hash(hasher);
+        session.background_total.hash(hasher);
+        session.updated_at.hash(hasher);
+    };
+    (workspace.code_scope.is_none() || workspace.code_list.loaded).hash(&mut hasher);
+    for project in &workspace.projects {
+        project.id.hash(&mut hasher);
+        project.name.hash(&mut hasher);
+        project.machine.is_none().hash(&mut hasher);
+        project.sessions.len().hash(&mut hasher);
+        for each in &project.sessions {
+            session(&mut hasher, each);
+        }
+    }
+    workspace.code_list.archived.len().hash(&mut hasher);
+    for each in &workspace.code_list.archived {
+        session(&mut hasher, each);
+    }
+    hasher.finish()
 }
 
 impl WindowResources {
@@ -77,6 +114,28 @@ impl ResourcesHost for WindowResources {
                 }),
         );
         rows
+    }
+
+    fn sessions_loaded(&self, cx: &App) -> bool {
+        self.0.upgrade().is_none_or(|workspace| {
+            let workspace = workspace.read(cx);
+            // With no store open, nothing is read, so nothing is waited for (as `sidebar_loading`).
+            workspace.code_scope.is_none() || workspace.code_list.loaded
+        })
+    }
+
+    fn observe_sessions(&self, cx: &mut Context<ResourcesPage>) -> Subscription {
+        let Some(workspace) = self.0.upgrade() else {
+            return Subscription::new(|| {});
+        };
+        // The window notifies often: the page reads the list again only when what it lists changed.
+        let mut last = None;
+        cx.observe(&workspace, move |page, workspace, cx| {
+            let now = fingerprint(workspace.read(cx));
+            if last.replace(now) != Some(now) {
+                page.sessions_changed(cx);
+            }
+        })
     }
 
     fn roots(&self, _: &App) -> Roots {

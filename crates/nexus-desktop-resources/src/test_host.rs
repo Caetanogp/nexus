@@ -1,24 +1,38 @@
 //! A fake [`ResourcesHost`] for the page's tests: given sessions and worktrees, and a log of what the page asked.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use gpui_kit::{App, Window};
+use gpui_kit::{App, AppContext as _, Context, Entity, Subscription, Window};
 use nexus_workbench::cleanup::Listed;
 use nexus_workbench::idle_hold::Hold;
 
 use crate::disk_scan::Roots;
 use crate::host::{Reply, ResourcesHost, SessionRow};
+use crate::page::ResourcesPage;
 
 #[derive(Default)]
 pub struct FakeHost {
     pub sessions: RefCell<Vec<SessionRow>>,
+    /// The session list is still being read, as the window's before its first read lands.
+    pub unread: Cell<bool>,
     pub worktrees: RefCell<Vec<Listed>>,
     pub holds: RefCell<HashMap<String, Hold>>,
+    /// Hold back the idle-holds answers: the page waits for them.
+    pub hold_back: Cell<bool>,
+    /// The answers held back, kept open.
+    held: RefCell<Vec<HoldsAnswer>>,
     /// What the page asked, in order: `stop t_a`, `archive t_a`, `clear /w`…
     pub asked: RefCell<Vec<String>>,
+    /// What the page observes for session changes, made on its first observation.
+    changes: RefCell<Option<Entity<Changes>>>,
 }
+
+/// The fake's "the session list changed" signal.
+struct Changes;
+
+type HoldsAnswer = futures::channel::oneshot::Sender<Result<HashMap<String, Hold>, String>>;
 
 fn answer<T>(value: Result<T, String>) -> Reply<T> {
     let (send, receive) = futures::channel::oneshot::channel();
@@ -32,6 +46,16 @@ impl FakeHost {
             sessions: RefCell::new(sessions),
             ..Self::default()
         })
+    }
+
+    /// The window's session list changes: the page hears it with no sample.
+    pub fn set_sessions(&self, sessions: Vec<SessionRow>, unread: bool, cx: &mut App) {
+        *self.sessions.borrow_mut() = sessions;
+        self.unread.set(unread);
+        let changes = self.changes.borrow().clone();
+        if let Some(changes) = changes {
+            changes.update(cx, |_, cx| cx.notify());
+        }
     }
 
     pub fn asked(&self) -> Vec<String> {
@@ -61,6 +85,19 @@ impl ResourcesHost for FakeHost {
         self.sessions.borrow().clone()
     }
 
+    fn sessions_loaded(&self, _: &App) -> bool {
+        !self.unread.get()
+    }
+
+    fn observe_sessions(&self, cx: &mut Context<ResourcesPage>) -> Subscription {
+        let changes = self
+            .changes
+            .borrow_mut()
+            .get_or_insert_with(|| cx.new(|_| Changes))
+            .clone();
+        cx.observe(&changes, |page, _, cx| page.sessions_changed(cx))
+    }
+
     fn roots(&self, _: &App) -> Roots {
         Roots::default()
     }
@@ -70,6 +107,11 @@ impl ResourcesHost for FakeHost {
     }
 
     fn idle_holds(&self, _: &App) -> Reply<HashMap<String, Hold>> {
+        if self.hold_back.get() {
+            let (send, receive) = futures::channel::oneshot::channel();
+            self.held.borrow_mut().push(send);
+            return receive;
+        }
         answer(Ok(self.holds.borrow().clone()))
     }
 

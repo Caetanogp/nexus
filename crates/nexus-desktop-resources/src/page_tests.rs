@@ -104,6 +104,12 @@ fn a_host_mid_update_is_read_only_once_it_is_done(cx: &mut TestAppContext) {
         fn sessions(&self, cx: &App) -> Vec<SessionRow> {
             self.0.read(cx).0.sessions(cx)
         }
+        fn sessions_loaded(&self, cx: &App) -> bool {
+            self.0.read(cx).0.sessions_loaded(cx)
+        }
+        fn observe_sessions(&self, _: &mut gpui_kit::Context<ResourcesPage>) -> gpui_kit::Subscription {
+            gpui_kit::Subscription::new(|| {})
+        }
         fn roots(&self, cx: &App) -> Roots {
             self.0.read(cx).0.roots(cx)
         }

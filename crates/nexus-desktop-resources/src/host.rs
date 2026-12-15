@@ -3,11 +3,12 @@
 
 use std::collections::HashMap;
 
-use gpui_kit::{App, Window};
+use gpui_kit::{App, Context, Subscription, Window};
 use nexus_workbench::cleanup::Listed;
 use nexus_workbench::idle_hold::Hold;
 
 use crate::disk_scan::Roots;
+use crate::page::ResourcesPage;
 
 /// An answer that comes later: the app's `code_run::Answer`.
 pub type Reply<T> = futures::channel::oneshot::Receiver<Result<T, String>>;
@@ -37,6 +38,11 @@ pub struct SessionRow {
 pub trait ResourcesHost: 'static {
     /// The Code sessions of this computer: a server's or a cloud machine's are not here.
     fn sessions(&self, cx: &App) -> Vec<SessionRow>;
+    /// The session list has been read: an empty [`ResourcesHost::sessions`] then means none, not "still reading".
+    fn sessions_loaded(&self, cx: &App) -> bool;
+    /// Call [`ResourcesPage::sessions_changed`] whenever the session list may have changed, until the subscription
+    /// drops. Keep it cheap: skip changes that leave the list as it was.
+    fn observe_sessions(&self, cx: &mut Context<ResourcesPage>) -> Subscription;
     /// The folders Nexus keeps on this computer.
     fn roots(&self, cx: &App) -> Roots;
     /// Every worktree, as Settings › Projects & worktrees lists them.

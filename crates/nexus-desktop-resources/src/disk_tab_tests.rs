@@ -4,7 +4,9 @@ use std::cell::Cell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use gpui_kit::{App, Entity, Focusable as _, Modifiers, TestAppContext, VisualTestContext, Window};
+use gpui_kit::{
+    App, Context, Entity, Focusable as _, Modifiers, Subscription, TestAppContext, VisualTestContext, Window,
+};
 use nexus_resources::disk::WorktreeSize;
 use nexus_workbench::cleanup::{CanGo, Listed};
 use nexus_workbench::idle_hold::Hold;
@@ -324,6 +326,12 @@ struct Flaky {
 impl ResourcesHost for Flaky {
     fn sessions(&self, cx: &App) -> Vec<SessionRow> {
         self.fake.sessions(cx)
+    }
+    fn sessions_loaded(&self, cx: &App) -> bool {
+        self.fake.sessions_loaded(cx)
+    }
+    fn observe_sessions(&self, cx: &mut Context<ResourcesPage>) -> Subscription {
+        self.fake.observe_sessions(cx)
     }
     fn roots(&self, cx: &App) -> Roots {
         self.fake.roots(cx)

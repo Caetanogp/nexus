@@ -32,6 +32,30 @@ pub fn tick(id: impl Into<ElementId>, value: f64, words: impl Fn(f64) -> String 
     )
 }
 
+/// A number that may not be known yet (board L1). None draws `waiting`, a placeholder. The first value fades in over
+/// `HOVER`, as [`swap`] does; only a later value ticks to its new number over `UI_LONG`, ease out. A tween drawn for
+/// the first time sits at its target, so the first value never ticks up from 0.
+pub fn tick_once_known(
+    id: impl Into<gpui_kit::SharedString>,
+    value: Option<f64>,
+    waiting: Div,
+    words: impl Fn(f64) -> String + 'static,
+) -> gpui_kit::AnyElement {
+    let id: gpui_kit::SharedString = id.into();
+    let Some(value) = value else {
+        return waiting.into_any_element();
+    };
+    let number = tick(ElementId::Name(id.clone()), value, words);
+    div()
+        .child(number)
+        .with_animation(
+            ElementId::Name(format!("{id}-in").into()),
+            Animation::new(motion::HOVER).with_easing(motion::standard),
+            |number, t| number.opacity(t),
+        )
+        .into_any_element()
+}
+
 /// A bar segment or a meter's fill whose width eases to `share` (0 to 1) of its bar over `UI_LONG`.
 pub fn share_width(id: impl Into<ElementId>, share: f32, fill: Div) -> impl IntoElement {
     fill.h_full().with_tween(

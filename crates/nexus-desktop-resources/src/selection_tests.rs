@@ -65,6 +65,7 @@ fn line(id: &str, state: State, rss_mb: u32, worktree: Option<u64>) -> Line {
             ..Usage::default()
         },
         worktree,
+        ..Line::default()
     }
 }
 

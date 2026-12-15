@@ -9,13 +9,14 @@ use crate::host::SessionRow;
 use crate::session_rules::{below, held};
 
 /// What a person can act on, from what the workbench knows.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum State {
     /// A turn runs.
     Working,
     /// No turn, but the agent process is up and holds memory. The hold says why it stays, once known.
     Loaded(Option<Hold>),
     /// No process: only the worktree is left.
+    #[default]
     Stopped,
     Archived,
 }
@@ -185,16 +186,41 @@ impl Sort {
     }
 }
 
+/// Where the sampler is (board L3): no sample yet, sampling, or stopped by an error.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Measuring {
+    #[default]
+    Waiting,
+    Live,
+    Failed,
+}
+
+/// Whether a row's CPU and memory are known (board L1).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Reading {
+    /// The numbers are real, a stopped row's 0 included.
+    #[default]
+    Known,
+    /// A live row before the first sample: a placeholder.
+    Waiting,
+    /// This computer can't measure them: "–".
+    Unknown,
+}
+
 /// One listed session with its numbers.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Line {
     pub row: SessionRow,
     pub state: State,
     pub detail: String,
     /// Its use with its subsessions; zero when no process runs.
     pub usage: Usage,
+    /// Whether `usage` is known yet.
+    pub reading: Reading,
     /// Its worktree's size on disk, once measured.
     pub worktree: Option<u64>,
+    /// It has a worktree whose size is still being measured.
+    pub worktree_waiting: bool,
 }
 
 /// What the list draws from.
@@ -202,8 +228,11 @@ pub struct Inputs<'a> {
     pub rows: &'a [SessionRow],
     pub holds: &'a HashMap<String, Hold>,
     pub usage: &'a HashMap<String, Usage>,
-    /// Worktree sizes by session id.
-    pub worktrees: &'a HashMap<String, u64>,
+    /// Each listed worktree's size by session id: None while it is measured.
+    pub worktrees: &'a HashMap<String, Option<u64>>,
+    /// The worktrees were listed: a session missing from them has none.
+    pub disk_listed: bool,
+    pub measuring: Measuring,
 }
 
 /// Every listed session, before the filter and find.
@@ -211,6 +240,16 @@ pub fn lines(inputs: &Inputs) -> Vec<Line> {
     held(inputs.rows)
         .map(|row| {
             let state = State::of(row, inputs.holds);
+            let reading = match inputs.measuring {
+                _ if !state.live() => Reading::Known,
+                Measuring::Waiting => Reading::Waiting,
+                Measuring::Live => Reading::Known,
+                Measuring::Failed => Reading::Unknown,
+            };
+            let (worktree, worktree_waiting) = match inputs.worktrees.get(&row.id) {
+                Some(size) => (*size, size.is_none()),
+                None => (None, !inputs.disk_listed && row.branch.is_some()),
+            };
             Line {
                 row: row.clone(),
                 state,
@@ -220,10 +259,32 @@ pub fn lines(inputs: &Inputs) -> Vec<Line> {
                 } else {
                     Usage::default()
                 },
-                worktree: inputs.worktrees.get(&row.id).copied(),
+                reading,
+                worktree,
+                worktree_waiting,
             }
         })
         .collect()
+}
+
+/// The sort the list uses: none (by state) until the first sample, and Worktree in place of Memory or CPU when this
+/// computer can't measure them.
+pub fn sort_in_use(picked: Sort, measuring: Measuring) -> Option<Sort> {
+    match measuring {
+        Measuring::Waiting => None,
+        Measuring::Failed if matches!(picked, Sort::Memory | Sort::Cpu) => Some(Sort::Worktree),
+        _ => Some(picked),
+    }
+}
+
+/// The order before numbers exist: Working, Loaded, Stopped, Archived.
+fn state_rank(state: State) -> u8 {
+    match state {
+        State::Working => 0,
+        State::Loaded(_) => 1,
+        State::Stopped => 2,
+        State::Archived => 3,
+    }
 }
 
 /// How many lines each filter keeps.
@@ -231,8 +292,9 @@ pub fn counts(lines: &[Line]) -> [usize; 4] {
     Filter::ALL.map(|filter| lines.iter().filter(|line| filter.keeps(line.state)).count())
 }
 
-/// The lines `filter` keeps whose title, project or branch holds `find` (any case), in `sort` order.
-pub fn shown(mut lines: Vec<Line>, filter: Filter, find: &str, sort: Sort) -> Vec<Line> {
+/// The lines `filter` keeps whose title, project or branch holds `find` (any case), in `sort` order. No sort orders
+/// them by state, then by Last active.
+pub fn shown(mut lines: Vec<Line>, filter: Filter, find: &str, sort: Option<Sort>) -> Vec<Line> {
     let find = find.trim().to_lowercase();
     lines.retain(|line| {
         filter.keeps(line.state)
@@ -243,11 +305,12 @@ pub fn shown(mut lines: Vec<Line>, filter: Filter, find: &str, sort: Sort) -> Ve
                     .any(|text| text.to_lowercase().contains(&find)))
     });
     match sort {
-        Sort::Memory => lines.sort_by_key(|line| std::cmp::Reverse(line.usage.rss_mb)),
-        Sort::Cpu => lines.sort_by(|a, b| b.usage.cpu.total_cmp(&a.usage.cpu)),
-        Sort::Worktree => lines.sort_by_key(|line| std::cmp::Reverse(line.worktree.unwrap_or(0))),
-        Sort::LastActive => lines.sort_by_key(|line| std::cmp::Reverse(line.row.updated_at)),
-        Sort::Name => lines.sort_by_cached_key(|line| line.row.title.to_lowercase()),
+        None => lines.sort_by_key(|line| (state_rank(line.state), std::cmp::Reverse(line.row.updated_at))),
+        Some(Sort::Memory) => lines.sort_by_key(|line| std::cmp::Reverse(line.usage.rss_mb)),
+        Some(Sort::Cpu) => lines.sort_by(|a, b| b.usage.cpu.total_cmp(&a.usage.cpu)),
+        Some(Sort::Worktree) => lines.sort_by_key(|line| std::cmp::Reverse(line.worktree.unwrap_or(0))),
+        Some(Sort::LastActive) => lines.sort_by_key(|line| std::cmp::Reverse(line.row.updated_at)),
+        Some(Sort::Name) => lines.sort_by_cached_key(|line| line.row.title.to_lowercase()),
     }
     lines
 }

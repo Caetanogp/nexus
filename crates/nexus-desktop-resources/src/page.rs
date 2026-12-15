@@ -42,6 +42,12 @@ pub struct ResourcesPage {
     pub(crate) holds: HashMap<String, Hold>,
     /// The sessions as last read from the host.
     pub(crate) sessions: Vec<SessionRow>,
+    /// The host's session list has been read: an empty list is then "no sessions", not "still reading".
+    pub(crate) sessions_read: bool,
+    /// The first idle-holds answer came: a loaded row without a hold is then plain "Loaded".
+    pub(crate) holds_read: bool,
+    /// Why the sampler stopped, as its `Failed` event said.
+    pub(crate) sampling_failed: Option<String>,
     /// The Sessions tab's filter, find, sort and open menu.
     pub(crate) sessions_ui: crate::sessions_tab::SessionsUi,
     /// The session sheet, when one is open.
@@ -80,15 +86,20 @@ impl ResourcesPage {
         disk: Entity<DiskScan>,
         cx: &mut Context<Self>,
     ) -> Self {
+        // The list follows the window's session list, not the samples: a sampler that fails at once (off Linux) or a
+        // window still reading its list would otherwise leave it empty.
         let subscriptions = vec![
-            cx.subscribe(&sampling, |this, _, event, cx| {
-                if *event == SamplingEvent::Sampled {
-                    this.refresh_sessions(cx);
-                    this.sheet_sampled(cx);
+            cx.subscribe(&sampling, |this, _, event: &SamplingEvent, cx| {
+                match event {
+                    SamplingEvent::Failed(error) => this.sampling_failed = Some(error.clone()),
+                    // The open sheet's numbers are built once per sample, not per frame.
+                    SamplingEvent::Sampled => this.sheet_sampled(cx),
+                    _ => {}
                 }
                 cx.notify();
             }),
             cx.observe(&disk, |_, _, cx| cx.notify()),
+            host.observe_sessions(cx),
         ];
         let mut this = Self {
             host,
@@ -97,6 +108,9 @@ impl ResourcesPage {
             disk,
             holds: HashMap::new(),
             sessions: Vec::new(),
+            sessions_read: false,
+            holds_read: false,
+            sampling_failed: None,
             sessions_ui: Default::default(),
             sheet: None,
             sheet_leaving: None,
@@ -125,14 +139,16 @@ impl ResourcesPage {
                 let Ok(reply) = this.update(cx, |this, cx| this.host.idle_holds(cx)) else {
                     return;
                 };
-                if let Ok(Ok(holds)) = reply.await
-                    && this
-                        .update(cx, |this, cx| {
-                            this.holds = holds;
-                            cx.notify();
-                        })
-                        .is_err()
-                {
+                // A refused answer is an answer too: the rows stop waiting for a hold that won't come.
+                let reply = reply.await.ok().and_then(Result::ok);
+                let landed = this.update(cx, |this, cx| {
+                    if let Some(holds) = reply {
+                        this.holds = holds;
+                    }
+                    this.holds_read = true;
+                    cx.notify();
+                });
+                if landed.is_err() {
                     return;
                 }
                 cx.background_executor()
@@ -146,6 +162,7 @@ impl ResourcesPage {
     /// Read the sessions again, and tell the sampler each subsession's parent.
     pub fn refresh_sessions(&mut self, cx: &mut Context<Self>) {
         self.sessions = self.host.sessions(cx);
+        self.sessions_read = self.host.sessions_loaded(cx);
         let parents: HashMap<String, String> = self
             .sessions
             .iter()
@@ -154,6 +171,12 @@ impl ResourcesPage {
         if *self.sampling.read(cx).parents() != parents {
             self.sampling.update(cx, |sampling, _| sampling.set_parents(parents));
         }
+    }
+
+    /// The host says its session list changed: read it again and draw.
+    pub fn sessions_changed(&mut self, cx: &mut Context<Self>) {
+        self.refresh_sessions(cx);
+        cx.notify();
     }
 
     /// List the worktrees again and measure them. A list that fails shows on the tab, with "Try again".
