@@ -243,6 +243,7 @@ def report(ticket, last):
         print(f"  {inc.get('state', '?'):13} {inc['label']}" + (f": {inc['reason']}" if inc.get("reason") else ""))
         if inc.get("state") not in OK_STATES:
             code = 2
+    print(host_line(last.get("host")))
     if last.get("service_changed"):
         print("The service's code changed: reopen Nexus (dev); the service restarts once its agents are idle.")
     else:
@@ -250,11 +251,25 @@ def report(ticket, last):
     return code
 
 
+def host_line(info):
+    """What a build did with the Nexus host for servers and cloud machines (builder.build_host)."""
+    info = info or {}
+    state = info.get("state")
+    if state in ("built", "reused"):
+        return (f"host: {info.get('stamp')} ({state}); servers and cloud machines get it when Nexus (dev) "
+                "connects to them, and an idle host is replaced at once")
+    if state == "failed":
+        return f"host: not built, so machines get the release host: {info.get('reason')}"
+    if state == "none":
+        return f"host: none: {info.get('reason')}"
+    return "host: none in this build"
+
+
 def cmd_status(a):
     last = read_json(LAST) or {}
     manifest = read_json(os.path.join(CURRENT, "DEV-BUILD.json")) or {}
     view = {
-        "installed": {k: manifest.get(k) for k in ("slot", "built_at", "main_sha", "profile", "stamp")},
+        "installed": {k: manifest.get(k) for k in ("slot", "built_at", "main_sha", "profile", "stamp", "host")},
         "queue": {"requested": requested(), "built": last.get("ticket", 0), "building": builder_running()},
         "last": {k: last.get(k) for k in ("ticket", "ok", "error", "log")},
         "includes": [{**i, "last": next((x for x in last.get("includes", []) if same_target(x["ref"], i["ref"])),
@@ -267,6 +282,8 @@ def cmd_status(a):
     i = view["installed"]
     print(f"installed: build {i['slot']} ({i['profile']}, main {str(i['main_sha'])[:9]}, service {i['stamp']}, "
           f"{i['built_at']})" if i["slot"] else "installed: nothing yet")
+    if i["slot"]:
+        print(host_line(i["host"]))
     q = view["queue"]
     print(f"queue: ticket {q['built']} built, {q['requested']} asked for, " + ("building" if q["building"] else "idle"))
     if last and not last.get("ok"):

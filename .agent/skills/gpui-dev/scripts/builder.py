@@ -7,6 +7,7 @@ import subprocess
 import time
 import traceback
 
+import host
 import resolve
 import slots
 import stamp
@@ -116,18 +117,34 @@ def build(cfg, profile, cands):
     for c in active:
         c.setdefault("state", "in")
     head = git("rev-parse", "HEAD")
+    host_info, host_file = build_host()
     log("packaging")
     stage = package(profile)
+    if host_file:
+        host.place(stage, host_file)
     previous = read_json(LAST) or {}
     manifest = {
         "built_at": now(), "main_sha": main_sha, "head_sha": head, "profile": profile, "stamp": svc,
         "service_changed": bool(previous.get("stamp")) and previous.get("stamp") != svc,
-        "includes": [public(c) for c in cands],
+        "host": host_info, "includes": [public(c) for c in cands],
     }
     slot = slots.install(stage, manifest)
     removed = slots.collect()
     log(f"installed build {slot}; removed {removed or 'none'}")
     return {**manifest, "ok": True, "slot": slot}
+
+
+def build_host():
+    """The Nexus host for servers and cloud machines (host.py): (what DEV-BUILD.json says, its file or None). A host
+    that cannot be built leaves the app without one, so it installs the release host, and the reason is reported."""
+    if not host.supported():
+        return {"state": "none", "reason": "macOS builds install the release host"}, None
+    try:
+        stamp_, file, built = host.build(WORKTREE, stamp.metadata(WORKTREE), cargo(), log)
+    except Fail as error:
+        log("host:", error)
+        return {"state": "failed", "reason": str(error)}, None
+    return {"state": "built" if built else "reused", "stamp": stamp_}, file
 
 
 def is_ancestor(sha, of):
