@@ -24,6 +24,23 @@ impl PushedBranch {
     }
 }
 
+/// A pushed branch and when it was first pushed (ms since the epoch), as `wb_pushed_branches` answers it: the pull
+/// request watch on another computer reads a machine session's branches this way.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Pushed {
+    #[serde(flatten)]
+    pub branch: PushedBranch,
+    pub at: i64,
+}
+
+impl Pushed {
+    /// The answer's branches as the store keeps them.
+    pub fn pairs(list: Vec<Pushed>) -> Vec<(PushedBranch, i64)> {
+        list.into_iter().map(|pushed| (pushed.branch, pushed.at)).collect()
+    }
+}
+
 /// The branches `git push` printed that it pushed: each ref line under a `To` line, and each pull request hint.
 pub fn pushed_in(output: &str) -> Vec<PushedBranch> {
     let mut found: Vec<PushedBranch> = Vec::new();

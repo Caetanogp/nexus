@@ -1498,6 +1498,14 @@ export interface Commands {
   wb_attach_pull_requests: { args: { threadId: string; urls: string[] }; result: ThreadSummary };
   /** The session's agent detached pull requests (`detach_pull_requests`): each is taken off the session. */
   wb_detach_pull_requests: { args: { threadId: string; urls: string[] }; result: ThreadSummary };
+  /**
+   * The branches the session's agent pushed, oldest first, with when each was first pushed (ms since the epoch): the
+   * pull request watch on another computer looks up their pull requests. Never wakes a sleeping cloud machine.
+   */
+  wb_pushed_branches: {
+    args: { threadId: string };
+    result: { host: string; repository: string; branch: string; at: number }[];
+  };
   /** A voice call held in the session ended: its end-of-call card goes in the session's log as a `voiceCall` event. */
   wb_voice_call: { args: { threadId: string; call: VoiceCall }; result: null };
   /** An approved purchase in the session's browser reached its confirmation: its receipt goes in the log. */

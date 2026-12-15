@@ -237,10 +237,12 @@ impl Shell for GpuiShell {
         }
     }
 
-    /// This computer's sessions only: a machine's store stays on the machine.
-    fn pushed_branches(&self, thread_id: &str) -> Vec<(nexus_workbench::pushed_branches::PushedBranch, i64)> {
-        if server_of(thread_id).is_some() {
-            return Vec::new();
+    /// A machine session's branches are read on its machine (`wb_pushed_branches`), which a sleeping cloud machine
+    /// does not wake for (`machines/pull_sessions.rs`).
+    fn pushed_branches(&self, thread_id: &str) -> nexus_pull_requests::watch::Branches {
+        let machines = crate::machines::get();
+        if let Some((machine, thread, _)) = machines.machine_session(thread_id) {
+            return machines.pushed_branches(&machine, &thread.id);
         }
         let read = match service() {
             Some(service) => service.pushed_branches(thread_id),
@@ -249,7 +251,8 @@ impl Shell for GpuiShell {
                 .ok_or_else(|| "The workbench is not open.".to_string())
                 .and_then(|workbench| workbench.pushed_branches(thread_id)),
         };
-        read.unwrap_or_default()
+        let read = read.unwrap_or_default();
+        Box::pin(async move { read })
     }
 
     fn agent_path(&self) -> String {

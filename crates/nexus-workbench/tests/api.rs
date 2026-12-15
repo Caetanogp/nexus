@@ -1450,6 +1450,7 @@ async fn every_shared_command_takes_the_contracts_arguments() {
             "wb_detach_pull_requests",
             json!({ "threadId": t, "urls": ["https://github.com/example/repo/pull/8"] }),
         ),
+        ("wb_pushed_branches", json!({ "threadId": t })),
         (
             "wb_voice_call",
             json!({ "threadId": t, "call": { "startedAt": 1, "length": "40 s", "line": "40 s · 1 question",

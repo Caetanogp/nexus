@@ -9,8 +9,10 @@
 /// Calls that only read what the Code screen shows in the background (the sidebar, the new-session sheet): they get
 /// "asleep" from a sleeping machine instead of waking it. Anything else (opening or starting a session, sending,
 /// git) is the person using the machine, and wakes it first.
-pub const NO_WAKE: [&str; 11] = [
+pub const NO_WAKE: [&str; 12] = [
     "wb_overview",
+    // The pull request watch's look at the branches a session pushed: it runs at every watch read.
+    "wb_pushed_branches",
     // The Resources page's "stops in" line, read while it is open.
     "wb_idle_holds",
     "wb_agent_models",
@@ -115,6 +117,9 @@ mod tests {
         // The composer's plan usage poll is the app's own read: it never wakes, and it is not interaction.
         assert!(!wakes("wb_plans"));
         assert!(background("wb_plans"));
+        // So is the pull request watch's look at the branches a session pushed.
+        assert!(!wakes("wb_pushed_branches"));
+        assert!(background("wb_pushed_branches"));
         // Saving commands, and opening or updating the pull request (commit, push), are acting.
         assert!(wakes("wb_project_scripts_set"));
         assert!(wakes("wb_pull_request"));

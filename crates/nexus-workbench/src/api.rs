@@ -325,6 +325,7 @@ pub const COMMANDS: &[&str] = &[
     "wb_link_pull_request",
     "wb_attach_pull_requests",
     "wb_detach_pull_requests",
+    "wb_pushed_branches",
     "wb_voice_call",
     "wb_receipt",
 ];
@@ -1586,6 +1587,17 @@ impl Api {
                 } else {
                     json(self.wb.detach_pull_requests(&a.thread_id, &a.urls))
                 }
+            }
+            // The branches the session's agent pushed: the pull request watch on another computer looks up their pull
+            // requests (`pushed_branches.rs`).
+            "wb_pushed_branches" => {
+                let a: ThreadArg = args_of(name, args)?;
+                let pushed = self.wb.pushed_branches(&a.thread_id).map(|list| {
+                    list.into_iter()
+                        .map(|(branch, at)| crate::pushed_branches::Pushed { branch, at })
+                        .collect::<Vec<_>>()
+                });
+                json(pushed)
             }
             // A voice call in the session ended: its card goes in the session's log (`voice_call.rs`).
             "wb_voice_call" => {

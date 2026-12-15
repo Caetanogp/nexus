@@ -8,6 +8,22 @@ fn branch(host: &str, repository: &str, name: &str) -> PushedBranch {
     }
 }
 
+/// `wb_pushed_branches` answers each branch flat, with its time, as contract.ts declares it.
+#[test]
+fn a_machines_pushed_branches_cross_the_wire_flat() {
+    let pushed = Pushed {
+        branch: branch("github.com", "o/r", "feat"),
+        at: 7,
+    };
+    let wire = serde_json::to_value(vec![pushed.clone()]).expect("pushed branches serialize");
+    assert_eq!(
+        wire,
+        serde_json::json!([{ "host": "github.com", "repository": "o/r", "branch": "feat", "at": 7 }])
+    );
+    let read: Vec<Pushed> = serde_json::from_value(wire).expect("the answer reads back");
+    assert_eq!(Pushed::pairs(read), [(branch("github.com", "o/r", "feat"), 7)]);
+}
+
 /// What `git push -u origin feat` prints for a new branch on GitHub.
 const NEW_BRANCH: &str = "Enumerating objects: 5, done.
 remote:

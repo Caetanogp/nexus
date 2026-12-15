@@ -43,6 +43,7 @@ async fn sweep_now(shell: &impl Shell, session: &ThreadSummary) {
     let now = nexus_workbench::now_ms();
     let pending: Vec<PushedBranch> = shell
         .pushed_branches(&session.id)
+        .await
         .into_iter()
         .filter(|(branch, at)| now - at < FRESH_MS && looked_up(branch))
         .map(|(branch, _)| branch)
