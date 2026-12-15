@@ -64,3 +64,35 @@ fn a_trigger_request_sends_only_what_is_set_and_round_trips_a_switch() {
     );
     assert_eq!(read_trigger(&json!({"kind": "slack"})), None);
 }
+
+/// A `PUT` replaces the whole trigger: a switch sent back keeps its overlap, catch-up and notify settings, and a value
+/// this client does not know goes back unset rather than as a word Gateway would refuse.
+#[test]
+fn a_switch_keeps_every_setting_of_its_trigger() {
+    let saved = read_trigger(
+        &json!({"id": "btr_1", "botId": "bot_1", "kind": "time", "prompt": "Sum up",
+        "schedule": {"cron": "0 9 * * 1-5", "timezone": "UTC"}, "notify": "on_change", "reportTo": "slack",
+        "maxRunsPerDay": 3, "overlap": "queue_one", "catchUp": "none", "allowedSenders": [], "enabled": true,
+        "nextRunAt": "2026-12-16T09:00:00Z"}),
+    )
+    .expect("a trigger");
+    assert_eq!(saved.next_run_at.as_deref(), Some("2026-12-16T09:00:00Z"));
+    let mut off = saved.request();
+    off.enabled = Some(false);
+    assert_eq!(
+        serde_json::to_value(&off).expect("serializes"),
+        json!({"kind": "time", "prompt": "Sum up", "schedule": {"cron": "0 9 * * 1-5", "timezone": "UTC"},
+               "notify": "on_change", "reportTo": "slack", "maxRunsPerDay": 3, "overlap": "queue_one",
+               "catchUp": "none", "enabled": false})
+    );
+    let odd = read_trigger(
+        &json!({"id": "btr_2", "kind": "time", "prompt": "Sum up", "notify": "hourly",
+        "overlap": "merge", "catchUp": "some", "reportTo": "email", "enabled": true}),
+    )
+    .expect("a trigger");
+    assert_eq!(odd.catch_up, Some(TriggerCatchUp::Unknown));
+    assert_eq!(
+        serde_json::to_value(odd.request()).expect("serializes"),
+        json!({"kind": "time", "prompt": "Sum up", "enabled": true})
+    );
+}

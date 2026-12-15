@@ -59,6 +59,40 @@ pub enum TriggerReportTo {
     Unknown,
 }
 
+/// When a report goes out. `Always` when absent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TriggerNotify {
+    Always,
+    OnChange,
+    Digest,
+    #[serde(other)]
+    Unknown,
+}
+
+/// A `time` trigger's answer to a run that comes due while the last one still works. `Skip` when absent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TriggerOverlap {
+    Skip,
+    QueueOne,
+    Allow,
+    #[serde(other)]
+    Unknown,
+}
+
+/// A `time` trigger's answer to the runs it missed while Gateway was down: only the newest, none, or all of them
+/// (at most 10). `Latest` when absent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TriggerCatchUp {
+    Latest,
+    None,
+    All,
+    #[serde(other)]
+    Unknown,
+}
+
 /// One trigger, as Gateway lists it.
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
@@ -72,12 +106,18 @@ pub struct BotTrigger {
     pub schedule: Option<TriggerSchedule>,
     /// Which events of `kind` match: every field of it must be in the event's payload.
     pub filter: Option<Value>,
+    pub notify: Option<TriggerNotify>,
     pub report_to: Option<TriggerReportTo>,
     pub max_runs_per_day: Option<u32>,
+    pub overlap: Option<TriggerOverlap>,
+    pub catch_up: Option<TriggerCatchUp>,
     /// Who may wake it from outside. Empty: only the owner.
     #[serde(deserialize_with = "crate::lenient::strings")]
     pub allowed_senders: Vec<String>,
     pub enabled: bool,
+    /// A `time` trigger's next run (RFC 3339), from a Gateway that sends one. None from one that does not, or while
+    /// the trigger or its bot is off.
+    pub next_run_at: Option<String>,
 }
 
 /// `GET /v1/bots/{id}/triggers`.
@@ -100,9 +140,15 @@ pub struct BotTriggerRequest {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub filter: Option<Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub notify: Option<TriggerNotify>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub report_to: Option<TriggerReportTo>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub max_runs_per_day: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub overlap: Option<TriggerOverlap>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub catch_up: Option<TriggerCatchUp>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub allowed_senders: Vec<String>,
     /// `true` when None.
@@ -112,14 +158,19 @@ pub struct BotTriggerRequest {
 
 impl BotTrigger {
     /// The request that saves this trigger as it is, for a `PUT` that changes one field (its switch, its prompt).
+    /// A `PUT` replaces the whole trigger, so every setting goes back as it came; a value this client does not know
+    /// goes back as unset, which is Gateway's default.
     pub fn request(&self) -> BotTriggerRequest {
         BotTriggerRequest {
             kind: self.kind,
             prompt: self.prompt.clone(),
             schedule: self.schedule.clone(),
             filter: self.filter.clone(),
-            report_to: self.report_to,
+            notify: self.notify.filter(|notify| *notify != TriggerNotify::Unknown),
+            report_to: self.report_to.filter(|to| *to != TriggerReportTo::Unknown),
             max_runs_per_day: self.max_runs_per_day,
+            overlap: self.overlap.filter(|overlap| *overlap != TriggerOverlap::Unknown),
+            catch_up: self.catch_up.filter(|catch_up| *catch_up != TriggerCatchUp::Unknown),
             allowed_senders: self.allowed_senders.clone(),
             enabled: Some(self.enabled),
         }
