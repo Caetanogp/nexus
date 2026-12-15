@@ -206,6 +206,8 @@ fn person_name(person: &Person) -> &str {
 /// `GET /v1/referrals`: the code and a page of people.
 #[derive(Debug, Clone, PartialEq)]
 struct ReferralList {
+    /// The link's last part: the person's handle when the Gateway sends one (it does only while handle links work),
+    /// else their code.
     code: String,
     /// False while the program is off: the link records and admits nobody. True on an older Gateway.
     enabled: bool,
@@ -377,7 +379,11 @@ fn link_closed(list: &ReferralList) -> bool {
 }
 
 fn read_list(value: &Value) -> Option<ReferralList> {
-    let code = value.get("code")?.as_str()?.to_string();
+    let handle = value
+        .get("handle")
+        .and_then(Value::as_str)
+        .filter(|handle| !handle.is_empty());
+    let code = handle.or(value.get("code").and_then(Value::as_str))?.to_string();
     let progress = value.get("rewardProgress");
     let count = |key: &str| progress.and_then(|progress| progress.get(key)).and_then(Value::as_u64);
     let progress = count("granted").zip(count("limit"));
@@ -1016,6 +1022,17 @@ mod tests {
         }))
         .expect("a list");
         assert_eq!(list.code, "ab12cd");
+        let by_handle = read_list(&json!({ "code": "ab12cd", "handle": "maya" })).expect("a list");
+        assert_eq!(
+            by_handle.code, "maya",
+            "the link is /r/<handle> while the Gateway sends one"
+        );
+        assert_eq!(
+            read_list(&json!({ "code": "ab12cd", "handle": "" }))
+                .expect("a list")
+                .code,
+            "ab12cd"
+        );
         assert_eq!(list.people.len(), 2, "a person with no join time is dropped");
         assert_eq!(list.people[1].email, None);
         assert_eq!(list.next_cursor.as_deref(), Some("c_2"));
