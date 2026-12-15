@@ -84,6 +84,7 @@ impl ResourcesPage {
             cx.subscribe(&sampling, |this, _, event, cx| {
                 if *event == SamplingEvent::Sampled {
                     this.refresh_sessions(cx);
+                    this.sheet_sampled(cx);
                 }
                 cx.notify();
             }),

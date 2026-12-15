@@ -66,18 +66,14 @@ fn breakdown() -> Breakdown {
 fn the_largest_group_opens_and_a_toggle_flips_it() {
     let breakdown = breakdown();
     let none = HashSet::new();
-    assert_eq!(
-        open_parts(&breakdown, Metric::Memory, &none),
-        HashSet::from([Part::Harness])
-    );
-    assert_eq!(
-        open_parts(&breakdown, Metric::Cpu, &none),
-        HashSet::from([Part::Builds])
-    );
+    let memory = breakdown.opens(Metric::Memory);
+    let cpu = breakdown.opens(Metric::Cpu);
+    assert_eq!(open_parts(memory, &none), HashSet::from([Part::Harness]));
+    assert_eq!(open_parts(cpu, &none), HashSet::from([Part::Builds]));
     let toggled = HashSet::from([Part::Builds]);
-    assert_eq!(open_parts(&breakdown, Metric::Cpu, &toggled), HashSet::new());
+    assert_eq!(open_parts(cpu, &toggled), HashSet::new());
     assert_eq!(
-        open_parts(&breakdown, Metric::Memory, &toggled),
+        open_parts(memory, &toggled),
         HashSet::from([Part::Harness, Part::Builds])
     );
 }

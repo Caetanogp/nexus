@@ -12,6 +12,7 @@ use nexus_workbench::cleanup::Listed;
 use crate::disk_rules::{Folders, WorktreeRow};
 use crate::page::{ResourcesPage, Tab};
 use crate::page_tests::open;
+use crate::sampling::SamplingEvent;
 use crate::sheet_rules::SheetMetric;
 use crate::test_host::{FakeHost, session};
 
@@ -50,10 +51,12 @@ fn host() -> Rc<FakeHost> {
     FakeHost::with(vec![a, b, s])
 }
 
+/// Lands a sample as the sampler does: it says so with `Sampled`.
 fn sample(page: &Entity<ResourcesPage>, cx: &mut VisualTestContext) {
     page.update(cx, |page, cx| {
         let parents = HashMap::from([("s".to_string(), "a".to_string())]);
-        page.sampling.update(cx, |sampling, _| {
+        page.sampling.update(cx, |sampling, cx| {
+            cx.emit(SamplingEvent::Sampled);
             sampling.set_parents(parents);
             sampling.land(
                 1,
@@ -135,6 +138,38 @@ fn a_build_stops_on_its_own_and_a_subsession_opens_its_own_sheet(cx: &mut TestAp
     page.read_with(&cx, |page, _| {
         assert_eq!(page.sheet.as_ref().map(|sheet| sheet.id.as_str()), Some("a"))
     });
+}
+
+#[gpui_kit::test]
+fn the_breakdown_is_built_once_per_sample_not_per_frame(cx: &mut TestAppContext) {
+    let (page, mut cx) = open(host(), Tab::Sessions, cx);
+    sample(&page, &mut cx);
+    click(&mut cx, "resources-session-a");
+    let builds = |page: &Entity<ResourcesPage>, cx: &mut VisualTestContext| {
+        page.read_with(cx, |page, _| page.sheet.as_ref().map(|sheet| sheet.builds))
+    };
+    assert_eq!(builds(&page, &mut cx), Some(1), "opening builds it");
+    page.read_with(&cx, |page, _| {
+        let data = &page.sheet.as_ref().expect("the sheet").data;
+        // Claude, its shell and cargo, and the subsession's Codex.
+        assert_eq!(data.total, 2_004.0);
+        assert_eq!(data.cpus, 8);
+        assert!(data.stoppable.contains(&299));
+        assert!(!data.stoppable.contains(&200), "the harness is the session's Stop");
+    });
+    // Frames redraw the sheet (a working dot pulses, a total ticks); they read the numbers and build nothing.
+    for _ in 0..5 {
+        page.update(&mut cx, |_, cx| cx.notify());
+        cx.run_until_parked();
+    }
+    assert!(cx.debug_bounds("resources-sheet").is_some());
+    assert_eq!(builds(&page, &mut cx), Some(1));
+    // A sample builds it once.
+    sample(&page, &mut cx);
+    assert_eq!(builds(&page, &mut cx), Some(2));
+    // So does a new metric.
+    click(&mut cx, "resources-metric-cpu");
+    assert_eq!(builds(&page, &mut cx), Some(3));
 }
 
 #[gpui_kit::test]

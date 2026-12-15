@@ -3,7 +3,7 @@
 
 use std::collections::HashSet;
 
-use nexus_resources::breakdown::{Breakdown, Item, Metric, Part, Usage};
+use nexus_resources::breakdown::{Item, Metric, Part, Usage};
 
 use nexus_resources::disk::WorktreeSize;
 
@@ -109,9 +109,10 @@ pub fn foot(metric: SheetMetric, cpus: u32) -> String {
     }
 }
 
-/// Which groups show open: the person's choice once they toggled one, else the largest by `metric`.
-pub fn open_parts(breakdown: &Breakdown, metric: Metric, toggled: &HashSet<Part>) -> HashSet<Part> {
-    let mut open: HashSet<Part> = breakdown.opens(metric).into_iter().collect();
+/// Which groups show open: the person's choice once they toggled one, else `opens`, the largest by the metric
+/// ([`nexus_resources::breakdown::Breakdown::opens`]).
+pub fn open_parts(opens: Option<Part>, toggled: &HashSet<Part>) -> HashSet<Part> {
+    let mut open: HashSet<Part> = opens.into_iter().collect();
     for part in toggled {
         if !open.remove(part) {
             open.insert(*part);

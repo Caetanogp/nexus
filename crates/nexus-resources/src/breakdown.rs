@@ -180,7 +180,12 @@ pub fn rolled_up(procs: &[ProcSample], parents: &HashMap<String, String>) -> Has
 impl Breakdown {
     /// `session`'s use among `procs`, its subsessions rolled up by `parents` (child → parent).
     pub fn of(session: &str, procs: &[ProcSample], parents: &HashMap<String, String>) -> Self {
-        let by_pid: HashMap<u32, &ProcSample> = procs.iter().map(|process| (process.pid, process)).collect();
+        // A tree's walk up and its harness check only follow this session's processes, so only they are indexed.
+        let by_pid: HashMap<u32, &ProcSample> = procs
+            .iter()
+            .filter(|process| process.session.as_deref() == Some(session))
+            .map(|process| (process.pid, process))
+            .collect();
         let below = descendants(session, parents);
         let mut parts: BTreeMap<Part, Vec<Item>> = BTreeMap::new();
 

@@ -4,6 +4,7 @@
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::{h_flex, v_flex};
@@ -24,6 +25,7 @@ use crate::host::SessionRow;
 use crate::leaving::{Entry, Leaving};
 use crate::page::ResourcesPage;
 use crate::page_motion;
+use crate::sampling::Sampling;
 use crate::session_list::{self, State};
 use crate::sheet_rules::{self, SheetMetric};
 
@@ -45,6 +47,63 @@ pub struct Sheet {
     pub clearing: bool,
     /// What the last action said, when it failed.
     pub error: Option<String>,
+    /// The numbers it draws, built once per sample ([`ResourcesPage::sheet_sampled`]).
+    pub data: Arc<SheetData>,
+    /// How many times `data` was built: once per sample, and when the sheet opens or its metric changes.
+    pub builds: u32,
+}
+
+/// The open sheet's numbers for its session and metric. A sample, a new session or a new metric builds them again;
+/// drawing only reads them.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SheetData {
+    /// The computer's CPUs, for the CPU captions.
+    pub cpus: u32,
+    pub total: f64,
+    /// The groups, the largest by the metric first, their items too.
+    pub groups: Vec<Group>,
+    /// The group that opens by itself.
+    pub opens: Option<Part>,
+    /// The first processes an item's Stop may end ([`Breakdown::stoppable`]).
+    pub stoppable: HashSet<u32>,
+    /// The sparkline's columns.
+    pub spark: Vec<f32>,
+}
+
+impl SheetData {
+    /// The sheet's numbers for session `id` by `metric`, from the latest sample.
+    pub fn build(id: &str, metric: SheetMetric, sampling: &Sampling) -> Self {
+        let latest = sampling.latest();
+        let cpus = latest.map_or(0, |latest| latest.system.cpus);
+        let Some(metric) = metric.process() else {
+            return Self {
+                cpus,
+                ..Self::default()
+            };
+        };
+        let breakdown = latest
+            .map(|latest| Breakdown::of(id, &latest.procs, sampling.parents()))
+            .unwrap_or_default();
+        let groups = breakdown.ordered(metric);
+        let opens = groups
+            .first()
+            .filter(|group| group.usage.value(metric) > 0.0)
+            .map(|group| group.part);
+        let stoppable = groups
+            .iter()
+            .flat_map(|group| &group.items)
+            .map(|item| item.pid)
+            .filter(|pid| breakdown.stoppable(*pid))
+            .collect();
+        Self {
+            cpus,
+            total: breakdown.total.value(metric),
+            groups,
+            opens,
+            stoppable,
+            spark: sheet_rules::spark(&sampling.history().series(id, metric), SPARK_BUCKETS),
+        }
+    }
 }
 
 /// Each group's commands as last drawn, and those that stopped, while they fade and fold (board X1).
@@ -70,7 +129,51 @@ impl ResourcesPage {
             ..Sheet::default()
         });
         self.sessions_ui.menu = None;
+        self.sheet_sampled(cx);
         cx.notify();
+    }
+
+    /// Builds the open sheet's numbers from the latest sample, and its groups' rows. The page calls it when a sample
+    /// lands; opening the sheet and switching its metric call it too.
+    pub(crate) fn sheet_sampled(&mut self, cx: &mut Context<Self>) {
+        let Some(sheet) = &mut self.sheet else { return };
+        let data = SheetData::build(&sheet.id, sheet.metric, self.sampling.read(cx));
+        sheet.data = Arc::new(data);
+        sheet.builds += 1;
+        self.update_sheet_items(cx);
+    }
+
+    /// Hands each group's items to its leaving list: a command that stopped fades and folds (board X1). It runs when
+    /// the groups change, and once more when a row that left has gone.
+    fn update_sheet_items(&mut self, cx: &mut Context<Self>) {
+        let Some(sheet) = &self.sheet else { return };
+        let Some(metric) = sheet.metric.process() else { return };
+        let view = format!("{}|{metric:?}", sheet.id);
+        let now = cx.background_executor().now();
+        let animate = !cx.reduce_motion();
+        let mut left = false;
+        {
+            let mut lists = self.sheet_items.borrow_mut();
+            for group in &sheet.data.groups {
+                let keyed = group
+                    .items
+                    .iter()
+                    .map(|item| (item.pid.to_string(), item.clone()))
+                    .collect();
+                left |= lists.entry(group.part).or_default().update(&view, keyed, now, animate);
+            }
+        }
+        if left {
+            cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(crate::leaving::leave_time()).await;
+                this.update(cx, |this, cx| {
+                    this.update_sheet_items(cx);
+                    cx.notify();
+                })
+                .ok();
+            })
+            .detach();
+        }
     }
 
     /// Esc or ✕: the sheet fades out over `UI_EXIT`, with no slide (board X2). Less motion takes it away at once.
@@ -184,28 +287,15 @@ impl ResourcesPage {
     fn render_sheet_content(&self, sheet: Sheet, palette: Palette, cx: &mut Context<Self>) -> Option<gpui_kit::Div> {
         let row = self.sessions.iter().find(|row| row.id == sheet.id)?.clone();
         let state = State::of(&row, &self.holds);
-        let sampling = self.sampling.read(cx);
-        let latest = sampling.latest();
-        let cpus = latest.map_or(0, |latest| latest.system.cpus);
-        let breakdown = latest.map(|latest| Breakdown::of(&row.id, &latest.procs, sampling.parents()));
-        let history = sampling
-            .history()
-            .series(&row.id, sheet.metric.process().unwrap_or(Metric::Memory));
-        let worktree = self.worktree_row(&row.id, cx);
+        let cpus = sheet.data.cpus;
         let body = match sheet.metric.process() {
             Some(metric) => self
-                .render_process_split(
-                    &sheet,
-                    &row,
-                    breakdown.unwrap_or_default(),
-                    metric,
-                    cpus,
-                    &history,
-                    palette,
-                    cx,
-                )
+                .render_process_split(&sheet, &row, metric, palette, cx)
                 .into_any_element(),
-            None => self.render_disk_split(&sheet, worktree, palette, cx).into_any_element(),
+            None => {
+                let worktree = self.worktree_row(&row.id, cx);
+                self.render_disk_split(&sheet, worktree, palette, cx).into_any_element()
+            }
         };
         Some(
             v_flex()
@@ -356,21 +446,19 @@ impl ResourcesPage {
             })
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn render_process_split(
         &self,
         sheet: &Sheet,
         row: &SessionRow,
-        breakdown: Breakdown,
         metric: Metric,
-        cpus: u32,
-        history: &[f64],
         palette: Palette,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let groups = breakdown.ordered(metric);
-        let open = sheet_rules::open_parts(&breakdown, metric, &sheet.toggled);
-        let total = breakdown.total.value(metric);
+        let data = &sheet.data;
+        let groups = &data.groups;
+        let open = sheet_rules::open_parts(data.opens, &sheet.toggled);
+        let total = data.total;
+        let cpus = data.cpus;
         // The stack keeps the parts' order on every metric, so a switch resizes each segment in place (board X1).
         let stack = Part::ALL
             .iter()
@@ -426,14 +514,14 @@ impl ResourcesPage {
                             .child("Last 10 minutes"),
                     ),
             )
-            .child(render_spark(&sheet_rules::spark(history, SPARK_BUCKETS), palette))
+            .child(render_spark(&data.spark, palette))
             .child(render_stack("process", &stack, palette))
             .child(
                 v_flex()
                     .debug_selector(|| "resources-sheet-tree".into())
-                    .children(groups.into_iter().map(|group| {
+                    .children(groups.iter().map(|group| {
                         let opened = open.contains(&group.part);
-                        self.render_group(&id, &breakdown, group, opened, metric, total, palette, cx)
+                        self.render_group(&id, data, group, opened, metric, palette, cx)
                             .into_any_element()
                     })),
             )
@@ -443,15 +531,15 @@ impl ResourcesPage {
     fn render_group(
         &self,
         session: &str,
-        breakdown: &Breakdown,
-        group: Group,
+        data: &SheetData,
+        group: &Group,
         open: bool,
         metric: Metric,
-        total: f64,
         palette: Palette,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let part = group.part;
+        let total = data.total;
         let share = if total > 0. {
             group.usage.value(metric) / total
         } else {
@@ -516,30 +604,21 @@ impl ResourcesPage {
                 cx.notify();
             }));
         // A command that stops fades, then folds. The group's items fold open and shut over `COLLAPSE`, as its chevron
-        // turns (board X1).
-        let entries = {
-            let mut lists = self.sheet_items.borrow_mut();
-            let list = lists.entry(part).or_default();
-            let view = format!("{session}|{metric:?}");
-            let keyed = group
-                .items
-                .into_iter()
-                .map(|item| (item.pid.to_string(), item))
-                .collect();
-            let now = cx.background_executor().now();
-            if list.update(&view, keyed, now, !cx.reduce_motion()) {
-                page_motion::after_leave(cx);
-            }
-            list.entries()
-        };
+        // turns (board X1). The leaving lists change only with the groups (`update_sheet_items`): drawing reads them.
+        let entries = self
+            .sheet_items
+            .borrow()
+            .get(&part)
+            .map(|list| list.entries())
+            .unwrap_or_else(|| group.items.iter().cloned().map(Entry::Here).collect());
         let items = v_flex()
             .children(entries.into_iter().map(|entry| {
                 match entry {
                     Entry::Here(item) => self
-                        .render_item(session, breakdown, item, metric, false, palette, cx)
+                        .render_item(session, data, item, metric, false, palette, cx)
                         .into_any_element(),
                     Entry::Going(key, item) => page_motion::leave(
-                        self.render_item(session, breakdown, item, metric, true, palette, cx),
+                        self.render_item(session, data, item, metric, true, palette, cx),
                         ElementId::Name(format!("resources-item-leaving-{key}").into()),
                         ITEM_H,
                     )
@@ -558,7 +637,7 @@ impl ResourcesPage {
     fn render_item(
         &self,
         session: &str,
-        breakdown: &Breakdown,
+        data: &SheetData,
         item: Item,
         metric: Metric,
         going: bool,
@@ -566,7 +645,7 @@ impl ResourcesPage {
         cx: &mut Context<Self>,
     ) -> gpui_kit::Stateful<gpui_kit::Div> {
         let pid = item.pid;
-        let stoppable = breakdown.stoppable(pid) && !going;
+        let stoppable = data.stoppable.contains(&pid) && !going;
         let group = SharedString::from(format!("resources-item-{pid}"));
         let session = session.to_string();
         let child = item.session.clone().filter(|_| !going);
@@ -850,6 +929,7 @@ fn render_metric_switch(metric: SheetMetric, palette: Palette, cx: &mut Context<
                         sheet.metric = each;
                         sheet.toggled.clear();
                     }
+                    this.sheet_sampled(cx);
                     cx.notify();
                 }))
         }))
