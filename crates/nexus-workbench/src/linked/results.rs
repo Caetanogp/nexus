@@ -12,11 +12,15 @@
 mod notes;
 #[cfg(test)]
 mod owed_tests;
+mod prompt_queue;
+mod read;
 pub(crate) mod stalls;
 mod watch_results;
 
-use std::collections::{HashMap, HashSet, VecDeque};
-use std::sync::{Arc, MutexGuard};
+pub use read::{MAX_RESULT_PAGE_BYTES, SessionResultPage};
+
+use std::collections::{HashMap, HashSet};
+use std::sync::{Arc, MutexGuard, Weak};
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
@@ -424,6 +428,8 @@ struct Carried {
 #[derive(Debug)]
 struct Slot {
     id: u64,
+    /// A waiter can be scheduled again after teardown clears its run's slots.
+    run: Weak<Live>,
     receipt: String,
     covered: Vec<String>,
     open: bool,
@@ -542,6 +548,7 @@ enum Check {
 #[derive(Debug, Clone)]
 struct End {
     seq: i64,
+    turn_id: String,
     status: TurnStatus,
     error: Option<String>,
     /// The turn end before it; 0 for none.
@@ -631,8 +638,12 @@ pub(super) fn fits_result_message(text: &str) -> bool {
 
 /// `text`, cut with [`CUT_MARK`] so it takes at most [`MAX_MESSAGE`] escaped.
 pub fn cut_message(text: &str) -> String {
+    cut_preview(text).unwrap_or_else(|| text.to_owned())
+}
+
+fn cut_preview(text: &str) -> Option<String> {
     if fits_result_message(text) {
-        return text.to_string();
+        return None;
     }
     let room = MAX_MESSAGE - CUT_MARK.len();
     let mut used = 0;
@@ -644,7 +655,7 @@ pub fn cut_message(text: &str) -> String {
         }
         end = at + ch.len_utf8();
     }
-    format!("{}{CUT_MARK}", &text[..end])
+    Some(format!("{}{CUT_MARK}", &text[..end]))
 }
 
 /// The answers of the held turns, `earlier` newest first, then `last`, oldest first and one blank line apart. The
@@ -701,12 +712,6 @@ pub fn receipt_of(output: &str) -> Option<&str> {
 
 /// Each `(session, seq)` the frames in `text` report.
 pub fn framed(text: &str) -> Vec<(String, i64)> {
-    let attribute = |tag: &str, name: &str| -> Option<String> {
-        let key = format!(" {name}=\"");
-        let start = tag.find(&key)? + key.len();
-        let len = tag[start..].find('"')?;
-        Some(tag[start..start + len].to_string())
-    };
     let mut found = Vec::new();
     let mut rest = text;
     while let Some(at) = rest.find("<nexus-session-result ") {
@@ -716,14 +721,20 @@ pub fn framed(text: &str) -> Vec<(String, i64)> {
         };
         let tag = &rest[..close];
         if let (Some(session), Some(seq)) = (
-            attribute(tag, "session"),
-            attribute(tag, "seq").and_then(|seq| seq.parse().ok()),
+            frame_attribute(tag, "session"),
+            frame_attribute(tag, "seq").and_then(|seq| seq.parse().ok()),
         ) {
-            found.push((session, seq));
+            found.push((session.to_owned(), seq));
         }
         rest = &rest[close..];
     }
     found
+}
+
+fn frame_attribute<'a>(tag: &'a str, name: &str) -> Option<&'a str> {
+    let key = format!(" {name}=\"");
+    let (_, value) = tag.split_once(&key)?;
+    value.split_once('"').map(|(value, _)| value)
 }
 
 /// The texts of results a session's kept log shows its agent read, with when each was logged. Only these count:
@@ -740,84 +751,21 @@ pub fn framed(text: &str) -> Vec<(String, i64)> {
 /// when the run before ended: the agent never got it. A batch whose turn the kept log does not show ending complete
 /// was not read.
 fn read_in<'a>(kept: &[&'a StoredEvent]) -> Vec<(i64, &'a str)> {
-    let batch = |event: &WbEvent| matches!(event, WbEvent::User { text, from: Some(_), .. } if text.starts_with(RESULTS_HEADER));
-    // The person's message a batch rode with: logged right after it, before any turn starts.
-    let mut rider: HashMap<i64, i64> = HashMap::new();
-    for (at, stored) in kept.iter().enumerate() {
-        if !batch(&stored.event) {
-            continue;
-        }
-        for later in &kept[at + 1..] {
-            match &later.event {
-                WbEvent::User { from: None, .. } => {
-                    rider.insert(stored.seq, later.seq);
-                    break;
-                }
-                WbEvent::User { .. } | WbEvent::TurnStart { .. } => break,
-                _ => {}
-            }
-        }
-    }
-    // A protocol can acknowledge a linked steer after the next turn starts. A linked carrier never opens a turn.
-    let steered: HashSet<_> = kept
-        .iter()
-        .filter_map(|stored| match stored.event {
-            WbEvent::QueueSteer { seq } => Some(seq),
-            _ => None,
-        })
-        .collect();
+    let mut queue = prompt_queue::PromptQueue::new(kept);
     let mut tools: HashMap<&str, &str> = HashMap::new();
-    let mut line: VecDeque<i64> = VecDeque::new();
     let mut taking: Option<i64> = None;
-    // The provider can start the follow-up on another task before the park row reaches the log.
-    let mut parked: HashSet<_> = kept
-        .iter()
-        .filter_map(|row| match row.event {
-            WbEvent::QueueNoticeHold { seq, held: true } => Some(seq),
-            _ => None,
-        })
-        .collect();
-    let mut released = None;
-    let mut last_end = 0;
     let mut ended: HashMap<i64, TurnStatus> = HashMap::new();
     let mut seen: HashSet<i64> = HashSet::new();
     let mut taken_back: HashSet<i64> = HashSet::new();
     let mut read = Vec::new();
     for stored in kept {
+        let prompt = queue.advance(stored);
         match &stored.event {
-            // A batch that rode with the person's message is said with it, in its turn.
-            WbEvent::User { from: Some(_), .. } if steered.contains(&stored.seq) => {}
-            WbEvent::User { .. } if !rider.contains_key(&stored.seq) => line.push_back(stored.seq),
-            WbEvent::QueueCancel { seq } => {
-                line.retain(|message| message != seq);
+            WbEvent::QueueCancel { seq } | WbEvent::QueueEdit { seq, .. } => {
                 taken_back.insert(*seq);
             }
-            WbEvent::QueueSteer { seq } => line.retain(|message| message != seq),
-            WbEvent::QueueEdit { seq, .. } => {
-                taken_back.insert(*seq);
-            }
-            WbEvent::QueueMove { seq, before } => {
-                let mut moved: Vec<i64> = line.drain(..).collect();
-                crate::queued_delivery::move_before(&mut moved, *seq, *before, |message| *message);
-                line.extend(moved);
-            }
-            WbEvent::Session { .. } => line.retain(|message| *message > last_end),
-            WbEvent::QueueNoticeHold { seq, held: false } => {
-                parked.remove(seq);
-                line.retain(|message| message != seq);
-                released = Some(*seq);
-            }
-            WbEvent::TurnStart { .. } => {
-                taking = released.take().or_else(|| {
-                    if line.front().is_some_and(|seq| parked.contains(seq)) {
-                        None
-                    } else {
-                        line.pop_front()
-                    }
-                });
-            }
+            WbEvent::TurnStart { .. } => taking = prompt,
             WbEvent::TurnEnd { status, .. } => {
-                last_end = stored.seq;
                 if let Some(message) = taking.take() {
                     ended.insert(message, *status);
                 }
@@ -848,10 +796,10 @@ fn read_in<'a>(kept: &[&'a StoredEvent]) -> Vec<(i64, &'a str)> {
         let WbEvent::User { text, .. } = &stored.event else {
             continue;
         };
-        if !batch(&stored.event) {
+        if !prompt_queue::is_result_batch(&stored.event) {
             continue;
         }
-        let message = rider.get(&stored.seq).copied().unwrap_or(stored.seq);
+        let message = queue.carrier(stored.seq);
         let confirmed = !taken_back.contains(&message)
             && !taken_back.contains(&stored.seq)
             && (seen.contains(&stored.seq)
@@ -1031,11 +979,14 @@ impl Workbench {
     fn turn_end_through(&self, thread_id: &str, through: i64) -> crate::Result<Option<End>> {
         let ends = self.reader().turn_ends_through(thread_id, through)?;
         let mut ends = ends.into_iter().filter_map(|stored| match stored.event {
-            WbEvent::TurnEnd { status, error, .. } => Some((stored.seq, status, error)),
+            WbEvent::TurnEnd {
+                turn_id, status, error, ..
+            } => Some((stored.seq, turn_id, status, error)),
             _ => None,
         });
-        Ok(ends.next().map(|(seq, status, error)| End {
+        Ok(ends.next().map(|(seq, turn_id, status, error)| End {
             seq,
+            turn_id,
             status,
             error,
             after: ends.next().map_or(0, |(seq, ..)| seq),
@@ -2223,16 +2174,16 @@ impl Workbench {
                 covered
             }
         };
-        let working = self.live(parent_id).is_some_and(|live| {
+        let Some(run) = self.live(parent_id).filter(|live| {
             let state = live.state();
             !state.done && state.stop.is_none() && (!state.turns.is_empty() || state.agents_running())
-        });
-        if !working {
+        }) else {
             return refuse(
                 OrchCode::Failed,
                 "This session has no turn under way, so nothing can wait.",
             );
-        }
+        };
+        let run = Arc::downgrade(&run);
         let root = self.root_of(&parent)?;
         let (id, notify) = {
             let mut links = self.links();
@@ -2250,6 +2201,7 @@ impl Workbench {
                 parent_id.into(),
                 Slot {
                     id,
+                    run,
                     receipt: format!("r_{id}"),
                     covered: covered.clone(),
                     open: true,
@@ -2974,6 +2926,7 @@ mod tests {
             "t_lead".into(),
             Slot {
                 id: 7,
+                run: Weak::new(),
                 receipt: "r_7".into(),
                 covered: vec!["t_a".into(), "t_b".into(), "t_c".into()],
                 open: true,

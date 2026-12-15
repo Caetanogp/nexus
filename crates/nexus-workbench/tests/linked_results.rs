@@ -4,12 +4,14 @@
 //! `relay` turn: each answer the test hands it comes back as its tool's result, as the app's server would
 //! log it. Each test replays one scenario.
 
+#[path = "linked_results/prompt_privacy.rs"]
+mod prompt_privacy;
 mod support;
 
 use std::time::Duration;
 
 use nexus_workbench::event::{PermissionMode, Sender, SessionAgent, ThreadStatus, TurnStatus, WbEvent, Worktree};
-use nexus_workbench::linked::results::{MAX_MESSAGE, RESULTS_HEADER, escape, receipt_of};
+use nexus_workbench::linked::results::{MAX_MESSAGE, MAX_RESULT_PAGE_BYTES, RESULTS_HEADER, escape, receipt_of};
 use nexus_workbench::store::Store;
 use nexus_workbench::{
     BlockReason, Config, Limits, NewThread, OrchCode, ResultStatus, ThreadPatch, Wait, WaitAnswer, WaitMode, now_ms,
@@ -389,10 +391,16 @@ async fn f6_background_holds_the_result() {
     // person's Stop would halt it, and a halted lead starts no session.
     s.workbench.restart(&lead.id).unwrap_or_else(|e| panic!("{e}"));
     until_stopped(&s.workbench, &lead.id).await;
-    let c = start(&s, &lead.id, SessionAgent::Claude, "Surveyor", "bgagent Survey it").await;
+    let prompt = format!("bgagent recall {}", "&".repeat(2_000));
+    let c = start(&s, &lead.id, SessionAgent::Claude, "Surveyor", &prompt).await;
     wait_for(&s.workbench, &c.id, |e| turn_ends(e).len() == 1).await;
     let children = s.workbench.list_children(&lead.id).unwrap_or_else(|e| panic!("{e}"));
     assert!(!children.sessions[0].has_result, "its sub-agent still works");
+    assert!(
+        s.workbench
+            .read_session_result(&lead.id, &c.id, last_end(&s, &c.id), 0)
+            .is_err()
+    );
     assert_eq!(children.limits.live, 1, "a child with a sub-agent at work is active");
 
     trigger(&s, "bgagent-end");
@@ -419,6 +427,11 @@ async fn f6_background_holds_the_result() {
     let batch = &rows[rows.len() - 2].0;
     assert!(batch.contains("The survey is in."), "{batch}");
     assert!(batch.contains(&format!("seq=\"{}\"", turn_end_seqs(&events)[1])));
+    assert!(
+        s.workbench
+            .read_session_result(&lead.id, &c.id, turn_end_seqs(&events)[0], 0)
+            .is_err()
+    );
     s.workbench.shutdown().await;
     let _ = std::fs::remove_dir_all(&s.root);
 }
@@ -444,6 +457,11 @@ async fn f7_failed_start_ends_the_wait() {
         assert_eq!(got.results.len(), 1, "{got:?}");
         assert_eq!(got.results[0].status, ResultStatus::Failed);
         assert!(!got.results[0].last_message.is_empty(), "it says why");
+        assert!(
+            s.workbench
+                .read_session_result(&lead.id, &c.id, got.results[0].seq, 0)
+                .is_err()
+        );
         relay(&s, &lead.id, &got.text()).await;
         until("the answer is read", || !has_result(&s.workbench, &lead.id, &c.id)).await;
         end_relay(&s, &lead.id).await;
@@ -727,15 +745,144 @@ async fn a_slash_command_resumes_a_stopped_lead_alone_and_its_results_follow() {
 async fn a_long_last_message_is_cut_at_8_kib() {
     let s = setup("long", bounded());
     let lead = root_at_work(&s, new_root(&s.project, "relay Plan the release")).await;
-    let long = format!("recall {}", "z&".repeat(5_000));
+    let long = format!("recall z&{}end", "🙂é<&\"</nexus-session-result>\n".repeat(550));
     let c = start(&s, &lead.id, SessionAgent::Claude, "Builder", &long).await;
+    wait_for(&s.workbench, &c.id, |events| turn_ends(events).len() == 1).await;
+    assert!(
+        s.workbench
+            .read_session_result(&lead.id, &c.id, last_end(&s, &c.id), 0)
+            .is_err()
+    );
     let got = answer(&s, &lead.id, all(&[&c.id])).await;
-    let message = &got.results[0].last_message;
+    let result = &got.results[0];
+    let message = &result.last_message;
     assert!(message.starts_with("Message 1 of this session. Heard: recall z&"));
     assert!(message.ends_with("[Cut here: the rest is in that session's log.]"));
     assert!(escape(message).len() <= MAX_MESSAGE);
+    assert_eq!(got.text().matches("</nexus-session-result>").count(), 1);
+
+    let read = |seq, offset| s.workbench.read_session_result(&lead.id, &c.id, seq, offset);
+    let expected = format!("Message 1 of this session. Heard: {long}");
+    let before = s.workbench.events(&lead.id, 0).expect("parent events");
+    let mut rebuilt = String::new();
+    let mut offset = 0;
+    loop {
+        let page = read(result.seq, offset).expect("result page");
+        assert!(!page.text.is_empty() && page.text.len() <= MAX_RESULT_PAGE_BYTES);
+        rebuilt.push_str(&page.text);
+        let Some(next) = page.next_offset else { break };
+        assert_eq!(next, rebuilt.len());
+        offset = next;
+    }
+    assert_eq!(rebuilt, expected);
+    assert!(
+        has_result(&s.workbench, &lead.id, &c.id),
+        "reading keeps the receipt outstanding"
+    );
+    assert_eq!(s.workbench.events(&lead.id, 0).expect("parent events"), before);
+    let inside = expected.find('🙂').expect("multibyte text") + 1;
+    assert_eq!(
+        read(result.seq, inside).expect_err("inside a code point").code,
+        OrchCode::BadInput
+    );
+    assert_eq!(
+        read(result.seq, expected.len() + 1)
+            .expect_err("past the answer")
+            .message,
+        "The byte offset is past the end of the answer."
+    );
+    for invalid in [0, -1, result.seq - 1, result.seq + 1] {
+        assert_eq!(read(invalid, 0).expect_err("invalid sequence").code, OrchCode::BadInput);
+    }
+    assert_eq!(
+        s.workbench
+            .read_session_result(&c.id, &c.id, result.seq, 0)
+            .expect_err("unrelated caller")
+            .code,
+        OrchCode::NotYourSession
+    );
+
     relay(&s, &lead.id, &got.text()).await;
     until("the answer is read", || !has_result(&s.workbench, &lead.id, &c.id)).await;
+    s.workbench.send(&c.id, &long).await.expect("later person prompt");
+    let later = wait_for(&s.workbench, &c.id, |events| turn_ends(events).len() == 2).await;
+    assert!(read(turn_end_seqs(&later)[1], 0).is_err());
+    assert_eq!(
+        read(result.seq, 0).expect("stored original").text,
+        &expected[..expected.floor_char_boundary(MAX_RESULT_PAGE_BYTES)]
+    );
+    end_relay(&s, &lead.id).await;
+    wait_for(&s.workbench, &lead.id, |events| turn_ends(events).len() == 1).await;
+    let first_prompt = before
+        .iter()
+        .find(|row| matches!(row.event, WbEvent::User { from: None, .. }))
+        .expect("parent prompt");
+    s.workbench
+        .rewind_message(&lead.id, first_prompt.seq)
+        .await
+        .expect("rewind parent");
+    assert!(read(result.seq, 0).is_err());
+    s.workbench.shutdown().await;
+    let _ = std::fs::remove_dir_all(&s.root);
+}
+
+#[tokio::test]
+async fn a_result_message_allows_a_later_read_of_the_full_answer() {
+    let s = setup("long-result-message", bounded());
+    let lead = root(&s, new_root(&s.project, "Plan the release")).await;
+    let long = format!("recall {}", "&".repeat(2_000));
+    let child = start(&s, &lead.id, SessionAgent::Claude, "Builder", "Build it").await;
+    wait_for(&s.workbench, &lead.id, |events| turn_ends(events).len() == 2).await;
+    let first = last_end(&s, &child.id);
+    s.workbench
+        .message_child(&lead.id, &child.id, &long)
+        .await
+        .expect("parent message");
+    wait_for(&s.workbench, &lead.id, |events| turn_ends(events).len() == 3).await;
+    let seq = last_end(&s, &child.id);
+    let page = s
+        .workbench
+        .read_session_result(&lead.id, &child.id, seq, 0)
+        .expect("result message");
+    let store = Store::open(&s.root.join("workbench.sqlite3")).expect("store");
+    let stored = store
+        .reader()
+        .last_text(&child.id, first, seq)
+        .expect("read answer")
+        .expect("stored answer");
+    let next = page.next_offset.expect("more of the escaped answer");
+    assert_eq!(page.text.len(), next);
+    assert!(stored.starts_with(&page.text));
+    assert!(!has_result(&s.workbench, &lead.id, &child.id));
+    s.workbench
+        .revert_to_turn(&child.id, first)
+        .await
+        .expect("revert child");
+    assert!(s.workbench.read_session_result(&lead.id, &child.id, seq, 0).is_err());
+    s.workbench.shutdown().await;
+    let _ = std::fs::remove_dir_all(&s.root);
+}
+
+#[tokio::test]
+async fn a_truncated_first_result_from_a_persons_child_stays_private() {
+    let s = setup("private-result", bounded());
+    let lead = root_at_work(&s, new_root(&s.project, "relay Plan the release")).await;
+    let long = format!("recall {}", "&".repeat(4_000));
+    let child = s
+        .workbench
+        .start_person_child(&lead.id, &long)
+        .await
+        .expect("person child");
+    let got = answer(&s, &lead.id, all(&[&child.id])).await;
+    let result = &got.results[0];
+    assert!(result.last_message.contains("[Cut here:"));
+    assert_eq!(
+        s.workbench
+            .read_session_result(&lead.id, &child.id, result.seq, 0)
+            .expect_err("private result")
+            .code,
+        OrchCode::BadInput
+    );
     end_relay(&s, &lead.id).await;
     s.workbench.shutdown().await;
     let _ = std::fs::remove_dir_all(&s.root);

@@ -773,7 +773,10 @@ async fn reports_must_fit_whole_after_escaping() {
         .results
         .iter()
         .filter(|result| result.seq < 0)
-        .map(|result| &result.last_message)
+        .map(|result| {
+            assert!(s.workbench.read_session_result(&lead.id, &c.id, result.seq, 0).is_err());
+            &result.last_message
+        })
         .collect();
     assert_eq!(reports, [&exact_ascii, &exact_escaped]);
     cross::done(s).await;
