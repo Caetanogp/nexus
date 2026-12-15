@@ -1,6 +1,7 @@
 //! Inspect a complete MCP configuration without reading credentials or launching servers.
 
 mod input;
+pub mod proposal;
 mod validate;
 use validate::{validate_command, validate_url, variable};
 
@@ -141,18 +142,23 @@ fn draft(format: Format, name: String, entry: Entry) -> Result<McpDraft, Error> 
                 }
                 draft.secrets.push("Authorization".into());
             }
-            let mut seen = HashSet::new();
-            for header in &draft.secrets {
-                if header.is_empty()
-                    || !header.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b))
-                    || !seen.insert(header.to_ascii_lowercase())
-                {
-                    return Err(Error::InvalidCredentialName);
-                }
-            }
+            validate_header_names(&draft.secrets)?;
         }
     }
     Ok(draft)
+}
+
+fn validate_header_names(names: &[String]) -> Result<(), Error> {
+    let mut seen = HashSet::new();
+    for name in names {
+        if name.is_empty()
+            || !name.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b))
+            || !seen.insert(name.to_ascii_lowercase())
+        {
+            return Err(Error::InvalidCredentialName);
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]
