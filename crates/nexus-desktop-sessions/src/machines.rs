@@ -1380,6 +1380,9 @@ mod sshd;
 #[path = "machines/pull_sessions.rs"]
 mod pull_sessions;
 
+#[path = "machines/editor_target.rs"]
+mod editor_target;
+
 /// A page as [`remote_page`] reads it: its events, whether events exist before it, and the commands report carried
 /// past it.
 type RemotePage = (Vec<(i64, i64, WbEvent)>, bool, Option<(i64, Vec<String>)>);

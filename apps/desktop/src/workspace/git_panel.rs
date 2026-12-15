@@ -821,7 +821,7 @@ impl Workspace {
                     }),
             );
         }
-        body = body.child(self.render_editor_picker(session, panel, palette, cx));
+        body = body.children(self.render_editor_picker(session, panel, palette, cx));
         body = body.when_some(panel.problem.clone(), |body, problem| {
             body.child(
                 div()

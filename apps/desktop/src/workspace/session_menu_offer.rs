@@ -30,7 +30,9 @@ pub(super) enum MenuPlace {
 pub(super) struct MenuOffer {
     /// "Open": the stand-in row of a cloud session not read yet. A read row opens on a click.
     pub open: bool,
-    /// "Open in editor": a folder on this computer.
+    /// "Open in editor": a folder on this computer, or a server's folder over SSH in an editor that opens one
+    /// (`editors::remote_args`). Never a cloud machine's: the app reaches it with its own key at an address that
+    /// changes on each wake, which no editor can take (`machines/editor_target.rs`).
     pub open_editor: bool,
     /// Rename and Pin.
     pub change: bool,
