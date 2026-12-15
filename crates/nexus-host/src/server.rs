@@ -181,6 +181,8 @@ pub struct Heartbeat {
     pub agent_idle_since: Option<i64>,
     /// Unix ms: the person's last call. None if there was none since the host started.
     pub interacted_at: Option<i64>,
+    /// Unix ms: when the machine's next scheduled run is due. None when no schedule is on and timed.
+    pub next_run_at: Option<i64>,
 }
 
 impl Default for Hub {
@@ -672,10 +674,11 @@ impl Server {
         Ok(status)
     }
 
-    /// What a cloud machine's heartbeat sends: whether an agent works now, since when none has, and the person's last
-    /// call.
+    /// What a cloud machine's heartbeat sends: whether an agent works now, since when none has, the person's last
+    /// call, and when the next scheduled run is due.
     pub fn heartbeat(&self) -> Result<Heartbeat, String> {
         let threads = self.api.workbench().threads()?;
+        let next_run_at = self.api.workbench().next_schedule_at();
         let working_now = threads.iter().filter(|t| working(t.status)).count();
         let mut activity = self
             .hub
@@ -686,6 +689,7 @@ impl Server {
             busy: working_now > 0,
             agent_idle_since: activity.agent_idle_since(working_now, now_ms()),
             interacted_at: activity.interacted,
+            next_run_at,
         })
     }
 }

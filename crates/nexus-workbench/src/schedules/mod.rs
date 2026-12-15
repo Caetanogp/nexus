@@ -333,6 +333,15 @@ impl Schedule {
     }
 }
 
+/// The earliest time any turned-on schedule runs next. A schedule that is off, or runs only when started, has none.
+pub fn earliest_run(schedules: &[Schedule]) -> Option<i64> {
+    schedules
+        .iter()
+        .filter(|schedule| schedule.enabled)
+        .filter_map(|schedule| schedule.next_run_at)
+        .min()
+}
+
 /// The session id a run for `slot` gets: a second start of the same run finds the first's session.
 fn run_request_id(schedule_id: &str, slot: i64) -> String {
     uuid::Uuid::new_v5(
@@ -355,6 +364,14 @@ impl Workbench {
             .into_iter()
             .map(|schedule| self.schedule_view(schedule))
             .collect())
+    }
+
+    /// When the signed-in organization's next timed run on this machine is due (epoch milliseconds), if any. A cloud
+    /// machine's heartbeat sends it, so Gateway wakes the machine for it ([`earliest_run`]).
+    pub fn next_schedule_at(&self) -> Option<i64> {
+        let scope = self.config().scope;
+        let schedules = self.store().schedules(&scope).ok()?;
+        earliest_run(&schedules)
     }
 
     fn schedule_view(&self, schedule: Schedule) -> ScheduleView {
@@ -794,6 +811,23 @@ mod tests {
         assert!(text.starts_with(&schedule.prompt));
         assert!(text.contains("<webhook-payload>\n{\"ref\": \"main\"}\n</webhook-payload>"));
         assert!(text.contains("not from the person"));
+    }
+
+    #[test]
+    fn the_earliest_run_counts_only_turned_on_timed_schedules() {
+        let soon = hourly(THURSDAY);
+        let later = hourly(THURSDAY + HOUR);
+        let mut off = hourly(THURSDAY - HOUR);
+        off.enabled = false;
+        let manual = Schedule::build(input(When::Manual), "s_m".into(), None, None, THURSDAY, &Utc)
+            .unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(
+            earliest_run(&[later.clone(), soon, off.clone(), manual.clone()]),
+            Some(THURSDAY + HOUR)
+        );
+        assert_eq!(earliest_run(&[later]), Some(THURSDAY + 2 * HOUR));
+        assert_eq!(earliest_run(&[off, manual]), None);
+        assert_eq!(earliest_run(&[]), None);
     }
 
     #[test]

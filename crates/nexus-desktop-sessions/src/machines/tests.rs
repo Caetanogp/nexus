@@ -36,6 +36,8 @@ pub struct Host {
     pub memory: Vec<(Value, usize)>,
     /// `host_memory` is refused by the host (as an older host, or a failed write), and its copy is not taken.
     pub refuse_memory: bool,
+    /// The host's schedules, as `wb_schedules` lists them; `wb_schedule_save` and `wb_schedule_delete` change them.
+    pub schedules: Vec<Value>,
     events: Vec<Value>,
     /// The newest connection's push channel: pushes go here, as to the machine the app talks to now.
     client: Option<tokio::sync::mpsc::UnboundedSender<Value>>,
@@ -278,6 +280,29 @@ fn answer(fake: &Fake, call: &str, args: &Value) -> Result<Value, String> {
         "wb_project_scripts_set" => {
             host.scripts = args["scripts"].clone();
             Ok(host.scripts.clone())
+        }
+        // Schedules, kept as nexus-workbench's `schedules` keeps them: a save changes only what the input says.
+        "wb_schedules" => Ok(Value::Array(host.schedules.clone())),
+        "wb_schedule_save" => {
+            let id = args["scheduleId"].clone();
+            let saved = host
+                .schedules
+                .iter_mut()
+                .find(|schedule| schedule["id"] == id)
+                .ok_or("That schedule no longer exists.")?;
+            saved["enabled"] = args["schedule"]["enabled"].clone();
+            if saved["enabled"] == false {
+                saved["nextRunAt"] = Value::Null;
+            }
+            Ok(saved.clone())
+        }
+        "wb_schedule_delete" => {
+            let before = host.schedules.len();
+            host.schedules.retain(|schedule| schedule["id"] != args["scheduleId"]);
+            if host.schedules.len() == before {
+                return Err("That schedule no longer exists.".into());
+            }
+            Ok(Value::Null)
         }
         "wb_project_setup" => Ok(json!(host.project_setup)),
         "wb_project_setup_set" => {
