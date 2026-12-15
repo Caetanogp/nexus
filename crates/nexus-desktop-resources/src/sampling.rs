@@ -1,13 +1,20 @@
-//! Samples every process while the Resources page is open, on the background executor. The page holds the
-//! [`Sampling`] entity: when the page closes, the entity drops, its task with it, and sampling stops. Each sample
-//! keeps the processes in full for the session sheet ([`nexus_resources::breakdown`]) and adds a point to the ten
-//! minutes of history the sparklines read.
+//! Samples every process while a Resources page is open, on the background executor. One [`Sampling`] serves every
+//! window's page ([`Sampling::shared`]): the pages hold it, and when the last one closes, the entity drops, its task
+//! with it, and sampling stops. Each sample keeps the processes in full for the session sheet
+//! ([`nexus_resources::breakdown`]) and adds a point to the ten minutes of history the sparklines read.
+//!
+//! Sampling pauses while no Nexus window is visible (all minimised, hidden or covered), and primes again when one
+//! shows.
 
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 
-use gpui_kit::{AsyncApp, Context, EventEmitter, Task, WeakEntity};
+use futures::StreamExt as _;
+use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
+use gpui_kit::{
+    App, AppContext as _, AsyncApp, Context, Entity, EventEmitter, Global, Subscription, Task, WeakEntity, WindowId,
+};
 use nexus_resources::breakdown::{Usage, rolled_up};
 use nexus_resources::history::{History, Point};
 use nexus_resources::{ProcSample, Sampler, SystemUsage};
@@ -16,6 +23,8 @@ use nexus_resources::{ProcSample, Sampler, SystemUsage};
 pub const EVERY: Duration = Duration::from_secs(2);
 /// The first sample only primes the counters, so the second comes sooner.
 const PRIME: Duration = Duration::from_millis(700);
+/// While paused, how often the sampler looks again without a window's signal: a window opened since has no observer.
+const PAUSED_CHECK: Duration = nexus_desktop_services::wakeups::UNFOCUSED;
 
 /// The latest sample.
 #[derive(Clone, Debug, Default)]
@@ -32,17 +41,31 @@ pub struct Latest {
 pub enum SamplingEvent {
     /// A new sample landed.
     Sampled,
+    /// Sampling paused: no Nexus window is visible.
+    Paused,
+    /// A window showed again; the next sample primes the counters.
+    Resumed,
     /// Sampling stopped: this computer has no process table to read (not Linux), or reading it failed.
     Failed(String),
 }
 
-/// The page's sampler: started by [`Sampling::new`], stopped by dropping it.
+/// The app's one sampler, while a page holds it.
+struct SharedSampling(WeakEntity<Sampling>);
+
+impl Global for SharedSampling {}
+
+/// The pages' sampler: started by [`Sampling::new`], stopped by dropping it.
 pub struct Sampling {
     latest: Option<Latest>,
     history: History,
     /// Each subsession's parent (child → parent), from the app's session list.
     parents: Arc<HashMap<String, String>>,
     error: Option<String>,
+    paused: bool,
+    /// Each window's visibility observer.
+    windows: HashMap<WindowId, Subscription>,
+    /// Wakes the paused loop when a window shows.
+    wake: Option<UnboundedSender<()>>,
     _task: Option<Task<()>>,
 }
 
@@ -51,8 +74,21 @@ impl EventEmitter<SamplingEvent> for Sampling {}
 impl Sampling {
     pub fn new(cx: &mut Context<Self>) -> Self {
         let mut this = Self::idle();
-        this._task = Some(cx.spawn(async move |this, cx| Self::run(this, cx).await));
+        let (wake, woken) = unbounded();
+        this.wake = Some(wake);
+        this._task = Some(cx.spawn(async move |this, cx| Self::run(this, woken, cx).await));
         this
+    }
+
+    /// The app's sampler: the one another page holds, or a new one. Each window's page subscribes to it, so two
+    /// windows read `/proc` once.
+    pub fn shared(cx: &mut App) -> Entity<Self> {
+        if let Some(sampling) = cx.try_global::<SharedSampling>().and_then(|shared| shared.0.upgrade()) {
+            return sampling;
+        }
+        let sampling = cx.new(Self::new);
+        cx.set_global(SharedSampling(sampling.downgrade()));
+        sampling
     }
 
     /// A sampler that never samples: for tests and for a page drawn from given numbers.
@@ -62,19 +98,43 @@ impl Sampling {
             history: History::default(),
             parents: Arc::default(),
             error: None,
+            paused: false,
+            windows: HashMap::new(),
+            wake: None,
             _task: None,
         }
     }
 
-    async fn run(this: WeakEntity<Self>, cx: &mut AsyncApp) {
-        let mut sampler = Some(Sampler::new(None));
+    async fn run(this: WeakEntity<Self>, mut woken: UnboundedReceiver<()>, cx: &mut AsyncApp) {
+        let mut sampler = Some(Sampler::new(None).io_for_nexus_only());
         let mut wait = Duration::ZERO;
         loop {
             cx.background_executor().timer(wait).await;
+            let Ok((hidden, resumed)) = this.update(cx, |this, cx| {
+                this.watch_windows(cx);
+                let hidden = all_hidden(cx);
+                let resumed = this.paused && !hidden;
+                this.set_paused(hidden, cx);
+                (hidden, resumed)
+            }) else {
+                // The last page closed.
+                return;
+            };
+            if hidden {
+                // Signals from before the pause are stale.
+                while woken.try_recv().is_ok() {}
+                let check = Box::pin(cx.background_executor().timer(PAUSED_CHECK));
+                futures::future::select(woken.next(), check).await;
+                wait = Duration::ZERO;
+                continue;
+            }
             let Some(mut taken) = sampler.take() else { return };
+            if resumed {
+                // Rates across the pause would average over it: prime again.
+                taken.restart();
+            }
             let parents = match this.read_with(cx, |this, _| this.parents.clone()) {
                 Ok(parents) => parents,
-                // The page closed.
                 Err(_) => return,
             };
             let (taken, sampled) = cx
@@ -122,6 +182,44 @@ impl Sampling {
         }
     }
 
+    /// Observes each open window's visibility, so a window that shows wakes a paused sampler.
+    fn watch_windows(&mut self, cx: &mut Context<Self>) {
+        let open = cx.windows();
+        self.windows
+            .retain(|id, _| open.iter().any(|handle| handle.window_id() == *id));
+        let Some(wake) = &self.wake else { return };
+        for handle in open {
+            if self.windows.contains_key(&handle.window_id()) {
+                continue;
+            }
+            let wake = wake.clone();
+            let observed = handle.update(cx, |_, window, _| {
+                window.observe_window_visibility(move |visibility, _, _| {
+                    if visibility.is_visible() {
+                        wake.unbounded_send(()).ok();
+                    }
+                })
+            });
+            if let Ok(subscription) = observed {
+                self.windows.insert(handle.window_id(), subscription);
+            }
+        }
+    }
+
+    /// Pauses or resumes, and says so once per change.
+    pub fn set_paused(&mut self, paused: bool, cx: &mut Context<Self>) {
+        if self.paused == paused {
+            return;
+        }
+        self.paused = paused;
+        cx.emit(if paused {
+            SamplingEvent::Paused
+        } else {
+            SamplingEvent::Resumed
+        });
+        cx.notify();
+    }
+
     /// Keeps a sample as the latest and adds it to the history.
     pub fn land(&mut self, t: u64, system: SystemUsage, procs: Vec<ProcSample>, sessions: HashMap<String, Usage>) {
         self.history.push(Point {
@@ -159,66 +257,27 @@ impl Sampling {
         self.error.as_deref()
     }
 
-    /// Whether the sampler still runs: false once it is dropped by its page or stopped by an error.
+    /// Whether the sampler still runs: false once it is dropped by its page or stopped by an error. A paused
+    /// sampler still runs.
     pub fn running(&self) -> bool {
         self._task.is_some() && self.error.is_none()
     }
+
+    /// Whether sampling waits for a Nexus window to show: "Paused while Nexus is in the background".
+    pub fn paused(&self) -> bool {
+        self.paused
+    }
+}
+
+/// Whether the app has windows and none of them is visible. A window that cannot be read now counts as visible.
+fn all_hidden(cx: &mut App) -> bool {
+    let windows = cx.windows();
+    !windows.is_empty()
+        && windows
+            .into_iter()
+            .all(|handle| handle.update(cx, |_, window, _| !window.is_visible()).unwrap_or(false))
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use gpui_kit::{AppContext as _, TestAppContext};
-
-    #[gpui_kit::test]
-    async fn samples_this_computer_until_the_page_drops_it(cx: &mut TestAppContext) {
-        cx.executor().allow_parking();
-        let sampling = cx.new(Sampling::new);
-        // Real reads of /proc run on the background executor; give them real time.
-        for _ in 0..40 {
-            if sampling.read_with(cx, |sampling, _| {
-                sampling.latest().is_some() || sampling.error().is_some()
-            }) {
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(100));
-            cx.executor().advance_clock(Duration::from_millis(800));
-            cx.run_until_parked();
-        }
-        sampling.read_with(cx, |sampling, _| {
-            if cfg!(target_os = "linux") {
-                let latest = sampling.latest().expect("a sample on Linux");
-                assert!(latest.system.cpus > 0);
-                assert!(latest.procs.iter().any(|process| process.pid == std::process::id()));
-                assert_eq!(sampling.history().len(), 1);
-            } else {
-                assert!(sampling.error().is_some());
-            }
-        });
-        drop(sampling);
-        cx.run_until_parked();
-    }
-
-    #[gpui_kit::test]
-    fn a_landed_sample_is_the_latest_and_in_the_history(cx: &mut TestAppContext) {
-        let sampling = cx.new(|_| Sampling::idle());
-        sampling.update(cx, |sampling, _| {
-            let usage = Usage {
-                rss_mb: 300,
-                ..Usage::default()
-            };
-            sampling.land(
-                1_000,
-                SystemUsage {
-                    cpu_busy: 40.0,
-                    ..SystemUsage::default()
-                },
-                Vec::new(),
-                HashMap::from([("t_a".to_string(), usage)]),
-            );
-            assert_eq!(sampling.latest().map(|latest| latest.sessions["t_a"].rss_mb), Some(300));
-            assert_eq!(sampling.history().cpu_last_minute(), Some(40.0));
-            assert!(!sampling.running());
-        });
-    }
-}
+#[path = "sampling_tests.rs"]
+mod tests;
