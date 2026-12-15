@@ -446,7 +446,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let view = super::super::View::Code(super::super::code_view::CodeView::new(session.into(), window, cx));
+        let view = super::super::View::Code(crate::workspace::code_view::new_code_view(session.into(), window, cx));
         self.set_view(view, cx);
         self.side.scope = Some(Scope::Session(session.into()));
         self.side.tool = Tool::Files;

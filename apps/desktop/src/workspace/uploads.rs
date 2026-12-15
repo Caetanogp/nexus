@@ -258,12 +258,16 @@ mod tests {
     /// ahead of it, as a message the core did not take does (`unsent`). It dropped the sent text.
     #[gpui_kit::test]
     fn a_cancel_keeps_the_sent_text_ahead_of_what_was_typed_since(cx: &mut gpui_kit::TestAppContext) {
-        use super::super::{View, code_view::CodeView};
+        use super::super::View;
         use nexus_workbench::attachment_upload::Outcome;
 
         let (workspace, cx) = workspace(cx);
         workspace.update_in(cx, |workspace, window, cx| {
-            workspace.view = View::Code(CodeView::new("thread-1".into(), window, cx));
+            workspace.view = View::Code(crate::workspace::code_view::new_code_view(
+                "thread-1".into(),
+                window,
+                cx,
+            ));
             workspace
                 .composer
                 .text
@@ -319,7 +323,7 @@ mod tests {
     /// upload with it. It stayed "sending" for good, and every later send said "Files are still sending".
     #[gpui_kit::test]
     fn a_start_that_fails_before_its_upload_ends_the_upload(cx: &mut gpui_kit::TestAppContext) {
-        use super::super::{View, code_view::CodeView};
+        use super::super::View;
         use crate::code_run::CodeEvent;
 
         let (workspace, cx) = workspace(cx);
@@ -330,7 +334,7 @@ mod tests {
                 ..Draft::default()
             };
             let new = workspace.new_session("project".into(), "start here".into(), draft.clone());
-            let view = CodeView::pending(new, window, cx);
+            let view = crate::workspace::code_view::pending_code_view(new, window, cx);
             let id = view.id.clone();
             workspace.view = View::Code(view);
             workspace.uploading = Some(super::Uploading {

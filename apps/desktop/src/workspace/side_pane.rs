@@ -1091,7 +1091,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let view = View::Code(super::code_view::CodeView::new(session.into(), window, cx));
+        let view = View::Code(crate::workspace::code_view::new_code_view(session.into(), window, cx));
         self.set_view(view, cx);
         self.side.scope = Some(Scope::Session(session.into()));
         self.side.tool = Tool::Browser;
@@ -3585,7 +3585,7 @@ mod pending_tests {
     #[gpui_kit::test]
     fn restored_routes_do_not_spawn_home_shells_while_metadata_is_delayed(cx: &mut TestAppContext) {
         let _agents = crate::code_run::fixture_agents(Vec::new());
-        use crate::workspace::{code_view::CodeView, machine_source::MachineSource};
+        use crate::workspace::machine_source::MachineSource;
         cx.update(gpui_kit::init);
         let gateway = crate::gateway::Gateway::for_view_test(crate::code_run::runtime());
         let (_, events) = futures::channel::mpsc::unbounded();
@@ -3614,7 +3614,11 @@ mod pending_tests {
                 workspace.view = if project {
                     View::NewCode
                 } else {
-                    View::Code(CodeView::new("delayed-thread".into(), window, cx))
+                    View::Code(crate::workspace::code_view::new_code_view(
+                        "delayed-thread".into(),
+                        window,
+                        cx,
+                    ))
                 };
                 workspace.journal.places = vec![if project {
                     super::super::Place::NewCode
@@ -3662,7 +3666,7 @@ mod pending_tests {
     #[gpui_kit::test]
     fn pending_sessions_keep_project_tools_without_polling_a_draft_id(cx: &mut TestAppContext) {
         use crate::code_run::NewSession;
-        use crate::workspace::{code_view::CodeView, machine_source::MachineSource};
+        use crate::workspace::machine_source::MachineSource;
         use nexus_workbench::event::{SessionAgent, Via};
 
         let _agents = crate::code_run::fixture_agents(Vec::new());
@@ -3684,7 +3688,7 @@ mod pending_tests {
             workspace
         });
         workspace.update_in(cx, |workspace, window, cx| {
-            workspace.view = View::Code(CodeView::pending(
+            workspace.view = View::Code(crate::workspace::code_view::pending_code_view(
                 NewSession {
                     project_id: "project".into(),
                     agent: SessionAgent::Codex,
@@ -3725,7 +3729,7 @@ mod pending_tests {
     #[gpui_kit::test]
     fn a_draft_sessions_terminal_is_drawn_as_its_commands(cx: &mut TestAppContext) {
         use crate::code_run::NewSession;
-        use crate::workspace::{code_view::CodeView, machine_source::MachineSource};
+        use crate::workspace::machine_source::MachineSource;
         use nexus_workbench::event::{SessionAgent, Via};
 
         let _agents = crate::code_run::fixture_agents(Vec::new());
@@ -3753,7 +3757,7 @@ mod pending_tests {
         });
         workspace.update_in(cx, |_, window, _| window.activate_window());
         workspace.update_in(cx, |workspace, window, cx| {
-            workspace.view = View::Code(CodeView::pending(
+            workspace.view = View::Code(crate::workspace::code_view::pending_code_view(
                 NewSession {
                     project_id: "project".into(),
                     agent: SessionAgent::Codex,

@@ -1,8 +1,8 @@
 //! Headless: the Overview tab's layout. A quiet session shows its lead and a note, never "Nothing open". A waiting
 //! agent gets a card on top. Many background commands fold under "N more", and the keys skip the folded ones.
 use super::*;
+use crate::workspace::machine_source::MachineSource;
 use crate::workspace::side_pane::Tool;
-use crate::workspace::{code_view::CodeView, machine_source::MachineSource};
 use core::prelude::v1::test;
 use gpui_kit::{TestAppContext, VisualTestContext};
 
@@ -29,7 +29,7 @@ fn overview(events: Vec<WbEvent>, cx: &mut TestAppContext) -> (Entity<Workspace>
         workspace.code = None;
         workspace.runner = None;
         workspace.auth = crate::workspace::Auth::SignedIn;
-        let mut view = CodeView::new(ID.into(), window, cx);
+        let mut view = crate::workspace::code_view::new_code_view(ID.into(), window, cx);
         view.loaded = true;
         workspace.view = View::Code(view);
         workspace.side.fixture_session(ID);

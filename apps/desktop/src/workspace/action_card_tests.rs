@@ -10,7 +10,6 @@ use crate::code::CodeProject;
 use crate::code::cloud_children::tests::session;
 use crate::workspace::View;
 use crate::workspace::card_input::Repeat;
-use crate::workspace::code_view::CodeView;
 use crate::workspace::machine_source::MachineSource;
 
 fn with_card(cx: &mut TestAppContext, exercise: impl FnOnce(Entity<Workspace>, &mut VisualTestContext)) -> Vec<Value> {
@@ -68,7 +67,7 @@ fn with_runner(
         );
         workspace.code_state.run_fixtures.insert("other".into(), runs.clone());
         workspace.code_state.run_fixtures.insert("lead".into(), runs);
-        let mut view = CodeView::new("lead".into(), window, cx);
+        let mut view = crate::workspace::code_view::new_code_view("lead".into(), window, cx);
         view.loaded = true;
         workspace.view = View::Code(view);
         workspace
@@ -157,7 +156,7 @@ fn stale_key_cannot_decline_the_next_request(cx: &mut TestAppContext) {
 fn the_same_request_id_in_another_session_cannot_take_the_answer(cx: &mut TestAppContext) {
     let answers = with_card(cx, |workspace, cx| {
         workspace.update_in(cx, |workspace, window, cx| {
-            workspace.view = View::Code(CodeView::new("other".into(), window, cx));
+            workspace.view = View::Code(crate::workspace::code_view::new_code_view("other".into(), window, cx));
         });
         cx.simulate_keystrokes("ctrl-enter");
     });

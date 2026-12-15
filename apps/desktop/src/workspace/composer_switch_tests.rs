@@ -1,7 +1,7 @@
 //! Switching sessions draws the composer at its own height on the first frame: no squash while the new session's area
 //! is measured, and no row over the text opening or closing from the last session's.
 
-use crate::workspace::{View, Workspace, code_view::CodeView, machine_source::MachineSource};
+use crate::workspace::{View, Workspace, machine_source::MachineSource};
 use gpui_kit::prelude::*;
 use gpui_kit::{
     Context, Entity, IntoElement, ParentElement, Pixels, Render, Styled, TestAppContext, VisualTestContext, Window,
@@ -35,7 +35,11 @@ fn workspace(cx: &mut TestAppContext) -> (Entity<Workspace>, &mut VisualTestCont
                 window,
                 cx,
             );
-            workspace.view = View::Code(CodeView::new("session-a".into(), window, cx));
+            workspace.view = View::Code(crate::workspace::code_view::new_code_view(
+                "session-a".into(),
+                window,
+                cx,
+            ));
             workspace
         });
         cx.observe(&workspace, |_, _, cx| cx.notify()).detach();
@@ -49,7 +53,7 @@ fn workspace(cx: &mut TestAppContext) -> (Entity<Workspace>, &mut VisualTestCont
 fn switch(workspace: &Entity<Workspace>, id: &str, cx: &mut VisualTestContext) {
     workspace.update_in(cx, |workspace, window, cx| {
         workspace.reset_chat(cx);
-        workspace.view = View::Code(CodeView::new(id.into(), window, cx));
+        workspace.view = View::Code(crate::workspace::code_view::new_code_view(id.into(), window, cx));
         cx.notify();
     });
 }

@@ -9,7 +9,6 @@ use serde_json::{Value, json};
 
 use super::{NOT_CONFIRMED, STOPPING};
 use crate::code::{CodeProject, Status};
-use crate::workspace::code_view::CodeView;
 use crate::workspace::machine_source::MachineSource;
 use crate::workspace::runs::Runs;
 use crate::workspace::{Auth, View, Workspace};
@@ -85,7 +84,7 @@ fn fixture<'a>(cx: &'a mut TestAppContext, machine: &Machine) -> (Entity<Workspa
             empty_workspace: false,
         }];
         workspace.code_state.run_fixtures.insert(ID.into(), runs);
-        let mut view = CodeView::new(ID.into(), window, cx);
+        let mut view = crate::workspace::code_view::new_code_view(ID.into(), window, cx);
         view.loaded = true;
         workspace.view = View::Code(view);
         workspace

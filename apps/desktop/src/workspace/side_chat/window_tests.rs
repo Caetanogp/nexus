@@ -1,7 +1,7 @@
 //! A side chat with the window that shows it: creation, rebinding, its file chips and dictation. Its own lifecycle
 //! tests are in `crates/nexus-desktop-side-chat/src/lifecycle_tests.rs`.
 use super::{SideChat, Workspace};
-use crate::workspace::{View, code_view::CodeView};
+use crate::workspace::View;
 use gpui_kit::{AppContext, Context, Task, TestAppContext, Window};
 use nexus_desktop_side_chat::fakes::{Rpc, attachment, summary};
 use serde_json::json;
@@ -30,7 +30,7 @@ fn workspace(
     workspace.auth = crate::workspace::Auth::SignedIn;
     workspace.side.side_chat_fixture_runs = Some(rpc.runs(source));
     workspace.side.side_chat_fixture_guard = Some(Rc::new(move || valid.get()));
-    workspace.view = View::Code(CodeView::new("parent".into(), window, cx));
+    workspace.view = View::Code(crate::workspace::code_view::new_code_view("parent".into(), window, cx));
     workspace
 }
 
@@ -236,7 +236,11 @@ fn side_chat_close_receipt_reaches_the_replacement_workspace_subscription(cx: &m
     cx.run_until_parked();
     let (workspace, cx) = cx.add_window_view(|window, cx| workspace(window, cx, &rpc, "machine", valid.clone()));
     workspace.update_in(cx, |workspace, window, cx| {
-        workspace.view = View::Code(CodeView::new("other-parent".into(), window, cx));
+        workspace.view = View::Code(crate::workspace::code_view::new_code_view(
+            "other-parent".into(),
+            window,
+            cx,
+        ));
         workspace.restore_private_terminals(saved, window, cx);
     });
     cx.run_until_parked();

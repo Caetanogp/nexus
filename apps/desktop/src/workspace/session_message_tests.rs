@@ -3,7 +3,6 @@
 
 use super::*;
 use crate::code::Transcript;
-use crate::workspace::code_view::CodeView;
 use crate::workspace::machine_source::MachineSource;
 use crate::workspace::overlay::OverlaySlot;
 use base64::{Engine as _, engine::general_purpose::STANDARD};
@@ -56,7 +55,7 @@ fn fixture_with<'a>(
         workspace._code_poll = Task::ready(());
         workspace.runner = None;
         workspace.code = None;
-        let mut view = CodeView::new(SESSION.into(), window, cx);
+        let mut view = crate::workspace::code_view::new_code_view(SESSION.into(), window, cx);
         view.loaded = true;
         workspace.view = View::Code(view);
         workspace.side.fixture_session(SESSION);

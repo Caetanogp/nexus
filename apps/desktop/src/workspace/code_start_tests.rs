@@ -1,5 +1,5 @@
 //! A Code session start is named by its draft view (`draft-N`): only its own answer moves it.
-use super::{View, Workspace, code_view::CodeView, machine_source::MachineSource};
+use super::{View, Workspace, machine_source::MachineSource};
 use crate::code_run::{CodeEvent, NewSession};
 use gpui_kit::{Entity, Task, TestAppContext, VisualTestContext};
 use nexus_workbench::event::{SessionAgent, Via};
@@ -24,7 +24,7 @@ fn starting(cx: &mut TestAppContext) -> (Entity<Workspace>, &mut VisualTestConte
         workspace
     });
     let draft = workspace.update_in(cx, |workspace, window, cx| {
-        let view = CodeView::pending(
+        let view = crate::workspace::code_view::pending_code_view(
             NewSession {
                 project_id: "project".into(),
                 agent: SessionAgent::Claude,

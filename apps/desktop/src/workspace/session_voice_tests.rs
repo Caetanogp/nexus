@@ -6,7 +6,6 @@ use super::*;
 use crate::code::{Block, Transcript};
 use crate::voice::VoiceSummary;
 use crate::voice::call::{VoiceTurn, Who};
-use crate::workspace::code_view::CodeView;
 use crate::workspace::machine_source::MachineSource;
 use core::prelude::v1::test;
 use nexus_workbench::event::{VoiceCall, WbEvent};
@@ -88,7 +87,7 @@ fn a_session_draws_its_voice_calls_card(cx: &mut TestAppContext) {
         workspace._code_poll = Task::ready(());
         workspace.runner = None;
         workspace.code = None;
-        let mut view = CodeView::new(SESSION.into(), window, cx);
+        let mut view = crate::workspace::code_view::new_code_view(SESSION.into(), window, cx);
         view.loaded = true;
         workspace.view = View::Code(view);
         workspace.side.fixture_session(SESSION);
@@ -310,7 +309,7 @@ fn a_spoken_turn_reaches_a_session_at_rest_as_typed(cx: &mut TestAppContext) {
             empty_workspace: false,
         }];
         workspace.code_state.run_fixtures.insert(SESSION.into(), runs);
-        let mut view = CodeView::new(SESSION.into(), window, cx);
+        let mut view = crate::workspace::code_view::new_code_view(SESSION.into(), window, cx);
         view.loaded = true;
         view.last_seq = 4;
         workspace.view = View::Code(view);
@@ -397,7 +396,7 @@ fn a_new_sessions_call_moves_into_the_session_its_first_turn_starts(cx: &mut Tes
             text: "Fix the flaky test".into(),
             attachments: Default::default(),
         };
-        let view = CodeView::pending(new, window, cx);
+        let view = crate::workspace::code_view::pending_code_view(new, window, cx);
         let draft = view.id.clone();
         workspace.set_view(View::Code(view), cx);
         workspace.code_state.voice.bring_back(aside, &draft, cx);

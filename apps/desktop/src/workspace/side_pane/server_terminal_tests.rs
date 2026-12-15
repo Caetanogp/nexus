@@ -9,7 +9,6 @@ use serde_json::Value;
 use super::super::{Scope, Tool};
 use super::*;
 use crate::workspace::View;
-use crate::workspace::code_view::CodeView;
 use crate::workspace::machine_source::MachineSource;
 
 const ID: &str = "server-session";
@@ -55,7 +54,7 @@ fn fixture<'a>(
         workspace._code_poll = gpui_kit::Task::ready(());
         workspace.code = None;
         workspace.runner = None;
-        workspace.view = View::Code(CodeView::new(ID.into(), window, cx));
+        workspace.view = View::Code(crate::workspace::code_view::new_code_view(ID.into(), window, cx));
         workspace.side.terminal_factory = TerminalSet::for_view_test;
         workspace.side.server_set_factory = TerminalSet::server_for_view_test;
         workspace.side.server_shells = shells;

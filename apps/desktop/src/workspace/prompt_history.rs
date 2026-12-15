@@ -4,7 +4,7 @@
 use gpui_kit::{Context, Window};
 
 use super::{View, Workspace};
-pub(super) use crate::models::prompt_history::{Caret, Walk, recall, sent_prompts};
+pub(super) use crate::models::prompt_history::{Caret, recall, sent_prompts};
 
 impl Workspace {
     /// Up (`down` false) or Down in the composer of an open Code session: one step through the messages the person

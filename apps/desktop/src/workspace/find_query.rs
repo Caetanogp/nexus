@@ -7,4 +7,4 @@
 //!
 //! The query lives in the code-view crate (`nexus_desktop_code_view::find_query`); this path re-exports it.
 
-pub(crate) use nexus_desktop_code_view::find_query::{FindOptions, Query};
+pub(crate) use nexus_desktop_code_view::find_query::Query;

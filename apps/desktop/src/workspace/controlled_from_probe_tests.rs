@@ -1,6 +1,6 @@
 //! The open session is asked who controlled it from the events that change what it asks about, not while drawing.
 
-use super::super::{View, Workspace, code_view::CodeView, runs::Runs};
+use super::super::{View, Workspace, runs::Runs};
 use super::{ASK_GAP, state};
 use futures::channel::oneshot;
 use gpui_kit::{Context, Entity, Task, TestAppContext, VisualTestContext, Window};
@@ -72,7 +72,7 @@ fn list(workspace: &mut Workspace, updated: i64) {
 fn open(workspace: &mut Workspace, asks: &Asks, window: &mut Window, cx: &mut Context<Workspace>) {
     workspace.code_state.run_fixtures.insert(ID.into(), asks.runs());
     list(workspace, 1);
-    let view = CodeView::new(ID.into(), window, cx);
+    let view = crate::workspace::code_view::new_code_view(ID.into(), window, cx);
     workspace.set_view(View::Code(view), cx);
 }
 

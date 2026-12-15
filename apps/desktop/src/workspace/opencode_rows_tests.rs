@@ -263,7 +263,7 @@ fn an_open_session_lists_only_the_route_it_runs(cx: &mut TestAppContext) {
                 .all(|row| row.id != DEEPSEEK)
         );
         // An open Code session keeps its route's rows too, with its model menu closed.
-        workspace.view = View::Code(crate::workspace::code_view::CodeView::new("open".into(), window, cx));
+        workspace.view = View::Code(crate::workspace::code_view::new_code_view("open".into(), window, cx));
         assert_eq!(workspace.opencode_sets(), RowSets::Route);
         // A new session lists both sets where OpenCode runs local sessions, and only its route's set elsewhere.
         workspace.view = View::NewCode;

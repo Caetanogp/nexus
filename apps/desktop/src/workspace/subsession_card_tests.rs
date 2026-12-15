@@ -12,7 +12,6 @@ use serde_json::json;
 use super::Cards;
 use crate::code::{Block, Transcript};
 use crate::workspace::code_folds::in_run;
-use crate::workspace::code_view::CodeView;
 use crate::workspace::machine_source::MachineSource;
 use crate::workspace::{View, Workspace};
 
@@ -201,7 +200,7 @@ fn open(cx: &mut TestAppContext, events: Vec<WbEvent>) -> &mut VisualTestContext
         workspace._code_poll = Task::ready(());
         workspace.runner = None;
         workspace.code = None;
-        let mut view = CodeView::new(PARENT.into(), window, cx);
+        let mut view = crate::workspace::code_view::new_code_view(PARENT.into(), window, cx);
         view.loaded = true;
         workspace.view = View::Code(view);
         workspace.side.fixture_session(PARENT);

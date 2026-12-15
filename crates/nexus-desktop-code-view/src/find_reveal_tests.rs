@@ -3,10 +3,10 @@
 use std::collections::{HashMap, HashSet};
 
 use super::{Open, Opening, Shown, drawn_output, openings, past_preview};
-use crate::code::{Block, ToolCall, ToolOutput};
-use crate::workspace::code_find::{FindMatch, Part};
-use crate::workspace::code_folds::{self, Key, Place};
-use crate::workspace::find_query::{FindOptions, Query};
+use crate::find::{FindMatch, Part};
+use crate::find_query::{FindOptions, Query};
+use nexus_desktop_sessions::code::{Block, ToolCall, ToolOutput};
+use nexus_desktop_sessions::code_folds::{self, Key, Place};
 
 /// A transcript and the rows open in it, as a `CodeView` holds them.
 #[derive(Default)]

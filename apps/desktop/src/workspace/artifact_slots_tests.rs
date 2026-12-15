@@ -3,7 +3,6 @@
 
 use gpui_kit::{Entity, TestAppContext, VisualTestContext};
 
-use super::code_view::CodeView;
 use super::machine_source::MachineSource;
 use super::{View, Workspace};
 use crate::gateway::ChatText;
@@ -24,7 +23,7 @@ fn workspace(cx: &mut TestAppContext) -> (Entity<Workspace>, &mut VisualTestCont
 /// Show session `id`, as the sidebar does, and let the Workbench follow it.
 fn show_session(workspace: &Entity<Workspace>, id: &str, cx: &mut VisualTestContext) {
     workspace.update_in(cx, |workspace, window, cx| {
-        workspace.view = View::Code(CodeView::new(id.into(), window, cx));
+        workspace.view = View::Code(crate::workspace::code_view::new_code_view(id.into(), window, cx));
         workspace.sync_side(window, cx);
     });
 }

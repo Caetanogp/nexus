@@ -5776,6 +5776,7 @@ dependencies = [
  "nexus-desktop-models",
  "nexus-desktop-services",
  "nexus-desktop-sessions",
+ "nexus-desktop-setup",
  "nexus-desktop-ui",
  "nexus-workbench",
  "regex",

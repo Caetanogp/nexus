@@ -7,7 +7,7 @@ use gpui_kit::{
 use super::{QUEUE_LINE, QueueRow};
 use crate::code::Block;
 use crate::palette::{Palette, ThemeChoice};
-use crate::workspace::{View, Workspace, code_view::CodeView, machine_source::MachineSource};
+use crate::workspace::{View, Workspace, machine_source::MachineSource};
 
 const LONG: &str = "check the side chat too\nkeep the grip on the first line\nand never open a dragged row";
 
@@ -51,7 +51,7 @@ fn workspace(cx: &mut TestAppContext) -> (Entity<Workspace>, &mut VisualTestCont
                 }),
             );
             workspace.code_state.run_fixtures.insert("hover".into(), runs);
-            let mut view = CodeView::new("hover".into(), window, cx);
+            let mut view = crate::workspace::code_view::new_code_view("hover".into(), window, cx);
             view.blocks = vec![
                 Block::Queued {
                     seq: 7,

@@ -4,9 +4,7 @@
 
 use super::code_nav::prompt_stops;
 use super::code_view::CodeView;
-pub(super) use nexus_desktop_code_view::scrollback::{
-    Scrollback, jump_face, pinned_row, pinned_stop, prompt_line, render_pinned,
-};
+pub(super) use nexus_desktop_code_view::scrollback::{jump_face, pinned_row, pinned_stop, prompt_line, render_pinned};
 
 /// The prompt pinned over the top of `view`'s list, and its item, while it scrolled out of view. None while find's bar
 /// or "Loading earlier…" sits there.

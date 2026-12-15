@@ -4,7 +4,6 @@
 use nexus_workbench::app_actions::WindowCommand;
 use serde_json::json;
 
-use super::code_view::CodeView;
 use super::gateway_chat::tests::{Probe, fixture};
 use super::{SettingsSection, View, Workspace};
 use crate::pages::PageId;
@@ -27,7 +26,7 @@ fn register(workspace: &Entity<Workspace>, cx: &mut VisualTestContext, probe: &P
 
 fn show_session(workspace: &Entity<Workspace>, cx: &mut VisualTestContext, id: &str) {
     workspace.update_in(cx, |workspace, window, cx| {
-        workspace.view = View::Code(CodeView::new(id.into(), window, cx));
+        workspace.view = View::Code(crate::workspace::code_view::new_code_view(id.into(), window, cx));
     });
 }
 

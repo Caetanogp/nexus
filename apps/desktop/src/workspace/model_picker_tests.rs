@@ -372,7 +372,7 @@ fn an_existing_code_session_offers_both_agents_without_applying_an_unconfirmed_s
             empty_workspace: false,
         }];
         workspace.code_form.project = Some("unrelated-remote-project".into());
-        let mut view = crate::workspace::code_view::CodeView::new("picker-session".into(), window, cx);
+        let mut view = crate::workspace::code_view::new_code_view("picker-session".into(), window, cx);
         view.dock.menu = Some(crate::workspace::code_dock::Menu::Model);
         workspace.view = View::Code(view);
         workspace.prepare_model_search(window, cx);
@@ -503,7 +503,7 @@ fn session_picker_lists_only_agents_its_session_can_switch_to(cx: &mut TestAppCo
         }];
         workspace.code_form.project = Some("unrelated-remote-project".into());
         let mut listed = |id: &str, window: &mut gpui_kit::Window, cx: &mut gpui_kit::Context<Workspace>| {
-            let mut view = crate::workspace::code_view::CodeView::new(id.into(), window, cx);
+            let mut view = crate::workspace::code_view::new_code_view(id.into(), window, cx);
             view.dock.menu = Some(crate::workspace::code_dock::Menu::Model);
             workspace.view = View::Code(view);
             workspace.prepare_model_search(window, cx);
@@ -762,7 +762,7 @@ fn permissions_keep_an_open_sessions_model_and_reasoning_moves_it(cx: &mut TestA
         }))
         .expect("fixture thread");
         workspace.code_list.archived = vec![crate::code::CodeSession::of(thread)];
-        let mut view = crate::workspace::code_view::CodeView::new("panel-session".into(), window, cx);
+        let mut view = crate::workspace::code_view::new_code_view("panel-session".into(), window, cx);
         view.dock.menu = Some(crate::workspace::code_dock::Menu::Model);
         workspace.view = View::Code(view);
         workspace.prepare_model_search(window, cx);
@@ -1045,7 +1045,7 @@ fn cross_agent_confirmation_cancel_and_confirm_use_the_same_session_and_original
         }))
         .expect("summary");
         workspace.code_list.archived = vec![crate::code::CodeSession::of(summary)];
-        let mut view = crate::workspace::code_view::CodeView::new("switch-ui-session".into(), window, cx);
+        let mut view = crate::workspace::code_view::new_code_view("switch-ui-session".into(), window, cx);
         view.dock.menu = Some(crate::workspace::code_dock::Menu::Model);
         workspace.view = View::Code(view);
         prepare(workspace, window, cx);
@@ -1403,7 +1403,7 @@ fn existing_nexus_picker(cx: &mut TestAppContext, source: Source, machine: Optio
                 check_started: Some(std::time::Instant::now()),
             });
         }
-        let mut view = crate::workspace::code_view::CodeView::new(id.into(), window, cx);
+        let mut view = crate::workspace::code_view::new_code_view(id.into(), window, cx);
         view.dock.menu = Some(Menu::Model);
         workspace.view = View::Code(view);
         workspace.prepare_model_search(window, cx);
@@ -1562,7 +1562,7 @@ fn cloud_codex_refused_plan_keeps_confirmation_even_with_skip_notice(cx: &mut Te
             added_at: 0,
             empty_workspace: false,
         }];
-        let mut view = crate::workspace::code_view::CodeView::new(id.into(), window, cx);
+        let mut view = crate::workspace::code_view::new_code_view(id.into(), window, cx);
         view.dock.menu = Some(Menu::Model);
         workspace.view = View::Code(view);
 

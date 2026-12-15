@@ -1,6 +1,6 @@
 //! Headless tests of production GPUI pane paths. Settings use isolated test folders; agents never start.
 use super::*;
-use crate::workspace::{Auth, code_view::CodeView, machine_source::MachineSource};
+use crate::workspace::{Auth, machine_source::MachineSource};
 use core::prelude::v1::test;
 use gpui_kit::{Focusable, TestAppContext, VisualTestContext};
 use std::sync::Arc;
@@ -24,7 +24,7 @@ fn fixture<'a>(cx: &'a mut TestAppContext, id: &str) -> (Entity<Workspace>, &'a 
         workspace.code = None;
         workspace.runner = None;
         workspace.auth = Auth::SignedIn;
-        let mut view = CodeView::new(id.into(), window, cx);
+        let mut view = crate::workspace::code_view::new_code_view(id.into(), window, cx);
         view.loaded = true;
         workspace.view = View::Code(view);
         workspace.side.scope = Some(Scope::Session(id.into()));
@@ -376,7 +376,7 @@ fn a_landed_edit_opens_in_the_workbench_without_a_frame(cx: &mut TestAppContext)
 }
 
 fn switch_session(this: &mut Workspace, id: &str, window: &mut Window, cx: &mut Context<Workspace>) {
-    let mut view = CodeView::new(id.into(), window, cx);
+    let mut view = crate::workspace::code_view::new_code_view(id.into(), window, cx);
     view.loaded = true;
     this.view = View::Code(view);
     this.sync_side(window, cx);

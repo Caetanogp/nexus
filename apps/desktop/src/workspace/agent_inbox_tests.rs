@@ -11,7 +11,6 @@ use serde_json::Value;
 
 use crate::code::{Block, CodeProject, Transcript};
 use crate::palette::{Palette, ThemeChoice};
-use crate::workspace::code_view::CodeView;
 use crate::workspace::machine_source::MachineSource;
 use crate::workspace::runs::Runs;
 use crate::workspace::session_keys::tests::session;
@@ -64,7 +63,7 @@ fn workspace(cx: &mut TestAppContext) -> (Entity<Workspace>, &mut VisualTestCont
             }),
         );
         workspace.code_state.run_fixtures.insert(SESSION.into(), runs);
-        let mut view = CodeView::new(SESSION.into(), window, cx);
+        let mut view = crate::workspace::code_view::new_code_view(SESSION.into(), window, cx);
         view.loaded = true;
         workspace.view = View::Code(view);
         workspace.side.fixture_session(SESSION);
@@ -95,7 +94,7 @@ fn drawn(cx: &mut TestAppContext) -> (Entity<Workspace>, &mut VisualTestContext)
         workspace._code_poll = gpui_kit::Task::ready(());
         workspace.runner = None;
         workspace.code = None;
-        let mut view = CodeView::new(SESSION.into(), window, cx);
+        let mut view = crate::workspace::code_view::new_code_view(SESSION.into(), window, cx);
         view.loaded = true;
         workspace.view = View::Code(view);
         workspace.side.fixture_session(SESSION);

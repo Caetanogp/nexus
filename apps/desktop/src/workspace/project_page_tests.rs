@@ -128,7 +128,7 @@ fn the_page_over_a_session_hides_the_workbench_overview(cx: &mut TestAppContext)
     let (workspace, backend, cx) = fixture(cx);
     gateway(&workspace, &backend, "acme", cx);
     workspace.update_in(cx, |workspace, window, cx| {
-        let mut view = super::code_view::CodeView::new("s1".into(), window, cx);
+        let mut view = crate::workspace::code_view::new_code_view("s1".into(), window, cx);
         view.loaded = true;
         workspace.view = super::View::Code(view);
         workspace.side.fixture_session("s1");

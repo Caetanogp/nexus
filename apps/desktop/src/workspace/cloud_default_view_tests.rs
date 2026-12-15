@@ -245,7 +245,7 @@ fn the_draft_follows_the_view_without_a_frame(cx: &mut TestAppContext) {
         workspace.read_with(cx, |workspace, cx| workspace.composer.text.read(cx).value().to_string())
     };
     workspace.update_in(cx, |workspace, window, cx| {
-        workspace.view = View::Code(crate::workspace::code_view::CodeView::new("s-draft".into(), window, cx));
+        workspace.view = View::Code(crate::workspace::code_view::new_code_view("s-draft".into(), window, cx));
         cx.notify();
     });
     cx.run_until_parked();

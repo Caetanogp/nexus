@@ -1,7 +1,7 @@
 //! Headless: in a pane too narrow for the tabs' names, the Agents tab, icon only, still holds its count of live
 //! sub-agents. At a fixed 30px the count spilled onto the next tab.
 use super::*;
-use crate::workspace::{code_view::CodeView, machine_source::MachineSource};
+use crate::workspace::machine_source::MachineSource;
 use core::prelude::v1::test;
 use gpui_kit::{TestAppContext, VisualTestContext};
 
@@ -26,7 +26,7 @@ fn narrow_pane_with_a_live_subagent(cx: &mut TestAppContext) -> (Entity<Workspac
         workspace.code = None;
         workspace.runner = None;
         workspace.auth = crate::workspace::Auth::SignedIn;
-        let mut view = CodeView::new(ID.into(), window, cx);
+        let mut view = crate::workspace::code_view::new_code_view(ID.into(), window, cx);
         view.loaded = true;
         workspace.view = View::Code(view);
         workspace.side.fixture_session(ID);

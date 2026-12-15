@@ -1,7 +1,7 @@
 //! Headless: one hairline runs under the window's head, across the session and the Workbench, at one y. The session's
 //! head and the Workbench's head end on it, and the divider between the panes starts on it.
 use super::*;
-use crate::workspace::{code_view::CodeView, machine_source::MachineSource};
+use crate::workspace::machine_source::MachineSource;
 use core::prelude::v1::test;
 use gpui_kit::{Bounds, Pixels, TestAppContext, VisualTestContext};
 
@@ -28,7 +28,7 @@ fn session(cx: &mut TestAppContext, open: bool, maximized: bool) -> &mut VisualT
         workspace.runner = None;
         workspace.auth = crate::workspace::Auth::SignedIn;
         workspace.sidebar.open = true;
-        let mut view = CodeView::new(ID.into(), window, cx);
+        let mut view = crate::workspace::code_view::new_code_view(ID.into(), window, cx);
         view.loaded = true;
         workspace.view = View::Code(view);
         workspace.side.fixture_session(ID);

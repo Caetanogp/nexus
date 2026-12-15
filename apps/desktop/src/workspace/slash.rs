@@ -732,7 +732,7 @@ mod tests {
     #[gpui_kit::test]
     fn commands_typed_during_a_turn_queue_and_run_when_it_ends(cx: &mut gpui_kit::TestAppContext) {
         use crate::code::{CodeProject, Status};
-        use crate::workspace::{View, Workspace, code_dock::Menu, code_view::CodeView, machine_source::MachineSource};
+        use crate::workspace::{View, Workspace, code_dock::Menu, machine_source::MachineSource};
         use std::sync::Arc;
 
         let _agents = crate::code_run::fixture_agents(Vec::new());
@@ -773,7 +773,7 @@ mod tests {
                 added_at: 0,
                 empty_workspace: false,
             }];
-            workspace.view = View::Code(CodeView::new("s1".into(), window, cx));
+            workspace.view = View::Code(crate::workspace::code_view::new_code_view("s1".into(), window, cx));
             assert!(workspace.turn_busy());
 
             // queued: each waits in order, and nothing runs.
@@ -819,7 +819,7 @@ mod tests {
             let mut s2 = session("s2", "codex", 2);
             s2.model = Some("gpt-5".into());
             workspace.projects[0].sessions.push(s2);
-            workspace.view = View::Code(CodeView::new("s2".into(), window, cx));
+            workspace.view = View::Code(crate::workspace::code_view::new_code_view("s2".into(), window, cx));
             assert!(workspace.slash_submit("/clear", window, cx));
             assert!(matches!(workspace.view, View::NewCode));
             assert_eq!(workspace.code_form.project.as_deref(), Some("p"));
@@ -1004,7 +1004,7 @@ mod tests {
     fn name_reaches_the_store_and_a_refusal_keeps_the_old_name(cx: &mut gpui_kit::TestAppContext) {
         use crate::code::{CodeProject, CodeSession};
         use crate::code_run::CodeEvent;
-        use crate::workspace::{View, Workspace, code_view::CodeView, machine_source::MachineSource};
+        use crate::workspace::{View, Workspace, machine_source::MachineSource};
         use futures::StreamExt as _;
         use nexus_workbench::store::{Store, ThreadRecord};
         use std::rc::Rc;
@@ -1090,7 +1090,7 @@ mod tests {
                 added_at: 0,
                 empty_workspace: false,
             }];
-            workspace.view = View::Code(CodeView::new("s1".into(), window, cx));
+            workspace.view = View::Code(crate::workspace::code_view::new_code_view("s1".into(), window, cx));
             // Drawing the open session reads no store in the data folder: no agents read, no project commands read.
             workspace.side.fixture_session("s1");
             workspace.side.agents = Some(crate::workspace::agents_tool::AgentsTool::resting("s1".into(), cx));
@@ -1177,9 +1177,7 @@ mod tests {
     fn slash_pickers_keep_their_destination_and_attachments_despite_stale_model_popups(
         cx: &mut gpui_kit::TestAppContext,
     ) {
-        use crate::workspace::{
-            View, Workspace, code_dock::Menu, code_view::CodeView, machine_source::MachineSource, new_code::LaunchMenu,
-        };
+        use crate::workspace::{View, Workspace, code_dock::Menu, machine_source::MachineSource, new_code::LaunchMenu};
         use gpui_kit::Keystroke;
         use std::sync::Arc;
 
@@ -1210,7 +1208,11 @@ mod tests {
             });
             for session in [false, true] {
                 workspace.view = if session {
-                    View::Code(CodeView::new("fixture-session".into(), window, cx))
+                    View::Code(crate::workspace::code_view::new_code_view(
+                        "fixture-session".into(),
+                        window,
+                        cx,
+                    ))
                 } else {
                     View::NewCode
                 };

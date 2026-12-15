@@ -2365,7 +2365,7 @@ impl Workspace {
             .map(Into::into)
             .unwrap_or_else(|| "Code session".into());
         self.open_chat.edit_head(cx, |head| head.set_title(title));
-        let view = View::Code(CodeView::new(id.to_string(), window, cx));
+        let view = View::Code(crate::workspace::code_view::new_code_view(id.to_string(), window, cx));
         self.set_view(view, cx);
         self.load_diff_comments(cx);
         self.sync_draft(window, cx);

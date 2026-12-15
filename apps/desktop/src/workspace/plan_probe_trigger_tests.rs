@@ -1,6 +1,6 @@
 //! The plans are probed from the events that change what they are read for, not while drawing.
 
-use super::super::{View, Workspace, code_view::CodeView};
+use super::super::{View, Workspace};
 use gpui_kit::{Context, Entity, Task, TestAppContext, VisualTestContext, Window};
 use serde_json::json;
 use std::sync::Arc;
@@ -46,7 +46,7 @@ fn list(workspace: &mut Workspace, machine: &str) {
 
 fn open(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
     list(workspace, "server-a");
-    let view = CodeView::new(ID.into(), window, cx);
+    let view = crate::workspace::code_view::new_code_view(ID.into(), window, cx);
     workspace.set_view(View::Code(view), cx);
 }
 

@@ -256,7 +256,7 @@ fn ide_project_keeps_its_bottom_panel_when_the_session_uses_a_different_worktree
 }
 
 fn project_ide_handoff(cx: &mut TestAppContext, different_worktree: bool, bottom_panel: bool) {
-    use crate::workspace::{View, code_view::CodeView};
+    use crate::workspace::View;
 
     const SESSION: &str = "first-ide-session";
     const DRAFT: &str = "fn unsaved_change() {}\n";
@@ -321,7 +321,7 @@ fn project_ide_handoff(cx: &mut TestAppContext, different_worktree: bool, bottom
     let draft = workspace.update_in(cx, |workspace, window, cx| {
         workspace.code_form.worktree = different_worktree;
         let new = workspace.new_session(source.project.clone(), "First turn".into(), Default::default());
-        let pending = CodeView::pending(new, window, cx);
+        let pending = crate::workspace::code_view::pending_code_view(new, window, cx);
         let draft = pending.id.clone();
         workspace.view = View::Code(pending);
         cx.notify();

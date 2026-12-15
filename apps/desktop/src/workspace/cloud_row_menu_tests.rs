@@ -7,7 +7,6 @@ use gpui_kit::{Bounds, Entity, Modifiers, MouseButton, Pixels, TestAppContext, V
 
 use crate::cloud::CloudState;
 use crate::code::cloud_children::tests;
-use crate::workspace::code_view::CodeView;
 use crate::workspace::machine_source::MachineSource;
 use crate::workspace::{Auth, View, Workspace};
 
@@ -100,7 +99,7 @@ fn the_more_button_shows_on_hover_and_opens_the_menu(cx: &mut TestAppContext) {
 fn the_top_bar_title_opens_the_same_menu_for_a_session_not_read_yet(cx: &mut TestAppContext) {
     let (workspace, cx) = fixture(cx, None);
     workspace.update_in(cx, |workspace, window, cx| {
-        let mut view = CodeView::new("cs_1".into(), window, cx);
+        let mut view = crate::workspace::code_view::new_code_view("cs_1".into(), window, cx);
         view.loaded = true;
         workspace.view = View::Code(view);
         cx.notify();

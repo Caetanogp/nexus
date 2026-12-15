@@ -615,7 +615,7 @@ impl Workspace {
         self.launch_motion = launch_motion;
         self.open_chat
             .edit_head(cx, |head| head.set_title(words::session_title(&new.text).into()));
-        let mut view = CodeView::pending(new, window, cx);
+        let mut view = crate::workspace::code_view::pending_code_view(new, window, cx);
         if let Some(pending) = &mut view.pending {
             pending.cloud = Some(start.clone());
         }

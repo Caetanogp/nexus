@@ -5,7 +5,6 @@ use gpui_kit::{Entity, TestAppContext, VisualTestContext, px, size};
 use super::{Step, TITLE_FLOOR};
 use crate::code::CodeProject;
 use crate::workspace::agents_tool::AgentsTool;
-use crate::workspace::code_view::CodeView;
 use crate::workspace::machine_source::MachineSource;
 use crate::workspace::session_keys::tests::session;
 use crate::workspace::{Auth, View, Workspace};
@@ -50,7 +49,7 @@ fn workspace(cx: &mut TestAppContext) -> (Entity<Workspace>, &mut VisualTestCont
         workspace.side.fixture_session("fit");
         workspace.side.agents = Some(AgentsTool::resting("fit".into(), cx));
         crate::project_commands::saved("project", Vec::new(), cx);
-        let mut view = CodeView::new("fit".into(), window, cx);
+        let mut view = crate::workspace::code_view::new_code_view("fit".into(), window, cx);
         view.loaded = true;
         workspace.view = View::Code(view);
         workspace
