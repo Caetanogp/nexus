@@ -144,6 +144,83 @@ fn a_bot_row_opens_its_page_and_rows_read_their_state(cx: &mut TestAppContext) {
     });
 }
 
+/// Lets a fold end and draws what it left. The fold reads the real clock (`folder_motion.rs`), and a test window runs no
+/// animation frames, so the sidebar is told to draw again.
+fn settle_fold(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) {
+    std::thread::sleep(crate::motion::UI_LONG * 2);
+    workspace.update(cx, |workspace, cx| {
+        workspace.sidebar.edit(cx, |_, cx| cx.notify());
+        cx.notify();
+    });
+    cx.run_until_parked();
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+}
+
+fn click(cx: &mut VisualTestContext, selector: &'static str) {
+    let at = cx
+        .debug_bounds(selector)
+        .unwrap_or_else(|| panic!("{selector} is drawn"))
+        .center();
+    cx.simulate_click(at, gpui_kit::Modifiers::none());
+    cx.run_until_parked();
+}
+
+#[gpui_kit::test]
+fn a_click_on_the_bots_head_folds_the_group_and_another_opens_it(cx: &mut TestAppContext) {
+    use crate::workspace::overlay::OverlaySlot;
+    use crate::workspace::sidebar_bots::FOLD;
+    let _settings = crate::paths::IsolatedAppSettings::new();
+    let backend = BackendProbe::new();
+    backend.answers.lock().expect("fixture answers").push((
+        crate::gateway::Verb::Get,
+        nexus_client::bots::BOTS.into(),
+        json!({"bots": [bot_json("bot_p", "CI Doctor", "person")]}),
+    ));
+    let (workspace, cx) = fixture(cx, &backend);
+    workspace.update(cx, |workspace, cx| {
+        workspace.org_scope.bots = Some(cx.new(|_| Bots::default()));
+        workspace.org_scope.put_account(Some(account_with_bots(true)), cx);
+    });
+    cx.run_until_parked();
+    settle_fold(&workspace, cx);
+    let folded = |cx: &mut VisualTestContext| {
+        workspace.read_with(cx, |workspace, cx| {
+            workspace.sidebar.state(cx).folded_sections.contains(FOLD)
+        })
+    };
+    let open_height = cx.debug_bounds("sidebar-bots").expect("the group").size.height;
+    assert!(cx.debug_bounds("sidebar-bot-bot_p").is_some());
+
+    click(cx, "sidebar-bots-head");
+    assert!(folded(cx), "the click folds it");
+    workspace.read_with(cx, |workspace, cx| {
+        let fold = workspace.sidebar.state(cx).section_fold_motion[FOLD];
+        assert!(fold.moving(), "its rows fold over time, as a section's do");
+    });
+    settle_fold(&workspace, cx);
+    assert!(cx.debug_bounds("sidebar-bot-bot_p").is_none(), "its rows fold away");
+    assert!(cx.debug_bounds("sidebar-bots").expect("the head stays").size.height < open_height);
+    assert!(
+        nexus_desktop_sidebar::folds::Folds::load().sections.contains(FOLD),
+        "the next start finds it folded"
+    );
+
+    click(cx, "sidebar-bots-head");
+    assert!(!folded(cx), "another click opens it");
+    settle_fold(&workspace, cx);
+    assert!(cx.debug_bounds("sidebar-bot-bot_p").is_some(), "its rows are back");
+    assert_eq!(
+        cx.debug_bounds("sidebar-bots").expect("the group").size.height,
+        open_height
+    );
+
+    click(cx, "sidebar-new-bot");
+    assert!(!folded(cx), "+ does not fold the group");
+    workspace.read_with(cx, |workspace, _| {
+        assert!(workspace.overlay.new_bot().is_some(), "+ opens New bot");
+    });
+}
+
 #[gpui_kit::test]
 fn new_bot_checks_the_form_makes_the_bot_and_opens_it(cx: &mut TestAppContext) {
     use crate::workspace::overlay::OverlaySlot;
