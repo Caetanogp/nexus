@@ -257,3 +257,24 @@ fn a_cloud_start_refuses_a_zero_timeout() {
     assert_eq!(refused.code, 2, "{}", refused.err);
     assert!(refused.seen.is_empty(), "nothing started: {:?}", refused.seen);
 }
+
+/// Without --cloud the start goes to Nexus for desktop, which has no --wait, --repo or --idempotency-key: a script that
+/// leaves out --cloud must not get an exit 0 that never waited or a start in the wrong repo.
+#[test]
+fn a_desktop_start_refuses_cloud_flags() {
+    for flag in [
+        &["--wait"][..],
+        &["--timeout", "60"][..],
+        &["--repo", "acme/web"][..],
+        &["--idempotency-key", "k1"][..],
+        &["--title", "T"][..],
+    ] {
+        let argv: Vec<&str> = ["sessions", "start", "Go"]
+            .into_iter()
+            .chain(flag.iter().copied())
+            .collect();
+        let refused = run(&argv);
+        assert_eq!(refused.code, 2, "{argv:?}: {}", refused.err);
+        assert!(refused.err.contains("--cloud"), "{argv:?}: {}", refused.err);
+    }
+}
