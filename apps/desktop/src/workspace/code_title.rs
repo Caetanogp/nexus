@@ -310,7 +310,7 @@ impl Workspace {
             .and_then(|machine| self.servers.iter().find(|server| server.id == machine));
         // Where it runs shows only when it isn't here: a server's name or the cloud.
         let machine: Option<(Lucide, String)> = match server {
-            _ if cloud => Some((Lucide::Cloud, tr("Cloud").to_string())),
+            _ if cloud => Some((Lucide::Cloud, tr(crate::machines::CLOUD).to_string())),
             Some(server) => Some((Lucide::Server, server.name.clone())),
             None => None,
         };

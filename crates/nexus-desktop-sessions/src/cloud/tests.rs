@@ -287,6 +287,14 @@ async fn a_cloud_session_starts_through_gateway_on_a_machine_of_its_own_and_runs
     assert!(session.starts_with("cs_"), "{session}");
     assert_eq!(machine.info.session_id.as_deref(), Some(session.as_str()));
     assert_eq!(machine.info.title.as_deref(), Some("Fix the login"));
+    // The machine is "Cloud", never its session's title (#1495), and it is saved that way too.
+    assert_eq!(machine.label(crate::machines::Room::Compact), "Cloud");
+    assert!(
+        env.settings()
+            .machines
+            .iter()
+            .all(|saved| saved.name != "Fix the login")
+    );
     assert!(matches!(machine.status, Status::Connected { .. }) && machine.read);
     assert_eq!(words::cloud_view(&machine.info, &machine.status, now()).label, "Ready");
     assert!(
@@ -965,6 +973,8 @@ fn a_machine_reads_in_the_nexus_desktop_words() {
     let info = |state: CloudState| CloudInfo {
         provider: "boat".into(),
         size: "default".into(),
+        vcpu: None,
+        memory_gb: None,
         state,
         error: None,
         sleeping_since: None,
@@ -1007,7 +1017,6 @@ fn a_machine_reads_in_the_nexus_desktop_words() {
     };
     let view = |info: CloudInfo, progress: Option<CloudProgress>| CloudView {
         id: "cm_1".into(),
-        name: "Cloud".into(),
         info,
         status: Status::Closed,
         progress,

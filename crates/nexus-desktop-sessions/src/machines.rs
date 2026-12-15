@@ -21,6 +21,7 @@ use std::sync::{Arc, Mutex, OnceLock, Weak};
 
 use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
 use futures::channel::oneshot;
+pub use nexus_desktop_core::machine_label::{CLOUD, Room, machine_label};
 use nexus_desktop_core::notify::AgentNames;
 use nexus_desktop_core::servers::ServerCheck;
 use nexus_desktop_core::settings::{MachineSetting, Settings};
@@ -77,7 +78,6 @@ pub struct ServerView {
 #[derive(Debug, Clone, PartialEq)]
 pub struct CloudView {
     pub id: String,
-    pub name: String,
     pub info: CloudInfo,
     pub status: Status,
     /// The latest step while it is created or woken, or the one that failed (`cloud_progress`).
@@ -87,6 +87,11 @@ pub struct CloudView {
 }
 
 impl CloudView {
+    /// What the app calls this machine: never its session's title ([`machine_label`](nexus_desktop_core::machine_label)).
+    pub fn label(&self, room: Room) -> String {
+        self.info.label(room)
+    }
+
     /// Whether `session` is this cloud machine's: Gateway's session id (`cs_…`) it carries, or the session on the
     /// machine (`t_…`) once its start learned it. The second is what finds the machine while it sleeps, before its
     /// threads are read.
@@ -550,7 +555,7 @@ impl Machines {
             Ok(state) => state
                 .servers
                 .iter()
-                .map(|server| (server.setting.id.clone(), server.setting.name.clone()))
+                .map(|server| (server.setting.id.clone(), machine_label(&server.setting, Room::Compact)))
                 .collect(),
             Err(_) => return Vec::new(),
         };
@@ -644,7 +649,7 @@ impl Machines {
         saved
             .into_iter()
             .map(|(setting, read)| {
-                let (id, name) = (setting.id.clone(), setting.name.clone());
+                let id = setting.id.clone();
                 let (info, status, progress) = match &cloud {
                     Some(cloud) => {
                         let progress = cloud.progress(&id);
@@ -655,7 +660,6 @@ impl Machines {
                 };
                 CloudView {
                     id,
-                    name,
                     info: info.unwrap_or_else(|| CloudInfo::from(&Default::default())),
                     status,
                     progress,

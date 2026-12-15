@@ -98,10 +98,11 @@ pub fn child(id: &str, parent: &str) -> CloudChild {
 pub fn machine(id: &str, session: &str, state: crate::cloud::CloudState) -> CloudView {
     CloudView {
         id: id.into(),
-        name: id.into(),
         info: crate::cloud::CloudInfo {
             provider: "nexus".into(),
             size: "small".into(),
+            vcpu: None,
+            memory_gb: None,
             state,
             error: None,
             sleeping_since: None,

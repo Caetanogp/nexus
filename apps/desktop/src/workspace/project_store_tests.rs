@@ -313,10 +313,11 @@ fn the_rows_wait_for_this_computers_first_read_and_then_arrive_together(cx: &mut
 fn machine(id: &str, repo: &str, status: nexus_remote::machine::Status) -> crate::machines::CloudView {
     crate::machines::CloudView {
         id: id.into(),
-        name: id.into(),
         info: crate::cloud::CloudInfo {
             provider: "nexus".into(),
             size: "small".into(),
+            vcpu: None,
+            memory_gb: None,
             state: crate::cloud::CloudState::Ready,
             error: None,
             sleeping_since: None,

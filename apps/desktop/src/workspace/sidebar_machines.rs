@@ -784,7 +784,7 @@ pub(super) fn cloud_title(machine: &CloudView) -> String {
         .title
         .clone()
         .filter(|title| !title.is_empty())
-        .unwrap_or_else(|| machine.name.clone())
+        .unwrap_or_else(|| machine.label(crate::machines::Room::Compact))
 }
 
 /// A cloud project: the cloud sessions on one repository that has no project here.

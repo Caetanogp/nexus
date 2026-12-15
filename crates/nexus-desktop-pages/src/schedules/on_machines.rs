@@ -12,7 +12,7 @@ use nexus_remote::machine::Status;
 use nexus_workbench::schedules::{Schedule, ScheduleView};
 use serde_json::json;
 
-use crate::machines::Machines;
+use crate::machines::{Machines, Room};
 use crate::project_host::{Reply, on_server};
 
 /// One machine's schedules, with its name and its projects' names.
@@ -49,7 +49,8 @@ fn connected(machines: &Machines) -> Vec<(String, String)> {
     let cloud = machines
         .cloud()
         .into_iter()
-        .map(|machine| (machine.id, machine.name, machine.status));
+        .map(|machine| (machine.label(Room::Compact), machine))
+        .map(|(name, machine)| (machine.id, name, machine.status));
     servers
         .chain(cloud)
         .filter(|(_, _, status)| matches!(status, Status::Connected { .. }))

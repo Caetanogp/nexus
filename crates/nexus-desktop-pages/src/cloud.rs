@@ -22,7 +22,7 @@ use nexus_desktop_core::settings::Settings;
 
 use super::desktop_app::{off_thread, read_only_note};
 use super::{Ctx, palette, ui};
-use crate::machines::{CloudView, NOT_HERE};
+use crate::machines::{CloudView, NOT_HERE, Room};
 use crate::palette::Palette;
 use nexus_desktop_sessions::cloud::CloudAccount;
 use nexus_desktop_sessions::cloud::setup_line::{self, Blocker};
@@ -777,7 +777,7 @@ impl CloudPage {
         ui::row(palette)
             .child(v_flex().flex_1().min_w(px(0.)).child(ui::two_lines(
                 title,
-                view.detail.unwrap_or_else(|| machine.name.clone()),
+                view.detail.unwrap_or_else(|| machine.label(Room::Wide)),
                 palette,
             )))
             .child(ui::badge(view.label, palette))

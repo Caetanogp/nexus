@@ -219,7 +219,7 @@ impl Workspace {
                     self.cloud_machines
                         .iter()
                         .find(|machine| machine.id == *id)
-                        .map(|machine| machine.name.to_string())
+                        .map(|machine| machine.label(crate::machines::Room::Compact))
                 })
                 .unwrap_or_else(|| "A server".into())
         });

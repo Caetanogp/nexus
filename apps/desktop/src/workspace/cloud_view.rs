@@ -1772,10 +1772,11 @@ mod tests {
         use nexus_remote::machine::Status;
         let machine = |state, status, error: Option<&str>| CloudView {
             id: "m".into(),
-            name: "cloud".into(),
             info: CloudInfo {
                 provider: "fixture".into(),
                 size: "default".into(),
+                vcpu: None,
+                memory_gb: None,
                 state,
                 error: None,
                 sleeping_since: None,

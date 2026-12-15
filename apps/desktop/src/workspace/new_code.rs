@@ -1223,7 +1223,7 @@ impl Workspace {
         let (machine_icon, machine): (Lucide, SharedString) = match server {
             // The project's cloud default, as its own (`cloud_default.rs`).
             _ if default_chip.is_some() => (Lucide::Cloud, default_chip.unwrap_or_default()),
-            _ if cloud => (Lucide::Cloud, "Cloud".into()),
+            _ if cloud => (Lucide::Cloud, crate::machines::CLOUD.into()),
             Some(server) => (Lucide::Server, server.name.clone().into()),
             None => (Lucide::Laptop, crate::code::THIS_COMPUTER.into()),
         };

@@ -96,7 +96,7 @@ pub(in crate::workspace) fn move_rows(runs_on: &RunsOn, servers: &[ServerPlace])
             RunsOn::Server(server.id.to_string()),
         )
     });
-    let cloud = row("cloud".into(), "Cloud", None, RunsOn::Cloud);
+    let cloud = row("cloud".into(), crate::machines::CLOUD, None, RunsOn::Cloud);
     std::iter::once(here)
         .chain(servers)
         .chain(std::iter::once(cloud))

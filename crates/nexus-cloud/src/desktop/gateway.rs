@@ -34,6 +34,9 @@ pub struct GatewayMachine {
     pub title: Option<String>,
     pub provider: String,
     pub size: String,
+    /// Its virtual CPUs and memory in GB (`vcpu`, `memoryGB`); None when Gateway does not say.
+    pub vcpu: Option<u32>,
+    pub memory_gb: Option<u32>,
     /// The screens' `CloudState` (`queued`, `creating`, `ready`, `sleeping`…).
     pub state: String,
     pub error: Option<String>,
@@ -96,6 +99,15 @@ fn time(value: Option<&Value>) -> Option<i64> {
     }
 }
 
+/// A positive whole number, such as a machine's `vcpu`; None when it is absent or not one.
+fn count(value: &Value, key: &str) -> Option<u32> {
+    value
+        .get(key)
+        .and_then(Value::as_u64)
+        .and_then(|n| u32::try_from(n).ok())
+        .filter(|n| *n > 0)
+}
+
 fn text(value: &Value, key: &str) -> Option<String> {
     value.get(key).and_then(Value::as_str).map(str::to_string)
 }
@@ -106,7 +118,12 @@ impl GatewayMachine {
         Some(GatewayMachine {
             name: text(value, "name").unwrap_or_else(|| "Cloud".into()),
             provider: text(value, "provider").unwrap_or_else(|| "boat".into()),
-            size: text(value, "size").unwrap_or_else(|| Size::default().as_str().into()),
+            // boat names the size `type`: a Gateway that passes boat's machine through says it there.
+            size: text(value, "size")
+                .or_else(|| text(value, "type"))
+                .unwrap_or_else(|| Size::default().as_str().into()),
+            vcpu: count(value, "vcpu"),
+            memory_gb: count(value, "memoryGB"),
             state: text(value, "state").unwrap_or_else(|| "starting".into()),
             error: text(value, "error"),
             session_id: text(value, "sessionId").filter(|s| !s.is_empty()),

@@ -224,7 +224,7 @@ impl Workspace {
                 self.cloud_machines
                     .iter()
                     .find(|cloud| cloud.id == machine)
-                    .map(|cloud| cloud.name.clone())
+                    .map(|cloud| cloud.label(crate::machines::Room::Compact))
             })
             .unwrap_or_else(|| machine.to_string())
     }

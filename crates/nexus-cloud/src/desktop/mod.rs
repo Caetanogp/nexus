@@ -72,6 +72,7 @@ use nexus_client::connectors::Connection;
 use nexus_credentials::machine_ssh_key::KEY_FILE;
 use nexus_credentials::person_github::KEYCHAIN_ACCOUNT as GITHUB_ACCOUNT;
 use nexus_credentials::plan_sign_in::{ANTHROPIC_ACCOUNT as CLAUDE_ACCOUNT, looks_like_setup_token};
+use nexus_desktop_core::machine_label::{CLOUD, CloudSpecs, Room, cloud_label};
 use nexus_desktop_core::secrets::Vault;
 use nexus_desktop_core::settings::{MachineSetting, Settings};
 use nexus_remote::activity;
@@ -219,6 +220,11 @@ fn from_provider(state: &ProviderState) -> (CloudState, Option<String>) {
 pub struct CloudInfo {
     pub provider: String,
     pub size: String,
+    /// [`CloudSetting::vcpu`] and [`CloudSetting::memory_gb`].
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub vcpu: Option<u32>,
+    #[serde(rename = "memoryGB", skip_serializing_if = "Option::is_none")]
+    pub memory_gb: Option<u32>,
     pub state: CloudState,
     pub error: Option<String>,
     pub sleeping_since: Option<i64>,
@@ -234,11 +240,27 @@ pub struct CloudInfo {
     pub thread_id: Option<String>,
 }
 
+impl CloudInfo {
+    /// What the app calls this machine in a view with `room` ([`cloud_label`]).
+    pub fn label(&self, room: Room) -> String {
+        cloud_label(
+            CloudSpecs {
+                size: &self.size,
+                vcpu: self.vcpu,
+                memory_gb: self.memory_gb,
+            },
+            room,
+        )
+    }
+}
+
 impl From<&CloudSetting> for CloudInfo {
     fn from(setting: &CloudSetting) -> CloudInfo {
         CloudInfo {
             provider: setting.provider.clone(),
             size: setting.size.clone(),
+            vcpu: setting.vcpu,
+            memory_gb: setting.memory_gb,
             state: setting.state,
             error: setting.error.clone(),
             sleeping_since: setting.sleeping_since,
@@ -2143,6 +2165,8 @@ impl Inner {
     /// [`Cloud::view`] without the sign-in check.
     fn view(&self, mut machine: MachineSetting) -> MachineView {
         let status = self.status(&machine.id);
+        // A machine saved before #1495 has its session's title as its name: the view never shows that.
+        machine.name = CLOUD.into();
         let cloud = machine.cloud.take().as_ref().map(CloudInfo::from);
         MachineView { machine, status, cloud }
     }
@@ -2196,12 +2220,15 @@ impl Inner {
         let (state, error) = gateway_state(machine);
         let setting = MachineSetting {
             id: machine.id.clone(),
-            name: machine.title.clone().unwrap_or_else(|| machine.name.clone()),
+            // Never the session's title: views name a cloud machine with `machine_label`.
+            name: CLOUD.into(),
             kind: "cloud".into(),
             ssh: String::new(),
             cloud: Some(CloudSetting {
                 provider: machine.provider.clone(),
                 size: machine.size.clone(),
+                vcpu: machine.vcpu,
+                memory_gb: machine.memory_gb,
                 key: dir.join(KEY_FILE),
                 known_hosts: dir.join("known_hosts"),
                 state,
@@ -3029,13 +3056,20 @@ impl Inner {
         let after = self.update_cloud(&machine.id, |cloud| {
             let queued_until = machine.queued_until.filter(|_| queued);
             let title = machine.title.clone().or(cloud.title.take());
+            // Specs Gateway sends replace the known ones; a list without them keeps those.
+            let vcpu = machine.vcpu.or(cloud.vcpu);
+            let memory_gb = machine.memory_gb.or(cloud.memory_gb);
             changed = cloud.queued_until != queued_until
                 || cloud.stop_reason != machine.stop_reason
                 || cloud.title != title
+                || cloud.vcpu != vcpu
+                || cloud.memory_gb != memory_gb
                 || (queued && cloud.state != CloudState::Queued);
             cloud.queued_until = queued_until;
             cloud.stop_reason = machine.stop_reason.clone();
             cloud.title = title;
+            cloud.vcpu = vcpu;
+            cloud.memory_gb = memory_gb;
             if machine.session_id.is_some() {
                 cloud.session_id = machine.session_id.clone();
             }

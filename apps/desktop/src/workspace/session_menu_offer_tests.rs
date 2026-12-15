@@ -76,10 +76,11 @@ fn an_unread_cloud_session_offers_what_works_without_its_machine() {
 fn a_stand_in_carries_gateway_s_id_title_and_machine() {
     let machine = crate::machines::CloudView {
         id: "cm_1".into(),
-        name: "cm_1".into(),
         info: crate::cloud::CloudInfo {
             provider: "nexus".into(),
             size: "small".into(),
+            vcpu: None,
+            memory_gb: None,
             state: crate::cloud::CloudState::Sleeping,
             error: None,
             sleeping_since: None,

@@ -616,6 +616,11 @@ pub struct CloudSetting {
     /// The machine provider, as Gateway names it.
     pub provider: String,
     pub size: String,
+    /// Its virtual CPUs and memory, as Gateway lists them (`vcpu`, `memoryGB`). None when Gateway does not say.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vcpu: Option<u32>,
+    #[serde(default, rename = "memoryGB", skip_serializing_if = "Option::is_none")]
+    pub memory_gb: Option<u32>,
     /// The app's SSH key for the machine (`<app data>/cloud/<machine id>/id_ed25519`).
     pub key: PathBuf,
     /// The app's known_hosts for it, rewritten on every connect.
