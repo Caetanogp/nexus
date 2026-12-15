@@ -263,6 +263,7 @@ pub const COMMANDS: &[&str] = &[
     "wb_file_read",
     "wb_file_preview",
     "wb_file_media",
+    "wb_file_write",
     "wb_file_search",
     "wb_mention_prs",
     "wb_pull_request",
@@ -610,6 +611,16 @@ struct FilePreviewArgs {
     /// Set: an image or PDF comes in pieces from here ([`crate::output_files::read_piece`]).
     #[serde(default)]
     offset: Option<u64>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct FileWriteArgs {
+    thread_id: String,
+    path: String,
+    /// The text the editor read: a file changed since then is not overwritten.
+    expected: String,
+    text: String,
 }
 
 #[derive(Deserialize)]
@@ -1143,6 +1154,10 @@ impl Api {
             "wb_file_media" => {
                 let a: FileMediaArgs = args_of(name, args)?;
                 json(self.file_media(&a.thread_id, a.path, a.offset).await)
+            }
+            "wb_file_write" => {
+                let a: FileWriteArgs = args_of(name, args)?;
+                json(self.file_write(&a.thread_id, a.path, a.expected, a.text).await)
             }
             "wb_file_read" => {
                 let a: FileReadArgs = args_of(name, args)?;
@@ -2340,6 +2355,13 @@ impl Api {
             None => crate::output_files::read(&dir, &path),
         })
         .await
+    }
+
+    /// Save a file the Files tool edited, inside this session's folder on its machine, only while it still holds
+    /// `expected` ([`crate::output_files::write_capped`]).
+    pub async fn file_write(&self, thread_id: &str, path: String, expected: String, text: String) -> Result<()> {
+        let dir = self.wb.folder(thread_id)?;
+        blocking(move || crate::output_files::write_capped(&dir, &path, &expected, &text)).await
     }
 
     /// A piece of an image or video that a reply names, inside this session's folder on its machine

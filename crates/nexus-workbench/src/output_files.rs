@@ -9,8 +9,12 @@ pub const FEATURE: &str = "file-previews";
 /// A host's hello names this when `wb_file_preview` takes an `offset` and answers images and PDFs in pieces of
 /// [`crate::output_media::CHUNK`]: a whole 16 MB file is about 21 MB in base64, over a WebSocket frame.
 pub const PIECES_FEATURE: &str = "file-preview-pieces";
+/// A host's hello names this when it saves a file the Files tool edited (`wb_file_write`).
+pub const WRITE_FEATURE: &str = "file-write";
 pub const MAX_MEDIA: u64 = 16 * 1024 * 1024;
 pub const MAX_TEXT: u64 = 1024 * 1024;
+/// What a save over the connection refuses: text over [`MAX_TEXT`], which no read gives whole.
+pub const WRITE_TOO_LARGE: &str = "This file is over the 1 MB editing limit. Open it on its machine to save it.";
 
 /// Whether a preview shows: `ready`, or why not. The wire names are the Nexus app's (`FilePreview["status"]`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -135,6 +139,15 @@ pub fn write(root: &Path, path: &str, expected: &str, text: &str) -> Result<(), 
         let _ = std::fs::remove_file(&next);
         format!("Could not save this file: {error}")
     })
+}
+
+/// [`write`] for a save that comes over a connection (`wb_file_write`): the same checks, and text at most
+/// [`MAX_TEXT`], the most a read gives whole.
+pub fn write_capped(root: &Path, path: &str, expected: &str, text: &str) -> Result<(), String> {
+    if text.len() as u64 > MAX_TEXT || expected.len() as u64 > MAX_TEXT {
+        return Err(WRITE_TOO_LARGE.into());
+    }
+    write(root, path, expected, text)
 }
 
 /// As [`read`], but an image or PDF comes as the piece from `offset`, at most [`crate::output_media::CHUNK`] bytes;
@@ -434,6 +447,28 @@ mod tests {
             1,
             "no temporary file is left"
         );
+    }
+
+    /// A save over the connection makes the same checks, and refuses text no read gives whole.
+    #[test]
+    fn a_relayed_save_is_capped_and_checked_as_a_local_one() {
+        let f = Fixture::new();
+        let file = f.root().join("main.rs");
+        std::fs::write(&file, "old").expect("write the project file");
+        let long = "a".repeat(MAX_TEXT as usize + 1);
+        assert_eq!(
+            write_capped(&f.root(), "main.rs", "old", &long).expect_err("refuse text over the cap"),
+            WRITE_TOO_LARGE
+        );
+        assert_eq!(std::fs::read_to_string(&file).expect("read it back"), "old");
+        write_capped(&f.root(), "main.rs", "old", "new").expect("save text under the cap");
+        assert_eq!(std::fs::read_to_string(&file).expect("read it back"), "new");
+        let stale = write_capped(&f.root(), "main.rs", "old", "lost").expect_err("refuse a changed file");
+        assert!(stale.contains("changed on disk"), "{stale}");
+        let outside = f.0.join("outside.txt");
+        std::fs::write(&outside, "x").expect("write a file outside the project");
+        let error = write_capped(&f.root(), "../outside.txt", "x", "y").expect_err("refuse a file outside");
+        assert!(error.contains("in the project"), "{error}");
     }
 
     #[cfg(unix)]

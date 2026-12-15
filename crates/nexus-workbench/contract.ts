@@ -1653,6 +1653,11 @@ export interface Commands {
    */
   wb_file_preview: { args: { threadId: string; path: string; offset?: number }; result: FilePreview };
   wb_file_media: { args: { threadId: string; path: string; offset: number }; result: MediaChunk };
+  /**
+   * Save a file the Files tool edited: inside the session folder only, at most 1 MB, and only while the file still
+   * holds `expected` (the text read). A host names `file-write` in its hello when it takes this.
+   */
+  wb_file_write: { args: { threadId: string; path: string; expected: string; text: string }; result: null };
   wb_file_read: { args: { threadId: string; path: string }; result: FileText };
   /**
    * The lines of the session's files (those `wb_files` lists) that hold `query`, in any case unless `caseSensitive`.

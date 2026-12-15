@@ -416,6 +416,7 @@ impl Workbench {
             crate::project_files::FEATURE.to_string(),
             crate::output_files::FEATURE.to_string(),
             crate::output_files::PIECES_FEATURE.to_string(),
+            crate::output_files::WRITE_FEATURE.to_string(),
             crate::output_media::FEATURE.to_string(),
             crate::PROJECT_PIN_ARCHIVE.to_string(),
             crate::side_chat::FEATURE.to_string(),

@@ -167,6 +167,26 @@ impl ServerPlace {
 }
 
 impl ServerPlace {
+    /// Whether the Files tool saves a session's file there: a session, on a host that takes `wb_file_write`.
+    pub fn writes(&self) -> bool {
+        self.thread.is_some()
+            && self
+                .machines
+                .has_feature(&self.machine, nexus_workbench::output_files::WRITE_FEATURE)
+    }
+
+    /// Save `text` over file `path`, only while it still holds `expected` (`wb_file_write`). The host checks that the
+    /// file is in the session's folder, and refuses text over the editing limit.
+    pub async fn write(&self, path: &str, expected: &str, text: &str) -> Result<(), String> {
+        let thread = self.thread()?;
+        self.call(
+            "wb_file_write",
+            json!({ "threadId": thread, "path": path, "expected": expected, "text": text }),
+        )
+        .await
+        .map(drop)
+    }
+
     /// Whether the server's host reads an answer's images and videos (`wb_file_media`); one without it leaves them as
     /// links, as the Nexus app does (`useInlineMedia`).
     pub fn shows_media(&self) -> bool {
