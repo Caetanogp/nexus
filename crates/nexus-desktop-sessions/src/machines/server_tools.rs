@@ -8,9 +8,9 @@
 //! - The pull request tools: the same watch as a session here (`pr_watch.rs`).
 //! - `nexus_browser`: the session's browser in this build, while the person is signed in to the run's organization.
 //!
-//! The server also gets Settings' MCP servers with their values from the keychain (`host_mcp_servers`), when it
-//! connects and after each save. A cloud machine does not: its host refuses them from a relayed client. Several apps
-//! connected to one machine: the first answer wins, as on the background service.
+//! The machine also gets Settings' MCP servers with their values from the keychain (`host_mcp_servers`), when it
+//! connects and after each save. A cloud machine's go through Gateway's relay, which lets only the machine's owner in.
+//! Several apps connected to one machine: the first answer wins, as on the background service.
 //!
 //! A window command (`do_app_action`) of a server's or a cloud machine's agent is refused: the window's commands name
 //! this computer's projects and sessions, not the machine's.
@@ -24,7 +24,7 @@ use nexus_remote::machine::Remote;
 use nexus_workbench::event::ThreadSummary;
 use serde_json::Value;
 
-use super::{Caller, Machines};
+use super::Machines;
 
 /// What this build answers a server's tool calls with, set by the session runner once it runs (`code_run.rs`).
 #[derive(Clone)]
@@ -179,21 +179,22 @@ impl Machines {
         true
     }
 
-    /// Settings' MCP servers with their values, as `crate::mcp::for_service` makes them: every connected server
-    /// gets them now, and each that connects later.
+    /// Settings' MCP servers with their values, as `crate::mcp::for_service` makes them: every server and every cloud
+    /// machine with a relay gets them now, and each that connects later. A cloud machine's go through Gateway's relay,
+    /// over TLS, to the person's own machine.
     pub fn hand_mcp_servers(&self, handed: Value) {
         if let Ok(mut held) = self.server_tools.lock() {
             held.mcp = Some(handed.clone());
         }
-        for (machine, remote) in self.ssh_remotes() {
+        for (machine, remote) in self.remotes() {
             self.send_mcp_servers(&machine, remote, handed.clone());
         }
     }
 
-    /// Server `machine` connected: it gets Settings' MCP servers as last handed.
+    /// Machine `machine` connected: it gets Settings' MCP servers as last handed.
     pub(super) fn hand_mcp_servers_to(&self, machine: &str) {
         let handed = self.server_tools.lock().ok().and_then(|held| held.mcp.clone());
-        if let (Some(handed), Ok(Caller::Remote(remote))) = (handed, self.caller(machine)) {
+        if let (Some(handed), Ok(remote)) = (handed, self.remote(machine)) {
             self.send_mcp_servers(machine, remote, handed);
         }
     }
@@ -208,21 +209,16 @@ impl Machines {
         });
     }
 
-    /// The servers reached over SSH, with their relays: never a cloud machine.
-    fn ssh_remotes(&self) -> Vec<(String, Remote)> {
-        self.state
+    /// Each server's relay, and each cloud machine's once it has one. A sleeping cloud machine is not woken.
+    fn remotes(&self) -> Vec<(String, Remote)> {
+        let ids: Vec<String> = self
+            .state
             .lock()
-            .map(|state| {
-                state
-                    .servers
-                    .iter()
-                    .filter_map(|server| match &server.reach {
-                        super::Reach::Ssh(remote) => Some((server.setting.id.clone(), remote.clone())),
-                        super::Reach::Cloud => None,
-                    })
-                    .collect()
-            })
-            .unwrap_or_default()
+            .map(|state| state.servers.iter().map(|server| server.setting.id.clone()).collect())
+            .unwrap_or_default();
+        ids.into_iter()
+            .filter_map(|id| Some((id.clone(), self.remote(&id).ok()?)))
+            .collect()
     }
 }
 

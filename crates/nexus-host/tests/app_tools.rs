@@ -1,5 +1,5 @@
-//! The app's tools on a person's own server and a cloud machine: the binary serves them. A client Gateway relays may
-//! not hand the host MCP servers, and answers its agents' tool calls on a cloud machine only.
+//! The app's tools on a person's own server and a cloud machine: the binary serves them. A client Gateway relays hands
+//! the host MCP servers and answers its agents' tool calls on a cloud machine only.
 
 mod common;
 
@@ -237,15 +237,97 @@ fn only_a_client_gateway_relays_is_refused_the_apps_hand_offs() {
         assert_eq!(relayed_refusal(false, true, call), None);
     }
     assert_eq!(relayed_refusal(true, false, "wb_overview"), None);
-    // A cloud machine's owner answers its agents' tool calls through Gateway's relay.
-    assert_eq!(
-        relayed_refusal(true, true, nexus_workbench::app_socket::REPLY_CALL),
-        None
+    // A cloud machine's owner answers its agents' tool calls and hands Settings' MCP servers through Gateway's relay.
+    for call in [
+        nexus_workbench::app_socket::REPLY_CALL,
+        nexus_workbench::mcp_servers::SERVICE_CALL,
+    ] {
+        assert_eq!(relayed_refusal(true, true, call), None);
+    }
+}
+
+/// On a cloud machine (`cloud.json`), the app Gateway relays hands the host Settings' MCP servers: the agents started
+/// from then on get them.
+#[tokio::test]
+async fn a_relayed_app_hands_a_cloud_machine_its_mcp_servers() {
+    use nexus_host::app_relay::{AppRelay, AppTools, Current};
+    use nexus_host::gateway::HeadlessHost;
+    use nexus_host::server::Server;
+    use nexus_workbench::event::SessionAgent;
+
+    let running = start("apptools-cloud-mcp");
+    std::fs::write(running.root.join("cloud.json"), br#"{"machineId":"cm_test"}"#).expect("cloud.json");
+    let host = Arc::new(HeadlessHost::new(
+        None,
+        running.root.clone(),
+        running.hub.clone(),
+        nexus_workbench::process::Shell::sh(),
+        true,
+        nexus_workbench::provider::LocalProvidersOptIn::Disabled,
+    ));
+    let current: Current = Arc::new(|| ("gw|acme".to_string(), "me".to_string()));
+    let relay = AppRelay::bind(running.hub.clone(), current).expect("bind");
+    host.set_app_tools(AppTools::new(env!("CARGO_BIN_EXE_nexus-host").into(), relay));
+    let server = Arc::new(Server {
+        api: running.api.clone(),
+        hub: running.hub.clone(),
+        token: common::TOKEN.into(),
+        info: running.server.info.clone(),
+        local: None,
+        provision: Some(nexus_host::provision::Places::with_vars(
+            running.root.clone(),
+            running.root.join("home"),
+            |_| None,
+        )),
+        shells: None,
+        runners: None,
+        tools_host: Some(host.clone()),
+    });
+
+    let (app, side) = tokio::io::duplex(64 * 1024);
+    let (_stop, stopped) = watch::channel(false);
+    tokio::spawn(async move {
+        let ws = tokio_tungstenite::accept_async(side)
+            .await
+            .unwrap_or_else(|e| panic!("{e}"));
+        serve_socket(ws, server, stopped, Peer::Relayed).await;
+    });
+    let (mut ws, _) = tokio_tungstenite::client_async("ws://relayed/", app)
+        .await
+        .unwrap_or_else(|e| panic!("{e}"));
+    let hello = json!({ "hello": { "token": "", "protocol": PROTOCOL } });
+    ws.send(Message::Text(hello.to_string().into()))
+        .await
+        .unwrap_or_else(|e| panic!("{e}"));
+    let handed = json!({"servers": [{"name": "db", "command": "db-mcp", "secrets": ["DB_TOKEN"]}],
+                        "values": {"db": {"DB_TOKEN": "db-own"}}});
+    while let Some(Ok(message)) = ws.next().await {
+        let Message::Text(text) = message else { continue };
+        let value: Value = serde_json::from_str(text.as_str()).unwrap_or_else(|e| panic!("{e}"));
+        if value.get("hello").is_some() {
+            let request = json!({ "id": 3, "call": nexus_workbench::mcp_servers::SERVICE_CALL, "args": handed });
+            ws.send(Message::Text(request.to_string().into()))
+                .await
+                .unwrap_or_else(|e| panic!("{e}"));
+            continue;
+        }
+        if value["id"] == 3 {
+            assert!(value.get("error").is_none(), "{value}");
+            break;
+        }
+    }
+    let launched = host.app_tools().expect("app tools").launch(
+        SessionAgent::Claude,
+        "t1",
+        "gw|acme",
+        "ns_1",
+        "https://gw",
+        "nx_tok",
+        None,
+        Default::default(),
+        &[],
     );
-    assert_eq!(
-        relayed_refusal(true, true, nexus_workbench::mcp_servers::SERVICE_CALL),
-        Some(RELAYED_MCP_SERVERS)
-    );
+    assert!(launched.names.contains(&"db".to_string()), "{:?}", launched.names);
 }
 
 /// On a cloud machine (`cloud.json`), the app Gateway relays gets the agent's tool call and its answer reaches the

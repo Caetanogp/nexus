@@ -1,5 +1,6 @@
 //! A cloud machine's agents' calls of the app's tools, which its host passes through Gateway's relay
-//! (`machines/server_tools.rs`): this build answers them as a server's, in its own organization only.
+//! (`machines/server_tools.rs`): this build answers them as a server's, in its own organization only. The machine also
+//! gets Settings' MCP servers, as a server does.
 
 use futures::future::BoxFuture;
 use nexus_workbench::event::Usage;
@@ -104,6 +105,31 @@ async fn a_cloud_machines_tool_call_is_answered_in_this_builds_organization_only
         *posted.lock().expect("posted"),
         vec![(Some(machine), SESSION_1.to_string())]
     );
+}
+
+/// Settings' MCP servers reach a cloud machine when it connects, and again when they change.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn settings_mcp_servers_reach_a_cloud_machine() {
+    let dir = Scratch::new("mcp-servers");
+    let (_boat, gateway) = rig().await;
+    let (machines, env, cloud, host) = device(dir.path(), &gateway, LAPTOP);
+    let handed = json!({"servers": [{"name": "db", "command": "db-mcp"}], "values": {}});
+    machines.hand_mcp_servers(handed.clone());
+    let settings = move || env.settings();
+    project_start::start(&machines, &cloud, &settings, &start(SESSION_1))
+        .await
+        .expect("started");
+    let took = |expected: &Value| {
+        host.host.lock().is_ok_and(|host| {
+            host.handed
+                .iter()
+                .any(|(call, args)| call == nexus_desktop_mcp::mcp::SERVICE_CALL && args == expected)
+        })
+    };
+    until("the hand-off at connect", || took(&handed)).await;
+    let changed = json!({"servers": [], "values": {}});
+    machines.hand_mcp_servers(changed.clone());
+    until("the change", || took(&changed)).await;
 }
 
 /// A cloud machine's run that ended is kept, so its browser calls stop, and its push is not a session's event.

@@ -766,17 +766,17 @@ fn parse_terminal_call(args: Value) -> Result<TerminalCall, String> {
     serde_json::from_value(args).map_err(|error| format!("Not a terminal action: {error}."))
 }
 
-/// Why a client Gateway relays may not make `call`: Settings' MCP servers with their secrets come only from the person's
-/// own app over SSH, whose hello carried the host's token. A cloud machine (`on_cloud`) takes the app's answers to its
-/// agents' tool calls through Gateway's relay, which lets only the machine's owner in; a paired server does not. None:
-/// it may.
+/// Why a client Gateway relays may not make `call`: Settings' MCP servers with their secrets, and the app's answers to
+/// its agents' tool calls, come only from the person's own app over SSH, whose hello carried the host's token. A cloud
+/// machine (`on_cloud`) takes both through Gateway's relay, which lets only the machine's owner in; a paired server does
+/// not. None: it may.
 pub fn relayed_refusal(relayed: bool, on_cloud: bool, call: &str) -> Option<&'static str> {
-    if !relayed {
+    if !relayed || on_cloud {
         return None;
     }
     match call {
         nexus_workbench::mcp_servers::SERVICE_CALL => Some(RELAYED_MCP_SERVERS),
-        nexus_workbench::app_socket::REPLY_CALL if !on_cloud => Some(RELAYED_APP_REPLY),
+        nexus_workbench::app_socket::REPLY_CALL => Some(RELAYED_APP_REPLY),
         _ => None,
     }
 }
