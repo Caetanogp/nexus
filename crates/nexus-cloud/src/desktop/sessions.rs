@@ -42,6 +42,17 @@ pub struct SessionStart {
 }
 
 impl SessionStart {
+    /// The body with the host this app brings to the machine (`hostVersion`,
+    /// [`nexus_remote::install::Source::cloud_host_version`]): Gateway holds the first turn until the machine's host
+    /// reports that version, for a bounded time. None asks for no hold.
+    pub fn body_for_host(&self, host_version: Option<&str>) -> Value {
+        let mut body = self.body();
+        if let Some(version) = host_version {
+            body["hostVersion"] = json!(version);
+        }
+        body
+    }
+
     /// The body. It names a project or a repository, never both, and neither for an empty workspace.
     pub fn body(&self) -> Value {
         let title = self.title.trim();
@@ -70,14 +81,20 @@ pub use nexus_client::sessions::{Session as CloudSession, State};
 impl GatewayCloud {
     /// Starts `start`: a project's session, one repository's, or an empty workspace's. `github` is the person's own
     /// GitHub token; without one, Gateway uses the GitHub connection saved in Nexus, else refuses with 409
-    /// `github_connection_required`.
-    pub async fn start_session(&self, start: &SessionStart, github: Option<&str>) -> Result<CloudSession> {
+    /// `github_connection_required`. `host_version` is the host this app brings to the machine
+    /// ([`SessionStart::body_for_host`]).
+    pub async fn start_session(
+        &self,
+        start: &SessionStart,
+        github: Option<&str>,
+        host_version: Option<&str>,
+    ) -> Result<CloudSession> {
         nexus_workbench::local_acp::require_builtin_wire(&start.agent).map_err(Error::Other)?;
         let mut headers = Vec::new();
         if let Some(github) = github.map(str::trim).filter(|github| !github.is_empty()) {
             headers.push((GITHUB_TOKEN_HEADER.to_string(), github.to_string()));
         }
-        sessions::start(self.client(), start.body(), &start.key, &headers)
+        sessions::start(self.client(), start.body_for_host(host_version), &start.key, &headers)
             .await
             .map_err(start_error)
     }
@@ -116,7 +133,13 @@ impl Cloud {
         let _sync = inner.sync_lock.lock().await;
         let owned = inner.provider(owner).map_err(Error::Other)?;
         let github = inner.secrets(owner).ok().and_then(|secrets| secrets.github);
-        let session = match owned.gateway()?.start_session(start, github.as_deref()).await {
+        // The first turn runs on this app's host, not on an older one in the machine's image.
+        let host_version = inner.env.source().cloud_host_version().await;
+        let session = match owned
+            .gateway()?
+            .start_session(start, github.as_deref(), host_version.as_deref())
+            .await
+        {
             Ok(session) => session,
             Err(error) => {
                 inner.refused(owner, &error);
@@ -202,6 +225,18 @@ mod tests {
         assert_eq!(body["repo"], "acme/api");
         assert!(body.get("projectId").is_none(), "a project or a repository, never both");
         assert_eq!(body["prompt"], "Fix the login");
+    }
+
+    #[test]
+    fn a_start_names_the_host_the_app_brings_only_when_it_brings_one() {
+        let body = start().body_for_host(Some("0.15.3+abc1234"));
+        assert_eq!(body["hostVersion"], "0.15.3+abc1234");
+        assert_eq!(body["projectId"], "prj_abcdefabcdef");
+        let body = start().body_for_host(None);
+        assert!(
+            body.get("hostVersion").is_none(),
+            "no host named: Gateway holds nothing"
+        );
     }
 
     #[test]

@@ -51,6 +51,7 @@ use crate::Result;
 use crate::ssh::{Output, Target, ssh_error};
 
 mod cloud_host;
+pub mod host_version;
 pub mod own_host;
 use cloud_host::CloudHost;
 
