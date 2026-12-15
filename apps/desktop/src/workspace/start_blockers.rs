@@ -775,6 +775,7 @@ mod tests {
                 installed: true,
                 path: Some("/fixture/claude".into()),
                 version: None,
+                installation: None,
                 login: Some(Login::Plan),
                 plan: None,
             }]));
@@ -875,6 +876,7 @@ mod tests {
                 installed: true,
                 path: Some("/fixture/claude".into()),
                 version: None,
+                installation: None,
                 login: Some(Login::SignedOut),
                 plan: None,
             };
@@ -989,6 +991,7 @@ mod tests {
                 installed: true,
                 path: Some("/fixture/agy".into()),
                 version: None,
+                installation: None,
                 login: Some(Login::ApiKey),
                 plan: None,
             };
@@ -1011,6 +1014,7 @@ mod tests {
                 installed: true,
                 path: Some("/fixture/agy".into()),
                 version: None,
+                installation: None,
                 login: Some(Login::SignedOut),
                 plan: None,
             }]));
@@ -1062,6 +1066,7 @@ mod tests {
                 installed: true,
                 path: Some("/fixture/agy".into()),
                 version: None,
+                installation: None,
                 login: Some(Login::Plan),
                 plan: None,
             }]));

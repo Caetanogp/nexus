@@ -107,6 +107,7 @@ mod tests {
             installed,
             path: None,
             version: None,
+            installation: None,
             login,
             plan: None,
         }

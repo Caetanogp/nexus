@@ -39,6 +39,7 @@ impl ServerCheck {
                         installed: false,
                         path: None,
                         version: None,
+                        installation: None,
                         login: None,
                         plan: None,
                     },
@@ -49,6 +50,7 @@ impl ServerCheck {
                             installed: true,
                             path: Some(found.path.clone()),
                             version: read_version(&found.version),
+                            installation: None,
                             login: Some(login),
                             plan,
                         }

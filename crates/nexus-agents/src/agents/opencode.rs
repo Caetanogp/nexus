@@ -21,7 +21,6 @@ static OPENCODE: AgentEntry = AgentEntry {
     // https://opencode.ai/docs/
     install: Install {
         command: "curl -fsSL https://opencode.ai/install | bash",
-        update: "opencode upgrade",
         dirs: &[".opencode/bin"],
     },
     // https://opencode.ai/docs/cli/#auth

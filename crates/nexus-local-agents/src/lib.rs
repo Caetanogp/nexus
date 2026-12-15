@@ -29,6 +29,7 @@ pub mod codex_models;
 mod codex_rollouts;
 pub mod grok;
 mod grok_models;
+pub mod install_method;
 pub mod launch;
 pub mod model_alias;
 pub mod models;
@@ -38,6 +39,7 @@ mod output;
 mod status_group;
 pub use output::stdout_within;
 mod shell;
+pub mod update;
 pub use agents::{
     CLAUDE_NO_USAGE_ENV, CODEX_KEY_ENV, LocalAgentT, antigravity_config, antigravity_login, antigravity_settings,
     claude_plan, read_claude_account, read_claude_status, read_codex_status,
@@ -72,11 +74,19 @@ pub struct LocalAgent {
     pub path: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub version: Option<String>,
+    #[serde(skip)]
+    pub installation: Option<install_method::Installation>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub login: Option<Login>,
     /// The plan's name as the agent gives it (`max`, `team`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub plan: Option<String>,
+}
+
+impl LocalAgent {
+    pub fn install_description(&self) -> Option<String> {
+        self.installation.as_ref().map(|install| install.method.description())
+    }
 }
 
 /// Where agents are commonly installed, beyond `PATH`: each agent's own installer (Claude Code's), Homebrew, npm's and
@@ -631,12 +641,17 @@ fn read_check(agent: Agent, output: Option<&(Option<i32>, String, String)>) -> (
 
 /// What this machine has of `agent`, with the folders to look in (see [`search_path`]).
 pub fn detect_in(agent: Agent, dirs: &[PathBuf], env: &dyn Fn(&str) -> Option<String>) -> LocalAgent {
+    detect_in_mode(agent, dirs, env, false)
+}
+
+fn detect_in_mode(agent: Agent, dirs: &[PathBuf], env: &dyn Fn(&str) -> Option<String>, inspect: bool) -> LocalAgent {
     let Some(bin) = find_in(agent, dirs, env) else {
         return LocalAgent {
             agent: agent.as_str().into(),
             installed: false,
             path: None,
             version: None,
+            installation: None,
             login: None,
             plan: None,
         };
@@ -671,6 +686,13 @@ pub fn detect_in(agent: Agent, dirs: &[PathBuf], env: &dyn Fn(&str) -> Option<St
         installed: true,
         path: Some(bin.to_string_lossy().into_owned()),
         version,
+        installation: inspect.then(|| {
+            install_method::Installation::detect(
+                agent,
+                &bin,
+                install_method::InstallContext::from_env(env, dirs.to_vec()),
+            )
+        }),
         login,
         plan,
     }
@@ -836,6 +858,7 @@ pub fn local_with(agent: Agent, bin: Option<&Path>, env: &HashMap<String, String
             installed: false,
             path: None,
             version: None,
+            installation: None,
             login: None,
             plan: None,
         };
@@ -852,31 +875,55 @@ pub fn local_with(agent: Agent, bin: Option<&Path>, env: &HashMap<String, String
         installed: true,
         path: Some(bin.to_string_lossy().into_owned()),
         version,
+        installation: None,
         login,
         plan,
     }
 }
 
-/// What this machine has of each CLI launcher, for local session readiness.
-pub fn detect_all(env: &dyn Fn(&str) -> Option<String>) -> Vec<LocalAgent> {
-    detect_agents(env, |agent| agent.entry().session.has_cli_launcher())
+/// Read an installed agent's status and installation for the CLI's agent listing.
+pub fn local_with_installation(
+    agent: Agent,
+    bin: Option<&Path>,
+    env: &HashMap<String, String>,
+    cwd: &Path,
+) -> LocalAgent {
+    let mut local = local_with(agent, bin, env, cwd);
+    if let Some(bin) = bin {
+        let lookup = |key: &str| env.get(key).cloned();
+        local.installation = Some(install_method::Installation::detect(
+            agent,
+            &cwd.join(bin),
+            install_method::InstallContext::from_env(&lookup, search_path(&lookup)),
+        ));
+    }
+    local
 }
 
-/// What this machine has of each agent that Settings can set up locally.
+/// What this machine has of each CLI launcher, for local session readiness.
+pub fn detect_all(env: &dyn Fn(&str) -> Option<String>) -> Vec<LocalAgent> {
+    detect_agents(env, false, |agent| agent.entry().session.has_cli_launcher())
+}
+
+/// Read status and installation methods for agents that Settings can set up locally.
 pub fn detect_setup_agents(env: &dyn Fn(&str) -> Option<String>) -> Vec<LocalAgent> {
     let platform = Platform::current();
-    detect_agents(env, |agent| {
+    detect_agents(env, true, |agent| {
         let entry = agent.entry();
         sets_up_locally(entry) && entry.session.supports_platform(platform)
     })
 }
 
-fn detect_agents(env: &dyn Fn(&str) -> Option<String>, include: impl FnMut(&Agent) -> bool) -> Vec<LocalAgent> {
+fn detect_agents(
+    env: &dyn Fn(&str) -> Option<String>,
+    inspect: bool,
+    include: impl FnMut(&Agent) -> bool,
+) -> Vec<LocalAgent> {
     let mut dirs = search_path(env);
     let mut agents: Vec<_> = Agent::ALL
         .into_iter()
         .filter(include)
-        .map(|agent| (agent, detect_in(agent, &dirs, env)))
+        .map(|agent| (agent, detect_in_mode(agent, &dirs, env, inspect)))
         .collect();
     if agents.iter().any(|(_, local)| !local.installed)
         && let Some(shell_path) = login_shell_path(env)
@@ -889,7 +936,7 @@ fn detect_agents(env: &dyn Fn(&str) -> Option<String>, include: impl FnMut(&Agen
         }
         if dirs.len() > before {
             for (agent, local) in agents.iter_mut().filter(|(_, local)| !local.installed) {
-                *local = detect_in(*agent, &dirs, env);
+                *local = detect_in_mode(*agent, &dirs, env, inspect);
             }
         }
     }
@@ -948,10 +995,15 @@ mod tests {
         let launchers = detect_all(&env);
         assert_eq!(shell_lookups.get(), 1);
         assert!(!launchers.iter().any(|agent| agent.agent == "opencode"));
+        assert!(launchers.iter().all(|agent| agent.installation.is_none()));
 
         let setup = detect_setup_agents(&env);
         assert_eq!(shell_lookups.get(), 2);
-        assert!(setup.iter().any(|agent| agent.agent == "opencode" && agent.installed));
+        assert!(
+            setup
+                .iter()
+                .any(|agent| agent.agent == "opencode" && agent.installed && agent.installation.is_some())
+        );
         assert!(!Agent::commands("|").split('|').any(|command| command == "opencode"));
     }
 

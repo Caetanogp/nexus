@@ -21,7 +21,6 @@ static GROK: AgentEntry = AgentEntry {
     // https://docs.x.ai/build/overview
     install: Install {
         command: "curl -fsSL https://x.ai/cli/install.sh | bash",
-        update: "grok update",
         dirs: &[],
     },
     // grok 1.0.92 has login and logout commands, but no noninteractive sign-in status command.

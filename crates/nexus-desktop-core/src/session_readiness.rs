@@ -179,6 +179,7 @@ mod tests {
             installed: true,
             path: None,
             version: None,
+            installation: None,
             login: Some(Login::SignedOut),
             plan: None,
         };

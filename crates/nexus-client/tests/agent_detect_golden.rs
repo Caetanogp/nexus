@@ -150,6 +150,7 @@ fn detect_in_checks_each_agent_in_this_process_environment() {
         installed: true,
         path: Some(bin_dir.join(bin).display().to_string()),
         version: Some("2.1.303".into()),
+        installation: None,
         login: Some(login),
         plan: plan.map(String::from),
     };
@@ -245,6 +246,7 @@ fn detect_in_checks_each_agent_in_this_process_environment() {
             installed: false,
             path: None,
             version: None,
+            installation: None,
             login: None,
             plan: None,
         }

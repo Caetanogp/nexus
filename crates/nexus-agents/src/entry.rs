@@ -36,9 +36,6 @@ pub struct Identity {
 pub struct Install {
     /// How to install it: the vendor's own package.
     pub command: &'static str,
-    /// How to update an installed copy to the vendor's latest release, with the vendor's own command. Nexus Desktop
-    /// runs it only when the person presses Update.
-    pub update: &'static str,
     /// Where its own installer puts it under the home folder, beyond `PATH` and the common folders.
     pub dirs: &'static [&'static str],
 }

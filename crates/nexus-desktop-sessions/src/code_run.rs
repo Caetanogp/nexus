@@ -3370,55 +3370,28 @@ pub fn install_nexus(gateway: String) -> futures::channel::oneshot::Receiver<Res
     receiver
 }
 
-/// Update an installed agent with its vendor's own command (`Install.update`), in the agents' environment. The caller
-/// starts this only after the person presses Update, and reads the version again after it ends.
+/// Run the update selected for the agent on this computer.
 pub fn update_agent(
-    agent: nexus_client::agent_entries::Agent,
+    command: nexus_client::local_agents::update::UpdateCommand,
 ) -> futures::channel::oneshot::Receiver<Result<(), String>> {
     let (sender, receiver) = futures::channel::oneshot::channel();
-    let command = agent.entry().install.update;
-    let env = agent_env();
     runtime().spawn(async move {
-        let _ = sender.send(run_update(command, &env).await);
+        let prepared = tokio::task::spawn_blocking(|| agent_env().remove("PATH")).await;
+        let result = match prepared {
+            Ok(path) => {
+                let dirs = path
+                    .as_deref()
+                    .map(std::env::split_paths)
+                    .into_iter()
+                    .flatten()
+                    .collect();
+                command.execute(dirs).await
+            }
+            Err(_) => Err("The update could not read PATH.".into()),
+        };
+        let _ = sender.send(result);
     });
     receiver
-}
-
-/// Run `command` with `sh -c` and only `env`. Stops it after ten minutes, as the Nexus installer does.
-async fn run_update(command: &str, env: &HashMap<String, String>) -> Result<(), String> {
-    // Moved as is from the app, which does not read crates/clippy.toml.
-    #[allow(clippy::disallowed_methods)]
-    let output = tokio::process::Command::new("sh")
-        .arg("-c")
-        .arg(command)
-        .env_clear()
-        .envs(env)
-        .stdin(std::process::Stdio::null())
-        .kill_on_drop(true)
-        .output();
-    let output = match tokio::time::timeout(Duration::from_secs(10 * 60), output).await {
-        Err(_) => return Err(format!("`{command}` did not finish in ten minutes.")),
-        Ok(Err(error)) => return Err(format!("`{command}` could not start: {error}")),
-        Ok(Ok(output)) => output,
-    };
-    if output.status.success() {
-        return Ok(());
-    }
-    // The last line the command printed usually says why: npm and the installers end with their error.
-    let said = [&output.stderr, &output.stdout]
-        .into_iter()
-        .filter_map(|bytes| {
-            String::from_utf8_lossy(bytes)
-                .lines()
-                .rev()
-                .find(|line| !line.trim().is_empty())
-                .map(str::to_owned)
-        })
-        .next();
-    Err(match said {
-        Some(line) => format!("`{command}` failed: {}", line.trim()),
-        None => format!("`{command}` failed ({}).", output.status),
-    })
 }
 
 #[cfg(any(test, feature = "test-support"))]
@@ -4661,39 +4634,6 @@ pub mod tests {
         };
         assert_eq!(list_price(1.0, 5.0, &usage), 6.0);
         assert_eq!(model_key("anthropic/claude-haiku-4.5"), "claude-haiku-4-5");
-    }
-
-    /// Update runs the catalog's own command against the agent on `PATH`, and a failure says the line that explains it.
-    /// A fake `claude` stands in for the real one: no network.
-    #[cfg(unix)]
-    #[test]
-    fn update_runs_the_vendors_command_and_says_why_it_failed() {
-        use std::os::unix::fs::PermissionsExt;
-        let bin = tempfile::tempdir().expect("a fake bin folder");
-        let ran = bin.path().join("ran");
-        let fake = bin.path().join("claude");
-        let write_fake = |script: &str| {
-            std::fs::write(&fake, script).expect("the fake agent");
-            std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).expect("it runs");
-        };
-        let env = HashMap::from([("PATH".to_string(), format!("{}:/usr/bin:/bin", bin.path().display()))]);
-        let command = nexus_client::agent_entries::Agent::Claude.entry().install.update;
-
-        write_fake(&format!("#!/bin/sh\necho \"$@\" > '{}'\n", ran.display()));
-        runtime()
-            .block_on(run_update(command, &env))
-            .expect("the update succeeds");
-        assert_eq!(std::fs::read_to_string(&ran).expect("the fake ran").trim(), "update");
-
-        write_fake("#!/bin/sh\necho 'Checking for updates'\necho 'npm ERR! code EACCES' >&2\nexit 1\n");
-        assert_eq!(
-            runtime().block_on(run_update(command, &env)),
-            Err("`claude update` failed: npm ERR! code EACCES".into())
-        );
-
-        write_fake("#!/bin/sh\nexit 3\n");
-        let silent = runtime().block_on(run_update(command, &env)).unwrap_err();
-        assert!(silent.starts_with("`claude update` failed (exit status: 3"), "{silent}");
     }
 }
 
