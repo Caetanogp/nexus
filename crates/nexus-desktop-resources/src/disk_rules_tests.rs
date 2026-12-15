@@ -1,4 +1,5 @@
 use super::*;
+use crate::status::{LoadStatus, TabCount};
 
 const GB: u64 = 1 << 30;
 const NOW: i64 = 30 * DAY_MS;
@@ -105,6 +106,111 @@ fn the_bar_splits_worktrees_output_reviews_data_and_cache() {
     assert_eq!(bar.build_output, 8 * GB);
     assert_eq!(bar.total(), 22 * GB);
     assert_eq!(bar.parts()[4], ("App cache", GB));
+}
+
+#[test]
+fn a_row_not_yet_measured_or_checked_holds_free_back() {
+    let mut rows = rows();
+    assert!(safe_to_free(&rows, NOW).ready());
+    assert_eq!(safe_to_free(&rows, NOW).pending_line(), None);
+    rows[0].size = None;
+    rows[3].can_go = None;
+    let safe = safe_to_free(&rows, NOW);
+    assert_eq!(safe.pending, 2);
+    assert!(!safe.ready());
+    // What was found so far still shows.
+    assert_eq!(safe.orphans.paths, ["orphan"]);
+    assert_eq!(
+        safe.pending_line().as_deref(),
+        Some("Checking 2 more worktrees. Free waits until every check ends.")
+    );
+}
+
+fn progress(phase: ScanPhase, listed: usize, measured: usize, sized: usize) -> ScanProgress {
+    ScanProgress {
+        listed_once: phase != ScanPhase::Listing,
+        phase,
+        listed,
+        measured,
+        checked: measured,
+        sized,
+        fresh: false,
+    }
+}
+
+#[test]
+fn the_count_is_a_ring_until_the_total_stops_growing() {
+    let listing = progress(ScanPhase::Listing, 0, 0, 0);
+    assert_eq!(tab_count(&listing, 0), TabCount::Hidden);
+    let measuring = progress(ScanPhase::Measuring, 4, 1, 1);
+    assert_eq!(tab_count(&measuring, 5 * GB), TabCount::Progress(Some(0.25)));
+    let fresh = ScanProgress {
+        fresh: true,
+        ..progress(ScanPhase::Measuring, 4, 4, 4)
+    };
+    assert_eq!(tab_count(&fresh, 5 * GB), TabCount::Text("5.0 GB".into()));
+    let done = progress(ScanPhase::Finished(Instant::now()), 4, 4, 4);
+    assert_eq!(tab_count(&done, 5 * GB), TabCount::Text("5.0 GB".into()));
+    // Listing again over rows on the page: an empty ring, not a number that may change.
+    let again = ScanProgress {
+        listed_once: true,
+        ..listing
+    };
+    assert_eq!(tab_count(&again, 5 * GB), TabCount::Progress(None));
+}
+
+#[test]
+fn the_status_says_what_the_scan_is_doing() {
+    let now = Instant::now();
+    let text = |status: LoadStatus| match status {
+        LoadStatus::Working { text, progress } => (text.to_string(), progress, None),
+        LoadStatus::Done { text, action } => (text.to_string(), None, action.map(|(label, _)| label.to_string())),
+        LoadStatus::Problem { text, action } => (
+            format!("problem: {text}"),
+            None,
+            action.map(|(label, _)| label.to_string()),
+        ),
+    };
+    assert_eq!(
+        text(load_status(&progress(ScanPhase::Listing, 0, 0, 0), now)),
+        ("Listing worktrees…".into(), None, None)
+    );
+    assert_eq!(
+        text(load_status(&progress(ScanPhase::Measuring, 4, 1, 1), now)),
+        ("Measuring 1 of 4 worktrees…".into(), Some(0.25), None)
+    );
+    // Opened over a stale cache: every row shows its old size while it is measured again.
+    assert_eq!(
+        text(load_status(&progress(ScanPhase::Measuring, 4, 1, 4), now)),
+        ("Updating 3 worktrees…".into(), Some(0.25), None)
+    );
+    let six = now - std::time::Duration::from_secs(6 * 60);
+    assert_eq!(
+        text(load_status(&progress(ScanPhase::Finished(six), 4, 4, 4), now)),
+        ("Measured 6 min ago".into(), None, Some("Measure again".into()))
+    );
+    assert_eq!(
+        text(load_status(&progress(ScanPhase::Failed, 0, 0, 0), now)),
+        (
+            "problem: Couldn't list worktrees".into(),
+            None,
+            Some("Try again".into())
+        )
+    );
+}
+
+#[test]
+fn the_order_taken_at_the_start_keeps_unmeasured_rows_in_name_order() {
+    let mut rows = rows();
+    for row in &mut rows[..4] {
+        row.size = None;
+    }
+    // Measured rows by size, then the rest by name.
+    let names: Vec<&str> = order(&rows, DiskSort::Size)
+        .into_iter()
+        .map(|ix| rows[ix].listed.path.as_str())
+        .collect();
+    assert_eq!(names, ["dirty", "orphan", "unpushed", "arch", "fresh", "idle", "live"]);
 }
 
 #[test]
