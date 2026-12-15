@@ -58,6 +58,7 @@ pub mod measure;
 pub mod microphones;
 pub mod model;
 pub mod notify;
+pub mod org_rename;
 pub mod outbox;
 pub mod owner;
 pub mod paths;

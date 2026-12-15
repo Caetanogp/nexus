@@ -181,6 +181,12 @@ impl Workspace {
         }
     }
 
+    /// Reads the organization's groups again, after a handle rename moved them (`org_rename.rs`).
+    pub(super) fn reload_groups(&mut self, org: &str) {
+        self.groups.org = None;
+        self.load_groups(org);
+    }
+
     pub(super) fn save_groups(&mut self) {
         if let Some(notice) = self.groups.save_with(project_groups::load, project_groups::save) {
             self.notice = Some(notice.into());

@@ -300,8 +300,11 @@ pub struct Account {
     pub org_name: String,
     /// The organization's logo (`tenant.imageUrl`), never a personal account's (`logoFor` in Nexus UI's `org-logo.tsx`).
     pub org_logo: Option<String>,
-    /// The organization's segment in Nexus UI's URLs and the Code sessions' scope: its slug, else its id.
+    /// The organization's segment in Nexus UI's URLs and the Code sessions' scope: its slug, else its id. A slug can
+    /// change (a handle rename); local data follows it there (`nexus_desktop_services::org_rename`).
     pub org: String,
+    /// The organization's id (`tenant.id`), which never changes. None when Gateway names none.
+    pub org_id: Option<String>,
     /// The person's own account (`kind: personal`), not a company.
     pub personal: bool,
     /// Presence waits until Gateway identifies the organization's kind.
@@ -360,6 +363,7 @@ impl Account {
                 .map(|list| list.iter().filter_map(Value::as_str).map(String::from).collect())
                 .unwrap_or_default(),
             bots_served: nexus_client::bots::served(me),
+            org_id: field(Some(tenant), "id"),
             org,
         })
     }
@@ -3514,6 +3518,8 @@ mod tests {
         let account = Account::from_json(&me).expect("an account");
         assert_eq!(account.name, "ana");
         assert_eq!(account.org, "nexus-xyz");
+        // The id outlives a handle rename: local data is matched to the organization by it.
+        assert_eq!(account.org_id.as_deref(), Some("t1"));
         assert_eq!(account.org_name, "Nexus");
         assert_eq!(account.user_id, None);
         assert_eq!(account.organization_kind, None);

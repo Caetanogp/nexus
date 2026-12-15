@@ -936,6 +936,38 @@ pub fn save_diff_comment_drafts(
     });
 }
 
+/// An organization renamed its handle: unsent review comments of Code scope `from` (`<gateway>|<old>`) move to `to`.
+/// Comments already kept under `to` stay. A key is `[scope, email]` as JSON (`diff_comments.rs`).
+pub fn rename_diff_comment_scope(from: &str, to: &str) {
+    if stored_setting("diffCommentDrafts").and_then(|scopes| {
+        scopes
+            .as_object()
+            .map(|scopes| scopes.keys().any(|key| key.contains(from)))
+    }) != Some(true)
+    {
+        return;
+    }
+    update_app_settings(|stored| {
+        let Some(scopes) = stored.get_mut("diffCommentDrafts").and_then(Value::as_object_mut) else {
+            return;
+        };
+        let moves: Vec<(String, String)> = scopes
+            .keys()
+            .filter_map(|key| {
+                let (scope, email) = serde_json::from_str::<(String, String)>(key).ok()?;
+                let new = serde_json::to_string(&(to, email)).ok()?;
+                (scope == from).then(|| (key.clone(), new))
+            })
+            .filter(|(_, new)| !scopes.contains_key(new))
+            .collect();
+        for (old, new) in moves {
+            if let Some(value) = scopes.remove(&old) {
+                scopes.insert(new, value);
+            }
+        }
+    });
+}
+
 /// The side chats this computer keeps for page `page`'s comment threads, as `page_comments_nexus.rs` saved them.
 pub fn page_comment_sides(page: &str) -> Option<Value> {
     stored_setting("pageCommentSides").and_then(|pages| pages.get(page).cloned())

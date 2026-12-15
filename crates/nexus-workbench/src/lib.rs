@@ -147,6 +147,7 @@ pub mod run_mark;
 mod running_work;
 pub mod runs_as;
 pub mod schedules;
+pub mod scope_rename;
 pub mod scripts;
 pub mod secret_files;
 pub mod send_back;
