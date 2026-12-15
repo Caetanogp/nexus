@@ -222,8 +222,11 @@ enum DockerLaunch {
 
 impl DockerLaunch {
     fn parse(program: &str, args: &[String], first_option: usize) -> Self {
-        if program != "docker" || args.get(first_option - 1).is_none_or(|arg| arg != "run") {
+        if program != "docker" {
             return Self::Other;
+        }
+        if args.get(first_option - 1).is_none_or(|arg| arg != "run") {
+            return Self::UnknownPrefix;
         }
         let Some(count) = docker_option_count(&args[first_option..]) else {
             return Self::UnknownPrefix;
@@ -573,6 +576,14 @@ mod tests {
             };
             assert!(matches!(error, Error::PossibleSecret));
             assert!(!error.to_string().contains("inline_literal"));
+        }
+        for prefix in [vec!["--context", "local", "run"], vec!["container", "run"]] {
+            let args = prefix
+                .into_iter()
+                .chain(["node:22", "-e", "inline_literal"])
+                .collect::<Vec<_>>();
+            let input = serde_json::json!({"type": "stdio", "name": "docs", "command": "docker", "args": args});
+            assert!(matches!(parse(&input.to_string()), Err(Error::PossibleSecret)));
         }
         for image in ["node:22", "registry.example:5000/team/node@sha256:abcd"] {
             let input = serde_json::json!({
