@@ -75,7 +75,6 @@ pub mod session_sync;
 pub mod settings;
 pub mod setup_line;
 pub mod sharing;
-pub mod sign_in_link;
 pub mod signals;
 pub mod terminal_window;
 pub mod title_bar;

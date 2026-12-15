@@ -110,9 +110,6 @@ pub struct AgentFiles {
     warned: Mutex<HashSet<&'static str>>,
     history_secrets: Option<HistorySecrets>,
     cli_redaction: bool,
-    /// A test's home folder for the agents' own sign-ins; the process's otherwise ([`AgentFiles::home`]).
-    #[cfg(test)]
-    home: Option<PathBuf>,
 }
 
 /// Turns on [`AgentFiles::with_cli_redaction`] on a cloud machine's host when set to `1`. Off by default.
@@ -125,18 +122,7 @@ impl AgentFiles {
             warned: Mutex::new(HashSet::new()),
             history_secrets: None,
             cli_redaction: false,
-            #[cfg(test)]
-            home: None,
         }
-    }
-
-    /// The home folder the agents' own sign-ins land in: `$HOME` (or `%USERPROFILE%`), unless a test says.
-    fn home(&self) -> PathBuf {
-        #[cfg(test)]
-        if let Some(home) = &self.home {
-            return home.clone();
-        }
-        nexus_client::config::home_dir(&|name| std::env::var(name).ok())
     }
 
     /// Has the agent's signed-in `nexus` ([`AgentFiles::nexus_cli`]) ask this host to redact the known secret values
@@ -289,36 +275,18 @@ impl AgentFiles {
     }
 
     /// Self-hosted sessions use the host's platform.
-    /// Cloud machines require a configured sign-in for personal plans, so Codex uses Team API there, and Claude signs
-    /// in on the machine itself before its first session.
+    /// Cloud machines require a configured sign-in for personal plans, so Codex uses Team API there.
     pub fn launch_refusal(&self, agent: SessionAgent, via: Via) -> Option<String> {
         if crate::cloud::CloudFile::load(&self.root.join(CLOUD_FILE)).is_none() {
             return agent.local_launch_refusal();
         }
-        if via != Via::Subscription || agent == SessionAgent::Nexus {
-            return None;
-        }
-        if agent == SessionAgent::Claude {
-            return (!self.claude_signed_in())
-                .then(|| nexus_workbench::cloud_agent::claude::SIGN_IN_ON_MACHINE.to_string());
-        }
-        if plan_credential(agent).is_some() {
+        if via != Via::Subscription || agent == SessionAgent::Nexus || plan_credential(agent).is_some() {
             return None;
         }
         Some(format!(
             "{} can't use a personal plan on a cloud machine. Start the session on Team API: it runs through Nexus.",
             nexus_workbench::driver::label(agent)
         ))
-    }
-
-    /// Whether Claude Code has a sign-in on this machine: its own `~/.claude/.credentials.json`, or the plan token an
-    /// older app put in `agent.env`.
-    fn claude_signed_in(&self) -> bool {
-        if self.home().join(".claude").join("credentials.json").is_file() {
-            return true;
-        }
-        plan_credential(SessionAgent::Claude)
-            .is_some_and(|variable| self.agent_env().iter().any(|(key, _)| key == variable))
     }
 
     /// Signs the Nexus CLI in for an agent on a cloud machine: it writes the machine's own Gateway and key to
@@ -852,8 +820,7 @@ mod tests {
         assert!(found.iter().all(|line| !line.contains("secret")));
     }
 
-    /// On a cloud machine Codex never starts on a ChatGPT plan, and Claude starts only after its own sign-in there; on
-    /// a person's own server either may.
+    /// On a cloud machine Codex never starts on a ChatGPT plan; on a person's own server it may, and Claude may anywhere.
     #[test]
     fn a_cloud_machine_refuses_a_plan_it_has_no_sign_in_for() {
         let dir = folder("plan");
@@ -863,51 +830,17 @@ mod tests {
             None,
             "a server is the person's"
         );
-        let refused = files.launch_refusal(SessionAgent::Claude, Via::Subscription);
-        assert_eq!(refused, None, "a server is the person's");
         write(&dir, "cloud.json", r#"{"machineId":"bx_1"}"#, 0o600);
-        let mut files = files;
-        files.home = Some(folder("plan-home"));
         let refused = files
             .launch_refusal(SessionAgent::Codex, Via::Subscription)
             .unwrap_or_default();
         assert!(refused.contains("Codex") && refused.contains("Team API"), "{refused}");
         assert_eq!(files.launch_refusal(SessionAgent::Codex, Via::Nexus), None);
-        assert_eq!(
-            files.launch_refusal(SessionAgent::Claude, Via::Subscription).as_deref(),
-            Some(nexus_workbench::cloud_agent::claude::SIGN_IN_ON_MACHINE)
-        );
-        assert_eq!(files.launch_refusal(SessionAgent::Claude, Via::Nexus), None);
+        assert_eq!(files.launch_refusal(SessionAgent::Claude, Via::Subscription), None);
         assert_eq!(files.launch_refusal(SessionAgent::Nexus, Via::Subscription), None);
         assert_eq!(plan_credential(SessionAgent::Claude), Some(CLAUDE_TOKEN));
         assert_eq!(plan_credential(SessionAgent::Codex), None);
         let _ = std::fs::remove_dir_all(dir);
-    }
-
-    /// Claude on a plan starts on a cloud machine once it is signed in there: its own `~/.claude/.credentials.json`,
-    /// or the plan token an older app put in `agent.env`.
-    #[test]
-    fn claudes_own_sign_in_lets_a_cloud_session_start() {
-        let dir = folder("claude-sign-in");
-        let home = folder("claude-home");
-        write(&dir, "cloud.json", r#"{"machineId":"bx_1"}"#, 0o600);
-        let mut files = AgentFiles::new(dir.clone());
-        files.home = Some(home.clone());
-        assert_eq!(
-            files.launch_refusal(SessionAgent::Claude, Via::Subscription).as_deref(),
-            Some(nexus_workbench::cloud_agent::claude::SIGN_IN_ON_MACHINE)
-        );
-
-        std::fs::create_dir_all(home.join(".claude")).unwrap_or_else(|e| panic!("{e}"));
-        write(&home.join(".claude"), "credentials.json", "{}", 0o600);
-        assert_eq!(files.launch_refusal(SessionAgent::Claude, Via::Subscription), None);
-
-        std::fs::remove_dir_all(home.join(".claude")).unwrap_or_else(|e| panic!("{e}"));
-        assert!(files.agent_env().is_empty());
-        write(&dir, AGENT_ENV_FILE, "CLAUDE_CODE_OAUTH_TOKEN=sk-ant-oat01-a\n", 0o600);
-        assert_eq!(files.launch_refusal(SessionAgent::Claude, Via::Subscription), None);
-        let _ = std::fs::remove_dir_all(dir);
-        let _ = std::fs::remove_dir_all(home);
     }
 
     /// On a cloud machine an agent's `nexus` is signed in with the machine's key, through a private file under `run/`.

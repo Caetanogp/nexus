@@ -19,9 +19,6 @@
 //!   Settings keep only when each was saved, a hint or the GitHub login, and the sign-in they belong to. A
 //!   sign-out or another sign-in forgets them, hints included ([`Inner::claim`]), so its machines, Settings and
 //!   repository list never get them. Each is saved, read and written onto a machine for one sign-in, under its check.
-//! - **Claude's own sign-in on a machine** ([`claude_login`]): `claude auth login --claudeai` runs there, the person
-//!   opens Anthropic's link in the browser, and the pasted code goes to that login's stdin once. The link arrives on
-//!   `cloud:claude`; the code is never kept.
 //! - **One machine per session**. A cloud start goes through Gateway's sessions (`POST /v1/sessions`): Gateway makes
 //!   the session's machine (`cs_<hash>`, its title), and this saves it and starts the relay
 //!   (`nexus_remote::machine::Remote`) over [`MachineLink`]. Each connect wakes it only when someone acted
@@ -51,14 +48,10 @@
 //! Nothing here takes a UI toolkit ([`CloudEnv`]), so the tests drive the same code against the fake Gateway (over the
 //! fake boat server) and a local sshd (desktop-gpui's src/cloud/tests.rs).
 
-pub mod claude_login;
 pub mod files;
 pub mod gateway;
 pub mod history;
 pub mod sessions;
-
-pub use claude_login::ClaudeOnMachine;
-use claude_login::CodeInput;
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -376,7 +369,7 @@ pub trait CloudEnv: Send + Sync + 'static {
     /// signed out.
     fn gateway(&self) -> Option<nexus_client::Client>;
     /// Sends an event to the app's screens: `cloud:progress`, `cloud:state`,
-    /// `cloud:machines`, `cloud:github` and `cloud:claude`, with the payloads above.
+    /// `cloud:machines` and `cloud:github`, with the payloads above.
     fn emit(&self, event: &str, payload: Value);
     /// Where machine `machine`'s relay events and statuses go (`machine:push`, `machine:status`).
     fn sink(&self, machine: &str) -> Arc<dyn Sink>;
@@ -477,10 +470,6 @@ struct Live {
     task: Mutex<Option<tokio::task::AbortHandle>>,
     /// The GitHub sign-in on its way.
     github: Mutex<Option<tokio::task::AbortHandle>>,
-    /// The Claude sign-in on its way.
-    claude: Mutex<Option<tokio::task::AbortHandle>>,
-    /// The Claude sign-in's stdin: the pasted code goes there once.
-    claude_code: tokio::sync::Mutex<Option<CodeInput>>,
     /// Through Gateway or over SSH; decided again after a wake.
     way: Mutex<Way>,
 }
@@ -547,8 +536,7 @@ impl Live {
             .unwrap_or(false)
     }
 
-    /// Stops what runs against the machine now: the relay is held, the previews close, a GitHub or Claude sign-in
-    /// stops.
+    /// Stops what runs against the machine now: the relay is held, the previews close, a GitHub sign-in stops.
     fn park(&self) {
         if let Some(remote) = self.remote() {
             remote.hold();
@@ -556,12 +544,6 @@ impl Live {
         self.forwards.close();
         if let Some(github) = self.github.lock().ok().and_then(|mut g| g.take()) {
             github.abort();
-        }
-        if let Some(claude) = self.claude.lock().ok().and_then(|mut c| c.take()) {
-            claude.abort();
-        }
-        if let Ok(mut stdin) = self.claude_code.try_lock() {
-            *stdin = None;
         }
     }
 
@@ -3081,7 +3063,5 @@ impl Sink for CloudSink {
     }
 }
 
-#[cfg(test)]
-mod claude_login_tests;
 #[cfg(test)]
 mod tests;

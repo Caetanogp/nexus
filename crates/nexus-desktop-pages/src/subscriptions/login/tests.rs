@@ -8,7 +8,7 @@ use futures::StreamExt;
 use futures::channel::mpsc::UnboundedReceiver;
 use nexus_workbench::event::SessionAgent;
 
-use super::{Event, Exit, Mode, Options, Parser, Runner, args, port_error, vetted};
+use super::{Event, Exit, Mode, Options, Parser, Runner, args, port_error, strip_ansi, vetted};
 
 const CLAUDE_LINK: &str = "https://claude.com/cai/oauth/authorize?code=true&client_id=9d1c&response_type=code\
                            &redirect_uri=https%3A%2F%2Fplatform.claude.com%2Foauth%2Fcode%2Fcallback&state=s1";
@@ -70,6 +70,8 @@ fn reads_codexs_device_code_and_expiry_through_its_colors() {
             },
         ]
     );
+    assert_eq!(strip_ansi("\x1b[94mNJSZ-6I2YS\x1b[0m\r\n"), "NJSZ-6I2YS");
+    assert_eq!(strip_ansi("\x1b]0;title\x07spinner\rdone"), "done");
 }
 
 #[test]
@@ -90,7 +92,29 @@ fn keeps_an_unknown_line_and_the_error_after_claudes_prompt() {
 }
 
 #[test]
-fn drops_a_link_that_is_not_on_a_sign_in_host() {
+fn offers_only_https_links_on_the_sign_in_hosts() {
+    for good in [
+        "https://claude.com/cai/oauth/authorize?x=1",
+        "https://claude.ai/oauth",
+        "https://console.claude.ai/x",
+        "https://auth.openai.com/codex/device",
+        "https://eu.auth.openai.com/x",
+    ] {
+        assert!(vetted(good).is_some(), "{good}");
+    }
+    for bad in [
+        "http://claude.com/cai/oauth",
+        "https://claude.com.evil.test/oauth",
+        "https://evilclaude.com/oauth",
+        "https://openai.com/x",
+        "https://chatgpt.com/x",
+        "https://user@claude.com/x",
+        "https://claude.com:8443/x",
+        "https://127.0.0.1/x",
+        "javascript:alert(1)",
+    ] {
+        assert_eq!(vetted(bad), None, "{bad}");
+    }
     let mut parser = Parser::default();
     assert!(
         parser

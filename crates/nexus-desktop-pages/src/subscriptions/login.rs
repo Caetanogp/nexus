@@ -17,7 +17,6 @@ use std::time::{Duration, Instant};
 
 use futures::StreamExt;
 use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
-use nexus_desktop_core::sign_in_link::{find_url, strip_ansi, vetted};
 use nexus_workbench::accounts;
 use nexus_workbench::event::SessionAgent;
 use nexus_workbench::plans::PlanUsage;
@@ -32,6 +31,9 @@ const EARLY: Duration = Duration::from_secs(20);
 const DRAIN: Duration = Duration::from_millis(500);
 /// What Codex's device code lasts when its line does not say.
 const CODE_MINUTES: u64 = 15;
+
+/// The hosts a sign-in link may point to, and their subdomains.
+const HOSTS: [&str; 3] = ["claude.com", "claude.ai", "auth.openai.com"];
 
 /// How the login reaches the browser (`nexus_desktop_agents`, which says it per agent).
 pub use nexus_desktop_agents::Mode;
@@ -131,6 +133,74 @@ pub fn command(options: &Options, mode: Mode) -> Result<Spawn, String> {
 }
 
 // ---------------------------------------------------------------- reading what the login prints
+
+/// `text` without terminal escapes (colors, cursor moves, titles) and control characters. A carriage return keeps
+/// what follows it, as a terminal would show it.
+pub fn strip_ansi(text: &str) -> String {
+    let text = text.trim_end_matches(['\r', '\n']);
+    let text = text.rsplit('\r').find(|part| !part.trim().is_empty()).unwrap_or("");
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c != '\x1b' {
+            if !c.is_control() || c == '\t' {
+                out.push(c);
+            }
+            continue;
+        }
+        match chars.next() {
+            // CSI: parameters, then one final byte from '@' to '~'.
+            Some('[') => {
+                for c in chars.by_ref() {
+                    if ('@'..='~').contains(&c) {
+                        break;
+                    }
+                }
+            }
+            // OSC: up to BEL or ESC '\'.
+            Some(']') => {
+                while let Some(c) = chars.next() {
+                    if c == '\x07' {
+                        break;
+                    }
+                    if c == '\x1b' {
+                        chars.next_if_eq(&'\\');
+                        break;
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+/// `url` when it is https on a sign-in host, with no user or port of its own; None otherwise.
+pub fn vetted(url: &str) -> Option<String> {
+    let parsed = url::Url::parse(url).ok()?;
+    if parsed.scheme() != "https" || !parsed.username().is_empty() || parsed.password().is_some() {
+        return None;
+    }
+    if parsed.port().is_some() {
+        return None;
+    }
+    let host = match parsed.host()? {
+        url::Host::Domain(host) => host.to_ascii_lowercase(),
+        _ => return None,
+    };
+    HOSTS
+        .iter()
+        .any(|allowed| host == *allowed || host.ends_with(&format!(".{allowed}")))
+        .then(|| parsed.to_string())
+}
+
+/// The first web address in `line`, without the punctuation a sentence puts after it.
+fn find_url(line: &str) -> Option<&str> {
+    let start = line.find("https://").or_else(|| line.find("http://"))?;
+    let rest = &line[start..];
+    let end = rest.find(char::is_whitespace).unwrap_or(rest.len());
+    Some(rest[..end].trim_end_matches(['.', ',', ')', '\'', '"', '>', ']']))
+}
 
 /// A device code as Codex prints it: `NJSZ-6I2YS`.
 fn code_like(text: &str) -> bool {

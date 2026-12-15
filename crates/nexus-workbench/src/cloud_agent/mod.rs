@@ -14,7 +14,7 @@ use crate::event::{SessionAgent, SessionKind, Via};
 use crate::harness::Nexus;
 
 mod antigravity;
-pub mod claude;
+mod claude;
 mod codex;
 mod grok;
 mod nexus;

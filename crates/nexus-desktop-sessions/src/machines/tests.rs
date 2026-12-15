@@ -1105,27 +1105,3 @@ async fn a_servers_run_end_is_the_app_tools_not_a_sessions_event() {
     fake.push(nexus_workbench::app_socket::RUN_ENDED_EVENT, json!({"run": "run_9"}));
     until("the run's end", || machines.server_run_ended("run_9")).await;
 }
-
-/// The Claude sign-in's latest word: the link stays until it is read, `done` and `failed` once.
-#[tokio::test]
-async fn the_claude_sign_in_keeps_its_link_and_takes_its_end_once() {
-    let fake = Fake::new(PROTOCOL);
-    let machines = machines(&fake);
-    assert_eq!(machines.claude_login("bx_1"), None);
-    let link = json!({
-        "machine": "bx_1",
-        "state": "link",
-        "link": "https://claude.ai/oauth/authorize?x=1"
-    });
-    machines.cloud_event("cloud:claude", &link, &Settings::default());
-    assert_eq!(machines.claude_login("bx_1"), Some(link.clone()));
-    assert_eq!(machines.claude_login("bx_1"), Some(link));
-    let done = json!({"machine": "bx_1", "state": "done", "email": "ada@example.com"});
-    machines.cloud_event("cloud:claude", &done, &Settings::default());
-    assert_eq!(machines.claude_login("bx_1"), Some(done));
-    assert_eq!(machines.claude_login("bx_1"), None);
-    let failed = json!({"machine": "bx_1", "state": "failed", "error": "The Claude sign-in expired."});
-    machines.cloud_event("cloud:claude", &failed, &Settings::default());
-    assert_eq!(machines.claude_login("bx_1"), Some(failed));
-    assert_eq!(machines.claude_login("bx_1"), None);
-}

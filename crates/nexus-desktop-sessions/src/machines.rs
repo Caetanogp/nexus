@@ -113,8 +113,6 @@ pub struct Machines {
     cloud: Mutex<Option<Cloud>>,
     /// The GitHub sign-in running on each cloud machine (`cloud:github`), its latest word.
     github: Mutex<HashMap<String, Value>>,
-    /// The Claude sign-in running on each cloud machine (`cloud:claude`), its latest word.
-    claude: Mutex<HashMap<String, Value>>,
     /// The server a chat asked to sign in to Nexus (its error's button): Settings › Remote servers starts it.
     sign_in_asked: Mutex<Option<String>>,
     /// Each server's dev-server forwards, for its sessions' Browser (`machines/previews.rs`). Apart from the state's
@@ -320,7 +318,6 @@ impl Machines {
             gateway: Mutex::new(String::new()),
             cloud: Mutex::new(None),
             github: Mutex::new(HashMap::new()),
-            claude: Mutex::new(HashMap::new()),
             sign_in_asked: Mutex::new(None),
             previews: Mutex::new(HashMap::new()),
             server_tools: Mutex::default(),
@@ -361,11 +358,6 @@ impl Machines {
                     github.insert(machine.clone(), payload.clone());
                 }
             }
-            "cloud:claude" => {
-                if let Ok(mut claude) = self.claude.lock() {
-                    claude.insert(machine.clone(), payload.clone());
-                }
-            }
             _ => {}
         }
         self.changed(&machine);
@@ -378,17 +370,6 @@ impl Machines {
         let login = github.get(machine).cloned()?;
         if login["state"] != "code" {
             github.remove(machine);
-        }
-        Some(login)
-    }
-
-    /// The latest word of the Claude sign-in on cloud machine `machine` (`cloud:claude`): `{state: link, link}`,
-    /// `{state: done, email}` or `{state: failed, error}`. Taken once read when it is the last.
-    pub fn claude_login(&self, machine: &str) -> Option<Value> {
-        let mut claude = self.claude.lock().ok()?;
-        let login = claude.get(machine).cloned()?;
-        if login["state"] != "link" {
-            claude.remove(machine);
         }
         Some(login)
     }
