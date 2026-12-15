@@ -42,6 +42,7 @@
 //!   setup goes as the `host_provision` call ([`Provision::host_provision`]). The steps are Create, Start, Connect and
 //!   Ready. A machine whose host is not online [`HOST_ONLINE_WAIT`] after it is ready, or a Gateway that does not say,
 //!   is reached over SSH as before. SSH is still reached later for what needs it (previews, ports, the GitHub sign-in).
+//!   A build that brings its own host ([`Source::Local`]) always connects over SSH, so that host is installed.
 //! - **Errors that do not heal** ([`CloudError::heals`]: a refused sign-in, a role or an organization without cloud
 //!   machines, no host build) stop a connect's tries; the error shows with "Try again".
 //!
@@ -479,6 +480,13 @@ fn local_gh(dirs: &[PathBuf]) -> PathBuf {
         .map(|dir| dir.join(name))
         .find(|path| path.is_file())
         .unwrap_or_else(|| PathBuf::from("gh"))
+}
+
+/// Whether a build that installs `source` may reach a machine through Gateway's relay. The relay reaches the host the
+/// machine already runs and installs nothing, so a build with its own host ([`Source::Local`]: a developer's
+/// `NEXUS_HOST_BINARY`, or the gpui-dev build's host beside its executable) connects over SSH, which installs it.
+fn relays(source: &Source) -> bool {
+    !matches!(source, Source::Local { .. })
 }
 
 /// How a machine's host is reached.
@@ -2581,6 +2589,9 @@ impl Inner {
     /// online there ([`Inner::relay`]), else over SSH ([`Inner::open`]).
     async fn reach(self: &Arc<Self>, owner: Owner, id: &str) -> Result<Reached, OpenError> {
         let live = self.live_get(id).ok_or_else(|| "No such cloud machine.".to_string())?;
+        if !relays(&self.env.source()) {
+            live.set_way(Way::Ssh);
+        }
         if live.way() != Way::Ssh {
             match self.relay(owner, id, &live).await? {
                 Some(opened) => return Ok(Reached::Socket(opened)),

@@ -45,7 +45,8 @@ use crate::code::{self, CodeProject, CodeSession, Transcript};
 pub const HOST_VERSION: &str = env!("NEXUS_HOST_VERSION");
 
 /// Where this build's host comes from, checked with the updater's key this build carries (`None` in a keyless build,
-/// which skips the signature).
+/// which skips the signature, and installs the static `nexus-host` beside its executable when it has one:
+/// `nexus_remote::install::own_host`).
 pub fn host_source() -> Source {
     Source::app(HOST_VERSION, crate::updates::verification_key())
 }
