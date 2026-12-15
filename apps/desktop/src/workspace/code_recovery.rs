@@ -212,6 +212,8 @@ impl Workspace {
                 // A project can be selected after this read started. Let the queued read validate that selection.
                 if !again {
                     this.repick_project_after_overview();
+                    // What the person sent a cloud session is in this list (`cloud_view.rs`).
+                    this.settle_sent();
                 }
                 if let Some(store) = reopened {
                     this.code = Some(store);

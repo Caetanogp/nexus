@@ -126,6 +126,8 @@ impl Loops {
 pub enum CodeEvent {
     /// A session, its events or the projects changed: read the store again.
     Changed,
+    /// Session `0`, on another machine, took the message sent to it.
+    Sent(String),
     /// The session that draft view `draft` (`draft-N`) asked for was made: that view, if open, takes `id`.
     Created { draft: String, id: String },
     /// A project was added (its id); the new-session form selects it.

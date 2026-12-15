@@ -279,7 +279,7 @@ impl Runs {
                             .map_err(|_| "The server's answer was lost.".to_string())?
                     };
                     let event = match sent.await {
-                        Ok(_) => CodeEvent::Changed,
+                        Ok(_) => CodeEvent::Sent(thread_id),
                         Err(error) => CodeEvent::Unsent {
                             thread_id,
                             text,

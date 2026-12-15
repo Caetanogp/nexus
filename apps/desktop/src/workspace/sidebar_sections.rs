@@ -993,7 +993,7 @@ impl Workspace {
             if *depth == 0 || keep.is_empty() {
                 keep.push(false);
             }
-            let open = matches!(&self.view, View::Code(view) if view.id == session.id);
+            let open = self.session_open(session);
             let loud = matches!(self.session_mark(session, cx), Status::NeedsYou | Status::Running);
             *keep.last_mut().expect("a top row") |= open || loud || session.pinned;
         }

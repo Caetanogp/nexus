@@ -20,6 +20,7 @@ use super::row_exit;
 use super::session_menu_offer::MenuPlace;
 use super::sidebar::Sidebar;
 use super::sidebar::{ROW, ROW_TEXT, hint, small_button, thread_row_marked};
+use super::sidebar_machines::RowKind;
 use super::{View, Workspace, glyph};
 use crate::cloud::words::End;
 use crate::code::{self, Aside, CodeSession};
@@ -152,7 +153,7 @@ impl Workspace {
     pub(super) fn restore_session_anchor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(anchor) = &self.session_anchor else { return };
         let same_place = anchor.place.as_ref() == self.journal.current();
-        // A cloud session not read yet has its stand-in row (`sidebar_machines::cloud_row`).
+        // A cloud session not read yet has its row too (`sidebar_machines.rs`).
         let listed = self.session_by_id(&anchor.id).is_some() || self.cloud_machine_of_session(&anchor.id).is_some();
         let connected = listed
             && if anchor.in_title {
@@ -249,7 +250,10 @@ impl Workspace {
         if let Some(row) = self.render_rename_row(&session.id, indent, palette, cx) {
             return row;
         }
-        let selected = matches!(&self.view, View::Code(open) if open.id == session.id);
+        let selected = self.session_open(session);
+        // A cloud session's row draws before its machine is read (`sidebar_machines.rs`).
+        let kind = self.row_kind(session);
+        let has_menu = matches!(kind, RowKind::Listed | RowKind::Unread);
         // Deleted: the row leaves, or comes back when the delete failed (`row_exit.rs`).
         let exit = sb
             .row_exits
@@ -281,6 +285,10 @@ impl Workspace {
                 },
                 move |this, window, cx| this.toggle_session_menu(&id, false, window, cx),
             )
+            .debug_selector({
+                let selector = format!("session-more-{}", session.id);
+                move || selector
+            })
         };
         // The return button is a tab stop: kept across frames, so its focus opens the actions too.
         let return_focus = aside.map(|_| {
@@ -300,7 +308,7 @@ impl Workspace {
             .any(|handle| handle.is_focused(window));
         // The actions take the state's place on hover, with the menu open, or with the keyboard on "…" (canon: "⋯ on
         // hover"). The hover card says the state meanwhile.
-        let actions_open = menu_open || focused || self.peek.hovers(&session.id);
+        let actions_open = has_menu && (menu_open || focused || self.peek.hovers(&session.id));
         let mark = self.session_mark(session, cx);
         // A subsession under it that waits on the person shows on its row too, folded or not: needing the person outranks
         // every other state (`sidebar::loudest`). The hover card still says the parent's own state.
@@ -339,29 +347,34 @@ impl Workspace {
             );
         // A session on a cloud machine shows a cloud for its idle mark, and its machine's state before it. The row
         // carries no age and no state word: the hover card says both.
-        let cloud = self.cloud_machine_running(&session.id);
-        let machine_state = cloud.and_then(|machine| super::sidebar_machines::machine_state_mark(machine, palette));
+        let cloud = self.cloud_row_state(session, mark);
+        let mut machine_state = cloud
+            .as_ref()
+            .and_then(|row| row.machine)
+            .zip(session.machine.as_deref())
+            .map(|(mark, machine)| super::sidebar_machines::machine_state_mark(machine, mark, palette));
         // In a Gateway project's group, cloud is the default: a cloud session shows no cloud, and a session on this
         // computer is tagged "local" (P-154).
         let gateway_here = self
             .gateway_view(cx)
             .and_then(|gateway| gateway.session_here(&session.id));
         // In select mode the row's round check says whether it is picked (`sidebar_select.rs`); its state mark stays.
-        let selecting = self.selecting(sb);
+        let selecting = kind == RowKind::Listed && self.selecting(sb);
         let picked = selecting && sb.filter.picked.has(&session.id);
-        let state_mark = {
-            // A cloud child in its local parent's tree shows no cloud either: it is one of the tree's sessions.
-            let in_local_tree = self.cloud_child_in_local_tree(session);
-            match cloud {
-                Some(_) if shown_mark == crate::code::Status::Idle && gateway_here.is_none() && !in_local_tree => {
-                    Some(super::sidebar_machines::cloud_glyph(palette))
-                }
-                _ => super::sidebar::row_mark(shown_mark)
-                    .map(|mark| super::sidebar::status_mark(&session.id, mark, palette)),
-            }
-        };
+        // The row ends in one mark, in the state slot: its own, else its machine's (a moon or a dot, which only a cloud
+        // machine has), else a cloud at rest. A moon beside the slot, with the empty slot folded, sat at the row's very
+        // end, right of every working mark. With a mark of its own the row keeps the machine's mark beside the slot.
+        let state_mark = super::sidebar::row_mark(shown_mark)
+            .map(|mark| super::sidebar::status_mark(&session.id, mark, palette))
+            .or_else(|| machine_state.take())
+            .or_else(|| {
+                // A cloud child in its local parent's tree shows no cloud either: it is one of the tree's sessions.
+                (cloud.is_some() && !self.cloud_child_in_local_tree(session) && !self.in_gateway_group(session, cx))
+                    .then(|| super::sidebar_machines::cloud_glyph(palette))
+            });
         let marked = state_mark.is_some();
-        let mark_slot = super::sidebar::state_slot(state_mark);
+        let slot_id = format!("session-mark-slot-{}", session.id);
+        let mark_slot = super::sidebar::state_slot(state_mark).debug_selector(move || slot_id);
         let state = if actions_open {
             actions.into_any_element()
         } else {
@@ -379,7 +392,7 @@ impl Workspace {
                 ))
                 .into_any_element()
         };
-        let agent_name = crate::paths::agent_logos();
+        let agent_name = crate::paths::agent_logos() && self.agent_known(session);
         let local = gateway_here == Some(true);
         // A parent counts its subsessions' pull requests with its own (`pull_rollup.rs`).
         let rollup = self.pull_card.rollups.get(&session.id);
@@ -425,10 +438,13 @@ impl Workspace {
             // The harness's mark, as the hover card and the new-session form draw it; its name is the tooltip.
             .when(agent_name, |meta| {
                 let name = crate::agents::ui(session.agent).short_name();
+                let selector = format!("session-agent-{}", session.id);
+                // In the state slot's box: on a row with no mark the slot folds and the logo ends the row, on the
+                // same centre as a moon or a working mark in the next row.
                 meta.child(
-                    div()
-                        .id(SharedString::from(format!("session-agent-{}", session.id)))
-                        .flex_none()
+                    super::sidebar::state_slot(None)
+                        .id(SharedString::from(selector.clone()))
+                        .debug_selector(move || selector)
                         .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(name).build(window, cx))
                         .child(super::model_menu::maker_mark(
                             super::new_code::agent_maker(session.agent),
@@ -513,7 +529,9 @@ impl Workspace {
             self.render_session_peek(session, mark, now, palette, window, cx)
         })
         .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
-            if !this.pick_click(&clicked, event.modifiers(), cx) {
+            if kind != RowKind::Listed {
+                this.open_unread(&clicked, kind, window, cx);
+            } else if !this.pick_click(&clicked, event.modifiers(), cx) {
                 this.open_code(&clicked, window, cx);
             }
         }))
@@ -522,6 +540,9 @@ impl Workspace {
             cx.listener(move |this, _: &MouseDownEvent, _, cx| {
                 cx.stop_propagation();
                 this.peek.dismiss();
+                if !has_menu {
+                    return;
+                }
                 this.remember_session_anchor(&id, false, cx);
                 this.open_overlay(Overlay::SessionMenu(SessionMenu {
                     id: id.clone(),

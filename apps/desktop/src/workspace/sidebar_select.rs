@@ -336,7 +336,7 @@ impl Workspace {
                     .sessions
                     .iter()
                     .filter(|session| {
-                        let open = matches!(&self.view, View::Code(open) if open.id == session.id);
+                        let open = self.session_open(session);
                         session.shown_aside(now, open).is_none()
                     })
                     .collect();

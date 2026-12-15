@@ -7,7 +7,7 @@
 //! commits that are on no remote. The lifecycle itself is `crate::cloud`'s.
 
 use crate::workspace::overlay::{Overlay, OverlaySlot};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use futures::channel::oneshot;
 use gpui_kit::assets::IconName as Lucide;
@@ -90,10 +90,18 @@ pub(super) struct CloudUi {
     /// The sleeping machines that typing in their session's composer woke: each wakes once per sleep, and leaves this
     /// once it is seen awake (`settle_wakes`).
     woken: HashSet<String>,
-    /// The sleeping machines a message was sent to: their session shows as working until the machine runs and takes
-    /// it, or its wake fails (`settle_wakes`).
-    sending: HashSet<String>,
+    /// The cloud sessions a message went to, by the id it was sent with: each shows as working until its own state
+    /// follows the message (`settle_sent`), or the message comes back or its machine fails (`settle_wakes`).
+    sending: HashMap<String, Sent>,
     _search: Subscription,
+}
+
+/// A message on its way to a cloud session.
+#[derive(Debug)]
+struct Sent {
+    machine: String,
+    /// The machine took it: the next read of the list has the session's own state.
+    taken: bool,
 }
 
 struct RefusalNote {
@@ -141,6 +149,23 @@ fn keep_start(start: &CloudStart) -> KeptStart {
 }
 
 impl CloudUi {
+    /// The sessions a message is on its way to.
+    pub fn sent_to(&self) -> impl Iterator<Item = &str> {
+        self.sending.keys().map(String::as_str)
+    }
+
+    /// The machine took the message sent to `session`.
+    pub fn sent(&mut self, session: &str) {
+        if let Some(sent) = self.sending.get_mut(session) {
+            sent.taken = true;
+        }
+    }
+
+    /// The message sent to `session` came back: it is not on its way.
+    pub fn unsent(&mut self, session: &str) {
+        self.sending.remove(session);
+    }
+
     /// The repository picked and the list read belong to one account: forget both.
     pub fn reset_repos(&mut self) {
         self.repo = None;
@@ -181,7 +206,7 @@ impl CloudUi {
             kept: None,
             refusal_note: None,
             woken: HashSet::new(),
-            sending: HashSet::new(),
+            sending: HashMap::new(),
             _search: subscription,
         }
     }
@@ -1050,15 +1075,57 @@ impl Workspace {
     }
 
     /// A message goes to session `session`: when its machine sleeps, the send wakes it and waits for it
-    /// (`Cloud::call`), and the session shows as working meanwhile, with no question asked.
+    /// (`Cloud::call`). The session shows as working from now on, with no question asked.
     pub(super) fn sending_to_cloud(&mut self, session: &str) {
-        let Some(machine) = self.cloud_machine_of_session(session) else {
+        let listed = self.session_by_id(session).and_then(|session| session.machine.clone());
+        let Some(machine) = self
+            .cloud_machines
+            .iter()
+            .find(|machine| machine.holds_session(session) || listed.as_deref() == Some(machine.id.as_str()))
+        else {
             return;
         };
+        let id = machine.id.clone();
         if words::is_asleep(&machine.info) {
-            let id = machine.id.clone();
             self.cloud_ui.woken.insert(id.clone());
-            self.cloud_ui.sending.insert(id);
+        }
+        let sent = Sent {
+            machine: id,
+            taken: false,
+        };
+        self.cloud_ui.sending.insert(session.to_string(), sent);
+    }
+
+    /// The cloud session this window started was made, with its first message: it works until the list has it.
+    pub(super) fn started_in_cloud(&mut self, session: &str) {
+        self.sending_to_cloud(session);
+        self.cloud_ui.sent(session);
+    }
+
+    /// The session list was read after every ask: a session whose message its machine took shows its own state now. One
+    /// not listed yet keeps showing as working, unless its machine sleeps again.
+    pub(super) fn settle_sent(&mut self) {
+        let settled: Vec<String> = self
+            .cloud_ui
+            .sending
+            .iter()
+            .filter(|(id, sent)| {
+                sent.taken
+                    && (self
+                        .projects
+                        .iter()
+                        .flat_map(|project| &project.sessions)
+                        .filter(|session| session.machine.as_deref() == Some(sent.machine.as_str()))
+                        .any(|session| self.names_session(id, session))
+                        || self
+                            .cloud_machines
+                            .iter()
+                            .any(|machine| machine.id == sent.machine && words::is_asleep(&machine.info)))
+            })
+            .map(|(id, _)| id.clone())
+            .collect();
+        for id in settled {
+            self.cloud_ui.sending.remove(&id);
         }
     }
 
@@ -1107,22 +1174,22 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Whether the open session's message waits for its machine to wake.
+    /// Whether the open session's message is on its way to its machine.
     pub(super) fn cloud_delivering(&self, session: &str) -> bool {
-        self.cloud_machine_of_session(session)
-            .is_some_and(|machine| self.cloud_ui.sending.contains(&machine.id))
+        self.cloud_ui.sending.contains_key(session)
     }
 
     /// The machines changed: a machine seen awake wakes again on the next typing once it sleeps again, and a message
-    /// sent to a sleeping one stops showing as working once the machine runs (the session's own status follows) or
-    /// its wake failed.
+    /// sent to one stops showing as working when the machine failed or is gone.
     pub(super) fn settle_wakes(&mut self) {
         let machines = &self.cloud_machines;
         let find = |id: &String| machines.iter().find(|machine| machine.id == *id);
         self.cloud_ui
             .woken
             .retain(|id| find(id).is_some_and(|machine| words::is_asleep(&machine.info)));
-        self.cloud_ui.sending.retain(|id| find(id).is_some_and(delivering));
+        self.cloud_ui
+            .sending
+            .retain(|_, sent| find(&sent.machine).is_some_and(delivering));
     }
 
     /// A cloud session's machine on its way, as one line above the composer (in place of `CloudMachineProgress`'s
@@ -1459,8 +1526,7 @@ fn take_wake(woken: &mut HashSet<String>, machine: &str, asleep: bool, typed: bo
     asleep && typed && woken.insert(machine.to_string())
 }
 
-/// Whether a message sent to `machine` while it slept is still on its way: until the machine runs, unless its wake
-/// failed or the machine is gone.
+/// Whether a message sent to `machine` can still arrive: not once its wake failed or the machine is gone.
 fn delivering(machine: &CloudView) -> bool {
     let failed = machine
         .progress
@@ -1470,7 +1536,7 @@ fn delivering(machine: &CloudView) -> bool {
             machine.info.state,
             crate::cloud::CloudState::Failed | crate::cloud::CloudState::Gone
         );
-    !failed && !matches!(machine.status, nexus_remote::machine::Status::Connected { .. })
+    !failed
 }
 
 #[cfg(test)]
@@ -1700,7 +1766,7 @@ mod tests {
     }
 
     #[test]
-    fn a_message_to_a_sleeping_machine_shows_as_working_until_it_runs_or_fails() {
+    fn a_message_to_a_sleeping_machine_is_on_its_way_until_its_wake_fails() {
         use crate::cloud::{CloudInfo, CloudProgress, CloudState, CloudStep};
         use crate::machines::CloudView;
         use nexus_remote::machine::Status;

@@ -233,9 +233,16 @@ pub fn row_mark(status: Status) -> Option<Status> {
 }
 
 /// A row's state slot (canon `.nx-part-right`'s 16px box): its mark, or nothing in the same width, so titles end in
-/// one column whatever the state.
-pub fn state_slot(mark: Option<AnyElement>) -> AnyElement {
-    mark.unwrap_or_else(|| div().size(px(MARK)).flex_none().into_any_element())
+/// one column whatever the state. The box is fixed and centres its mark, so a 12px moon and a 16px working mark sit on
+/// the same centre: the slot, not the glyph, sets the column.
+pub fn state_slot(mark: Option<AnyElement>) -> Div {
+    div()
+        .size(px(MARK))
+        .flex_none()
+        .flex()
+        .items_center()
+        .justify_center()
+        .children(mark)
 }
 
 /// A section's head, as Pinned's (canon `head()`): 32px high, 10px under what is above it, the row's text

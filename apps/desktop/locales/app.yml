@@ -509,6 +509,9 @@ _version: 2
 "Asleep":
   es: "Dormida"
   pt-BR: "Dormindo"
+"Offline":
+  es: "Sin conexión"
+  pt-BR: "Sem conexão"
 "Retrying…":
   es: "Reintentando…"
   pt-BR: "Tentando de novo…"

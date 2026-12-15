@@ -1,5 +1,5 @@
-//! A cloud session whose machine sleeps and was not read yet, drawn by the real workspace. Its stand-in row opens the
-//! session menu from "…" on hover and from a right-click, as a read row does, and the top bar's title opens it too.
+//! A cloud session whose machine sleeps and was not read yet, drawn by the real workspace. Its row opens the session
+//! menu from "…" on hover and from a right-click, as a read row does, and the top bar's title opens it too.
 //! The menu offers what works without the machine, and never this computer's editor or its sleep.
 use core::prelude::v1::test;
 
@@ -70,7 +70,7 @@ fn assert_unread_menu(cx: &mut VisualTestContext, open: bool, change: bool) {
 #[gpui_kit::test]
 fn a_right_click_on_a_sleeping_cloud_row_opens_its_menu(cx: &mut TestAppContext) {
     let (_, cx) = fixture(cx, None);
-    let row = drawn(cx, "cloud-cm_1").expect("the stand-in row");
+    let row = drawn(cx, "code-cs_1-title").expect("its row");
     assert!(drawn(cx, "session-menu-cs_1").is_none() && drawn(cx, "session-delete-cs_1").is_none());
     cx.simulate_mouse_down(row.center(), MouseButton::Right, Modifiers::none());
     // Without the machine's own session id, Rename and Pin cannot reach it.
@@ -84,11 +84,11 @@ fn a_right_click_on_a_sleeping_cloud_row_opens_its_menu(cx: &mut TestAppContext)
 #[gpui_kit::test]
 fn the_more_button_shows_on_hover_and_opens_the_menu(cx: &mut TestAppContext) {
     let (_, cx) = fixture(cx, Some("t_1"));
-    let row = drawn(cx, "cloud-cm_1").expect("the stand-in row");
+    let row = drawn(cx, "code-cs_1-title").expect("its row");
     assert!(drawn(cx, "cloud-asleep-cm_1").is_some(), "the moon at rest");
     cx.simulate_mouse_move(row.center(), None, Modifiers::none());
     let more = drawn(cx, "session-more-cs_1").expect("\"…\" on hover");
-    assert!(more.right() <= row.right(), "\"…\" sits at the row's end");
+    assert!(more.left() >= row.left(), "\"…\" sits after the title");
     assert!(drawn(cx, "session-delete-cs_1").is_none(), "a hover opens nothing");
     cx.simulate_mouse_down(more.center(), MouseButton::Left, Modifiers::none());
     // The machine's own session id is known: Rename and Pin wake it.

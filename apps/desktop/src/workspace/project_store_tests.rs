@@ -340,29 +340,41 @@ fn one_group_s_cloud_sessions_load_or_fail_alone(cx: &mut TestAppContext) {
     crate::projects_mode::save(&scope("slow", "p1"), Mode::Gateway).unwrap();
     read(&workspace, account("slow", "p1"), cx);
     answer(&backend, Ok(seeded()), cx);
-    // Web App's cloud session is still connecting: a skeleton row in its group; Payments API draws as it is.
+    let unnamed = |status| {
+        let mut machine = machine("m1", "acme/web", status);
+        machine.info.title = None;
+        machine
+    };
+    // Web App's one cloud session has no name yet and connects: one grey row; Payments API draws as it is.
     workspace.update_in(cx, |workspace, _, cx| {
         workspace.projects = vec![folder("l-pay", Some("https://github.com/acme/payments"), false)];
-        workspace.cloud_machines = vec![machine("m1", "acme/web", Status::Connecting { attempt: 1 })];
+        workspace.cloud_machines = vec![unnamed(Status::Connecting { attempt: 1 })];
         cx.notify();
     });
     assert!(drawn(cx, "cloud-skeleton"));
     assert!(drawn(cx, "project-gw:pay"));
     assert!(!drawn(cx, "cloud-failed"));
-    // It could not be read: one line with Retry, in that group only.
+    // A second one with a name has its row, and no grey row stands beside it.
     workspace.update_in(cx, |workspace, _, cx| {
-        workspace.cloud_machines = vec![machine(
-            "m1",
-            "acme/web",
-            Status::Unreachable {
-                error: "refused".into(),
-                retry_in_secs: 30,
-            },
-        )];
+        let named = machine("m2", "acme/web", Status::Connecting { attempt: 1 });
+        workspace.cloud_machines.push(named);
+        cx.notify();
+    });
+    assert!(drawn(cx, "code-s-m2-title"));
+    assert!(drawn(cx, "code-s-m1-title"));
+    assert!(!drawn(cx, "cloud-skeleton"));
+    // It could not be read: one line with Retry, in that group only. A named one keeps its row.
+    let lost = || Status::Unreachable {
+        error: "refused".into(),
+        retry_in_secs: 30,
+    };
+    workspace.update_in(cx, |workspace, _, cx| {
+        workspace.cloud_machines = vec![unnamed(lost()), machine("m2", "acme/web", lost())];
         cx.notify();
     });
     assert!(!drawn(cx, "cloud-skeleton"));
     assert!(drawn(cx, "cloud-failed"));
+    assert!(drawn(cx, "code-s-m2-title"));
     assert!(drawn(cx, "project-gw:pay"));
 }
 

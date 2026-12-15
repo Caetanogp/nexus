@@ -323,6 +323,7 @@ impl Workspace {
         for event in events {
             match event {
                 CodeEvent::Changed | CodeEvent::Streamed => {}
+                CodeEvent::Sent(id) => self.cloud_ui.sent(&id),
                 CodeEvent::TurnEnded(id) => self.update_followed_share(&id, cx),
                 CodeEvent::AppAction(notice) => self.show_app_action(notice, cx),
                 // The draft view takes the session's id in place; with it closed, the session only joins the list.
@@ -335,6 +336,7 @@ impl Workspace {
                         self.code_form.starting = None;
                         if let Some(start) = self.cloud_ui.starting.take() {
                             self.place_project_start(&start);
+                            self.started_in_cloud(&id);
                         }
                         self.clear_first_provider(cx);
                         // Started from a sidebar project with no repository: the session is filed there.
@@ -393,6 +395,7 @@ impl Workspace {
                     error,
                 } => {
                     self.code_state.voice.unsent(&thread_id, cx);
+                    self.cloud_ui.unsent(&thread_id);
                     self.unsent(&thread_id, text, attachments, error, window, cx)
                 }
                 CodeEvent::StartFailed { draft, error } => {

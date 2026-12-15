@@ -214,3 +214,19 @@ fn under_less_motion_a_reorder_asks_for_no_frames(cx: &mut TestAppContext) {
     });
     assert_eq!(asks_over(&rows, Duration::from_millis(300), cx), 0);
 }
+
+#[test]
+fn a_renamed_session_keeps_its_row_while_held() {
+    let hold = SidebarHold::default();
+    let now = Instant::now();
+    hold.order("p", &["a", "cs_1", "b"], &[], false, now, false);
+    hold.renamed("p", "cs_1", "t_1");
+    let shown = hold.order("p", &["t_1", "a", "b"], &[], true, now, false);
+    assert_eq!(shown, ["a", "t_1", "b"], "neither gone nor waiting as a new one");
+    // One already there is not doubled.
+    hold.renamed("p", "a", "b");
+    assert_eq!(
+        hold.order("p", &["a", "t_1", "b"], &[], true, now, false),
+        ["a", "t_1", "b"]
+    );
+}

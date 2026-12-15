@@ -119,10 +119,11 @@ impl Workspace {
     /// it happens, so it is never unread. A pull request that needs the person fills the dot of any other session
     /// (`pr_watch::needs_you`), as the Nexus app's sidebar does. Work its agent left running shows over an unread
     /// reply or a failed turn (`attention::with_background`), so a session that still works never looks stopped. A
-    /// wake-up its agent set does too, under that work (`attention::with_wake`).
+    /// wake-up its agent set does too, under that work (`attention::with_wake`). A cloud session also shows what the
+    /// person sent it as work while its machine wakes, connects or starts it (`cloud_row_state.rs`).
     pub(super) fn session_mark(&self, session: &CodeSession, cx: &App) -> Status {
         let activity = &session.activity;
-        let open = matches!(&self.view, View::Code(view) if view.id == session.id);
+        let open = self.session_open(session);
         let attention = if open && activity.status == ThreadStatus::Idle {
             None
         } else {
@@ -138,7 +139,8 @@ impl Workspace {
             let shown = shown && self.side.side_chat_for.get(&session.id) == Some(&side.id);
             super::side_chat_status::state_of(side, seen_at(&side.id, cx), shown)
         });
-        status_of(super::side_chat_status::roll_up(mark, sides))
+        let own = status_of(super::side_chat_status::roll_up(mark, sides));
+        self.cloud_row_state(session, own).map_or(own, |row| row.mark)
     }
 
     /// Tells the notifier what this window shows, and whether it has the focus (`notify.rs`). A server's session goes

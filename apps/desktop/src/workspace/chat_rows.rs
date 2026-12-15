@@ -111,7 +111,7 @@ impl Workspace {
         let tail = h_flex().flex_none().h_full().items_center().child(if actions_open {
             more.into_any_element()
         } else {
-            state_slot((state == Status::Running).then(|| status_mark(&session.id, state, palette)))
+            state_slot((state == Status::Running).then(|| status_mark(&session.id, state, palette))).into_any_element()
         });
         let clicked = session.clone();
         thread_row(

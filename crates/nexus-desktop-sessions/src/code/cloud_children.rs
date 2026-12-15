@@ -125,7 +125,6 @@ impl GatewayTree {
     }
 
     /// The rows it kept from the last read that answered.
-    #[cfg(any(test, feature = "test-support"))]
     pub fn rows(&self) -> &[Session] {
         &self.rows
     }

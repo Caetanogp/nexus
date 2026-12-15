@@ -616,7 +616,7 @@ impl Workspace {
             .filter(|project| project.empty_workspace)
             .flat_map(|project| project.sessions.iter())
             .filter(|session| {
-                let open = matches!(&self.view, View::Code(open) if open.id == session.id);
+                let open = self.session_open(session);
                 session.shown_aside(now, open).is_none()
             })
             .collect()
@@ -656,7 +656,7 @@ impl Workspace {
                         .sessions
                         .iter()
                         .filter(|session| {
-                            let open = matches!(&self.view, View::Code(open) if open.id == session.id);
+                            let open = self.session_open(session);
                             session.shown_aside(now_ms, open).is_none()
                         })
                         .collect();
@@ -770,7 +770,7 @@ impl Workspace {
         let cloud: Vec<AnyElement> = if self.filtering(sb) {
             Vec::new()
         } else {
-            self.render_cloud_projects(sb, palette, cx)
+            self.render_cloud_projects(sb, palette, window, cx)
         };
         // The empty workspace is no project: its sessions are in the default section.
         let no_projects = self.projects.iter().all(|project| project.empty_workspace);
@@ -886,16 +886,37 @@ impl Workspace {
             let gateway = repo.gateway;
             // The order the person dragged them in; a search lists them as found. A Gateway group never moved here takes
             // its folder's order.
-            let active = if filtering {
-                repo.sessions
+            let order = if filtering {
+                Vec::new()
             } else if gateway {
-                let order = self
-                    .gateway_view(cx)
+                self.gateway_view(cx)
                     .map(|view| view.session_order(&repo))
-                    .unwrap_or_default();
-                super::session_order::arrange(repo.sessions, &order)
+                    .unwrap_or_default()
             } else {
-                super::session_order::arrange(repo.sessions, self.groups.groups.session_order(&project.id))
+                self.groups.groups.session_order(&project.id).to_vec()
+            };
+            // Cloud sessions on its repositories that are not read yet have their rows here too, in their places.
+            let unread = if filtering {
+                super::sidebar_machines::Unread::default()
+            } else {
+                let keys: Vec<String> = if gateway {
+                    // Every repository of the Gateway project.
+                    project
+                        .remotes
+                        .iter()
+                        .filter_map(|remote| super::repo_groups::repo_key(std::slice::from_ref(remote)))
+                        .collect()
+                } else {
+                    super::repo_groups::repo_key(&project.remotes).into_iter().collect()
+                };
+                self.unread_in(&keys, !repo.sessions.is_empty(), cx)
+            };
+            let active = self.with_unread(repo.sessions, &unread.sessions);
+            let active = if filtering {
+                active
+            } else {
+                let order = self.order_by_row(&order, &active);
+                super::session_order::arrange(active, &order)
             };
             // Rows do not move under the pointer, and glide when they move (`sidebar_hold.rs`). The count stays live.
             let live = active.len();
@@ -922,23 +943,7 @@ impl Workspace {
                     .flat_map(|id| self.chats_in(&crate::project_groups::Home::Code(id.clone()), &chat_rows))
                     .collect()
             };
-            // Cloud sessions on this repository whose machine was not read yet: their rows file here too.
-            let waiting: Vec<&crate::machines::CloudView> = if filtering {
-                Vec::new()
-            } else if gateway {
-                // Every repository of the Gateway project.
-                project
-                    .remotes
-                    .iter()
-                    .filter_map(|remote| super::repo_groups::repo_key(std::slice::from_ref(remote)))
-                    .flat_map(|key| self.unread_cloud_machines_in(Some(&key), cx))
-                    .collect()
-            } else {
-                super::repo_groups::repo_key(&project.remotes)
-                    .map(|key| self.unread_cloud_machines_in(Some(&key), cx))
-                    .unwrap_or_default()
-            };
-            let total = live + filed.len() + waiting.len();
+            let total = live + filed.len() + unread.waiting;
             let menu_open = self.overlay.project_menu().map(String::as_str) == Some(project.id.as_str());
             let reveal = sb.project_hover_motion.get(&project.id).copied().unwrap_or_default();
             let expansion = if filtering {
@@ -1245,7 +1250,13 @@ impl Workspace {
                                 last: last.to_string(),
                                 pinned: pinned.get(top).copied().unwrap_or(session.pinned),
                             });
-                            let row = self.drag_row(sb, row, session, place.clone(), *depth, slot, palette, cx);
+                            // A session not read yet has no place of its own to save: its row does not lift.
+                            let row = match self.row_kind(session) {
+                                super::sidebar_machines::RowKind::Listed => {
+                                    self.drag_row(sb, row, session, place.clone(), *depth, slot, palette, cx)
+                                }
+                                _ => row,
+                            };
                             let row = sb.hold.draw(&project.id, &session.id, row, moment, window);
                             let nested = super::session_tree::Nested {
                                 height: sb.row_exits.height(
@@ -1259,14 +1270,9 @@ impl Workspace {
                         })
                         .collect();
                     let rows = super::session_tree::nest(rows, palette);
-                    let waiting: Vec<AnyElement> = if expansion.visible() && gateway {
-                        // A Gateway group's cloud sessions load on their own: skeleton rows, or one line with Retry.
-                        self.render_waiting_gateway(&project.id, waiting, palette, cx)
-                    } else if expansion.visible() {
-                        waiting
-                            .into_iter()
-                            .map(|machine| self.cloud_row(machine, 24., palette, cx).into_any_element())
-                            .collect()
+                    let waiting: Vec<AnyElement> = if expansion.visible() {
+                        // The cloud sessions it has no name for load on their own: a grey row, or a line with Retry.
+                        self.render_unnamed(&project.id, &unread, palette, cx)
                     } else {
                         Vec::new()
                     };
@@ -1304,7 +1310,7 @@ impl Workspace {
             let height = if empty {
                 ROW
             } else {
-                (filed.len() + waiting.len() + usize::from(hidden > 0)) as f32 * ROW + sessions_height
+                (filed.len() + unread.unnamed_rows() + usize::from(hidden > 0)) as f32 * ROW + sessions_height
             };
             // Under its sessions, the project's foot takes a session dropped there, as its head does.
             let foot = v_flex()
