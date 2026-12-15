@@ -407,6 +407,42 @@ fn a_refused_start_comes_back_here_with_the_message(cx: &mut TestAppContext) {
             "a refusal is not the person's pick"
         );
     });
+    // The complete reason wraps above the setup link, even with the sidebar open.
+    workspace.update(cx, |_, cx| cx.set_reduce_motion(true));
+    cx.simulate_resize(gpui_kit::size(gpui_kit::px(560.), gpui_kit::px(760.)));
+    for _ in 0..2 {
+        draw(cx);
+        cx.run_until_parked();
+    }
+    let link = cx
+        .debug_bounds("composer-connect-github")
+        .expect("the Connect GitHub link");
+    let note = cx.debug_bounds("composer-note-line").unwrap();
+    assert!(
+        link.top() - note.top() > gpui_kit::px(55.),
+        "the reason needs multiple lines at this width: {note:?} {link:?}"
+    );
+    cx.simulate_click(link.center(), gpui_kit::Modifiers::none());
+    cx.run_until_parked();
+    workspace.read_with(cx, |workspace, _| {
+        assert!(
+            matches!(
+                workspace.view,
+                View::Settings(super::SettingsSection::Page(crate::pages::PageId::Cloud))
+            ),
+            "Connect GitHub opens Settings › Cloud"
+        );
+    });
+    workspace.update_in(cx, |workspace, window, cx| workspace.open_new_code(window, cx));
+    cx.run_until_parked();
+    workspace.update_in(cx, |workspace, window, cx| workspace.sync_draft(window, cx));
+    workspace.read_with(cx, |workspace, cx| {
+        assert_eq!(
+            workspace.composer.text.read(cx).value().to_string(),
+            "Fix the login",
+            "the restored draft survives the setup link"
+        );
+    });
 }
 
 /// The where line's project chip, as New session draws it.

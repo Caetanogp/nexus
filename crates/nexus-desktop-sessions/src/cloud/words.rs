@@ -290,13 +290,39 @@ const ROLE: &str = "Your role in this organization can't use cloud machines. Ask
 pub use nexus_workbench::linked::cloud::words::refusal;
 use nexus_workbench::linked::cloud::words::start_refusal;
 
+/// Keep app messages, but never display raw machine, upload or agent errors. Gateway refusals use `refused`.
+pub fn start_failure(start: &super::CloudStart, error: &str) -> String {
+    use super::{Step, project_start::NOT_STARTED, stuck_error};
+    if start.thread().is_some() {
+        return "The session started. Check its messages before you send anything again.".into();
+    }
+    if error == stuck_error(Step::Booting) || error == stuck_error(Step::Connecting) {
+        return error.into();
+    }
+    match error {
+        NOT_STARTED
+        | "The machine for this session was deleted."
+        | "Nexus started the session but named no machine for it." => error,
+        _ if error.starts_with("The session ended before it started") => {
+            "The session ended before it started. Try again."
+        }
+        _ if start.run.machine().is_some() => "The cloud machine could not start. Try again.",
+        _ => "Nexus could not confirm the start. Check your sessions before you send the message again.",
+    }
+    .into()
+}
+
 /// A start refusal keeps the remedy for the Gateway code. An unknown code uses the HTTP status.
 pub fn refused(error: &nexus_cloud::Error) -> String {
     match error {
         nexus_cloud::Error::Api { status, .. } => start_refusal(*status, error.code()).into(),
         nexus_cloud::Error::OverBudget => start_refusal(402, error.code()).into(),
         nexus_cloud::Error::NotFound => start_refusal(404, None).into(),
-        other => other.to_string(),
+        nexus_cloud::Error::Unauthorized(_) => start_refusal(401, None).into(),
+        nexus_cloud::Error::RateLimited { .. } => start_refusal(429, None).into(),
+        nexus_cloud::Error::DataExpired => error.to_string(),
+        nexus_cloud::Error::Other(line) if line == "Sign in to Nexus to use your cloud machine." => line.clone(),
+        nexus_cloud::Error::Network(_) | nexus_cloud::Error::Other(_) => start_refusal(0, None).into(),
     }
 }
 

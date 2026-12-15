@@ -175,6 +175,7 @@ fn every_refusal_says_why_in_words() {
         (api(403, "forbidden"), "role"),
         (Error::NotFound, "gone"),
         (Error::Network("down".into()), "can't be reached"),
+        (Error::Other("raw settings error".into()), "could not start"),
     ] {
         let line = refusal(&error);
         assert!(line.contains(says), "{error:?} said {line:?}");

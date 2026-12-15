@@ -5,7 +5,7 @@ use gpui_kit::{Entity, Task, TestAppContext, VisualTestContext};
 use nexus_workbench::event::{SessionAgent, Via};
 
 /// A window whose draft view is starting a session; answers the draft's id.
-fn starting(cx: &mut TestAppContext) -> (Entity<Workspace>, &mut VisualTestContext, String) {
+pub(super) fn starting(cx: &mut TestAppContext) -> (Entity<Workspace>, &mut VisualTestContext, String) {
     cx.update(gpui_kit::init);
     let gateway = crate::gateway::Gateway::for_view_test(crate::code_run::runtime());
     let (_, events) = futures::channel::mpsc::unbounded();

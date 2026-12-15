@@ -433,13 +433,19 @@ impl Workspace {
                         self.project_start_refused(&draft, start, line, window, cx);
                         continue;
                     }
+                    let error = match &start {
+                        Some(start) => crate::cloud::words::start_failure(start, &error),
+                        None => error,
+                    };
                     if self.pending_failed(&draft, &error) {
-                        self.start_waits_for_sign_in(&draft, &error, cx);
+                        if start.is_none() {
+                            self.start_waits_for_sign_in(&draft, &error, cx);
+                        }
                     } else {
                         // Its view is closed (another session is open): its messages are not lost with it.
                         match start {
                             Some(start) => {
-                                self.keep_failed_start(&start, window, cx);
+                                self.keep_failed_start(&start, None, window, cx);
                                 self.composer.set_note(
                                     Some(format!("{error} Your messages are kept in New session.").into()),
                                     cx,

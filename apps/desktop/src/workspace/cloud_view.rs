@@ -36,6 +36,23 @@ use crate::ui::format::elapsed_clock;
 /// Why a cloud session cannot start while it has no repository.
 const PICK_FIRST: &str = "Pick a repository first.";
 
+/// The Cloud settings link belongs to a specific refusal, not to other notes that mention GitHub.
+fn github_setup_refusal(line: &str) -> bool {
+    [
+        "github_connection_required",
+        "connection_required",
+        "connection_expired",
+    ]
+    .into_iter()
+    .filter_map(|code| words::refusal(0, code))
+    .any(|refusal| refusal == line)
+}
+
+/// Machine actions stay on the machine until a pending start has stopped.
+fn use_machine_actions(state: crate::cloud::CloudState, start_failed: bool) -> bool {
+    !start_failed || state != crate::cloud::CloudState::Gone
+}
+
 /// The cloud parts of the Code screen.
 pub(super) struct CloudUi {
     /// Cloud is picked in the new session's "where it runs" menu.
@@ -68,6 +85,8 @@ pub(super) struct CloudUi {
     pub starting: Option<CloudStart>,
     /// A start that failed while another view was open: its messages wait here for New session, so they are not lost.
     kept: Option<KeptStart>,
+    /// The last refusal shown after returning the draft to this computer.
+    refusal_note: Option<RefusalNote>,
     /// The sleeping machines that typing in their session's composer woke: each wakes once per sleep, and leaves this
     /// once it is seen awake (`settle_wakes`).
     woken: HashSet<String>,
@@ -77,9 +96,15 @@ pub(super) struct CloudUi {
     _search: Subscription,
 }
 
+struct RefusalNote {
+    text: SharedString,
+    github: bool,
+}
+
 /// The words of a cloud start that failed: its first message and the ones that waited behind it, with their files.
 #[derive(Debug)]
 struct KeptStart {
+    refusal: Option<String>,
     repo: String,
     text: String,
     attachments: crate::attachments::Draft,
@@ -96,6 +121,7 @@ pub(super) fn waiting_full_note() -> String {
 /// The failed `start`'s messages in one piece, in order, as Edit puts them in the composer. Its queue ends.
 fn keep_start(start: &CloudStart) -> KeptStart {
     let mut kept = KeptStart {
+        refusal: None,
         repo: start.repo.clone(),
         text: start.new.text.clone(),
         attachments: start.new.attachments.clone(),
@@ -119,6 +145,8 @@ impl CloudUi {
     pub fn reset_repos(&mut self) {
         self.repo = None;
         self.repos = None;
+        self.refusal_note = None;
+        self.kept = None;
     }
 
     pub fn new(window: &mut Window, cx: &mut Context<Workspace>) -> CloudUi {
@@ -151,6 +179,7 @@ impl CloudUi {
             questions: Questions::default(),
             starting: None,
             kept: None,
+            refusal_note: None,
             woken: HashSet::new(),
             sending: HashSet::new(),
             _search: subscription,
@@ -678,8 +707,15 @@ impl Workspace {
     }
 
     /// A cloud start failed and its session's view is not open: keep what the person typed for New session.
-    pub(super) fn keep_failed_start(&mut self, start: &CloudStart, window: &mut Window, cx: &mut Context<Self>) {
-        let kept = keep_start(start);
+    pub(super) fn keep_failed_start(
+        &mut self,
+        start: &CloudStart,
+        refusal: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let mut kept = keep_start(start);
+        kept.refusal = refusal;
         match self.cloud_ui.kept.as_mut() {
             Some(before) => {
                 before.text = [before.text.as_str(), kept.text.as_str()]
@@ -720,6 +756,9 @@ impl Workspace {
             .update(cx, |state, cx| state.set_value(text.clone(), window, cx));
         self.composer
             .edit(cx, |composer, _| composer.empty = text.trim().is_empty());
+        if let Some(line) = kept.refusal {
+            self.show_start_refusal(line, window, cx);
+        }
     }
 
     /// New session opened in Gateway project `project`: the session runs where the project's default says until the
@@ -830,26 +869,66 @@ impl Workspace {
         if open {
             self.edit_pending(window, cx);
         } else if let Some(start) = &start {
-            self.keep_failed_start(start, window, cx);
+            if !matches!(self.view, View::NewCode) {
+                self.composer
+                    .set_note(Some(format!("{line} Your messages are in New session.").into()), cx);
+            }
+            self.keep_failed_start(start, Some(line), window, cx);
+            return;
         }
-        if matches!(self.view, View::NewCode) {
-            // The message follows the session here: drafts are kept per place.
-            self.carry_draft(
-                |this, window, cx| {
-                    let missing = this
-                        .cloud_ui
-                        .run_here_after_refusal(&mut this.code_form, &this.projects);
-                    if missing.is_some() {
-                        this.set_missing(missing, None, window, cx);
-                    }
-                },
-                window,
-                cx,
-            );
-        }
-        self.composer
-            .set_note(Some(format!("{line} It runs here now.").into()), cx);
+        self.show_start_refusal(line, window, cx);
+    }
+
+    fn show_start_refusal(&mut self, line: String, window: &mut Window, cx: &mut Context<Self>) {
+        // The message follows the session here: drafts are kept per place.
+        self.carry_draft(
+            |this, window, cx| {
+                let missing = this
+                    .cloud_ui
+                    .run_here_after_refusal(&mut this.code_form, &this.projects);
+                if missing.is_some() {
+                    this.set_missing(missing, None, window, cx);
+                }
+            },
+            window,
+            cx,
+        );
+        let note: SharedString = format!("{line} It runs here now.").into();
+        self.cloud_ui.refusal_note = Some(RefusalNote {
+            text: note.clone(),
+            github: github_setup_refusal(&line),
+        });
+        self.composer.set_note(Some(note), cx);
         cx.notify();
+    }
+
+    pub(super) fn is_start_refusal(&self, note: &SharedString) -> bool {
+        self.cloud_ui
+            .refusal_note
+            .as_ref()
+            .is_some_and(|refusal| refusal.text == *note)
+    }
+
+    /// A refused start already restored the draft. Keep it when the person goes to the missing GitHub step.
+    pub(super) fn render_github_setup_link(
+        &self,
+        note: Option<&SharedString>,
+        palette: Palette,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        if !self.cloud_ui.refusal_note.as_ref()?.github || !self.is_start_refusal(note?) {
+            return None;
+        }
+        Some(
+            crate::setup::quiet::link("composer-connect-github", "Connect GitHub", palette)
+                .debug_selector(|| "composer-connect-github".into())
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.sync_draft(window, cx);
+                    let fix = crate::setup::Fix::open_at(PageId::Cloud, crate::pages::CLOUD_GITHUB_ANCHOR);
+                    this.run_setup_fix("composer:connect-github".into(), fix, window, cx);
+                }))
+                .into_any_element(),
+        )
     }
 
     /// A project start made its session: its machine's sessions show in the project's group from now on.
@@ -1073,12 +1152,22 @@ impl Workspace {
             .text_color(palette.muted);
         // End deletes the machine, once Gateway made one; before that, Edit takes the message back to New session.
         let start = pending.and_then(|pending| pending.cloud.as_ref());
-        let end = match &machine {
+        let machine_id = machine
+            .as_ref()
+            .filter(|machine| {
+                use_machine_actions(
+                    machine.info.state,
+                    pending.is_some_and(|pending| pending.failed.is_some()),
+                )
+            })
+            .map(|machine| machine.id.clone());
+        let end = match &machine_id {
             Some(machine) => {
                 let session = start.map_or_else(|| view.id.clone(), |start| start.end_id(&view.id));
-                let machine = machine.id.clone();
+                let machine = machine.clone();
                 Some(
                     text_button("start-end", "End", false, palette)
+                        .debug_selector(|| "start-end".into())
                         .on_click(cx.listener(move |this, _, window, cx| {
                             this.end_cloud(&session, &machine, End::Delete, false, window, cx)
                         }))
@@ -1087,6 +1176,7 @@ impl Workspace {
             }
             None if start.is_some() && matches!(line, StartLine::Failed(_)) => Some(
                 text_button("start-edit", "Edit", false, palette)
+                    .debug_selector(|| "start-edit".into())
                     .on_click(cx.listener(|this, _, window, cx| this.edit_pending(window, cx)))
                     .into_any_element(),
             ),
@@ -1113,19 +1203,58 @@ impl Workspace {
                     .into_any_element()
             }
             StartLine::Failed(error) => {
-                let machine = machine.map(|machine| machine.id);
-                row.text_color(palette.destructive)
-                    .child(glyph(Lucide::CircleAlert, palette.destructive))
-                    .child(div().flex_1().min_w(px(0.)).truncate().child(error))
+                // A failed step can appear before StartFailed arrives. Trust its refusal code, not its raw error.
+                let reason = if start.is_some() {
+                    machine
+                        .as_ref()
+                        .and_then(|machine| machine.progress.as_ref())
+                        .filter(|step| step.error.is_some())
+                        .and_then(|step| words::refusal(0, step.code.as_deref()?))
+                        .or_else(|| pending.and_then(|pending| pending.failed.as_deref()))
+                        .unwrap_or("The cloud machine could not start. Try again.")
+                        .to_owned()
+                } else {
+                    error
+                };
+                let retry = text_button("start-retry", "Try again", true, palette)
+                    .debug_selector(|| "start-retry".into())
+                    .on_click(cx.listener(move |this, _, window, cx| match &machine_id {
+                        Some(machine) => this.retry_machine(machine, window, cx),
+                        None => this.retry_pending(window, cx),
+                    }));
+                row.debug_selector(|| "cloud-start-failure-notice".into())
+                    .flex_wrap()
+                    .text_color(palette.destructive)
                     .child(
-                        text_button("start-retry", "Try again", true, palette).on_click(cx.listener(
-                            move |this, _, window, cx| match &machine {
-                                Some(machine) => this.retry_machine(machine, window, cx),
-                                None => this.retry_pending(window, cx),
-                            },
-                        )),
+                        h_flex()
+                            .flex_grow(1.)
+                            .flex_basis(px(200.))
+                            .min_w(px(0.))
+                            .gap(px(8.))
+                            .items_start()
+                            .child(
+                                div()
+                                    .debug_selector(|| "cloud-start-failure-icon".into())
+                                    .flex_none()
+                                    .child(glyph(Lucide::CircleAlert, palette.destructive)),
+                            )
+                            .child(
+                                div()
+                                    .debug_selector(|| "cloud-start-failure-text".into())
+                                    .flex_1()
+                                    .min_w(px(0.))
+                                    .child(reason),
+                            ),
                     )
-                    .children(end)
+                    .child(
+                        h_flex()
+                            .debug_selector(|| "cloud-start-failure-actions".into())
+                            .flex_none()
+                            .ml_auto()
+                            .gap(px(8.))
+                            .child(retry)
+                            .children(end),
+                    )
                     .into_any_element()
             }
         };
@@ -1345,6 +1474,10 @@ fn delivering(machine: &CloudView) -> bool {
 }
 
 #[cfg(test)]
+#[path = "cloud_start_failure_tests.rs"]
+mod start_failure_tests;
+
+#[cfg(test)]
 mod tests {
     use std::collections::HashSet;
 
@@ -1426,6 +1559,7 @@ mod tests {
         });
         workspace.update_in(cx, |workspace, window, cx| {
             workspace.cloud_ui.kept = Some(super::KeptStart {
+                refusal: None,
                 text: "first\n\nsecond".into(),
                 repo: "acme/app".into(),
                 attachments: Default::default(),

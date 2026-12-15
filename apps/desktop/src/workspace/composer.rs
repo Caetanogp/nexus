@@ -353,9 +353,16 @@ impl Workspace {
                         let shown = note.is_some();
                         let link = self
                             .render_mic_note_link(palette, cx)
-                            .or_else(|| self.render_pick_project_link(note.as_ref(), palette, cx));
-                        let note = motion::presence_of("composer-note", note, cx)
-                            .map(|(_, note)| composer_note_line(note, link, palette).into_any_element());
+                            .or_else(|| self.render_pick_project_link(note.as_ref(), palette, cx))
+                            .or_else(|| self.render_github_setup_link(note.as_ref(), palette, cx));
+                        let note = motion::presence_of("composer-note", note, cx).map(|(_, note)| {
+                            // Let long refusal text use the whole line. A setup link goes below it.
+                            let refusal = self.is_start_refusal(&note);
+                            composer_note_line(note, link, palette)
+                                .when(refusal, |line| line.flex_col().items_stretch())
+                                .debug_selector(|| "composer-note-line".into())
+                                .into_any_element()
+                        });
                         motion::reveal("composer-note", shown, note)
                     })
                     // Classic: a chat's follow-ups queued behind its answer (`chat_queue.rs`), and a Code session's

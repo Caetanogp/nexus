@@ -490,7 +490,7 @@ impl Workspace {
     pub(super) fn retry_pending(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // A cloud session starts again with the same request id: the same machine, from the step that failed. Its
         // line can show a failed step before its start has stopped: then the start goes on as it is.
-        if self.code_form.starting.is_some() && self.starting_cloud().is_some() {
+        if self.starting_cloud().is_some() && (self.code_form.starting.is_some() || crate::cloud::get().is_none()) {
             return;
         }
         let cloud = match &mut self.view {
@@ -557,6 +557,14 @@ impl Workspace {
                 pending.new.attachments.files.extend(message.attachments.files);
             }
             start.waiting.end();
+            // Keep any draft the person typed in New session while this start was pending.
+            let typed = self.composer.text.read(cx).value().to_string();
+            pending.new.text = restored_draft(&typed, &pending.new.text);
+            let mut attachments = std::mem::take(&mut self.draft);
+            attachments.images.extend(pending.new.attachments.images);
+            attachments.files.extend(pending.new.attachments.files);
+            attachments.upload = None;
+            pending.new.attachments = attachments;
             // Back on Cloud, with the same repository, or none.
             self.cloud_ui.on = true;
             self.code_form.plain = start.repo_url().is_none();
@@ -2285,7 +2293,7 @@ impl Workspace {
         // (`launch_motion.rs`); one started from another session arrives as a chat message does.
         // A cloud session's first message waits for its machine, and says so.
         if let Some(pending) = view.pending.as_ref() {
-            let waits = pending.cloud.as_ref().is_some_and(|start| start.waiting.is_open());
+            let waits = pending.failed.is_none() && pending.cloud.as_ref().is_some_and(|start| start.waiting.is_open());
             let message = v_flex()
                 .w_full()
                 .gap(px(4.))
@@ -2311,6 +2319,7 @@ impl Workspace {
                             .justify_end()
                             .text_size(px(12.))
                             .text_color(palette.faint)
+                            .debug_selector(|| "pending-sends-when-ready".into())
                             .child(crate::cloud::words::SENDS_WHEN_READY),
                     )
                 });
