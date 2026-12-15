@@ -114,7 +114,7 @@ fn reserved_identity_rejects_setup_and_install_at_the_save_boundary() {
 #[test]
 fn reserved_import_excludes_cli_and_aliases_even_when_selected() {
     let found = ["nExUs", "nexus_app_terminal", "nexus_browser", "nexus__fake", "notes"].map(|name| Found {
-        key: name.into(),
+        key: format!("source/{name}"),
         source: nexus_importers::Source::ClaudeCode,
         scope: nexus_importers::Scope::You,
         name: name.into(),
@@ -132,9 +132,22 @@ fn reserved_import_excludes_cli_and_aliases_even_when_selected() {
     let existing = Existing::default();
     let all = found.iter().map(|row| row.key.clone()).collect();
     let plan = super::selected_plan(&found, &all, &existing);
+    let keys: Vec<_> = plan.skipped.iter().map(|(key, _)| key.as_str()).collect();
+    assert_eq!(
+        keys,
+        [
+            "source/nExUs",
+            "source/nexus_app_terminal",
+            "source/nexus_browser",
+            "source/nexus__fake"
+        ]
+    );
     assert_eq!(plan.mcp_servers.len(), 1);
     assert_eq!(plan.mcp_servers[0].name, "notes");
-    assert_eq!(default_picks(&found, &existing), BTreeSet::from(["notes".into()]));
+    assert_eq!(
+        default_picks(&found, &existing),
+        BTreeSet::from(["source/notes".into()])
+    );
 }
 
 #[test]
@@ -169,7 +182,39 @@ fn allocated_suffix_keeps_valid_siblings_at_the_name_limit() {
         assert_eq!(servers.last().unwrap().name, "notes");
         assert_eq!(servers.len(), if len == 57 { 3 } else { 2 });
         assert_eq!(plan.skipped.len(), if len == 57 { 0 } else { 1 });
+        if len > 57 {
+            assert_eq!(plan.skipped[0].0, format!("{name}-claude"));
+        }
     }
+}
+
+#[tokio::test]
+async fn queued_server_commit_checks_the_account_when_it_runs() {
+    use crate::backend::{AccountCredential, ExecutionAuthority, SESSION_AUTH_TRANSITION};
+    use crate::gateway::account::AccountGateway;
+    use std::sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    };
+
+    let epoch = Arc::new(AtomicU64::new(1));
+    let gateway = AccountGateway::for_credential(
+        crate::skills_test_backend::BackendFixture::new(),
+        AccountCredential::SignedIn(ExecutionAuthority::from_read(epoch.clone(), 1)),
+    )
+    .expect("current account");
+    super::commit_servers(gateway.clone(), || {
+        assert!(SESSION_AUTH_TRANSITION.try_write().is_err());
+        Ok(())
+    })
+    .await
+    .expect("current account saves");
+    let queued = super::commit_servers(gateway, || panic!("stale settings or credential write"));
+    {
+        let _transition = SESSION_AUTH_TRANSITION.write().expect("switch accounts");
+        epoch.store(2, Ordering::SeqCst);
+    }
+    assert!(queued.await.is_err());
 }
 
 #[test]
@@ -185,7 +230,7 @@ fn publish_as_a_setup_bundles_the_imported_skills_and_servers_without_values() {
             url: None,
             secrets: vec!["GITHUB_TOKEN".into()],
         }],
-        problems: Vec::new(),
+        ..Outcome::default()
     };
     let (body, left) = setup_body(&outcome).expect("something to publish");
     assert!(left.is_empty());

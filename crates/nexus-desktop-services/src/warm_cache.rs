@@ -110,6 +110,7 @@ impl WarmCache {
 pub fn key(client: &Client, path: &str) -> Option<String> {
     // Native account state and image payloads are memory-only in persist.ts too.
     if !path.starts_with(nexus_client::url::API_PREFIX)
+        || nexus_client::profile::is_catalog_install(path)
         || path.contains("/attachments/")
         || path.contains("/attachment/")
         || path.starts_with(nexus_client::account::CLOUD_ACCOUNT)
@@ -145,6 +146,13 @@ mod tests {
         std::env::temp_dir()
             .join(format!("nexus-warm-{}", uuid::Uuid::new_v4()))
             .join("queries.sqlite3")
+    }
+
+    #[test]
+    fn catalog_install_previews_never_get_a_cache_key() {
+        let client = client("http://one.invalid", "fake");
+        assert!(key(&client, &nexus_client::profile::catalog_install("maya", "kit")).is_none());
+        assert!(key(&client, &nexus_client::profile::catalog_item("maya", "install")).is_some());
     }
 
     #[test]

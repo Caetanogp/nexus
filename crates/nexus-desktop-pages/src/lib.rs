@@ -114,6 +114,8 @@ mod schedules;
 mod servers;
 mod shared_memory;
 pub mod skills;
+#[cfg(test)]
+mod skills_test_backend;
 pub mod subscriptions;
 mod subsessions;
 mod teams;

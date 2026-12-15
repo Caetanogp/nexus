@@ -13,14 +13,14 @@ use crate::palette::Palette;
 impl Render for ImportSetupPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = palette(cx);
-        self.make_value_fields(window, cx);
-        if !self.current() {
+        if !self.retain_current_review() {
             return ui::empty(
                 "Sign-in changed",
-                "Open Bring your setup again for your current account.",
+                "Sign in and reopen Bring your setup. Open the install link again to review it if needed.",
                 palette,
             );
         }
+        self.make_value_fields(window, cx);
         let mut page = v_flex().w_full().gap(px(12.));
         if let Some(install) = &self.install {
             // Apart from the scan below it: the link is its own task.
@@ -233,6 +233,9 @@ impl ImportSetupPage {
             .child(card);
         if self.publishing == Publishing::Available {
             block = block.child(self.render_bundle(outcome, palette, cx));
+        }
+        for (key, reason) in &outcome.skipped {
+            block = block.child(ui::footnote(format!("{key}: {reason}"), palette));
         }
         for problem in &outcome.problems {
             block = block.child(ui::footnote(problem.clone(), palette));
