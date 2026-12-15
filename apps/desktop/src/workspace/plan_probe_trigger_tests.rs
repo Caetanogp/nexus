@@ -105,7 +105,7 @@ fn opening_cloud_uses_the_device_probe_without_assuming_the_local_account(cx: &m
             models: Vec::new(),
         });
         plan.email = Some("local@example.org".into());
-        workspace.plan_probe.set_reading(Some(Ok(vec![plan])));
+        workspace.plan_probe.set_reading(Some(Ok(vec![plan.clone()])));
         list(workspace, "server-a");
         workspace.code_list.archived[0].agent = SessionAgent::Claude;
         let view = super::super::code_view::new_code_view(ID.into(), window, cx);
@@ -116,6 +116,17 @@ fn opening_cloud_uses_the_device_probe_without_assuming_the_local_account(cx: &m
             workspace.composer_plan(),
             Some((_, PlanRead::NotReported(SessionAgent::Claude), _))
         ));
+        // This computer saved the Claude sign-in it puts on cloud machines: the machine runs on it.
+        workspace.plan_probe.set_cloud_claude(true);
+        assert!(matches!(
+            workspace.composer_plan(),
+            Some((_, PlanRead::Read(Some(_)), _))
+        ));
+        workspace.plan_probe.forget();
+        assert!(!workspace.plan_probe.cloud_claude(), "another sign-in reads it again");
+        workspace.plan_probe.set_reading(Some(Ok(vec![plan])));
+        workspace.plan_probe.set_cloud_claude(true);
+        // A reported account still decides, whatever sign-in this computer gave.
         for (email, expected) in [("other@example.org", false), ("LOCAL@example.org", true)] {
             workspace.code_list.archived[0].connection = Some(Box::new(SessionConnection {
                 account: Some(RuntimeAccount {

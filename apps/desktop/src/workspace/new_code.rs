@@ -397,6 +397,7 @@ impl Workspace {
                     None
                 }
             });
+        let cloud = host.as_deref().is_some_and(|id| self.machine_source.is_cloud(id));
         let host = super::plan_host::remote(host, |id| self.machine_source.is_cloud(id));
         self.plan_probe.follow(&host);
         self.plan_probe
@@ -416,6 +417,9 @@ impl Workspace {
             });
         if !self.plan_probe.due(idle_antigravity, allow_live_probe) {
             return;
+        }
+        if cloud {
+            self.read_cloud_claude(cx);
         }
         let reading = cx.spawn(async move |this, cx| {
             let plans = match host {
@@ -466,6 +470,23 @@ impl Workspace {
         self.plan_probe.run(reading);
     }
 
+    /// Reads whether this computer saved the Claude sign-in it puts on cloud machines (`plan_host.rs`).
+    fn read_cloud_claude(&mut self, cx: &mut Context<Self>) {
+        let Some(cloud) = crate::cloud::get() else {
+            self.plan_probe.set_cloud_claude(false);
+            return;
+        };
+        let account = crate::code_run::runtime().spawn(async move { cloud.account().await });
+        cx.spawn(async move |this, cx| {
+            let saved = account.await.is_ok_and(|account| account.claude.connected);
+            let _ = this.update(cx, |this, cx| {
+                this.plan_probe.set_cloud_claude(saved);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     /// The selected session or draft's payer, its plan as read, and whether a usage limit already stopped it.
     pub(super) fn composer_plan(&self) -> Option<(nexus_workbench::allowance::Source, PlanRead<'_>, bool)> {
         use nexus_workbench::allowance::{self, Login, Source};
@@ -514,7 +535,12 @@ impl Workspace {
                     plan if session
                         .and_then(|session| session.machine.as_deref())
                         .is_some_and(|id| self.machine_source.is_cloud(id))
-                        && !super::plan_host::cloud_account_matches(email, plan.and_then(|p| p.email.as_deref())) =>
+                        && !super::plan_host::cloud_reading_is_ours(
+                            agent,
+                            email,
+                            plan.and_then(|p| p.email.as_deref()),
+                            self.plan_probe.cloud_claude(),
+                        ) =>
                     {
                         PlanRead::NotReported(agent)
                     }
