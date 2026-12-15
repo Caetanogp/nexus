@@ -639,7 +639,10 @@ pub fn start_cloud(
             );
         }
     }
-    let timeout = Duration::from_secs(number(args, "timeout")?.unwrap_or(CLOUD_TIMEOUT));
+    let timeout = match number(args, "timeout")? {
+        Some(0) => return usage("Give --timeout a positive whole number of seconds.", Some(usage_line)),
+        seconds => Duration::from_secs(seconds.unwrap_or(CLOUD_TIMEOUT)),
+    };
     let Some(api_key) = config.api_key.as_deref() else {
         return Err(CliError::hint(
             "You are not logged in.",

@@ -249,3 +249,11 @@ fn a_cloud_start_refuses_desktop_flags_a_missing_prompt_and_no_sign_in() {
     assert!(signed_out.err.contains("not logged in"), "{}", signed_out.err);
     assert!(signed_out.seen.is_empty());
 }
+
+/// A zero timeout is no wait at all: it is refused before the start, as `sessions wait --timeout 0` is.
+#[test]
+fn a_cloud_start_refuses_a_zero_timeout() {
+    let refused = run(&["sessions", "start", "--cloud", "Go", "--wait", "--timeout", "0"]);
+    assert_eq!(refused.code, 2, "{}", refused.err);
+    assert!(refused.seen.is_empty(), "nothing started: {:?}", refused.seen);
+}
