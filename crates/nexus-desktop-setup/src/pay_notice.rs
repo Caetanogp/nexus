@@ -279,6 +279,14 @@ pub fn refusal(error: &nexus_client::Error) -> String {
         Some("subsidy_exhausted") => format!("Your free start doesn't cover this call. {KEEPS}"),
         // The model's provider does not serve the caller's country on a call Nexus pays: one plain sentence.
         Some("model_region_unsupported") => region_unsupported(details).to_string(),
+        // Gateway refuses "nobody pays" as a missing key. Where it bills, `next` names Billing too: then the cause is
+        // billing, and an owner fixes it (`limit_stop::Stop`), not an admin's key.
+        Some("provider_key_required") if billing_pays(details) && core.message.starts_with("no ") => {
+            format!("{BILLING_OFF_REFUSAL} {KEEPS}")
+        }
+        Some("provider_key_required") if billing_pays(details) && core.message.contains("credit is used up") => {
+            format!("Your Nexus credits don't cover this call. {KEEPS}")
+        }
         // The chat shows it as a setup line that adds the key (`missing_key`), never as a red error.
         Some("provider_key_required") => match provider_of(&core.message) {
             Some(provider) => format!("{NO_KEY_HEAD}{provider}{NO_KEY_TAIL}"),
@@ -323,6 +331,17 @@ fn region_unsupported(details: Option<&Value>) -> &'static str {
         Some("openai") => "OpenAI models aren't available in your region yet.",
         _ => "This model isn't available in your region yet.",
     }
+}
+
+/// A refusal's words when nothing pays for Nexus usage: no plan, credits or card (`limit_stop::Stop::BillingOff`).
+pub const BILLING_OFF_REFUSAL: &str = "Pay as you go isn't set up.";
+
+/// Whether Gateway's `details.next` names Billing as a way on: this Gateway bills, so an owner can make Nexus pay.
+fn billing_pays(details: Option<&Value>) -> bool {
+    details
+        .and_then(|details| details.get("next"))
+        .and_then(Value::as_array)
+        .is_some_and(|next| next.iter().any(|way| way.as_str() == Some("billing")))
 }
 
 /// A missing-key refusal's words (`provider_key_required`): "No Anthropic key for this organization yet."

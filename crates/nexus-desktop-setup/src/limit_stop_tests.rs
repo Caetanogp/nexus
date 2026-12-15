@@ -87,6 +87,42 @@ fn each_billing_refusal_reads_as_its_stop() {
     assert_eq!(stop_of(&refused(403, "provider_key_required", None)), None);
 }
 
+/// Gateway refuses "nobody pays" as a missing key. Where it bills, the cause is billing, which an owner sets up; where
+/// it doesn't, or when credit is left that can't pay this provider, it stays the key's line.
+#[test]
+fn nothing_paying_where_gateway_bills_is_billing_not_a_key() {
+    let refused = |message: &str, next: Option<Value>| {
+        crate::pay_notice::refusal(&nexus_client::Error::from(nexus_client::error::CoreError {
+            status: 403,
+            message: message.into(),
+            code: Some("provider_key_required".into()),
+            interval: None,
+            details: next.map(|next| json!({ "next": next })),
+        }))
+    };
+    let both = json!(["billing", "own_key"]);
+    let nobody = "no Anthropic key for this organization: an owner or admin adds one with `nexus keys add anthropic <key>`; or an owner gets more Nexus usage in Billing (`nexus billing`)";
+    let said = refused(nobody, Some(both.clone()));
+    assert_eq!(stop_of(&said), Some(Stop::BillingOff), "{said}");
+    assert_eq!(crate::pay_notice::missing_key(&said), None);
+
+    let used_up = "this organization's Nexus credit is used up: model calls need your own OpenAI key; an owner or admin adds one with `nexus keys add openai <key>`; or an owner gets more Nexus usage in Billing (`nexus billing`)";
+    assert_eq!(stop_of(&refused(used_up, Some(both.clone()))), Some(Stop::CreditsOut));
+
+    // No Billing way on: a Gateway that doesn't bill, so the key is the fix.
+    let key_only = refused(nobody, Some(json!(["own_key"])));
+    assert_eq!(stop_of(&key_only), None);
+    assert_eq!(crate::pay_notice::missing_key(&key_only), Some("Anthropic"));
+    // Credit is left but can't pay this provider: the key is the fix.
+    let unpaid = "this organization has $3.000000 of Nexus credit, but this Gateway does not pay Google calls with it yet: model calls need your own Google key; an owner or admin adds one with `nexus keys add google <key>`; or an owner gets more Nexus usage in Billing (`nexus billing`)";
+    assert_eq!(stop_of(&refused(unpaid, Some(both))), None);
+
+    let line = words(&Stop::BillingOff, "Acme");
+    assert_eq!(line.what, "Acme hasn't set up billing for Nexus usage.");
+    assert_eq!(line.billing, Some(BillingBlock::Billing));
+    assert_eq!(line.fix.as_ref().map(|(label, _)| *label), Some("Set up billing"));
+}
+
 /// A limit takes the amber dot and names the account; Raise limit opens its row for who may manage budgets.
 #[test]
 fn a_budget_line_names_the_account_and_raises_its_own_row() {
@@ -138,6 +174,7 @@ fn billing_stops_ask_the_owners_and_only_a_failed_charge_is_red() {
         Stop::UsageLimit { used_up: true },
         Stop::FreeStart,
         Stop::CreditsOut,
+        Stop::BillingOff,
         Stop::PaymentFailed,
         Stop::ConfirmPayment,
         Stop::PastDue,
@@ -146,7 +183,7 @@ fn billing_stops_ask_the_owners_and_only_a_failed_charge_is_red() {
         assert!(words.billing.is_some(), "{stop:?} asks the owners' inboxes");
         assert_eq!(words.fix.as_ref().and_then(|(_, fix)| fix.required()), Some(BILLING));
         assert_eq!(words.tone == Tone::Failed, stop == Stop::PaymentFailed, "{stop:?}");
-        assert!(words.what.contains("Acme"), "{}", words.what);
+        assert!(words.what.contains("Acme"), "{stop:?} names the account");
     }
     let waiting = words(&Stop::Processing, "Acme");
     assert_eq!(waiting.tone, Tone::Info);
