@@ -1362,8 +1362,9 @@ impl Workspace {
                     .into();
                 let initials = super::initials(&name);
                 // Nexus's own organization wears the app's icon, never a redrawn mark. It is
-                // matched by the tenant slug: a customer organization may be named "Nexus" too.
-                let is_nexus = account.is_some_and(|account| account.org == "nexus-xyz");
+                // matched by the tenant slug: a customer organization may be named "Nexus" too. The slug is
+                // `nexus`, or `nexus-xyz` before the rename; both are reserved, so no one else holds them.
+                let is_nexus = account.is_some_and(|account| matches!(account.org.as_str(), "nexus" | "nexus-xyz"));
                 let lead = match account.and_then(|account| account.org_logo.clone()) {
                     // On a white tile, like the account row: a logo made for a white ground stays visible. The
                     // initials show while it loads and when it fails to load.
