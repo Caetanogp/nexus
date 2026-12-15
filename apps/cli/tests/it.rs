@@ -36,6 +36,7 @@ mod policy_controls;
 mod provider_keys;
 mod provider_names;
 mod proxy_errors;
+mod publish;
 mod recipes;
 mod review_status;
 mod routines;

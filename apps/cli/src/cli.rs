@@ -826,6 +826,8 @@ fn dispatch(args: &Args, json: bool, style: &Style, ctx: &Context, saved: &Confi
         "design-system" | "design-systems" => return design_systems::design_system_command(&rest, &cmd),
         // Skills: a person's own SKILL.md files, in versions that never change.
         "skills" | "skill" => return skills::skills_command(&rest, &cmd),
+        // Publish: skills and rules from any folder to the catalog, as a setup, without the desktop app.
+        "publish" => return crate::publish::publish_command(&rest, &cmd),
         // Instructions: yours and a project's, which Nexus gives every agent session it starts for you.
         "instructions" => return crate::instructions::instructions_command(&rest, &cmd),
         // Your organizations (Rust gateway): Personal first, then your companies; switch with a new token. And the

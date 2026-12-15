@@ -960,6 +960,10 @@ pub fn help_groups() -> Vec<HelpGroup> {
                 "Your skills: SKILL.md files in versions that never change (export, delete), and promoting them to your organization or a team (library)",
             ),
             (
+                "publish <path> [--public]",
+                "Publish skills and a CLAUDE.md or AGENTS.md from any folder as a setup on your profile, with the lines that install it in Claude Code, Codex and Cursor",
+            ),
+            (
                 "policy show|set|test|controls|pause|limit|override|clear|connectors|connector|grants|review-events|agent-writes",
                 "Model access: allow and deny lists per organization, team and agent; which connectors members may use",
             ),
@@ -1791,6 +1795,15 @@ const FLAG_TEXT: &[(&str, &str)] = &[
         "The design system's name (default: the folder's package.json name, else the folder's own)",
     ),
     ("design-system --default", "Make it the default for new designs too"),
+    (
+        "publish --public",
+        "List it on your profile and in the catalog (default: unlisted, so only the link opens it)",
+    ),
+    (
+        "publish --slug",
+        "The setup's name in its link (default: the skill's name, or the folder's)",
+    ),
+    ("publish --title", "The title its page shows (default: the slug)"),
     (
         "skills --update",
         "Write a new version if you already have a skill of that name, unless the file is already its latest version",
@@ -2918,6 +2931,16 @@ pub fn command_catalog(version: &str) -> Value {
                 ],
             )
         }),
+        command(lit(
+            "publish",
+            "nexus publish <path> [--public] [--slug <slug>] [--title <title>]",
+            "Publish skills and rules to the Nexus catalog from any folder, as one setup: a SKILL.md, a skill folder, or a folder of skill folders (also skills/, .claude/skills/, .agents/skills/ and .cursor/skills/), with its CLAUDE.md or AGENTS.md as rules. Each skill is saved to your skills first. Unlisted unless --public; publishing again updates it. Anything that looks like a secret is refused. Prints the link and the lines that install it in Claude Code, Codex and Cursor",
+            &[
+                "nexus publish ./release-notes",
+                "nexus publish ~/.claude/skills/release-notes --public",
+                "nexus publish . --slug my-setup --title \"My setup\"",
+            ],
+        )),
         command(Literal {
             flags: Some(vec![]),
             after: vec![("subcommands", subcommands(merge_rows("routines", ROUTINE_COMMANDS)))],

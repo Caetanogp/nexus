@@ -193,7 +193,7 @@ fn written(result: &Value, verb: &str, not_sent: &[String], cmd: &Cmd) -> Result
 }
 
 /// The files in a skill folder besides its SKILL.md, as `references/guide.md` paths, sorted. Links are not followed.
-fn other_files(root: &Path) -> Result<Vec<String>> {
+pub(crate) fn other_files(root: &Path) -> Result<Vec<String>> {
     let cannot = |path: &Path, error: std::io::Error| {
         Error::Cli(CliError::new(format!("Could not read {}: {error}", path.display())))
     };
@@ -219,6 +219,46 @@ fn other_files(root: &Path) -> Result<Vec<String>> {
     }
     found.sort();
     Ok(found)
+}
+
+/// Writes a SKILL.md's text as a new skill. With `update`, a skill of that name already yours gets a new version, unless
+/// the text is already its latest version. Answers Gateway's result and its verb: Imported, Updated or Unchanged.
+pub(crate) fn write_skill(cmd: &Cmd, content: &str, update: bool) -> Result<(Value, &'static str)> {
+    match cmd.core.post("/v1/skills", json!({ "content": content })) {
+        Ok(result) => Ok((result, "Imported")),
+        Err(Error::Core(core)) if update && core.code.as_deref() == Some("duplicate_name") => {
+            // Gateway names the skill that has the name, so no front matter is read here.
+            let Some(id) = core
+                .details
+                .as_ref()
+                .and_then(|details| details.get("skillId"))
+                .and_then(Value::as_str)
+            else {
+                return Err(refused(Error::Core(core)));
+            };
+            // A file that is already the latest version writes nothing, so the same import can run again
+            // (after a pull) without adding a version.
+            let latest = cmd
+                .core
+                .get(&format!("/v1/skills/{}/versions/latest", enc(id)))
+                .map_err(refused)?;
+            if js_string(latest.get("contentSha256")) == sha256_hex(&[content.as_bytes()]) {
+                Ok((unchanged(id, &latest), "Unchanged"))
+            } else {
+                // Built on the version just read: if someone wrote a newer one meanwhile, Gateway refuses
+                // (409 skill_version_conflict) and nothing of theirs is overwritten.
+                let result = cmd
+                    .core
+                    .post(
+                        &format!("/v1/skills/{}/versions", enc(id)),
+                        json!({ "content": content, "baseVersion": latest.get("version") }),
+                    )
+                    .map_err(refused)?;
+                Ok((result, "Updated"))
+            }
+        }
+        Err(error) => Err(refused(error)),
+    }
 }
 
 pub fn skills_command(args: &[String], cmd: &Cmd) -> Result<i32> {
@@ -300,41 +340,7 @@ pub fn skills_command(args: &[String], cmd: &Cmd) -> Result<i32> {
                 };
                 usage(format!("Could not read {path}: {why}"), None)
             })?;
-            let (result, verb) = match cmd.core.post("/v1/skills", json!({ "content": content })) {
-                Ok(result) => (result, "Imported"),
-                Err(Error::Core(core)) if cmd.has("update") && core.code.as_deref() == Some("duplicate_name") => {
-                    // Gateway names the skill that has the name, so no front matter is read here.
-                    let Some(id) = core
-                        .details
-                        .as_ref()
-                        .and_then(|details| details.get("skillId"))
-                        .and_then(Value::as_str)
-                    else {
-                        return Err(refused(Error::Core(core)));
-                    };
-                    // A file that is already the latest version writes nothing, so the same import can run again
-                    // (after a pull) without adding a version.
-                    let latest = cmd
-                        .core
-                        .get(&format!("/v1/skills/{}/versions/latest", enc(id)))
-                        .map_err(refused)?;
-                    if js_string(latest.get("contentSha256")) == sha256_hex(&[content.as_bytes()]) {
-                        (unchanged(id, &latest), "Unchanged")
-                    } else {
-                        // Built on the version just read: if someone wrote a newer one meanwhile, Gateway refuses
-                        // (409 skill_version_conflict) and nothing of theirs is overwritten.
-                        let result = cmd
-                            .core
-                            .post(
-                                &format!("/v1/skills/{}/versions", enc(id)),
-                                json!({ "content": content, "baseVersion": latest.get("version") }),
-                            )
-                            .map_err(refused)?;
-                        (result, "Updated")
-                    }
-                }
-                Err(error) => return Err(refused(error)),
-            };
+            let (result, verb) = write_skill(cmd, &content, cmd.has("update"))?;
             written(&result, verb, &not_sent, cmd)
         }
         "create" => {

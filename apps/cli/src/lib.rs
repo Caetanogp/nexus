@@ -65,6 +65,7 @@ pub mod picker;
 pub mod plans;
 pub mod promotion_verbs;
 pub mod provider_keys;
+pub mod publish;
 pub mod recipes;
 pub mod recordings;
 pub mod routines;
