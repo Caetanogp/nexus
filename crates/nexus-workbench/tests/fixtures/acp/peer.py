@@ -44,6 +44,8 @@ def prompt(session, request, script, turn):
         if script == "complete":
             usage["cost"] = dict(amount=0.01, currency="USD")
         update(session, "usage_update", **usage)
+    if script == "invalid-json":
+        print("{invalid JSON", flush=True)
     text(session, "second")
     tool = dict(toolCallId=f"read-{turn}", title="Read sample", kind="read",
                 status="pending")
