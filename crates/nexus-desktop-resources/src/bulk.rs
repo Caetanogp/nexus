@@ -4,7 +4,7 @@
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::*;
-use gpui_kit::{Animation, AnimationExt as _, AnyElement, Context, FontWeight, SharedString, div, px};
+use gpui_kit::{Animation, AnimationExt as _, AnyElement, Context, FontWeight, Hsla, SharedString, div, px};
 use nexus_desktop_ui::buttons::glyph;
 use nexus_desktop_ui::motion;
 use nexus_desktop_ui::palette::Palette;
@@ -246,6 +246,12 @@ fn bar_dock(bar: impl IntoElement, palette: Palette) -> gpui_kit::Div {
         .child(bar)
 }
 
+/// The check's and the dash's color on the strong fill. `palette.background` is see-through at Frost and Glass, so a mark
+/// in it fades into the fill.
+pub(crate) fn mark_ink(palette: Palette) -> Hsla {
+    palette.primary_foreground
+}
+
 /// A 16 px box: empty, a dash for some, a check for all.
 pub(crate) fn check_box(
     id: impl Into<gpui_kit::ElementId>,
@@ -268,10 +274,10 @@ pub(crate) fn check_box(
         .border_color(if filled { palette.strong } else { palette.icon })
         .when(filled, |check| check.bg(palette.strong))
         .when(state == HeaderBox::All, |check| {
-            check.child(glyph(Lucide::Check, palette.background).size(px(11.)))
+            check.child(glyph(Lucide::Check, mark_ink(palette)).size(px(11.)))
         })
         .when(state == HeaderBox::Mixed, |check| {
-            check.child(div().w(px(8.)).h(px(2.)).rounded(px(1.)).bg(palette.background))
+            check.child(div().w(px(8.)).h(px(2.)).rounded(px(1.)).bg(mark_ink(palette)))
         })
 }
 
