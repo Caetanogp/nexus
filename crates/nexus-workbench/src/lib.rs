@@ -5292,6 +5292,7 @@ impl Workbench {
                         && !text.trim_start().starts_with('/')
                     {
                         *text = format!("{}\n\n{text}", linked::spend::STOP_NOTICE);
+                        state.spend_notice_pending = false;
                     }
                     state.unread.push_back((seq, text.clone()));
                 }

@@ -2,9 +2,10 @@
 //!
 //! Use explicit argv. Inline evaluation and wrapper forms that hide argv are unsupported.
 //! The interpreter exceptions cover direct commands, plain `env`, and plain `uv run`.
+//! Docker environment options take names before the image, in a recognized launch prefix.
 //! Validation examines the submitted text. Executable and script contents are outside its scope.
 
-use std::collections::HashSet;
+use std::{collections::HashSet, ops::Range};
 
 use serde::Deserialize;
 
@@ -111,19 +112,17 @@ fn validate_proposed_command(command: &str, args: &[String]) -> Result<(), Error
     if (command.contains(['/', '\\']) || drive_prefix) && !std::path::Path::new(command).is_absolute() {
         return Err(Error::InvalidCommand);
     }
-    validate_wrappers(command, args)?;
     let (program, first_option) = effective_program(command, args);
-    let docker_run = program == "docker" && args.get(first_option - 1).is_some_and(|arg| arg == "run");
+    let docker = DockerLaunch::parse(&program, args, first_option);
+    validate_wrappers(command, args, &docker)?;
     let curl = if program == "curl" {
         Some(first_option - 1)
     } else {
-        // Curl can also be named by a launcher or by Docker's image name.
+        // A launcher may name curl by executable or by Docker image.
         args.iter()
-            .position(|arg| {
-                let name = executable(arg);
-                name == "curl" || (docker_run && (name.starts_with("curl:") || name.starts_with("curl@sha256:")))
-            })
-            .map(|at| at + 1)
+            .enumerate()
+            .find(|(index, arg)| !docker.is_option(index + 1) && docker.program_at(index + 1, arg) == "curl")
+            .map(|(index, _)| index + 1)
     };
     let (wrapper, curl_args) = args.split_at(curl.unwrap_or(args.len()));
     if curl.is_some() {
@@ -139,6 +138,10 @@ fn validate_proposed_command(command: &str, args: &[String]) -> Result<(), Error
         let interpreter_switch = index == first_option
             && wrapper.get(index - 1).is_some_and(|arg| arg == word)
             && interpreter_switch(&program, word);
+        // The parser already checked every flag and variable name in this range.
+        if docker.is_option(index) {
+            continue;
+        }
         if matches!(
             option.as_str(),
             "--header"
@@ -166,7 +169,8 @@ fn validate_proposed_command(command: &str, args: &[String]) -> Result<(), Error
                 | "--netrc"
                 | "--netrc-file"
                 | "--netrc-optional"
-        ) || (!interpreter_switch && ambiguous_short_option(name, word.contains('=')))
+        ) || (docker.is_run() && matches!(option.as_str(), "-e" | "--env" | "--eval" | "--print"))
+            || (!interpreter_switch && ambiguous_short_option(name, word.contains('=')))
             || (!value.is_empty() && variable(name))
             || (word.contains("://") && word.contains('?'))
         {
@@ -209,13 +213,89 @@ fn effective_program(command: &str, args: &[String]) -> (String, usize) {
     (program, args.len() - tail.len() + 1)
 }
 
-fn validate_wrappers(command: &str, args: &[String]) -> Result<(), Error> {
+enum DockerLaunch {
+    Other,
+    UnknownPrefix,
+    // Indices count the executable at zero. The options end at the image.
+    Run { options: Range<usize> },
+}
+
+impl DockerLaunch {
+    fn parse(program: &str, args: &[String], first_option: usize) -> Self {
+        if program != "docker" || args.get(first_option - 1).is_none_or(|arg| arg != "run") {
+            return Self::Other;
+        }
+        let Some(count) = docker_option_count(&args[first_option..]) else {
+            return Self::UnknownPrefix;
+        };
+        let start = first_option + 1;
+        Self::Run {
+            options: start..start + count,
+        }
+    }
+
+    fn is_run(&self) -> bool {
+        !matches!(self, Self::Other)
+    }
+
+    fn is_option(&self, index: usize) -> bool {
+        matches!(self, Self::Run { options } if options.contains(&index))
+    }
+
+    fn program_at(&self, index: usize, word: &str) -> String {
+        let image = match self {
+            Self::Other => false,
+            Self::Run { options } => index == options.end,
+            // An unfamiliar option grants no exemptions. Keep checking for image names.
+            Self::UnknownPrefix => index != 0,
+        };
+        if image { image_program(word) } else { executable(word) }
+    }
+}
+
+// Only this launch prefix establishes whether an environment option belongs to
+// Docker. Treat unfamiliar options like ordinary argv, with no flag exceptions.
+fn docker_option_count(args: &[String]) -> Option<usize> {
+    let mut args = args.iter().enumerate();
+    while let Some((index, arg)) = args.next() {
+        match arg.as_str() {
+            "--rm" | "-i" | "--interactive" | "-t" | "--tty" => {}
+            "-e" | "--env" => {
+                args.next().filter(|(_, name)| variable(name))?;
+            }
+            "--" => {
+                return args
+                    .next()
+                    .filter(|(_, image)| image_operand(image))
+                    .map(|(index, _)| index);
+            }
+            arg if arg.strip_prefix("--env=").is_some_and(variable) => {}
+            image if image_operand(image) => return Some(index),
+            _ => return None,
+        }
+    }
+    None
+}
+
+fn image_operand(word: &str) -> bool {
+    !word.is_empty() && !word.starts_with('-') && !word.contains(char::is_whitespace)
+}
+
+fn image_program(word: &str) -> String {
+    let image = word.rsplit('/').next().unwrap_or_default();
+    executable(image.split([':', '@']).next().unwrap_or_default())
+}
+
+fn validate_wrappers(command: &str, args: &[String], docker: &DockerLaunch) -> Result<(), Error> {
     let mut env = false;
     for (index, word) in std::iter::once(command)
         .chain(args.iter().map(String::as_str))
         .enumerate()
     {
-        let program = executable(word);
+        if docker.is_option(index) {
+            continue;
+        }
+        let program = docker.program_at(index, word);
         let tail = &args[index..];
         env |= program == "env";
         if matches!(program.as_str(), "pwsh" | "powershell" | "cmd")
@@ -467,6 +547,45 @@ mod tests {
             assert!(matches!(error, Error::PossibleSecret));
             assert!(!error.to_string().contains("private-value"));
         }
+    }
+
+    #[test]
+    fn treats_only_pre_image_docker_environment_options_as_names() {
+        for (image, options) in [
+            ("node:22", vec!["-e", "inline_literal"]),
+            ("node:22", vec!["-p", "inline_literal"]),
+            ("node:22", vec!["--print", "inline_literal"]),
+            (
+                "registry.example:5000/team/node@sha256:abcd",
+                vec!["--eval=inline_literal"],
+            ),
+            ("registry.example:5000/team/server:2", vec!["-e", "inline_literal"]),
+            ("node:22", vec!["--env", "DOCS_TOKEN"]),
+            ("deno:2", vec!["eval", "inline_literal"]),
+        ] {
+            let args = ["run", "-e", "DOCS_TOKEN", image]
+                .into_iter()
+                .chain(options)
+                .collect::<Vec<_>>();
+            let input = serde_json::json!({"type": "stdio", "name": "docs", "command": "docker", "args": args});
+            let Err(error) = parse(&input.to_string()) else {
+                panic!("unsafe argv accepted for {image}")
+            };
+            assert!(matches!(error, Error::PossibleSecret));
+            assert!(!error.to_string().contains("inline_literal"));
+        }
+        for image in ["node:22", "registry.example:5000/team/node@sha256:abcd"] {
+            let input = serde_json::json!({
+                "type": "stdio", "name": "docs", "command": "docker",
+                "args": ["run", "--rm", "-i", "-e", "DOCS_TOKEN", "--env", "curl", "--env=OTHER_TOKEN", image, "server.js"],
+            });
+            assert!(parse(&input.to_string()).is_ok(), "{image}");
+        }
+        let assigned = serde_json::json!({
+            "type": "stdio", "name": "docs", "command": "docker",
+            "args": ["run", "-e", "DOCS_TOKEN=inline_literal", "node:22"],
+        });
+        assert!(matches!(parse(&assigned.to_string()), Err(Error::PossibleSecret)));
     }
 
     #[test]
