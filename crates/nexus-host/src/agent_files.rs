@@ -277,16 +277,30 @@ impl AgentFiles {
     /// Self-hosted sessions use the host's platform.
     /// Cloud machines require a configured sign-in for personal plans, so Codex uses Team API there.
     pub fn launch_refusal(&self, agent: SessionAgent, via: Via) -> Option<String> {
+        self.refusal(agent, via, false)
+    }
+
+    /// Check the default plan sign-in before stopping a process. Extra accounts use their own profiles,
+    /// not the credential from `agent.env`, as in [`Self::apply`].
+    pub fn switch_refusal(&self, target: &nexus_workbench::agent_switch::AgentSwitch) -> Option<String> {
+        self.refusal(target.agent, target.via, target.account.is_none())
+    }
+
+    fn refusal(&self, agent: SessionAgent, via: Via, check_default_login: bool) -> Option<String> {
         if crate::cloud::CloudFile::load(&self.root.join(CLOUD_FILE)).is_none() {
             return agent.local_launch_refusal();
         }
-        if via != Via::Subscription || agent == SessionAgent::Nexus || plan_credential(agent).is_some() {
+        if via != Via::Subscription || agent == SessionAgent::Nexus {
             return None;
         }
-        Some(format!(
-            "{} can't use a personal plan on a cloud machine. Start the session on Team API: it runs through Nexus.",
-            nexus_workbench::driver::label(agent)
-        ))
+        let label = nexus_workbench::driver::label(agent);
+        let Some(key) = plan_credential(agent) else {
+            return Some(format!(
+                "{label} can't use a personal plan on a cloud machine. Start the session on Team API: it runs through Nexus."
+            ));
+        };
+        (check_default_login && !self.agent_env().iter().any(|(name, _)| name == key))
+            .then(|| format!("{label} has no plan sign-in on this cloud machine. Add the sign-in or select Team API."))
     }
 
     /// Signs the Nexus CLI in for an agent on a cloud machine: it writes the machine's own Gateway and key to

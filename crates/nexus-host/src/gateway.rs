@@ -1341,6 +1341,10 @@ impl Machine for HeadlessMachine {
             }
         })
     }
+
+    fn switch_refusal(&self, target: &nexus_workbench::agent_switch::AgentSwitch) -> Option<String> {
+        self.host.files.switch_refusal(target)
+    }
 }
 
 /// "Try again in N seconds", in the singular for one.
@@ -2182,6 +2186,96 @@ mod tests {
         assert!(
             error.as_deref().is_some_and(|e| e.contains("another organization")),
             "{error:?}"
+        );
+    }
+
+    /// Switching to a cloud destination checks the same files a launch does: unsupported plans and a missing
+    /// provisioned plan sign-in are refused before the old agent stops. A local or self-hosted machine is unchanged.
+    #[test]
+    fn cloud_switch_preflight_refuses_unsupported_plans_and_missing_plan_credentials() {
+        let cloud = tempfile::tempdir().expect("cloud fixture");
+        std::fs::write(cloud.path().join("cloud.json"), r#"{"machineId":"bx_1"}"#).expect("cloud file");
+        let cloud_machine = HeadlessMachine {
+            home: cloud.path().to_path_buf(),
+            host: Arc::new(HeadlessHost::new(
+                None,
+                cloud.path().to_path_buf(),
+                Hub::new(),
+                Shell::sh(),
+                true,
+                LocalProvidersOptIn::Disabled,
+            )),
+        };
+        let choice = |agent, via| nexus_workbench::agent_switch::AgentSwitch {
+            expected_agent: if agent == SessionAgent::Codex {
+                SessionAgent::Claude
+            } else {
+                SessionAgent::Codex
+            },
+            agent,
+            via,
+            model: None,
+            effort: None,
+            account: None,
+            fast: false,
+        };
+        let refused = cloud_machine
+            .switch_refusal(&choice(SessionAgent::Codex, Via::Subscription))
+            .expect("Codex's plan is not available on a cloud machine");
+        assert!(refused.contains("Codex") && refused.contains("Team API"), "{refused}");
+        assert_eq!(
+            cloud_machine.switch_refusal(&choice(SessionAgent::Codex, Via::Nexus)),
+            None
+        );
+
+        let refused = cloud_machine
+            .switch_refusal(&choice(SessionAgent::Claude, Via::Subscription))
+            .expect("Claude has no plan sign-in on this cloud machine");
+        assert!(
+            refused.contains("Claude") && refused.contains("plan sign-in"),
+            "{refused}"
+        );
+        assert_eq!(
+            cloud_machine.switch_refusal(&choice(SessionAgent::Claude, Via::Nexus)),
+            None
+        );
+
+        // A file with only another key still lacks the plan sign-in.
+        nexus_client::config::write_private(&cloud.path().join("agent.env"), b"GH_TOKEN=ghp_fixture\n")
+            .expect("github credential");
+        assert!(
+            cloud_machine
+                .switch_refusal(&choice(SessionAgent::Claude, Via::Subscription))
+                .is_some()
+        );
+        // The provisioned plan sign-in lets the choice through.
+        nexus_client::config::write_private(&cloud.path().join("agent.env"), b"CLAUDE_CODE_OAUTH_TOKEN=fake-plan\n")
+            .expect("plan credential");
+        assert_eq!(
+            cloud_machine.switch_refusal(&choice(SessionAgent::Claude, Via::Subscription)),
+            None
+        );
+
+        // A local or self-hosted host keeps its own sign-ins: no cloud file, no cloud plan admission.
+        let local = tempfile::tempdir().expect("local fixture");
+        let local_machine = HeadlessMachine {
+            home: local.path().to_path_buf(),
+            host: Arc::new(HeadlessHost::new(
+                None,
+                local.path().to_path_buf(),
+                Hub::new(),
+                Shell::sh(),
+                true,
+                LocalProvidersOptIn::Disabled,
+            )),
+        };
+        assert_eq!(
+            local_machine.switch_refusal(&choice(SessionAgent::Claude, Via::Subscription)),
+            None
+        );
+        assert_eq!(
+            local_machine.switch_refusal(&choice(SessionAgent::Codex, Via::Subscription)),
+            None
         );
     }
 

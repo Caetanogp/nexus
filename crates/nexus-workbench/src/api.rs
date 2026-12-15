@@ -49,6 +49,10 @@ pub trait Machine: Send + Sync + 'static {
         let allowed = self.subscriptions_allowed();
         Box::pin(async move { Ok(allowed.await) })
     }
+    /// Why this machine refuses the destination before the old agent stops. The default adds no restrictions.
+    fn switch_refusal(&self, _target: &crate::agent_switch::AgentSwitch) -> Option<String> {
+        None
+    }
     /// The installed agent's own models ([`crate::agent_models::discover`]); None when discovery fails.
     fn discover_models(
         &self,
@@ -1501,7 +1505,13 @@ impl Api {
                 if args.target.via == Via::Subscription && !self.machine.subscriptions_check().await? {
                     return Err("Your organization has subscription plans turned off.".into());
                 }
-                json(self.wb.switch_agent(&args.thread_id, args.target).await)
+                json(
+                    self.wb
+                        .switch_agent_checked(&args.thread_id, args.target, |target| {
+                            self.machine.switch_refusal(target)
+                        })
+                        .await,
+                )
             }
             "wb_thread_update" => json(self.thread_update(args_of(name, args)?).await),
             "wb_settle_merged" => {
