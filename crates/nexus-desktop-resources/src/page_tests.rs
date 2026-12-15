@@ -12,6 +12,8 @@ use crate::test_host::{FakeHost, session};
 
 pub fn open(host: Rc<FakeHost>, tab: Tab, cx: &mut TestAppContext) -> (Entity<ResourcesPage>, VisualTestContext) {
     cx.update(|cx| {
+        // The find field is the kit's input, which reads the kit's theme.
+        gpui_kit::init(cx);
         cx.set_global(Theme(Palette::for_choice(
             ThemeChoice::Dark,
             gpui_kit::WindowAppearance::Dark,

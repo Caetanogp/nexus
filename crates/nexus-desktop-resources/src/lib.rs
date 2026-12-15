@@ -6,7 +6,8 @@
 //! - [`sampling`]: samples the computer while the page is open, and keeps ten minutes of history.
 //! - [`disk_scan`]: measures worktrees and Nexus's folders in the background; [`disk_rules`] reads the Disk tab's
 //!   numbers from them.
-//! - [`session_rules`]: which sessions the Sessions tab lists, and how.
+//! - [`session_rules`]: which sessions the Sessions tab lists; [`session_list`]: each row's state, words, filter and
+//!   sort.
 
 pub mod disk_rules;
 pub mod disk_scan;
@@ -14,11 +15,14 @@ mod disk_tab;
 pub mod host;
 pub mod page;
 pub mod sampling;
+pub mod session_list;
 pub mod session_rules;
 mod sessions_tab;
 mod widgets;
 
 #[cfg(test)]
 mod page_tests;
+#[cfg(test)]
+mod sessions_tab_tests;
 #[cfg(test)]
 mod test_host;

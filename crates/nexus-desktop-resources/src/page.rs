@@ -42,6 +42,8 @@ pub struct ResourcesPage {
     pub(crate) holds: HashMap<String, Hold>,
     /// The sessions as last read from the host.
     pub(crate) sessions: Vec<SessionRow>,
+    /// The Sessions tab's filter, find, sort and open menu.
+    pub(crate) sessions_ui: crate::sessions_tab::SessionsUi,
     focus: FocusHandle,
     _subscriptions: Vec<Subscription>,
     _holds: Option<Task<()>>,
@@ -80,6 +82,7 @@ impl ResourcesPage {
             disk,
             holds: HashMap::new(),
             sessions: Vec::new(),
+            sessions_ui: Default::default(),
             focus: cx.focus_handle(),
             _subscriptions: subscriptions,
             _holds: None,
