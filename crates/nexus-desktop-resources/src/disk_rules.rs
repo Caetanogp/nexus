@@ -2,8 +2,14 @@
 //! "Safe to free now" suggestions, what stays and why. Whether a worktree can go is `cleanup::can_go`, the rules a
 //! sweep and Remove use; nothing here decides that again.
 
+use std::time::Instant;
+
+use gpui_kit::SharedString;
+use nexus_desktop_ui::format::{ago_words, disk_size};
 use nexus_resources::disk::WorktreeSize;
 use nexus_workbench::cleanup::{CanGo, Listed};
+
+use crate::status::{LoadStatus, StatusAction, TabCount};
 
 /// Build output untouched this long is safe to clear.
 pub const IDLE_OUTPUT_DAYS: u32 = 2;
@@ -122,6 +128,8 @@ pub struct SafeToFree {
     pub orphans: Suggestion,
     /// What a rule matched but stays: uncommitted, unpushed, in use.
     pub kept: Kept,
+    /// Rows not yet measured or checked. Free waits until none are left: a suggestion could still grow or shrink.
+    pub pending: usize,
 }
 
 impl SafeToFree {
@@ -131,6 +139,31 @@ impl SafeToFree {
 
     pub fn is_empty(&self) -> bool {
         self.idle_output.is_empty() && self.archived.is_empty() && self.orphans.is_empty()
+    }
+
+    /// Every row is measured and checked: Free and each suggestion's button work.
+    pub fn ready(&self) -> bool {
+        self.pending == 0
+    }
+
+    /// The line under the suggestions while rows are checked (board DL1).
+    pub fn pending_line(&self) -> Option<String> {
+        (self.pending > 0).then(|| {
+            let what = if self.pending == 1 { "worktree" } else { "worktrees" };
+            format!(
+                "Checking {} more {what}. Free waits until every check ends.",
+                self.pending
+            )
+        })
+    }
+}
+
+/// "1 worktree", "3 worktrees".
+pub fn worktrees(count: usize) -> String {
+    if count == 1 {
+        "1 worktree".into()
+    } else {
+        format!("{count} worktrees")
     }
 }
 
@@ -161,6 +194,9 @@ impl Kept {
 pub fn safe_to_free(rows: &[WorktreeRow], now: i64) -> SafeToFree {
     let mut safe = SafeToFree::default();
     for row in rows {
+        if row.size.is_none() || row.can_go.is_none() {
+            safe.pending += 1;
+        }
         let Some(size) = &row.size else { continue };
         let candidate = row.listed.archived || row.listed.thread_id.is_none();
         if candidate && row.removable() {
@@ -207,8 +243,8 @@ impl DiskSort {
     }
 }
 
-/// The rows in `sort`'s order: the largest first, a row still measuring last.
-pub fn sort_rows(rows: &mut [WorktreeRow], sort: DiskSort) {
+/// How two rows compare in `sort`'s order: the largest first, a row still measuring last in name order.
+fn compare(a: &WorktreeRow, b: &WorktreeRow, sort: DiskSort) -> std::cmp::Ordering {
     let key = |row: &WorktreeRow| -> Option<u64> {
         let size = row.size.as_ref()?;
         Some(match sort {
@@ -217,8 +253,116 @@ pub fn sort_rows(rows: &mut [WorktreeRow], sort: DiskSort) {
         })
     };
     match sort {
-        DiskSort::Name => rows.sort_by_cached_key(name),
-        _ => rows.sort_by(|a, b| key(b).cmp(&key(a)).then(name(a).cmp(&name(b)))),
+        DiskSort::Name => name(a).cmp(&name(b)),
+        _ => key(b).cmp(&key(a)).then_with(|| name(a).cmp(&name(b))),
+    }
+}
+
+/// The rows in `sort`'s order: the largest first, a row still measuring last.
+pub fn sort_rows(rows: &mut [WorktreeRow], sort: DiskSort) {
+    rows.sort_by(|a, b| compare(a, b, sort));
+}
+
+/// The indexes of `rows` in `sort`'s order. The Disk tab takes it once when a scan starts and keeps it while rows are
+/// measured, so a row that gets its size does not jump under the cursor; it sorts again when the scan ends.
+pub fn order(rows: &[WorktreeRow], sort: DiskSort) -> Vec<usize> {
+    let mut order: Vec<usize> = (0..rows.len()).collect();
+    order.sort_by(|a, b| compare(&rows[*a], &rows[*b], sort));
+    order
+}
+
+/// Where a disk scan is (boards DL0–DL2).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ScanPhase {
+    /// Asking the app for the worktrees.
+    Listing,
+    /// Measuring the rows, then Nexus's folders.
+    Measuring,
+    /// Every row and folder is measured.
+    Finished(Instant),
+    /// The worktrees could not be listed.
+    Failed,
+}
+
+/// How far a scan got.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ScanProgress {
+    /// The worktrees were listed at least once: rows are on the page.
+    pub listed_once: bool,
+    pub phase: ScanPhase,
+    /// Rows listed.
+    pub listed: usize,
+    /// Rows measured by this scan, or fresh from the cache.
+    pub measured: usize,
+    /// Rows whose "Can it go?" is known.
+    pub checked: usize,
+    /// Rows with a size to show, old or new.
+    pub sized: usize,
+    /// Every row's size came from a fresh cache when the scan started.
+    pub fresh: bool,
+}
+
+impl ScanProgress {
+    pub fn finished_at(&self) -> Option<Instant> {
+        match self.phase {
+            ScanPhase::Finished(at) => Some(at),
+            _ => None,
+        }
+    }
+
+    /// The share of rows measured, 0 to 1.
+    pub fn share(&self) -> f32 {
+        if self.listed == 0 {
+            1.
+        } else {
+            self.measured as f32 / self.listed as f32
+        }
+    }
+}
+
+/// The Disk tab's count: the total once it stops growing, a ring while it does, nothing before the list.
+pub fn tab_count(progress: &ScanProgress, total: u64) -> TabCount {
+    let text = || TabCount::Text(disk_size(total).into());
+    if !progress.listed_once {
+        return TabCount::Hidden;
+    }
+    match progress.phase {
+        ScanPhase::Listing => TabCount::Progress(None),
+        ScanPhase::Measuring if !progress.fresh => TabCount::Progress(Some(progress.share())),
+        _ => text(),
+    }
+}
+
+/// The Disk tab's status at the tab row's right end. `now` reads the "ago".
+pub fn load_status(progress: &ScanProgress, now: Instant) -> LoadStatus {
+    let again = |label: &str| Some((SharedString::from(label.to_string()), StatusAction::MeasureDiskAgain));
+    let working = |text: String, progress: Option<f32>| LoadStatus::Working {
+        text: text.into(),
+        progress,
+    };
+    let p = progress;
+    match p.phase {
+        ScanPhase::Failed => LoadStatus::Problem {
+            text: "Couldn't list worktrees".into(),
+            action: again("Try again"),
+        },
+        ScanPhase::Listing => working("Listing worktrees…".into(), None),
+        ScanPhase::Finished(at) => LoadStatus::Done {
+            text: format!("Measured {}", ago_words(now.saturating_duration_since(at))).into(),
+            action: again("Measure again"),
+        },
+        ScanPhase::Measuring if p.measured < p.listed && p.sized == p.listed => working(
+            format!("Updating {}…", worktrees(p.listed - p.measured)),
+            Some(p.share()),
+        ),
+        ScanPhase::Measuring if p.measured < p.listed => working(
+            format!("Measuring {} of {} worktrees…", p.measured, p.listed),
+            Some(p.share()),
+        ),
+        ScanPhase::Measuring if p.checked < p.listed => {
+            working(format!("Checking {}…", worktrees(p.listed - p.checked)), None)
+        }
+        ScanPhase::Measuring => working("Measuring app folders…".into(), None),
     }
 }
 

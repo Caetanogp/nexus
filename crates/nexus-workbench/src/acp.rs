@@ -1060,7 +1060,7 @@ impl Driver {
         } else if missing {
             Some(BillingReply::Missing(self.version.clone()))
         } else if auth_required(message) {
-            Some(BillingReply::Usage(signed_out()))
+            Some(BillingReply::Usage(signed_out(message)))
         } else {
             self.profile
                 .plan_usage()
@@ -1097,7 +1097,7 @@ impl Driver {
                 #[cfg(feature = "grok")]
                 if self.profile.plan_usage().is_some() && crate::plans::grok::auth_required(message) {
                     let mut out = vec![Out::PlanReply(Some(crate::plans::grok::BillingReply::Usage(
-                        crate::plans::grok::signed_out(),
+                        crate::plans::grok::signed_out(message),
                     )))];
                     out.extend(Driver::fail(self.profile.sign_in_help.to_string()));
                     return out;
@@ -1133,7 +1133,7 @@ impl Driver {
                 #[cfg(feature = "grok")]
                 if self.profile.plan_usage().is_some() && crate::plans::grok::auth_required(message) {
                     let mut out = vec![Out::PlanReply(Some(crate::plans::grok::BillingReply::Usage(
-                        crate::plans::grok::signed_out(),
+                        crate::plans::grok::signed_out(message),
                     )))];
                     out.extend(Driver::fail(self.profile.sign_in_help.to_string()));
                     return out;
@@ -1167,7 +1167,7 @@ impl Driver {
                 #[cfg(feature = "grok")]
                 if self.profile.plan_usage().is_some() {
                     return std::iter::once(Out::PlanReply(Some(crate::plans::grok::BillingReply::Usage(
-                        crate::plans::grok::signed_out(),
+                        crate::plans::grok::signed_out(message),
                     ))))
                     .chain(out)
                     .collect();

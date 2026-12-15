@@ -15,6 +15,7 @@ fn plan(account: Option<&str>, email: &str) -> PlanUsage {
         limits: Vec::new(),
         resets: None,
         error: None,
+        no_reading: None,
         google_cloud: false,
         unavailable: false,
         source: PlanSource::Live,

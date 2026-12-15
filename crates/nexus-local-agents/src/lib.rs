@@ -41,8 +41,9 @@ pub use output::stdout_within;
 mod shell;
 pub mod update;
 pub use agents::{
-    CLAUDE_NO_USAGE_ENV, CODEX_KEY_ENV, LocalAgentT, antigravity_config, antigravity_login, antigravity_settings,
-    claude_plan, read_claude_account, read_claude_status, read_codex_status,
+    CLAUDE_NO_USAGE_ENV, CODEX_KEY_ENV, ClaudeAuth, ClaudeLogin, LocalAgentT, antigravity_config, antigravity_login,
+    antigravity_settings, claude_auth, claude_login_with, claude_plan, read_claude_account, read_claude_status,
+    read_codex_status,
 };
 pub use shell::{MissingBinary, bin_variable, find_agent, profile_dir, profile_under, route_variable};
 
@@ -579,27 +580,35 @@ pub fn older_than(version: &str, oldest: (u64, u64, u64)) -> bool {
     version_triple(version).is_none_or(|triple| triple < oldest || (triple == oldest && pre_release))
 }
 
-/// The command for `entry`'s sign-in check, made by `build` from its arguments; `None` when it is not run: the entry
-/// has no check, the agent is older than the check's version (or its version unknown), or the check would open a
-/// browser where its launchers can't be stubbed. `path` is the `PATH` the command gets.
+enum StatusSkip {
+    NoCheck,
+    UnknownVersion,
+    OlderBuild,
+    BrowserSetup,
+}
+
+/// Build the sign-in check with its version and browser requirements.
 fn status_command(
     entry: &AgentEntry,
     version: Option<&str>,
     path: &str,
     env: &dyn Fn(&str) -> Option<String>,
     build: impl FnOnce(&[&str]) -> Command,
-) -> Option<Command> {
-    let args = entry.sign_in.status_args?;
-    if let Some(oldest) = entry.sign_in.status_min_version
-        && version.is_none_or(|version| older_than(version, oldest))
-    {
-        return None;
+) -> Result<Command, StatusSkip> {
+    let args = entry.sign_in.status_args.ok_or(StatusSkip::NoCheck)?;
+    if let Some(oldest) = entry.sign_in.status_min_version {
+        let version = version
+            .filter(|version| version_triple(version).is_some())
+            .ok_or(StatusSkip::UnknownVersion)?;
+        if older_than(version, oldest) {
+            return Err(StatusSkip::OlderBuild);
+        }
     }
     let mut command = build(args);
     if entry.sign_in.status_sign_in_prompt.is_some() {
-        without_browser(&mut command, path, env)?;
+        without_browser(&mut command, path, env).ok_or(StatusSkip::BrowserSetup)?;
     }
-    Some(command)
+    Ok(command)
 }
 
 /// `command` with [`no_browser_dir`]'s launchers first on its `PATH` (then `path`'s folders, empty ones dropped: an
@@ -673,8 +682,8 @@ fn detect_in_mode(agent: Agent, dirs: &[PathBuf], env: &dyn Fn(&str) -> Option<S
         None => match status_command(entry, version.as_deref(), &path, env, |args| {
             agent_command(&bin, args, &path, env, agent)
         }) {
-            None => (None, None),
-            Some(command) => {
+            Err(_) => (None, None),
+            Ok(command) => {
                 let output = run_status(agent, command);
                 let (login, plan) = read_check(agent, output.as_ref());
                 (Some(login), plan)
@@ -720,24 +729,33 @@ pub fn login_with(
         return Some((login, None, None));
     }
     let output = status_output(agent, bin, env, cwd)?;
-    let (login, plan) = read_check(agent, output.as_ref());
+    Some(checked_login(agent, output.as_ref()))
+}
+
+fn checked_login(agent: Agent, output: Option<&StatusOutput>) -> (Login, Option<String>, Option<String>) {
+    let (login, plan) = read_check(agent, output);
     let account = output
-        .as_ref()
         .filter(|_| login == Login::Plan)
         .and_then(|(_, stdout, _)| local(agent).read_account(stdout));
-    Some((login, plan, account))
+    (login, plan, account)
+}
+
+type StatusOutput = (Option<i32>, String, String);
+
+fn status_output(agent: Agent, bin: &Path, env: &HashMap<String, String>, cwd: &Path) -> Option<Option<StatusOutput>> {
+    status_output_with_skip(agent, bin, env, cwd).ok()
 }
 
 /// What `entry`'s sign-in check at `bin` printed, run without what would bill elsewhere; the inner `None` when it did
-/// not finish in time. `None` when the check is not run ([`status_command`]).
-fn status_output(
+/// not finish in time.
+fn status_output_with_skip(
     agent: Agent,
     bin: &Path,
     env: &HashMap<String, String>,
     cwd: &Path,
-) -> Option<Option<(Option<i32>, String, String)>> {
+) -> Result<Option<StatusOutput>, StatusSkip> {
     let entry = agent.entry();
-    entry.sign_in.status_args?;
+    entry.sign_in.status_args.ok_or(StatusSkip::NoCheck)?;
     let mut clean = env.clone();
     for name in entry.billing.plan_overrides {
         clean.remove(*name);
@@ -758,25 +776,43 @@ fn status_output(
     let command = status_command(entry, version.as_deref(), &path, &lookup, |args| {
         command_with(bin, args, &clean, cwd)
     })?;
-    Some(run_status(agent, command))
+    Ok(run_status(agent, command))
 }
 
 /// Antigravity's sign-in and, on the plan, what is left of it, from its model-free `/usage` at `bin`, run as its
 /// sign-in check is (no browser, nothing that bills elsewhere): one run for both. An API-key setting answers without a
 /// run. `None` when the check is not run (an agy older than 1.1.11, Windows).
 pub fn antigravity_usage(bin: &Path, env: &HashMap<String, String>, cwd: &Path) -> Option<(Login, Vec<QuotaGroup>)> {
+    antigravity_usage_with_skip(bin, env, cwd).ok()
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AntigravityUsageSkip {
+    OlderBuild,
+    Failed,
+}
+
+/// Read agy's quota and distinguish a build that predates the check from a check that could not start.
+pub fn antigravity_usage_with_skip(
+    bin: &Path,
+    env: &HashMap<String, String>,
+    cwd: &Path,
+) -> Result<(Login, Vec<QuotaGroup>), AntigravityUsageSkip> {
     let home = env.get("HOME").or_else(|| env.get("USERPROFILE"));
     if let Some(login) = settled_login(Agent::Antigravity, home.map(String::as_str)) {
-        return Some((login, Vec::new()));
+        return Ok((login, Vec::new()));
     }
-    let output = status_output(Agent::Antigravity, bin, env, cwd)?;
+    let output = status_output_with_skip(Agent::Antigravity, bin, env, cwd).map_err(|skip| match skip {
+        StatusSkip::OlderBuild => AntigravityUsageSkip::OlderBuild,
+        StatusSkip::NoCheck | StatusSkip::UnknownVersion | StatusSkip::BrowserSetup => AntigravityUsageSkip::Failed,
+    })?;
     let (login, _) = read_check(Agent::Antigravity, output.as_ref());
     let groups = output
         .as_ref()
         .filter(|_| login == Login::Plan)
         .and_then(|(_, stdout, _)| read_antigravity_usage(stdout))
         .unwrap_or_default();
-    Some((login, groups))
+    Ok((login, groups))
 }
 
 /// How long `agy models` may take. It asks Google: about 2.5 s on 2026-11-16.

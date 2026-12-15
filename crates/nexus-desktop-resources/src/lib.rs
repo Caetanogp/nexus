@@ -11,6 +11,7 @@
 //! - [`free_plan`]: what a "Free disk" confirmation does and says.
 //! - [`sheet_rules`]: the session sheet's metrics, words, open groups and sparkline.
 //! - [`leaving`]: rows that leave a list fade, then fold (board X1).
+//! - [`status`]: each tab's count and what it is still reading (design page "Resources: loading states").
 
 mod bulk;
 mod disk_list;
@@ -30,6 +31,7 @@ pub mod session_rules;
 mod sessions_tab;
 mod sheet;
 pub mod sheet_rules;
+pub mod status;
 mod widgets;
 
 #[cfg(test)]

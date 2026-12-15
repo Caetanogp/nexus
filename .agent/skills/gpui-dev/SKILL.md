@@ -71,6 +71,24 @@ agents, and a build that changes the service replaces it once idle.
 - When you add code that runs in the service process, add its crate or file to `service-paths.txt` in the same PR.
 - `gpui-dev build --new-service` stamps a new version, for a service change the list missed.
 
+## The host on servers and cloud machines
+
+On Linux, each build puts its own `nexus-host` beside the app's binary. The dev app installs that host on every
+server and cloud machine it connects to, so host changes run there before a release.
+
+- The builder builds the host as the release does: `cargo zigbuild --profile host`, for `x86_64-unknown-linux-musl`.
+- It builds the host only when the host's code changed (stamp `hst-…`, also the host's version suffix). Otherwise it
+  reuses the copy in `~/.local/state/gpui-dev/host/`.
+- The first host build installs what it needs: the Rust target `x86_64-unknown-linux-musl`, and zig with
+  cargo-zigbuild in `~/.local/state/gpui-dev/host-tools`. When that fails, the build still installs the app without a
+  host, and `wait` prints the commands to run.
+- On connect, an idle machine's older host is replaced at once. A busy one shows "Update now".
+- Cloud machines connect over SSH, not through Gateway's relay, because the relay installs nothing.
+- macOS builds install the release host: a file added to the signed app would break its signature.
+- The dev host is x86_64 only. An aarch64 server cannot run it: use the released app for such a server.
+
+`wait` and `status` print a `host:` line. Tell the person what it says.
+
 ## Rules
 
 - Never push, comment on or change a PR. The builder only reads them.

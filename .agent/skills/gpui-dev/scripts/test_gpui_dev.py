@@ -10,6 +10,7 @@ os.environ["XDG_DATA_HOME"] = os.path.join(_TMP, "data")
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import common  # noqa: E402
+import host  # noqa: E402
 import resolve  # noqa: E402
 import slots  # noqa: E402
 import stamp  # noqa: E402
@@ -128,6 +129,99 @@ class Stamp(unittest.TestCase):
         crates, files = stamp.read_service_paths()
         self.assertIn("nexus-host", crates)
         self.assertIn(f"{common.APP}/src/service.rs", files)
+
+
+def elf(kind, segments):
+    """A 64-bit little-endian ELF header of type `kind` with these program header types."""
+    head = bytearray(64)
+    head[:6] = b"\x7fELF\x02\x01"
+    head[16:18] = kind.to_bytes(2, "little")
+    head[32:40] = (64).to_bytes(8, "little")
+    head[54:56] = (56).to_bytes(2, "little")
+    head[56:58] = len(segments).to_bytes(2, "little")
+    for segment in segments:
+        head += segment.to_bytes(4, "little") + bytes(52)
+    return bytes(head)
+
+
+class Host(unittest.TestCase):
+    def test_the_host_stamp_covers_the_hosts_crates_and_build_inputs(self):
+        m = meta("/r")
+        m["packages"][1]["name"] = "nexus-host"
+        got = host.host_paths(m, "/r")
+        self.assertTrue({"crates/host", "crates/base", "Cargo.lock", "VERSION", "apps/desktop/Cargo.toml"} <= set(got))
+        self.assertNotIn("crates/ui", got)
+        self.assertNotIn("app", got)
+
+    def test_the_stamp_fits_nexus_build_sha_and_differs_from_the_services(self):
+        one = host.host_stamp("tree")
+        self.assertRegex(one, r"^hst-[0-9a-f]{8}$")
+        self.assertEqual(one, host.host_stamp("tree"))
+        self.assertNotEqual(one, host.host_stamp("other"))
+
+    def test_only_a_static_elf_is_shipped(self):
+        self.assertTrue(host.is_static_elf(elf(3, [1, 1])))
+        self.assertTrue(host.is_static_elf(elf(2, [1])))
+        self.assertFalse(host.is_static_elf(elf(3, [1, 3])), "a glibc build has an interpreter")
+        self.assertFalse(host.is_static_elf(elf(1, [1])))
+        self.assertFalse(host.is_static_elf(elf(3, [])))
+        self.assertFalse(host.is_static_elf(b"\xcf\xfa\xed\xfe" + bytes(60)))
+        self.assertFalse(host.is_static_elf(elf(3, [1, 1])[:-60]))
+
+    def test_an_unchanged_host_is_reused_without_building(self):
+        state = tempfile.mkdtemp(dir=_TMP)
+        root = tempfile.mkdtemp(dir=_TMP)
+        m = meta(root)
+        m["packages"][1]["name"] = "nexus-host"
+        calls = []
+
+        def fake_run(cmd, cwd=None, check=True, env=None):
+            calls.append(cmd)
+            return "100644 blob abc\tcrates/host/src/lib.rs\n"
+
+        real_run, real_cache = host.run, host.CACHE
+        host.run, host.CACHE = fake_run, os.path.join(state, "host")
+        try:
+            want = host.host_stamp("100644 blob abc\tcrates/host/src/lib.rs\n")
+            os.makedirs(os.path.join(host.CACHE, want))
+            with open(host.cached(want, host.CACHE), "wb") as f:
+                f.write(elf(3, [1]))
+            got = host.build(root, m, ["cargo"], lambda *_: None)
+        finally:
+            host.run, host.CACHE = real_run, real_cache
+        self.assertEqual(got, (want, os.path.join(state, "host", want, "nexus-host"), False))
+        self.assertEqual([c[:3] for c in calls], [["git", "ls-tree", "-r"]], "no cargo, no rustup")
+
+    def test_missing_tools_name_the_commands_to_run(self):
+        commands = host.setup_commands("/s/host-tools")
+        self.assertEqual(commands[0], "rustup target add x86_64-unknown-linux-musl")
+        self.assertIn("/s/host-tools/bin/pip install ziglang==0.15.2 cargo-zigbuild==0.24.0", commands)
+
+    def test_the_pins_match_the_release(self):
+        workflow = os.path.join(os.path.dirname(os.path.abspath(__file__)), *[".."] * 4, ".github", "workflows",
+                                "release.yml")
+        with open(workflow) as f:
+            text = f.read()
+        self.assertIn(" ".join(host.ZIG_TOOLS), text)
+        self.assertIn("--profile host -p nexus-host --bin nexus-host", text)
+
+    def test_the_host_goes_beside_the_app_on_linux_only(self):
+        self.assertTrue(host.supported("linux"))
+        self.assertFalse(host.supported("darwin"))
+        stage, src = tempfile.mkdtemp(dir=_TMP), os.path.join(_TMP, "built-host")
+        with open(src, "wb") as f:
+            f.write(elf(3, [1]))
+        dest = host.place(stage, src)
+        self.assertEqual(dest, os.path.join(stage, "nexus-host"))
+        self.assertTrue(os.access(dest, os.X_OK))
+
+    def test_prune_keeps_the_newest_and_the_one_in_use(self):
+        cache = tempfile.mkdtemp(dir=_TMP)
+        for i, name in enumerate(["hst-a", "hst-b", "hst-c"]):
+            os.makedirs(os.path.join(cache, name))
+            os.utime(os.path.join(cache, name), (i, i))
+        host.prune("hst-a", cache)
+        self.assertEqual(sorted(os.listdir(cache)), ["hst-a", "hst-c"])
 
 
 class Slots(unittest.TestCase):

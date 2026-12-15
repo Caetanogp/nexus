@@ -14,7 +14,7 @@ use super::{from_acp, profile, read_verified_log};
 use crate::driver::{Out, Protocol};
 use crate::event::SessionAgent;
 use crate::harness::PlanProbe;
-use crate::plans::PlanUsage;
+use crate::plans::{NoReading, PlanUsage};
 use crate::process::{self, Spawn};
 
 pub(crate) const METHOD: &str = "_x.ai/billing";
@@ -149,7 +149,8 @@ impl Session {
                 if let Some(path) = self.profile.clone() {
                     let host = host.clone();
                     tokio::spawn(async move {
-                        if let Some(plan) = fallback(path, Instant::now() + LOG_BUDGET).await {
+                        if let Some(mut plan) = fallback(path, Instant::now() + LOG_BUDGET).await {
+                            explain_empty_reading(&mut plan, NoReading::Unsupported);
                             emit(host.as_ref(), plan);
                         }
                     });
@@ -185,9 +186,13 @@ pub(crate) fn auth_required(message: &Value) -> bool {
     matches!(
         message.pointer("/error/code").and_then(Value::as_i64),
         Some(crate::acp::AUTH_REQUIRED | 401)
-    ) || message.pointer("/result/authRequired").and_then(Value::as_bool) == Some(true)
-        || message
-            .pointer("/result/authMethods")
+    ) || reports_required_auth(&message["result"])
+}
+
+fn reports_required_auth(answer: &Value) -> bool {
+    answer["authRequired"] == true
+        || answer
+            .get("authMethods")
             .and_then(Value::as_array)
             .is_some_and(|methods| {
                 methods.iter().any(|method| {
@@ -196,8 +201,19 @@ pub(crate) fn auth_required(message: &Value) -> bool {
             })
 }
 
-pub(crate) fn signed_out() -> PlanUsage {
+/// An explicit auth requirement does not distinguish API-key use from a signed-out login.
+/// A bare -32000 means the server failed. It also serves as ACP's auth code.
+pub(crate) fn signed_out(message: &Value) -> PlanUsage {
+    let code = message.pointer("/error/code").and_then(Value::as_i64);
+    let auth = code == Some(401)
+        || reports_required_auth(&message["result"])
+        || reports_required_auth(&message["error"]["data"])
+        || message
+            .pointer("/error/message")
+            .and_then(Value::as_str)
+            .is_some_and(|text| text.trim().eq_ignore_ascii_case("authentication required"));
     PlanUsage {
+        no_reading: Some(if auth { NoReading::SignedOut } else { NoReading::Failed }),
         fetched_at: Some(crate::now_ms()),
         ..PlanUsage::signed_out(SessionAgent::Grok, None)
     }
@@ -249,6 +265,12 @@ fn prefer(last: Option<PlanUsage>, log: Option<PlanUsage>) -> PlanUsage {
     }
 }
 
+fn explain_empty_reading(plan: &mut PlanUsage, reason: NoReading) {
+    if plan.limits.is_empty() {
+        plan.no_reading = Some(reason);
+    }
+}
+
 pub(crate) async fn read_live(probe: PlanProbe) -> PlanUsage {
     let end = Instant::now() + DEADLINE;
     let checked_at = crate::now_ms();
@@ -278,11 +300,12 @@ pub(crate) async fn read_live(probe: PlanProbe) -> PlanUsage {
     let result = if attempt {
         tokio::time::timeout_at(end - LOG_BUDGET, probe_live(probe, &binary))
             .await
-            .ok()
-            .flatten()
+            .unwrap_or(Some(ProbeReply::Failed))
     } else {
         None
     };
+    let failed = matches!(&result, Some(ProbeReply::Failed));
+    let missing = matches!(&result, Some(ProbeReply::Billing(BillingReply::Missing(_))));
     let unsupported = match result {
         Some(ProbeReply::Billing(BillingReply::Usage(plan))) => {
             super::remember_tier(path.as_deref(), &plan);
@@ -299,7 +322,7 @@ pub(crate) async fn read_live(probe: PlanProbe) -> PlanUsage {
         }
         Some(ProbeReply::KnownUnsupported) => true,
         None if !attempt && !recent && !unsupported && last.is_some() => return prefer(last, None),
-        None => unsupported,
+        Some(ProbeReply::Failed) | None => unsupported,
     };
     let log = if let Some(path) = path {
         fallback(path, end).await
@@ -322,12 +345,18 @@ pub(crate) async fn read_live(probe: PlanProbe) -> PlanUsage {
     if !plan.source.is_live() || unsupported {
         plan.source = crate::plans::PlanSource::Cached { checked_at };
     }
+    if missing {
+        explain_empty_reading(&mut plan, NoReading::Unsupported);
+    } else if failed {
+        explain_empty_reading(&mut plan, NoReading::Failed);
+    }
     plan
 }
 
 enum ProbeReply {
     Billing(BillingReply),
     KnownUnsupported,
+    Failed,
 }
 
 async fn probe_live(probe: PlanProbe, binary: &Binary) -> Option<ProbeReply> {
@@ -342,7 +371,7 @@ async fn probe_live(probe: PlanProbe, binary: &Binary) -> Option<ProbeReply> {
     };
     let preflight = Instant::now() + PREFLIGHT;
     let (program, cwd, env) = (spawn.program.clone(), spawn.cwd.clone(), spawn.env.clone());
-    tokio::time::timeout_at(
+    let checked = tokio::time::timeout_at(
         preflight,
         tokio::task::spawn_blocking(move || {
             let limit = preflight.saturating_duration_since(Instant::now());
@@ -352,17 +381,21 @@ async fn probe_live(probe: PlanProbe, binary: &Binary) -> Option<ProbeReply> {
             nexus_local_agents::grok::check_subscription_within(&program, &cwd, &env, limit).ok()
         }),
     )
-    .await
-    .ok()?
-    .ok()??;
+    .await;
+    if !matches!(checked, Ok(Ok(Some(())))) {
+        return Some(ProbeReply::Failed);
+    }
     let child = {
         let cache = cache();
         if cache.open != 0 || cache.known_unsupported(binary) {
             return None;
         }
-        process::spawn(&spawn).ok()?
+        match process::spawn(&spawn) {
+            Ok(child) => child,
+            Err(_) => return Some(ProbeReply::Failed),
+        }
     };
-    exchange(ProbeChild(child), binary).await
+    Some(exchange(ProbeChild(child), binary).await.unwrap_or(ProbeReply::Failed))
 }
 /// The deadline drops the exchange, also killing the whole process group.
 struct ProbeChild(tokio::process::Child);
@@ -392,7 +425,7 @@ async fn exchange(mut child: ProbeChild, binary: &Binary) -> Option<ProbeReply> 
             .and_then(Value::as_str)
             .map(str::to_owned);
         if auth_required(&initialized) {
-            return Some(ProbeReply::Billing(BillingReply::Usage(signed_out())));
+            return Some(ProbeReply::Billing(BillingReply::Usage(signed_out(&initialized))));
         }
         if !crate::harness::grok::AUTH.accepts(&initialized["result"]["authMethods"]) {
             return None;
@@ -406,11 +439,13 @@ async fn exchange(mut child: ProbeChild, binary: &Binary) -> Option<ProbeReply> 
         let reply = if reply.pointer("/error/code").and_then(Value::as_i64) == Some(-32601) {
             BillingReply::Missing(version)
         } else if auth_required(&reply) {
-            BillingReply::Usage(signed_out())
-        } else if reply.get("error").is_some() {
-            return None;
+            BillingReply::Usage(signed_out(&reply))
+        } else if reply.get("error").is_none()
+            && let Some(plan) = reply.get("result").and_then(|result| from_acp(result, crate::now_ms()))
+        {
+            BillingReply::Usage(plan)
         } else {
-            BillingReply::Usage(from_acp(reply.get("result")?, crate::now_ms())?)
+            return Some(ProbeReply::Failed);
         };
         Some(ProbeReply::Billing(reply))
     };
@@ -460,16 +495,17 @@ mod tests {
 
     #[test]
     fn only_a_newer_verified_log_can_replace_the_last_live_reading() {
+        let auth = json!({"error": {"code": -32000, "message": "Authentication required"}});
         let live = PlanUsage {
             signed_in: true,
             fetched_at: Some(50),
-            ..signed_out()
+            ..signed_out(&auth)
         };
         let log = |at| PlanUsage {
             signed_in: true,
             fetched_at: Some(at),
             source: crate::plans::PlanSource::Cached { checked_at: at },
-            ..signed_out()
+            ..signed_out(&auth)
         };
         assert_eq!(prefer(Some(live.clone()), Some(log(49))), live);
         assert_eq!(prefer(Some(live), Some(log(51))), log(51));

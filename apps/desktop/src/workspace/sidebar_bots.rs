@@ -1,8 +1,9 @@
 //! The sidebar's Bots group (canvas 01 "Sidebar and identity"), with `NEXUS_UI_BOTS` on and bots on for the sign-in.
 //! Bots is the first group under the places, above the projects: the person's own bots, then company bots, one flat
 //! list, each with its Facets mark and the shared state marks. Company bots carry a small building glyph. Six rows,
-//! then "All bots" with the count. With no bots, one quiet "Make a bot" row, so the group never vanishes. Nexus keeps
-//! the Assistant's row at the top and is not listed again here.
+//! then "All bots" with the count. With no bots, one quiet "Make a bot" row, so the group never vanishes. Nexus is
+//! not listed: while this group shows, the Assistant has no row in the sidebar, and its shortcut and the palette
+//! open it.
 
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::h_flex;
@@ -11,15 +12,23 @@ use gpui_kit::*;
 use nexus_client::bots::{Bot, BotOwnerKind};
 use nexus_desktop_ui::facet::{Look, facet};
 
+use super::folder_motion::Transition;
 use super::glyph;
-use super::sidebar::{ROW, ROW_TEXT, Sidebar, SidebarEvent, group_head, state_slot, status_mark};
+use super::sidebar::{ROW, ROW_TEXT, Sidebar, SidebarEvent, group_head, loudest, state_slot, status_mark};
 use crate::code::Status;
 use crate::models::bots::Bots;
 use crate::models::bots_rows::Status as BotStatus;
 use crate::palette::Palette;
 
+/// The group's id among the sidebar's folded sections (`Sidebar::folded_sections`), so its fold moves and is kept as
+/// theirs. A section's id is `s` and hex digits (`ProjectGroups::add_section`) or `DEFAULT_SECTION`, never this one.
+pub(super) const FOLD: &str = "bots";
+/// The gap over each row.
+const GAP: f32 = 1.;
+
 /// The bots group, while the window shows bots ([`super::Workspace::bots_shown`]); None otherwise, and nothing is
-/// drawn or asked.
+/// drawn or asked. Its head folds it as a section's does (`Sidebar::fold_section`), and while folded shows its bots'
+/// loudest state.
 pub(super) fn group(
     bots: &Entity<Bots>,
     selected: Option<&str>,
@@ -31,73 +40,148 @@ pub(super) fn group(
     model.org()?;
     let rows = model.sidebar();
     let (shown, more) = rows.shown();
-    let mut group = div()
-        .id("sidebar-bots")
-        .debug_selector(|| "sidebar-bots".into())
+    let folded = sb.folded_sections.contains(FOLD);
+    let expansion = sb
+        .section_fold_motion
+        .get(FOLD)
+        .copied()
+        .unwrap_or_else(|| Transition::settled(if folded { 0. } else { 1. }));
+    // A folded group hides its rows' marks: its head shows the loudest, so work and a wait stay in sight.
+    let hidden_state = folded
+        .then(|| {
+            loudest(
+                rows.bots
+                    .iter()
+                    .filter_map(|bot| session_status(model.status(&bot.id)?)),
+            )
+        })
+        .flatten();
+    // While the group folds, its moving marks are clipped and faded with their rows, not drawn over the list.
+    let drawn: Vec<AnyElement> = super::sidebar_marks::in_place_while(expansion.moving(), || {
+        if !expansion.visible() {
+            return Vec::new();
+        }
+        let mut drawn = Vec::new();
+        if shown.is_empty() {
+            // Still reading, or no bots yet: one quiet row says where bots go, and opens New bot.
+            let row = make_a_bot(palette).on_click(sb.ask(SidebarEvent::NewBot));
+            drawn.push(row.into_any_element());
+        }
+        for bot in shown {
+            let status = model.status(&bot.id).unwrap_or(BotStatus::Idle);
+            let picked = selected == Some(bot.id.as_str());
+            let row = bot_row(bot, status, picked, palette).on_click(sb.ask(SidebarEvent::OpenBot(bot.id.clone())));
+            drawn.push(row.into_any_element());
+        }
+        if more > 0 {
+            drawn.push(all_bots(more, palette).into_any_element());
+        }
+        drawn
+    });
+    // Every row is one height, so the group folds from its real height.
+    let height = (ROW + GAP) * drawn.len() as f32;
+    let contents = div()
         .flex()
         .flex_col()
-        .gap(px(1.))
+        .flex_none()
+        .pt(px(GAP))
+        .gap(px(GAP))
+        .children(drawn);
+    let body = expansion.draw(
+        div().flex_none().child(contents),
+        "sidebar-bots-rows".into(),
+        move |frame, value| {
+            frame
+                .when(value < 1., |frame| frame.h(px(height * value)).overflow_hidden())
+                .opacity(value)
+        },
+    );
+    Some(
+        div()
+            .id("sidebar-bots")
+            .debug_selector(|| "sidebar-bots".into())
+            .flex()
+            .flex_col()
+            .child(head(hidden_state, sb, palette))
+            .child(body)
+            .into_any_element(),
+    )
+}
+
+/// The group's head: its name, the loudest state of the rows it folded away, and "+". A click elsewhere on it folds the
+/// group or opens it, as a section's head does.
+fn head(hidden_state: Option<Status>, sb: &Sidebar, palette: Palette) -> Stateful<Div> {
+    group_head("Bots", palette)
+        .mt(px(4.))
+        .id("sidebar-bots-head")
+        .debug_selector(|| "sidebar-bots-head".into())
+        .gap(px(8.))
+        .rounded(px(crate::tokens::radius::CONTROL))
+        .cursor_pointer()
+        .hover(|style| style.bg(palette.hover))
+        .on_click(sb.on(|sb, _, _, cx| {
+            cx.emit(SidebarEvent::ProjectHeadClicked);
+            let folded = sb.folded_sections.contains(FOLD);
+            sb.fold_section(FOLD, !folded, cx);
+        }))
+        .child(div().flex_1())
+        .children(hidden_state.map(|state| status_mark("bots-folded", state, palette)))
         .child(
-            group_head("Bots", palette).mt(px(4.)).child(
-                div()
-                    .id("sidebar-new-bot")
-                    .ml_auto()
-                    .size(px(20.))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .rounded(px(5.))
-                    .cursor_pointer()
-                    .hover(|style| style.bg(palette.hover))
-                    .child(glyph(Lucide::Plus, palette.faint).size(px(14.)))
-                    .on_click(sb.ask(SidebarEvent::NewBot)),
-            ),
-        );
-    if shown.is_empty() {
-        // Still reading, or no bots yet: one quiet row says where bots go, and opens New bot.
-        group = group.child(make_a_bot(palette).on_click(sb.ask(SidebarEvent::NewBot)));
+            div()
+                .id("sidebar-new-bot")
+                .debug_selector(|| "sidebar-new-bot".into())
+                .size(px(20.))
+                .flex_none()
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(px(5.))
+                .cursor_pointer()
+                .hover(|style| style.bg(palette.hover))
+                .child(glyph(Lucide::Plus, palette.faint).size(px(14.)))
+                // Its click makes a bot, and does not fold the group under it.
+                .on_click(sb.on(|_, _, _, cx| {
+                    cx.stop_propagation();
+                    cx.emit(SidebarEvent::NewBot);
+                })),
+        )
+}
+
+/// The session state a bot's state is drawn as; None at rest and while paused, which is not an ask.
+fn session_status(status: BotStatus) -> Option<Status> {
+    match status {
+        BotStatus::Idle | BotStatus::Paused(_) => None,
+        BotStatus::Running => Some(Status::Running),
+        BotStatus::NeedsDecision => Some(Status::NeedsYou),
+        BotStatus::Failed => Some(Status::Failed),
     }
-    for bot in shown {
-        let status = model.status(&bot.id).unwrap_or(BotStatus::Idle);
-        let picked = selected == Some(bot.id.as_str());
-        group =
-            group.child(bot_row(bot, status, picked, palette).on_click(sb.ask(SidebarEvent::OpenBot(bot.id.clone()))));
-    }
-    if more > 0 {
-        group = group.child(all_bots(more, palette));
-    }
-    Some(group.into_any_element())
 }
 
 /// The mark a bot row ends with: the session marks for running, needs you and failed; a pause glyph while paused,
 /// never the needs-you colour, as paused is not an ask; nothing at rest.
 fn trailing(id: &str, status: BotStatus, palette: Palette) -> Option<AnyElement> {
-    let mark = match status {
-        BotStatus::Idle => return None,
-        BotStatus::Running => Status::Running,
-        BotStatus::NeedsDecision => Status::NeedsYou,
-        BotStatus::Failed => Status::Failed,
-        BotStatus::Paused(_) => {
-            return Some(
-                div()
-                    .size(px(16.))
-                    .flex_none()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .child(glyph(Lucide::Pause, palette.faint).size(px(12.)))
-                    .into_any_element(),
-            );
-        }
-    };
-    Some(status_mark(&format!("bot-{id}"), mark, palette))
+    if let BotStatus::Paused(_) = status {
+        return Some(
+            div()
+                .size(px(16.))
+                .flex_none()
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(glyph(Lucide::Pause, palette.faint).size(px(12.)))
+                .into_any_element(),
+        );
+    }
+    Some(status_mark(&format!("bot-{id}"), session_status(status)?, palette))
 }
 
 /// One bot's row: its mark (turning while it works), its name, and its state.
 fn bot_row(bot: &Bot, status: BotStatus, picked: bool, palette: Palette) -> Stateful<Div> {
     let look = Look::of(bot.avatar.as_deref(), &bot.id);
     let mark_color = if picked { palette.foreground } else { palette.icon };
-    row_frame(SharedString::from(format!("sidebar-bot-{}", bot.id)), picked, palette)
+    let selector = format!("sidebar-bot-{}", bot.id);
+    row_frame(SharedString::from(selector.clone()), picked, palette)
+        .debug_selector(move || selector)
         .child(facet(
             SharedString::from(format!("sidebar-bot-mark-{}", bot.id)),
             look,

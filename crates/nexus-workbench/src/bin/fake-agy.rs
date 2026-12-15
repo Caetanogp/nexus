@@ -123,6 +123,9 @@ fn main() {
         let end = |id: &Value, text: &str, stop: &str| json!({ "jsonrpc": "2.0", "id": id, "result": { "stopReason": stop, "usage": { "inputTokens": 10, "outputTokens": text.len() } } });
         match message.get("method").and_then(Value::as_str) {
             Some("initialize") if grok => {
+                if folder.join("billing-init-eof").exists() {
+                    return;
+                }
                 let mut methods = vec![json!({"id": "grok.com"})];
                 if folder.join("billing-auth-required").exists() {
                     methods[0]["required"] = json!(true);
@@ -160,6 +163,9 @@ fn main() {
                         say(json!({"jsonrpc":"2.0","id":id,"error":{"code":-32601,"message":"Method not found"}}))
                     }
                     "failed" => say(json!({"jsonrpc":"2.0","id":id,"error":{"code":-32001,"message":"Failed"}})),
+                    "server-error" => {
+                        say(json!({"jsonrpc":"2.0","id":id,"error":{"code":-32000,"message":"Server error"}}))
+                    }
                     "malformed" => say(answer(json!({"config":"wrong"}))),
                     mode => say(answer(json!({
                         "config": {"creditUsagePercent": 9.0,

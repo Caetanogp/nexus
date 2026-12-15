@@ -31,9 +31,9 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 use nexus_workbench::accounts;
 use nexus_workbench::event::SessionAgent;
-use nexus_workbench::harness::{PlanDepth, PlanProbe, harness};
 use nexus_workbench::plans::{self, Limit, PlanUsage};
 use nexus_workbench::process::{self, Spawn};
+use nexus_workbench::usage;
 
 use super::{DeviceCtx, Load};
 
@@ -341,43 +341,17 @@ pub fn probe_each(
 ) -> Result<(), String> {
     use futures::StreamExt;
     let root = accounts_root();
-    let mut logins = vec![];
-    let mut probes = vec![];
-    for agent in nexus_desktop_agents::plan_agents() {
-        let Some(program) = find(agent) else { continue };
-        if let Some(root) = root.as_deref() {
-            adopt_profiles(root, agent);
-        }
-        let env = plan_env(agent);
-        let ids = root
-            .as_deref()
-            .map(|root| accounts::list(root, agent))
-            .unwrap_or_default();
-        for account in std::iter::once(None).chain(ids.into_iter().map(Some)) {
-            let dir = match (&account, &root) {
-                (Some(id), Some(root)) => accounts::dir(root, agent, id).ok(),
-                _ => None,
-            };
-            let probe = PlanProbe {
-                program: program.clone(),
-                env: env.clone(),
-                account: account.clone(),
-                dir,
-                cwd: None,
-            };
-            let depth = if harness(agent).reads_plan_on_demand() && !allow_live_probe {
-                PlanDepth::CachedOnly
-            } else {
-                PlanDepth::Limits
-            };
-            if let Some(read) = harness(agent).read_plan(probe, depth) {
-                logins.push((agent, account));
-                probes.push(read);
-            }
-        }
-    }
+    let reads = usage::prepare(
+        nexus_desktop_agents::plan_agents(),
+        find,
+        adopt_profiles,
+        plan_env,
+        root.as_deref(),
+        allow_live_probe,
+    );
     let runtime = runtime()?;
-    let mut slots: Vec<Option<PlanUsage>> = vec![None; probes.len()];
+    let (logins, mut running) = reads.into_parts();
+    let mut slots: Vec<Option<PlanUsage>> = vec![None; logins.len()];
     let send = |slots: &[Option<PlanUsage>]| {
         let mut read: Vec<PlanUsage> = slots.iter().flatten().cloned().collect();
         // Read each time: Make active during the check changes the active account, and the page has marked the
@@ -392,11 +366,6 @@ pub fn probe_each(
         });
     };
     send(&slots);
-    let mut running: futures::stream::FuturesUnordered<_> = probes
-        .into_iter()
-        .enumerate()
-        .map(|(index, probe)| async move { (index, probe.await) })
-        .collect();
     runtime.block_on(async {
         while let Some((index, plan)) = running.next().await {
             slots[index] = Some(plan);

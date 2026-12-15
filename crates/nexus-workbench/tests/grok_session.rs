@@ -471,6 +471,32 @@ async fn advance_billing_time(seconds: u64) {
 }
 
 #[tokio::test]
+async fn prepared_grok_usage_reads_the_cached_log_when_live_probes_are_off() {
+    use futures::StreamExt;
+    use nexus_workbench::plans::PlanSource;
+
+    let s = setup("grok-cached-usage", Default::default());
+    let probe = billing_fixture(&s);
+    billing_log(&probe, true, false);
+    let reads = nexus_workbench::usage::prepare(
+        [SessionAgent::Grok],
+        |_| Some(probe.program.clone()),
+        |_, _| {},
+        |_| probe.env.clone(),
+        None,
+        false,
+    );
+
+    let (_, mut results) = reads.into_parts();
+    let (index, plan) = results.next().await.expect("cached Grok result");
+    assert_eq!((index, plan.agent), (0, SessionAgent::Grok));
+    let fetched_at = plan.fetched_at.expect("timestamp from the billing log");
+    assert_eq!(plan.source, PlanSource::Cached { checked_at: fetched_at });
+    assert_eq!(plan.limits[0].used_percent, 3.);
+    assert!(!s.host.memory.join("args").exists(), "the fake agent did not run");
+}
+
+#[tokio::test]
 async fn billing_is_live_and_independent_of_turns_and_falls_back_when_unavailable() {
     use std::sync::atomic::Ordering;
 

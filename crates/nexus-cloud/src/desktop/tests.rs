@@ -11,6 +11,16 @@ fn times_parse_as_unix_ms() {
     assert_eq!(parse_time("yesterday"), None);
 }
 
+/// A build with its own host connects over SSH, which installs that host; a release build may use the relay.
+#[test]
+fn only_a_release_host_goes_through_the_relay() {
+    assert!(relays(&Source::release("https://d.test", "1.0.0+abc", Some("key"))));
+    assert!(relays(&Source::release("https://d.test", "1.0.0+abc", None)));
+    assert!(!relays(&Source::Local {
+        path: PathBuf::from("/app/nexus-host"),
+    }));
+}
+
 /// An app started from the Dock has no Homebrew folder on `PATH`: its `gh` is found in a usual install folder, and
 /// plain `gh` (looked up on `PATH`) is what is left when no folder has one.
 #[cfg(unix)]

@@ -981,6 +981,8 @@ export interface PlanUsage {
   limits: PlanLimit[];
   /** Why the limits could not be read. */
   error: string | null;
+  /** Why this read has no limits, when the reader can tell. */
+  noReading?: "signedOut" | "apiKey" | "unsupported" | "failed";
 }
 
 /** One suggestion Claude Code makes with an approval ("always allow `npm test`", "allow edits for this session"). */

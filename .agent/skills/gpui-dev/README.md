@@ -5,6 +5,8 @@ It is for anyone who works on `apps/desktop/` and the crates it uses, and for th
 It runs on Linux and macOS (Apple silicon).
 It needs `git`, `gh` (signed in), Python 3.11 or later, Rust 1.97 and the tools that
 `apps/desktop/packaging/package.sh` uses.
+On Linux, the first build also installs the Rust target `x86_64-unknown-linux-musl`, and zig with cargo-zigbuild in
+`~/.local/state/gpui-dev/host-tools`, to build the Nexus host for servers and cloud machines.
 
 ## Set it up
 
@@ -45,7 +47,7 @@ Both are links to `.agent/skills/`. No other link is needed.
 ## Where things are
 
 - `~/.local/state/gpui-dev/`: the include list (`includes.toml`), the builder's worktree (`checkout/`), the last
-  result (`last.json`) and the logs.
+  result (`last.json`), the logs, and the host builds (`host/`) and their tools (`host-tools/`).
 - `~/.local/share/nexus-desktop-gpui-dev/`: the builds (`builds/<n>/`, each with `DEV-BUILD.json`, and on macOS
   `Nexus.app`) and `current`.
 - `scripts/`: the command (`gpui-dev`) and its modules. Test them with

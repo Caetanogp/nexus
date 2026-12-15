@@ -41,6 +41,51 @@ pub fn claude_plan(account: &Value) -> Option<String> {
         .map(String::from)
 }
 
+/// Explicit sign-in evidence in a Claude Code account or auth status answer.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ClaudeAuth {
+    SignedOut,
+    ApiKey,
+}
+
+pub fn claude_auth(account: &Value) -> Option<ClaudeAuth> {
+    if account["loggedIn"] == false {
+        return Some(ClaudeAuth::SignedOut);
+    }
+    let may_be_signed_out = account["loggedIn"] != true;
+    match account.get("authMethod").and_then(Value::as_str) {
+        Some("api_key" | "console") => Some(ClaudeAuth::ApiKey),
+        Some("none") if may_be_signed_out => Some(ClaudeAuth::SignedOut),
+        None if may_be_signed_out && account.get("authMethod").is_none() && account["tokenSource"] == "none" => {
+            Some(ClaudeAuth::SignedOut)
+        }
+        Some(_) | None => None,
+    }
+}
+
+pub struct ClaudeLogin {
+    pub login: Login,
+    pub plan: Option<String>,
+    pub email: Option<String>,
+    pub auth: Option<ClaudeAuth>,
+}
+
+/// Read Claude Code's sign-in and the auth evidence behind its login classification.
+pub fn claude_login_with(bin: &Path, env: &HashMap<String, String>, cwd: &Path) -> Option<ClaudeLogin> {
+    let output = crate::status_output(Agent::Claude, bin, env, cwd)?;
+    let (login, plan, email) = crate::checked_login(Agent::Claude, output.as_ref());
+    let auth = output
+        .as_ref()
+        .and_then(|(_, stdout, _)| serde_json::from_str::<Value>(stdout).ok())
+        .and_then(|status| claude_auth(&status));
+    Some(ClaudeLogin {
+        login,
+        plan,
+        email,
+        auth,
+    })
+}
+
 /// Claude Code's `auth status --json` (its stdout): logged in, how, and the plan; nothing else is read.
 pub fn read_claude_status(output: &str) -> (Login, Option<String>) {
     let Ok(status) = serde_json::from_str::<Value>(output.trim()) else {

@@ -21,8 +21,8 @@ mod opencode;
 
 pub use antigravity::{antigravity_config, antigravity_login, antigravity_settings};
 pub use claude::{
-    CLAUDE_NO_CONVERSATION, CLAUDE_NO_USAGE_ENV, claude_plan, claude_project_name, is_session_id, read_claude_account,
-    read_claude_status,
+    CLAUDE_NO_CONVERSATION, CLAUDE_NO_USAGE_ENV, ClaudeAuth, ClaudeLogin, claude_auth, claude_login_with, claude_plan,
+    claude_project_name, is_session_id, read_claude_account, read_claude_status,
 };
 pub use codex::{CODEX_KEY_ENV, codex_conversation, read_codex_status};
 pub use grok::grok_login;

@@ -23,6 +23,7 @@ use crate::page_motion;
 use crate::selection::HeaderBox;
 use crate::session_list::State;
 use crate::sessions_tab::{drop_down, state_dot};
+use crate::status::placeholder;
 
 const CHECK_W: f32 = 28.;
 const SESSION_W: f32 = 220.;
@@ -40,6 +41,82 @@ pub fn short_path(path: &str) -> String {
     }
 }
 
+/// The list's column titles.
+fn header(palette: Palette) -> gpui_kit::Div {
+    h_flex()
+        .h(px(32.))
+        .px(px(12.))
+        .gap(px(8.))
+        .text_size(px(12.))
+        .text_color(palette.faint)
+        .border_b_1()
+        .border_color(palette.border)
+        .child(div().w(px(CHECK_W)).flex_none())
+        .child(div().flex_1().min_w(px(0.)).child("Worktree"))
+        .child(div().w(px(SESSION_W)).flex_none().child("Session"))
+        .child(div().w(px(SIZE_W)).flex_none().text_right().child("Size"))
+        .child(div().w(px(OUTPUT_W)).flex_none().text_right().child("Build output"))
+        .child(div().w(px(CAN_GO_W)).flex_none().pl(px(16.)).child("Can go?"))
+        .child(div().w(px(MORE_W)).flex_none())
+}
+
+/// A number's cell while it is measured: a faint bar at its right edge.
+fn waiting_cell(width: f32, bar: f32, palette: Palette) -> gpui_kit::Div {
+    h_flex()
+        .w(px(width))
+        .flex_none()
+        .justify_end()
+        .child(placeholder(bar, 10., palette))
+}
+
+/// The list's frame before the worktrees are listed: its head, its column titles and four faint rows (board DL0).
+pub(crate) fn worktrees_frame(palette: Palette) -> impl IntoElement {
+    let row = |ix: usize| {
+        h_flex()
+            .min_h(px(ROW_H))
+            .px(px(12.))
+            .gap(px(8.))
+            .when(ix > 0, |line| line.border_t_1().border_color(palette.border))
+            .child(div().w(px(CHECK_W)).flex_none())
+            .child(
+                v_flex()
+                    .flex_1()
+                    .min_w(px(0.))
+                    .gap(px(6.))
+                    .child(placeholder(160., 10., palette))
+                    .child(placeholder(220., 8., palette)),
+            )
+            .child(
+                div()
+                    .w(px(SESSION_W))
+                    .flex_none()
+                    .child(placeholder(120., 10., palette)),
+            )
+            .child(waiting_cell(SIZE_W, 44., palette))
+            .child(waiting_cell(OUTPUT_W, 44., palette))
+            .child(
+                div()
+                    .w(px(CAN_GO_W))
+                    .flex_none()
+                    .pl(px(16.))
+                    .child(placeholder(120., 10., palette)),
+            )
+            .child(div().w(px(MORE_W)).flex_none())
+    };
+    v_flex()
+        .gap(px(12.))
+        .child(section_head("Worktrees", "", palette))
+        .child(
+            v_flex()
+                .debug_selector(|| "resources-worktrees-frame".into())
+                .border_1()
+                .border_color(palette.border)
+                .rounded(px(radius::CONTROL))
+                .child(header(palette))
+                .children((0..4).map(row)),
+        )
+}
+
 /// The Can go? cell's icon: what keeps it, or a check.
 fn can_go_icon(can_go: CanGo) -> Lucide {
     match can_go {
@@ -53,9 +130,8 @@ fn can_go_icon(can_go: CanGo) -> Lucide {
 impl ResourcesPage {
     pub(crate) fn render_worktrees(&self, palette: Palette, cx: &mut Context<Self>) -> impl IntoElement {
         let disk = self.disk.read(cx);
-        let mut rows = disk.rows().to_vec();
-        disk_rules::sort_rows(&mut rows, self.disk_ui.sort);
-        let breakdown = disk_rules::breakdown(&rows, disk.folders());
+        let rows = disk.rows();
+        let breakdown = disk_rules::breakdown(rows, disk.folders());
         let detail = format!(
             "{} · {}, plus {} of build output",
             rows.len(),
@@ -67,43 +143,25 @@ impl ResourcesPage {
             .filter(|row| self.disk_ui.picked.contains(&row.listed.path))
             .collect();
         let remove = free_plan::remove(&picked, &[]);
+        let picked = picked.len();
         let head = section_head("Worktrees", detail, palette)
             .when(!remove.is_empty(), |head| {
                 head.child(
-                    pill(
-                        "resources-remove-picked",
-                        format!("Remove {}…", picked.len()),
-                        false,
-                        palette,
-                    )
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.disk_ui.picked.clear();
-                        this.ask_to_free(remove.clone(), cx);
-                    })),
+                    pill("resources-remove-picked", format!("Remove {picked}…"), false, palette).on_click(cx.listener(
+                        move |this, _, _, cx| {
+                            this.disk_ui.picked.clear();
+                            this.ask_to_free(remove.clone(), cx);
+                        },
+                    )),
                 )
             })
             .child(self.render_disk_sort(palette, cx));
-        let header = h_flex()
-            .h(px(32.))
-            .px(px(12.))
-            .gap(px(8.))
-            .text_size(px(12.))
-            .text_color(palette.faint)
-            .border_b_1()
-            .border_color(palette.border)
-            .child(div().w(px(CHECK_W)).flex_none())
-            .child(div().flex_1().min_w(px(0.)).child("Worktree"))
-            .child(div().w(px(SESSION_W)).flex_none().child("Session"))
-            .child(div().w(px(SIZE_W)).flex_none().text_right().child("Size"))
-            .child(div().w(px(OUTPUT_W)).flex_none().text_right().child("Build output"))
-            .child(div().w(px(CAN_GO_W)).flex_none().pl(px(16.)).child("Can go?"))
-            .child(div().w(px(MORE_W)).flex_none());
         let list = v_flex()
             .debug_selector(|| "resources-worktrees".into())
             .border_1()
             .border_color(palette.border)
             .rounded(px(radius::CONTROL))
-            .child(header)
+            .child(header(palette))
             .children(
                 self.disk_ui
                     .leaving
@@ -125,7 +183,7 @@ impl ResourcesPage {
 
     fn render_disk_sort(&self, palette: Palette, cx: &mut Context<Self>) -> impl IntoElement {
         let open = self.disk_ui.sort_open;
-        let picked = self.disk_ui.sort;
+        let picked = self.disk.read(cx).sort();
         div()
             .relative()
             .flex_none()
@@ -166,7 +224,7 @@ impl ResourcesPage {
                     )
                     .debug_selector(move || format!("resources-disk-sort-{key}"))
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        this.disk_ui.sort = sort;
+                        this.disk.update(cx, |disk, _| disk.set_sort(sort));
                         this.disk_ui.sort_open = false;
                         cx.notify();
                     }))
@@ -244,10 +302,7 @@ impl ResourcesPage {
                 num(disk_size(size.total()), SIZE_W, false),
                 num(disk_size(size.output_total()), OUTPUT_W, size.output_total() == 0),
             ),
-            None => (
-                num("Measuring…".into(), SIZE_W, true),
-                num(String::new(), OUTPUT_W, true),
-            ),
+            None => (waiting_cell(SIZE_W, 44., palette), waiting_cell(OUTPUT_W, 44., palette)),
         };
         let selector = if going {
             format!("resources-wt-leaving-{path}")
@@ -309,9 +364,7 @@ impl ResourcesPage {
                         cell.child(glyph(can_go_icon(can_go), palette.icon))
                             .child(div().truncate().child(can_go.reason()))
                     })
-                    .when(row.can_go.is_none(), |cell| {
-                        cell.text_color(palette.faint).child("Checking…")
-                    }),
+                    .when(row.can_go.is_none(), |cell| cell.child(placeholder(120., 10., palette))),
             )
             .when(!going, |line| line.child(self.render_worktree_more(row, palette, cx)))
             .when(going, |line| line.child(div().w(px(MORE_W)).flex_none()))

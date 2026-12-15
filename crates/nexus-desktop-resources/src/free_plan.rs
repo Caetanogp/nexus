@@ -5,7 +5,7 @@
 use nexus_desktop_ui::format::disk_size;
 use nexus_workbench::cleanup::Listed;
 
-use crate::disk_rules::{SafeToFree, Suggestion, WorktreeRow};
+use crate::disk_rules::{SafeToFree, Suggestion, WorktreeRow, worktrees};
 
 /// One thing the dialog does.
 #[derive(Clone, Debug, PartialEq)]
@@ -103,14 +103,6 @@ pub enum Which {
 
 fn row<'a>(rows: &'a [WorktreeRow], path: &str) -> Option<&'a WorktreeRow> {
     rows.iter().find(|row| row.listed.path == path)
-}
-
-fn worktrees(count: usize) -> String {
-    if count == 1 {
-        "1 worktree".into()
-    } else {
-        format!("{count} worktrees")
-    }
 }
 
 fn clear_steps(rows: &[WorktreeRow], suggestion: &Suggestion) -> Vec<Step> {

@@ -1,9 +1,9 @@
 //! The sidebar, as the Nexus app draws it (Nexus UI's `shell.tsx` with the desktop's `DesktopSidebar`, v5 tokens in
-//! `ui/src/app/app/v5/shell.css`): the organization, the places (the Assistant first with an agent API, then New
-//! session, Search, Inbox and Artifacts), the projects and Recents (`sidebar_groups.rs`), and the person at the foot.
-//! It is a card on the window's ground, 8 px in from the window's edges (Frost, `frost.rs`), with no border, and slides
-//! shut and open (Cmd+B, or Ctrl+B). A hairline sets the groups off from the places only while the groups are
-//! scrolled, as Finder and Notes do, so no row is cut against "Artifacts".
+//! `ui/src/app/app/v5/shell.css`): the organization, the places (the Assistant first with an agent API and no Bots
+//! group, then New session, Search, Inbox and Artifacts), the projects and Recents (`sidebar_groups.rs`), and the
+//! person at the foot. It is a card on the window's ground, 8 px in from the window's edges (Frost, `frost.rs`), with
+//! no border, and slides shut and open (Cmd+B, or Ctrl+B). A hairline sets the groups off from the places only while
+//! the groups are scrolled, as Finder and Notes do, so no row is cut against "Artifacts".
 
 use crate::workspace::MenuTrigger;
 use crate::workspace::glass::FloatingGround;
@@ -330,8 +330,9 @@ impl Workspace {
                     .px(px(8.))
                     .gap(px(1.))
                     // The Assistant first, above New session, with the Nexus mark and its state (brand v5 A21). Only
-                    // with an agent API, as the Nexus app's `sidebar-places.tsx` (`agent/gate.tsx`).
-                    .when(self.assistant_available(), |places| {
+                    // with an agent API, as the Nexus app's `sidebar-places.tsx` (`agent/gate.tsx`). While the window
+                    // shows bots, the Bots group takes its place; its shortcut and the palette still open it.
+                    .when(self.assistant_available() && !self.bots_shown(cx), |places| {
                         let row = self.assistant.row;
                         places.child(
                             place_row_with(

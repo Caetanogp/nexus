@@ -1,7 +1,10 @@
 //! Bulk selection over a fake host (board S3): boxes, Shift-click, the bar's actions, ✕ and Esc.
 
 use gpui_kit::{Focusable as _, Modifiers, TestAppContext, VisualTestContext};
+use nexus_desktop_ui::frost::Transparency;
+use nexus_desktop_ui::palette::Palette;
 
+use crate::bulk::mark_ink;
 use crate::page::Tab;
 use crate::page_tests::open;
 use crate::test_host::{FakeHost, session};
@@ -109,4 +112,19 @@ fn the_bars_x_clears_and_archive_archives(cx: &mut TestAppContext) {
     click(&mut cx, "resources-check-c", Modifiers::none());
     click(&mut cx, "resources-bulk-archive", Modifiers::none());
     assert_eq!(host.asked(), vec!["archive c".to_string()]);
+}
+
+#[test]
+fn the_box_mark_reads_on_its_fill_at_every_transparency() {
+    for dark in [false, true] {
+        for level in Transparency::ALL {
+            let palette = Palette::solid_for(dark).frosted(level);
+            let mark = mark_ink(palette);
+            assert_eq!(mark.a, 1., "dark {dark}, {level:?}: the mark is see-through");
+            assert!(
+                (mark.l - palette.strong.l).abs() > 0.8,
+                "dark {dark}, {level:?}: the mark fades into the fill"
+            );
+        }
+    }
 }

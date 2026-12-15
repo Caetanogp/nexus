@@ -54,8 +54,9 @@ pub struct RawSystem {
 const KEPT_ARGS: usize = 4;
 const KEPT_ARG_LEN: usize = 160;
 
+/// Every process's `stat`. `with_io` picks the processes whose `io` is read too: it sees each `stat` first.
 #[cfg(target_os = "linux")]
-pub fn processes(with_io: impl Fn(u32) -> bool) -> std::io::Result<Vec<RawProc>> {
+pub fn processes(mut with_io: impl FnMut(&RawProc) -> bool) -> std::io::Result<Vec<RawProc>> {
     let mut list = Vec::new();
     for entry in std::fs::read_dir("/proc")? {
         let Ok(entry) = entry else { continue };
@@ -68,7 +69,7 @@ pub fn processes(with_io: impl Fn(u32) -> bool) -> std::io::Result<Vec<RawProc>>
         let Some(mut process) = parse_stat(pid, &stat) else {
             continue;
         };
-        if with_io(pid) {
+        if with_io(&process) {
             process.io = std::fs::read_to_string(format!("/proc/{pid}/io"))
                 .ok()
                 .and_then(|io| parse_io(&io));
@@ -79,7 +80,7 @@ pub fn processes(with_io: impl Fn(u32) -> bool) -> std::io::Result<Vec<RawProc>>
 }
 
 #[cfg(not(target_os = "linux"))]
-pub fn processes(_with_io: impl Fn(u32) -> bool) -> std::io::Result<Vec<RawProc>> {
+pub fn processes(_with_io: impl FnMut(&RawProc) -> bool) -> std::io::Result<Vec<RawProc>> {
     Err(std::io::Error::new(
         std::io::ErrorKind::Unsupported,
         "reading processes works on Linux only",

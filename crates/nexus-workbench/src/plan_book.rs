@@ -285,6 +285,7 @@ mod tests {
             limits,
             resets: None,
             error: None,
+            no_reading: None,
             google_cloud: false,
             unavailable: false,
             source: crate::plans::PlanSource::Live,
