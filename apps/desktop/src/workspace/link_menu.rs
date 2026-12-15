@@ -134,7 +134,8 @@ impl Workspace {
         cx.notify();
     }
     /// A file chip's menu (`file_chips.rs`): Open in Files, Open in default app, Reveal in file manager, Copy path. The app and
-    /// the file manager are this computer's, so a server's session has only Files and the path.
+    /// the file manager are this computer's: a server's or cloud machine's file is copied here to open in its app, and
+    /// is not revealed.
     pub(super) fn open_file_menu(
         &mut self,
         reference: nexus_workbench::inline_media::FileReference,
@@ -143,9 +144,13 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let folder = self.reference_folder();
-        let openable = folder
-            .as_ref()
-            .is_some_and(|folder| nexus_workbench::output_files::openable(folder, &reference.path).is_ok());
+        let machine = self
+            .reference_machine()
+            .filter(|_| crate::code_media::copies::copyable(&reference.path));
+        let openable = machine.is_some()
+            || folder
+                .as_ref()
+                .is_some_and(|folder| nexus_workbench::output_files::openable(folder, &reference.path).is_ok());
         let previous = window.focused(cx);
         let weak = cx.entity().downgrade();
         let menu = PopupMenu::build(window, cx, move |mut menu, _, _| {
@@ -155,6 +160,7 @@ impl Workspace {
             let (files, app, reveal) = (weak.clone(), weak.clone(), weak.clone());
             let (to_files, to_app, to_reveal) = (reference.clone(), reference.path.clone(), reference.path.clone());
             let app_folder = folder.clone();
+            let app_machine = machine.clone();
             menu = menu.item(PopupMenuItem::new("Open in Files").on_click(move |_, window, cx| {
                 let reference = to_files.clone();
                 let _ = files.update(cx, |this, cx| {
@@ -165,6 +171,9 @@ impl Workspace {
                 move |_, _, cx| {
                     if let Some(folder) = &app_folder {
                         let _ = app.update(cx, |this, cx| this.open_reference_in_app(folder, &to_app, cx));
+                    } else if let Some(machine) = &app_machine {
+                        let (machine, path) = (machine.clone(), to_app.clone());
+                        let _ = app.update(cx, |this, cx| this.open_machine_file_in_app(machine, path, cx));
                     }
                 },
             ));

@@ -366,15 +366,21 @@ impl Workspace {
         let super::View::Code(view) = &self.view else {
             return;
         };
-        // A server's images are read from it, as the transcript's cards read them; its videos are not on this
-        // computer and say so. None for a server that does not show media.
+        // A server's or cloud machine's images are read from it, as the transcript's cards read them; its videos are
+        // copied here for the player. None for a host that does not show media.
         let Some(source) = self.media_source(&view.id) else {
             return;
         };
+        // A machine's video card has no file here yet: it is copied now.
         let read = view
             .media
             .get(path)
-            .filter(|media| !matches!(media, crate::code_media::Media::Loading))
+            .filter(|media| {
+                !matches!(
+                    media,
+                    crate::code_media::Media::Loading | crate::code_media::Media::Video { file: None, .. }
+                )
+            })
             .cloned();
         let siblings = artifact_media::media_paths(&self.session_artifacts(cx));
         self.keep_shown_page(cx);
@@ -384,7 +390,7 @@ impl Workspace {
         match read {
             Some(media) => self.artifact_media_read(&path, media, window, cx),
             None => {
-                let load = cx.background_executor().spawn(crate::code_media::load(
+                let load = cx.background_executor().spawn(crate::code_media::load_to_open(
                     source,
                     path.clone(),
                     artifact_media::kind_of(&path),
