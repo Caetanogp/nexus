@@ -110,7 +110,8 @@ pub(crate) struct Origin {
 
 impl Origin {
     fn matches(&self, state: &crate::LiveState, run: &str) -> bool {
-        state.grant.as_ref().is_some_and(|grant| grant.agent_id == run)
+        !state.unreserved_steers.crossed_result
+            && state.grant.as_ref().is_some_and(|grant| grant.agent_id == run)
             && state.turns.front().is_some_and(|turn| {
                 turn.phase == crate::TurnPhase::Active
                     && turn.id == self.turn

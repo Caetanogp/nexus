@@ -899,6 +899,59 @@ struct Turn {
     parked_for_notice: bool,
 }
 
+#[derive(Clone)]
+struct LinedInput {
+    seq: Option<i64>,
+    say: Say,
+    steer_turn: Option<String>,
+}
+
+/// Inputs whose driver might run them after the turn they were sent to.
+#[derive(Default)]
+struct UnreservedSteers {
+    person: HashSet<i64>,
+    notices: Vec<String>,
+    crossed_result: bool,
+}
+
+impl UnreservedSteers {
+    fn sent(&mut self, seq: Option<i64>, text: &str) {
+        if self.crossed_result {
+            return;
+        }
+        match seq {
+            Some(seq) => {
+                self.person.insert(seq);
+            }
+            None => self.notices.push(text.to_owned()),
+        }
+    }
+
+    fn taken(&mut self, texts: &[String], read: &[(i64, bool)]) {
+        for (seq, _) in read {
+            self.person.remove(seq);
+        }
+        // The protocol reports text only. A person's receipt cannot also confirm a notice.
+        if read.is_empty() {
+            for text in texts {
+                if let Some(index) = self.notices.iter().position(|notice| notice.trim() == text.trim()) {
+                    self.notices.remove(index);
+                }
+            }
+        }
+    }
+
+    fn ended_turn(&mut self) {
+        if !self.person.is_empty() || !self.notices.is_empty() {
+            // After an unreserved prompt crosses a result, subsequent results no longer
+            // identify whose queued prompt ran. A fresh process starts with known order.
+            self.crossed_result = true;
+            self.person.clear();
+            self.notices.clear();
+        }
+    }
+}
+
 impl Turn {
     fn restrict_mcp_setup(&mut self, origin: Option<&str>) {
         if self.mcp_setup.as_deref() != origin {
@@ -1057,7 +1110,8 @@ struct LiveState {
     spend_notice_pending: bool,
     /// Messages lined up for the agent, in the order they go out, each with its `User` event's number; the first
     /// stays until it is out (`line_up`, `Workbench::send_lined_up`).
-    unsent: VecDeque<(Option<i64>, Say)>,
+    unsent: VecDeque<LinedInput>,
+    unreserved_steers: UnreservedSteers,
     /// The person's messages the agent was given and has not said it read (`Out::Taken`, `read_back`), oldest first: each `User`
     /// event's number and its text.
     unread: VecDeque<(i64, String)>,
@@ -1133,7 +1187,11 @@ impl LiveState {
     /// sends the line (`Workbench::send_lined_up`). Otherwise whoever is sending the line sends this one too, after
     /// the ones before it.
     fn line_up(&mut self, seq: Option<i64>, say: Say) -> bool {
-        self.unsent.push_back((seq, say));
+        let steer_turn = match &say {
+            Say::Steer { .. } => self.turns.front().map(|turn| turn.id.clone()),
+            _ => None,
+        };
+        self.unsent.push_back(LinedInput { seq, say, steer_turn });
         self.unsent.len() == 1
     }
 
@@ -1269,20 +1327,24 @@ impl Live {
     /// [`Live::tell`], numbering the line: `ready` sees the run's state and the number first and may call it off
     /// (None). Under the protocol lock until the lines are out, so the numbers follow the order the agent reads.
     fn tell_if(&self, say: Say, ready: impl FnOnce(&mut LiveState, u64) -> bool) -> Option<(u64, Vec<Out>)> {
-        self.tell_before_output(say, ready, |queued| Some(Out::TurnQueued(queued)))
+        self.tell_before_output(
+            say,
+            |state, n, _, _| ready(state, n),
+            |queued| Some(Out::TurnQueued(queued)),
+        )
     }
 
     fn tell_before_output(
         &self,
-        say: Say,
-        ready: impl FnOnce(&mut LiveState, u64) -> bool,
+        mut say: Say,
+        ready: impl FnOnce(&mut LiveState, u64, &mut Say, bool) -> bool,
         mut reserve: impl FnMut(QueuedTurn) -> Option<Out>,
     ) -> Option<(u64, Vec<Out>)> {
         let mut protocol = self.protocol();
         let n = {
             let mut state = self.state();
             let n = state.said + 1;
-            if !ready(&mut state, n) {
+            if !ready(&mut state, n, &mut say, protocol.can_run_unreserved_steer()) {
                 return None;
             }
             state.said = n;
@@ -5162,26 +5224,21 @@ impl Workbench {
         }
     }
 
-    /// Sends the line numbered `seq` and handles its output. None when the run stopped before the send.
-    fn say(&self, thread_id: &str, live: &Live, seq: Option<i64>, say: Say) -> Option<Result<()>> {
+    /// Sends a lined-up input and handles its output. None when the run stopped before the send.
+    fn say(&self, thread_id: &str, live: &Live, input: LinedInput) -> Option<Result<()>> {
+        use steered_notices::TurnCause;
+        let LinedInput { seq, say, steer_turn } = input;
         let linked_seq = match &say {
             Say::LinkedSteer { seq, .. } => Some(*seq),
             _ => None,
         };
         let opens_turn = matches!(say, Say::User { .. } | Say::Compact { .. });
-        let steer_origin = match &say {
-            Say::Steer {
-                person: true,
-                mcp_setup,
-                ..
-            } => Some(mcp_setup.clone()),
-            _ => None,
-        };
         let mut started = None;
         let mut reservation = Ok(());
+        let mut deferred = None;
         let sent = live.tell_before_output(
             say,
-            |state, _| {
+            |state, _, say, can_run_unreserved_steer| {
                 if let Some(seq) = linked_seq {
                     if !state.linked_steer_current(seq) || self.message_refusal(thread_id).is_some() {
                         return false;
@@ -5189,14 +5246,57 @@ impl Workbench {
                     if let Some(turn) = state.turns.front_mut() {
                         turn.mcp_setup = None;
                     }
-                    return true;
-                }
-                if state.done || state.stop.is_some() {
+                } else if state.done || state.stop.is_some() {
                     return false;
                 }
-                // The previous turn can finish after this steer lined up.
-                if let (Some(origin), Some(turn)) = (&steer_origin, state.turns.front_mut()) {
-                    turn.restrict_mcp_setup(origin.as_deref());
+                if let Say::Steer {
+                    text,
+                    person,
+                    images,
+                    mcp_setup,
+                } = say
+                {
+                    let turn = state.turns.front();
+                    // The driver can accept a new prompt as soon as it decodes a result.
+                    if turn.map(|turn| &turn.id) != steer_turn.as_ref()
+                        || turn.is_some_and(|turn| turn.phase == TurnPhase::ResultReady)
+                    {
+                        if let Some(seq) = seq {
+                            state.steering.remove(&seq);
+                        }
+                        if !*person {
+                            state.steered_notices.sent(text);
+                        }
+                        let prompt = Say::User {
+                            text: std::mem::take(text),
+                            images: std::mem::take(images),
+                        };
+                        deferred = Some((prompt, *person, mcp_setup.take()));
+                        return false;
+                    }
+                    if !*person {
+                        state.steered_notices.sent(text);
+                    } else if let Some(turn) = state.turns.front_mut() {
+                        turn.restrict_mcp_setup(mcp_setup.as_deref());
+                    }
+                }
+                if let (Some(seq), Say::User { text, .. } | Say::Steer { text, .. } | Say::LinkedSteer { text, .. }) =
+                    (seq, &mut *say)
+                {
+                    if linked_seq.is_none()
+                        && state.spend_notice_pending
+                        && !state
+                            .interrupt_after_release
+                            .as_ref()
+                            .is_some_and(|deferred| state.turns.front().is_some_and(|turn| deferred.applies_to(turn)))
+                        && !text.trim_start().starts_with('/')
+                    {
+                        *text = format!("{}\n\n{text}", linked::spend::STOP_NOTICE);
+                    }
+                    state.unread.push_back((seq, text.clone()));
+                }
+                if can_run_unreserved_steer && let Say::Steer { text, .. } | Say::LinkedSteer { text, .. } = say {
+                    state.unreserved_steers.sent(seq, text);
                 }
                 let armed = state.interrupt_after_release.is_some();
                 if let Some(turn) = state.turns.front_mut()
@@ -5219,6 +5319,19 @@ impl Workbench {
                 None
             },
         );
+        if let Some((prompt, person, authority)) = deferred {
+            let notice = match &prompt {
+                Say::User { text, .. } if !person => Some(text.clone()),
+                _ => None,
+            };
+            let cause = notice
+                .as_deref()
+                .map_or(TurnCause::DeferredInput(authority.as_deref()), TurnCause::QueuedNotice);
+            return Some(
+                self.begin_turn_if(thread_id, live, true, Some(prompt), seq, person, |_| true, cause)
+                    .map(drop),
+            );
+        }
         let outs = match (sent, linked_seq) {
             (Some((_, outs)), _) => outs,
             (None, Some(seq)) => vec![Out::LinkedSteer { seq, taken: false }],
@@ -5324,7 +5437,7 @@ impl Workbench {
         use steered_notices::TurnCause;
         let turn_id = format!("turn_{}", short_id());
         let mcp_setup = match cause {
-            TurnCause::DriverInput(authority) => authority.map(str::to_owned),
+            TurnCause::DriverInput(authority) | TurnCause::DeferredInput(authority) => authority.map(str::to_owned),
             _ => (person && seq.is_some()).then(app_actions::mcp::direct_input).flatten(),
         };
         // Nexus's notice (`steer_notice`): logged as a `Notice` once a turn took it, before the agent gets it. A refused
@@ -5409,7 +5522,13 @@ impl Workbench {
                     let first_in_line = state.line_up(seq, say);
                     (false, first_in_line, None, None)
                 }
-                (false, person, Some(seq), Some(Say::Steer { text, images, .. })) if steerable => {
+                (false, person, Some(seq), Some(Say::Steer { text, images, .. }))
+                    if steerable
+                        && !state
+                            .turns
+                            .front()
+                            .is_some_and(|turn| turn.phase == TurnPhase::ResultReady) =>
+                {
                     if person {
                         cleared_halt = self.person_turn_begins(thread_id);
                     }
@@ -5562,7 +5681,7 @@ impl Workbench {
     fn send_lined_up(&self, thread_id: &str, live: &Live) -> Result<()> {
         let mut result = Ok(());
         loop {
-            let (seq, say) = {
+            let input = {
                 let mut state = live.state();
                 if state.done || state.stop.is_some() {
                     state.releasing = false;
@@ -5578,36 +5697,12 @@ impl Workbench {
                 }
                 state.releasing = false;
                 state.release_queued = false;
-                let Some((seq, mut say)) = state.unsent.front().cloned() else {
+                let Some(input) = state.unsent.front().cloned() else {
                     return result;
                 };
-                // Noted before it goes out, so an echo that comes back at once finds it.
-                let linked = matches!(say, Say::LinkedSteer { .. });
-                if let (Some(seq), Say::User { text, .. } | Say::Steer { text, .. } | Say::LinkedSteer { text, .. }) =
-                    (seq, &mut say)
-                {
-                    if !linked
-                        && state.spend_notice_pending
-                        && !state
-                            .interrupt_after_release
-                            .as_ref()
-                            .is_some_and(|deferred| state.turns.front().is_some_and(|turn| deferred.applies_to(turn)))
-                        && !text.trim_start().starts_with('/')
-                    {
-                        *text = format!("{}\n\n{text}", linked::spend::STOP_NOTICE);
-                        state.spend_notice_pending = false;
-                    }
-                    state.unread.push_back((seq, text.clone()));
-                }
-                if let Say::Steer {
-                    text, person: false, ..
-                } = &say
-                {
-                    state.steered_notices.sent(text);
-                }
-                (seq, say)
+                input
             };
-            let Some(sent) = self.say(thread_id, live, seq, say) else {
+            let Some(sent) = self.say(thread_id, live, input) else {
                 continue;
             };
             result = result.and(sent);
@@ -6123,6 +6218,7 @@ impl Workbench {
                 settling_turn: false,
                 spend_notice_pending: linked::spend::notice_pending(&events),
                 unsent: VecDeque::new(),
+                unreserved_steers: UnreservedSteers::default(),
                 unread: VecDeque::new(),
                 steering: HashMap::new(),
                 linked_steers: HashMap::new(),
@@ -7288,6 +7384,7 @@ impl Workbench {
                     };
                     state.confirmed += turn_cost;
                     state.estimate = 0.0;
+                    state.unreserved_steers.ended_turn();
                     let turn = state.turns.pop_front();
                     if let (Some(turn), Some(deferred)) = (&turn, &state.interrupt_after_release)
                         && deferred.turn_id == turn.id
@@ -7596,6 +7693,7 @@ impl Workbench {
                         paused,
                         linked_steers,
                         steering,
+                        unreserved_steers,
                         ..
                     } = &mut *state;
                     let turn = if *paused { None } else { turns.front_mut() };
@@ -7608,6 +7706,7 @@ impl Workbench {
                             (seq, linked_steers.contains_key(&seq))
                         })
                         .collect::<Vec<_>>();
+                    unreserved_steers.taken(&texts, &read);
                     if let Some(turn) = turn {
                         turn.watch_turn |= watch_turn;
                         if !read.is_empty() {
@@ -7750,10 +7849,8 @@ impl Workbench {
             unread.extend(
                 unsent
                     .drain(..)
-                    .filter(|(seq, say)| {
-                        !matches!(say, Say::LinkedSteer { .. }) && !turns.iter().any(|t| seq.is_some() && t.seq == *seq)
-                    })
-                    .filter_map(|(seq, _)| seq),
+                    .filter(|input| !matches!(input.say, Say::LinkedSteer { .. }))
+                    .filter_map(|input| input.seq.filter(|seq| !turns.iter().any(|turn| turn.seq == Some(*seq)))),
             );
             let lined = unread.len();
             let parked = state.paused && state.turns.front().is_some_and(|turn| turn.parked_for_notice);

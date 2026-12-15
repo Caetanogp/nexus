@@ -15,6 +15,7 @@ pub(super) enum NoticeKind {
 pub(super) enum TurnCause<'a> {
     Ordinary,
     DriverInput(Option<&'a str>),
+    DeferredInput(Option<&'a str>),
     Own,
     Notice(NoticeKind),
     QueuedNotice(&'a str),
@@ -143,7 +144,7 @@ impl SteeredNotices {
             false
         });
         match cause {
-            TurnCause::Ordinary | TurnCause::DriverInput(_) => false,
+            TurnCause::Ordinary | TurnCause::DriverInput(_) | TurnCause::DeferredInput(_) => false,
             TurnCause::Own => {
                 // Without a matching receipt, the new turn can settle without waiting for another notice.
                 // A late exact receipt restores the holds for other notices this turn could still leave unread.

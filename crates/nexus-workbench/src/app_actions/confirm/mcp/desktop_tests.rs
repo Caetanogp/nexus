@@ -509,6 +509,15 @@ async fn authority_follows_original_input_on_the_reused_process_and_queue() {
     .await
     .expect("trusted queued input");
     assert_eq!(client.propose(EXAMPLE).await["status"], "unavailable");
+    let live = wb.live(&direct.id).expect("Claude process");
+    wb.handle(
+        &direct.id,
+        &live,
+        crate::driver::Out::Taken {
+            texts: vec!["outside prompt".into()],
+        },
+    )
+    .expect("Claude took the steer in the original turn");
     finish_turn(&wb, &direct.id).await;
     assert_eq!(find().await["actions"][0]["id"], ADD);
 
@@ -647,6 +656,15 @@ async fn status_requires_a_trusted_turn_and_the_original_run() {
     assert_eq!(client.status(&proposal).await["status"], "unavailable");
     assert!(client.status(&proposal).await.get("request").is_none());
 
+    let live = wb.live(id).expect("Claude process");
+    wb.handle(
+        id,
+        &live,
+        crate::driver::Out::Taken {
+            texts: vec!["wire steer".into()],
+        },
+    )
+    .expect("Claude took the steer in the original turn");
     finish_turn(&wb, id).await;
     with_desktop_input(authority.clone(), wb.send(id, "status from Desktop"))
         .await
@@ -666,6 +684,61 @@ async fn status_requires_a_trusted_turn_and_the_original_run() {
     assert!(status.get("request").is_none());
     assert_eq!(replacement.propose(EXAMPLE).await["status"], "pending");
     wb.stop(id).expect("stop replacement");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_claude_steer_without_a_receipt_cannot_take_the_next_desktop_turn() {
+    let (_root, wb, api, store, project) = fixture();
+    let authority = Some(store.authority().to_owned());
+    let session = with_desktop_input(
+        authority.clone(),
+        wb.create_thread(request(&project, PermissionMode::Default)),
+    )
+    .await
+    .expect("direct run");
+    let id = &session.id;
+    let client = Client::for_run(&wb, id).await;
+    let pending = client.propose(EXAMPLE).await;
+    assert_eq!(pending["status"], "pending");
+    with_desktop_input(
+        authority.clone(),
+        api.send_files_as(id, "held Desktop prompt", vec![], vec![], true),
+    )
+    .await
+    .expect("held input");
+    api.call(
+        "wb_send",
+        json!({"threadId": id, "text": "untrusted Claude steer", "images": []}),
+    )
+    .await
+    .expect("wire steer");
+
+    let live = wb.live(id).expect("Claude process");
+    finish_turn(&wb, id).await;
+    wb.handle(
+        id,
+        &live,
+        crate::driver::Out::Taken {
+            texts: vec!["untrusted Claude steer".into()],
+        },
+    )
+    .expect("Claude took the steer only after the result");
+    assert!(
+        client.tool("find_app_action", json!({"query": "mcp"})).await["actions"]
+            .as_array()
+            .expect("actions")
+            .is_empty()
+    );
+    assert_eq!(client.propose(EXAMPLE_STDIO).await["status"], "unavailable");
+    assert_eq!(client.status(&pending).await["status"], "unavailable");
+    wb.stop(id).expect("retire the ambiguous run");
+    with_desktop_input(authority, wb.send(id, "start a fresh Desktop process"))
+        .await
+        .expect("replacement run");
+    let replacement = Client::for_run(&wb, id).await;
+    assert_eq!(replacement.propose(EXAMPLE_STDIO).await["status"], "pending");
+    assert_eq!(replacement.status(&pending).await["status"], "unavailable");
+    wb.stop(id).expect("stop");
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -821,6 +894,26 @@ async fn provider_retries_take_their_own_origin_ahead_of_held_messages() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn opencode_dispatches_the_driver_queue_ahead_of_a_held_desktop_input() {
+    check_opencode_steer_order(AcpSteerTiming::Running).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn opencode_steer_after_decoding_a_result_cannot_take_the_next_desktop_turn() {
+    check_opencode_steer_order(AcpSteerTiming::ResultDecoded).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn opencode_steer_lined_up_before_the_result_is_checked_again_at_dispatch() {
+    check_opencode_steer_order(AcpSteerTiming::LinedUp).await;
+}
+
+enum AcpSteerTiming {
+    Running,
+    ResultDecoded,
+    LinedUp,
+}
+
+async fn check_opencode_steer_order(timing: AcpSteerTiming) {
     use crate::driver::{Out, Protocol, Say, Start};
 
     fn rpc(outs: &[Out], method: &str) -> Value {
@@ -888,12 +981,62 @@ async fn opencode_dispatches_the_driver_queue_ahead_of_a_held_desktop_input() {
     )
     .await
     .expect("held local prompt");
+    let completion = reply(&first, json!({"stopReason": "end_turn"}));
+    let decoded = matches!(timing, AcpSteerTiming::ResultDecoded).then(|| live.read_output(Some(&completion)));
+    let blocked = matches!(timing, AcpSteerTiming::LinedUp).then(|| {
+        let (ready, checkpoint) = tokio::sync::watch::channel(false);
+        live.state().checkpoint = Some(checkpoint);
+        ready
+    });
     api.call(
         "wb_send",
         json!({"threadId": id, "text": "C untrusted steer", "images": [], "queued": false}),
     )
     .await
     .expect("wire steer");
+    if !matches!(timing, AcpSteerTiming::Running) {
+        let decoded = decoded.unwrap_or_else(|| live.read_output(Some(&completion)));
+        wb.outs(id, &live, decoded).expect("A completed");
+        if let Some(ready) = blocked {
+            ready.send(true).expect("release the queued sender");
+        }
+        wait_for_opencode_prompt(&live).await;
+        let speaks = json!({
+            "jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": "opencode-session",
+            "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "Working"}}}
+        })
+        .to_string();
+        let out = live.read_output(Some(&speaks));
+        assert!(
+            out.iter()
+                .any(|out| matches!(out, Out::Taken { texts } if texts == &["B held by Workbench"]))
+        );
+        wb.outs(id, &live, out).expect("B took its prompt");
+        assert_eq!(client.status(&pending).await["status"], "pending");
+
+        let next = first["id"].as_u64().expect("ACP request id") + 1;
+        let out = live.read_output(Some(&reply(&json!({"id": next}), json!({"stopReason": "end_turn"}))));
+        assert!(out.iter().any(|out| matches!(out, Out::Result { .. })));
+        wb.outs(id, &live, out).expect("B completed");
+        wait_for_opencode_prompt(&live).await;
+        let out = live.read_output(Some(&speaks));
+        assert!(
+            out.iter()
+                .any(|out| matches!(out, Out::Taken { texts } if texts == &["C untrusted steer"]))
+        );
+        wb.outs(id, &live, out).expect("C took its prompt");
+        assert!(
+            client.tool("find_app_action", json!({"query": "mcp"})).await["actions"]
+                .as_array()
+                .expect("actions")
+                .is_empty()
+        );
+        assert_eq!(client.propose(EXAMPLE_STDIO).await["status"], "unavailable");
+        assert_eq!(client.status(&pending).await["status"], "unavailable");
+        wb.stop(id).expect("stop");
+        return;
+    }
+
     with_desktop_input(
         authority,
         api.send_files_as(id, "D trusted steer", vec![], vec![], false),
@@ -901,10 +1044,28 @@ async fn opencode_dispatches_the_driver_queue_ahead_of_a_held_desktop_input() {
     .await
     .expect("local steer");
 
-    let out = live.read_output(Some(&reply(&first, json!({"stopReason": "end_turn"}))));
+    let held = live
+        .state()
+        .turns
+        .back()
+        .and_then(|turn| turn.seq)
+        .expect("held local prompt");
+    wb.queue_hold(id, held, true).expect("start editing the held prompt");
+    {
+        let mut state = live.state();
+        state.steered_notices.push(
+            "parked notice".into(),
+            crate::steered_notices::NoticeKind::Other,
+            None,
+            std::time::Instant::now(),
+        );
+        state.steered_notices.sent("parked notice");
+    }
+    let out = live.read_output(Some(&completion));
     let wire = rpc(&out, "session/prompt");
     assert_eq!(wire["params"]["prompt"][0]["text"], "C untrusted steer");
     wb.outs(id, &live, out).expect("A completed");
+    assert!(!live.state().paused, "an ACP reservation already runs");
 
     assert!(
         client.tool("find_app_action", json!({"query": "mcp"})).await["actions"]
@@ -921,6 +1082,9 @@ async fn opencode_dispatches_the_driver_queue_ahead_of_a_held_desktop_input() {
     wb.outs(id, &live, out).expect("C completed");
     assert_eq!(client.status(&pending).await["status"], "pending");
     assert_eq!(client.propose(EXAMPLE_STDIO).await["status"], "pending");
+    assert!(!live.state().paused);
+    assert!(live.state().steered_notices.take_sent("parked notice").is_some());
+    wb.queue_hold(id, held, false).expect("finish editing");
 
     let out = live.read_output(Some(&reply(&local, json!({"stopReason": "end_turn"}))));
     assert!(out.iter().all(|item| !matches!(item, Out::Reply(_))));
@@ -932,4 +1096,19 @@ async fn opencode_dispatches_the_driver_queue_ahead_of_a_held_desktop_input() {
             .is_some_and(|turn| turn.seq.is_some() && turn.mcp_setup.is_some())
     );
     wb.stop(id).expect("stop");
+}
+
+async fn wait_for_opencode_prompt(live: &crate::Live) {
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while !live
+            .state()
+            .turns
+            .front()
+            .is_some_and(|turn| turn.phase == crate::TurnPhase::Active)
+        {
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+    })
+    .await
+    .expect("next Workbench prompt");
 }

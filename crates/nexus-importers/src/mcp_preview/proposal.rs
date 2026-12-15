@@ -1,4 +1,8 @@
 //! A single server proposal containing credential names only.
+//!
+//! Use explicit argv. Inline evaluation and wrapper forms that hide argv are unsupported.
+//! The interpreter exceptions cover direct commands, plain `env`, and plain `uv run`.
+//! Validation examines the submitted text. Executable and script contents are outside its scope.
 
 use std::collections::HashSet;
 
@@ -107,13 +111,19 @@ fn validate_proposed_command(command: &str, args: &[String]) -> Result<(), Error
     if (command.contains(['/', '\\']) || drive_prefix) && !std::path::Path::new(command).is_absolute() {
         return Err(Error::InvalidCommand);
     }
-    let program = executable(command);
     validate_wrappers(command, args)?;
+    let (program, first_option) = effective_program(command, args);
+    let docker_run = program == "docker" && args.get(first_option - 1).is_some_and(|arg| arg == "run");
     let curl = if program == "curl" {
-        Some(0)
+        Some(first_option - 1)
     } else {
-        // Wrappers such as env, sudo, busybox and docker name the enclosed program in argv.
-        args.iter().position(|arg| executable(arg) == "curl").map(|at| at + 1)
+        // Curl can also be named by a launcher or by Docker's image name.
+        args.iter()
+            .position(|arg| {
+                let name = executable(arg);
+                name == "curl" || (docker_run && (name.starts_with("curl:") || name.starts_with("curl@sha256:")))
+            })
+            .map(|at| at + 1)
     };
     let (wrapper, curl_args) = args.split_at(curl.unwrap_or(args.len()));
     if curl.is_some() {
@@ -126,8 +136,9 @@ fn validate_proposed_command(command: &str, args: &[String]) -> Result<(), Error
     {
         let (name, value) = word.split_once('=').unwrap_or((word, ""));
         let option = name.to_ascii_lowercase();
-        let interpreter_switch =
-            index == 1 && wrapper.first().is_some_and(|first| first == word) && interpreter_switch(&program, word);
+        let interpreter_switch = index == first_option
+            && wrapper.get(index - 1).is_some_and(|arg| arg == word)
+            && interpreter_switch(&program, word);
         if matches!(
             option.as_str(),
             "--header"
@@ -137,6 +148,8 @@ fn validate_proposed_command(command: &str, args: &[String]) -> Result<(), Error
                 | "--login"
                 | "--login-options"
                 | "--proxy-user"
+                | "--cert"
+                | "--proxy-cert"
                 | "--http-user"
                 | "--ftp-user"
                 | "--auth-user"
@@ -171,23 +184,58 @@ fn executable(word: &str) -> String {
     }
 }
 
+// Resolve the simple forms of env and uv run. Other wrapper options do not
+// establish the interpreter position and cannot enable the short switches.
+fn effective_program(command: &str, args: &[String]) -> (String, usize) {
+    let mut program = executable(command);
+    let mut tail = args;
+    loop {
+        let rest = match (program.as_str(), tail) {
+            ("env", rest) => rest,
+            ("uv", [verb, rest @ ..]) if verb == "run" => rest,
+            _ => break,
+        };
+        let rest = match rest {
+            [separator, rest @ ..] if separator == "--" => rest,
+            _ => rest,
+        };
+        let Some((next, rest)) = rest.split_first() else { break };
+        if next.starts_with('-') || next.contains('=') {
+            break;
+        }
+        program = executable(next);
+        tail = rest;
+    }
+    (program, args.len() - tail.len() + 1)
+}
+
 fn validate_wrappers(command: &str, args: &[String]) -> Result<(), Error> {
-    let mut programs = std::iter::once(command)
-        .chain(args.iter().map(String::as_str))
-        .map(executable)
-        .peekable();
     let mut env = false;
-    while let Some(program) = programs.next() {
+    for (index, word) in std::iter::once(command)
+        .chain(args.iter().map(String::as_str))
+        .enumerate()
+    {
+        let program = executable(word);
+        let tail = &args[index..];
         env |= program == "env";
         if matches!(program.as_str(), "pwsh" | "powershell" | "cmd")
             || (matches!(program.as_str(), "sh" | "bash" | "dash" | "zsh" | "fish")
-                && programs.peek().is_none_or(|next| next.starts_with('-')))
+                && tail.first().is_none_or(|next| next.starts_with('-')))
+            || (matches!(program.as_str(), "node" | "nodejs" | "perl" | "ruby" | "bun" | "tsx")
+                && tail.iter().any(|arg| {
+                    arg.starts_with("-e")
+                        || arg.starts_with("-E")
+                        || matches!(arg.split('=').next(), Some("--eval" | "--print"))
+                        || (matches!(program.as_str(), "node" | "nodejs" | "bun" | "tsx") && arg.starts_with("-p"))
+                }))
+            || (program == "deno" && tail.iter().any(|arg| arg == "eval"))
+            || (python(&program) && tail.iter().any(|arg| arg.starts_with("-c")))
         {
             return Err(Error::PossibleSecret);
         }
     }
     // Inline wrapper programs can hide options from the argv checks. A Docker
-    // entrypoint assigned with '=' also changes which executable reads argv.
+    // entrypoint override also changes which executable reads argv.
     if args.iter().any(|arg| {
         let option = arg.split_once('=').map_or(arg.as_str(), |(option, _)| option);
         matches!(option, "--call" | "--entrypoint") || (env && matches!(option, "-S" | "--split-string"))
@@ -197,12 +245,17 @@ fn validate_wrappers(command: &str, args: &[String]) -> Result<(), Error> {
     Ok(())
 }
 
+fn python(program: &str) -> bool {
+    program.strip_prefix("python").is_some_and(|version| {
+        version.is_empty()
+            || version
+                .split('.')
+                .all(|part| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit()))
+    })
+}
+
 fn interpreter_switch(program: &str, word: &str) -> bool {
-    (word == "-jar" && program == "java")
-        || (word == "-u"
-            && program
-                .strip_prefix("python")
-                .is_some_and(|version| version.bytes().all(|byte| byte.is_ascii_digit() || byte == b'.')))
+    (word == "-jar" && program == "java") || (word == "-u" && python(program))
 }
 
 // A short option can take the next argv entry as its value.
@@ -340,6 +393,8 @@ mod tests {
             ("env", vec!["curl"]),
             ("busybox", vec!["curl"]),
             ("docker", vec!["run", "curlimages/curl"]),
+            ("docker", vec!["run", "curlimages/curl:8.10.1"]),
+            ("docker", vec!["run", "curlimages/curl@sha256:abcd"]),
         ] {
             for option in ["--cert", "--proxy-cert", "--config", "--oauth2-bearer"] {
                 let attached = format!("{option}=client.pem:private-value");
@@ -369,6 +424,65 @@ mod tests {
             ("sh", ["-c", "curl --cert client.pem:private-value"]),
             ("npm", ["--call", "curl --cert client.pem:private-value"]),
             ("docker", ["--entrypoint=curl", "--cert=client.pem:private-value"]),
+        ] {
+            let input = serde_json::json!({"type": "stdio", "name": "docs", "command": command, "args": args});
+            assert!(matches!(parse(&input.to_string()), Err(Error::PossibleSecret)));
+        }
+    }
+
+    #[test]
+    fn rejects_certificates_and_inline_evaluation_through_wrappers() {
+        for (command, args) in [
+            (
+                "docker",
+                vec![
+                    "run",
+                    "curlimages/curl:8.10.1",
+                    "--cert",
+                    "client.pem:private-value",
+                    "https://example.com/mcp",
+                ],
+            ),
+            (
+                "docker",
+                vec![
+                    "run",
+                    "curlimages/curl@sha256:abcd",
+                    "--proxy-cert=client.pem:private-value",
+                    "https://example.com/mcp",
+                ],
+            ),
+            ("docs", vec!["--cert=client.pem:private-value"]),
+            ("env", vec!["node", "--eval=private-value"]),
+            ("node", vec!["-e", "private-value"]),
+            ("ruby", vec!["-e", "private-value"]),
+            ("perl", vec!["-e", "private-value"]),
+            ("deno", vec!["eval", "private-value"]),
+            ("deno", vec!["--quiet", "eval", "private-value"]),
+        ] {
+            let input = serde_json::json!({"type": "stdio", "name": "docs", "command": command, "args": args});
+            let Err(error) = parse(&input.to_string()) else {
+                panic!("unsafe argv accepted for {command}")
+            };
+            assert!(matches!(error, Error::PossibleSecret));
+            assert!(!error.to_string().contains("private-value"));
+        }
+    }
+
+    #[test]
+    fn permits_wrapped_python_only_at_the_interpreter_position() {
+        for (command, args) in [
+            ("env", vec!["python3", "-u", "server.py"]),
+            ("uv", vec!["run", "python", "-u", "server.py"]),
+            ("docker", vec!["run", "-e", "DOCS_TOKEN", "mydocs/server"]),
+        ] {
+            let input = serde_json::json!({"type": "stdio", "name": "docs", "command": command, "args": args});
+            assert!(parse(&input.to_string()).is_ok(), "{command}");
+        }
+        for (command, args) in [
+            ("env", vec!["python3", "server.py", "-u", "private-value"]),
+            ("uv", vec!["run", "python", "server.py", "-u", "private-value"]),
+            ("docs", vec!["python", "-u", "private-value"]),
         ] {
             let input = serde_json::json!({"type": "stdio", "name": "docs", "command": command, "args": args});
             assert!(matches!(parse(&input.to_string()), Err(Error::PossibleSecret)));

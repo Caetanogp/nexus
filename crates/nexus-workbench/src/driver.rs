@@ -463,6 +463,11 @@ pub trait Protocol: Send {
     fn require_launch_model(&mut self, _model: &str) {}
     /// What starts the conversation, before any message.
     fn open(&mut self) -> Vec<Out>;
+    /// This protocol can run a steer as a new prompt without reserving its own turn.
+    fn can_run_unreserved_steer(&self) -> bool {
+        false
+    }
+
     fn say(&mut self, say: Say) -> Vec<Out>;
     /// One line of the agent's stdout.
     fn read(&mut self, line: &str) -> Vec<Out>;
