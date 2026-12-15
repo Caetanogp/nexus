@@ -154,6 +154,68 @@ fn the_sheet_slides_in_and_out_as_the_drawer_does(cx: &mut TestAppContext) {
     );
 }
 
+fn sheet_width(cx: &mut VisualTestContext) -> f32 {
+    cx.update(|window, _| window.refresh());
+    cx.run_until_parked();
+    f32::from(
+        cx.debug_bounds("resources-sheet")
+            .expect("the sheet is open")
+            .size
+            .width,
+    )
+}
+
+/// The sheet's left edge drags to a new width, held to the page's room; ← → step it, and a double click puts it back.
+#[gpui_kit::test]
+fn the_sheet_edge_drags_and_steps_its_width(cx: &mut TestAppContext) {
+    use crate::sheet_rules::{SHEET_DEFAULT_W, sheet_max_width};
+    use gpui_kit::{MouseButton, point, px};
+    let (page, mut cx) = open(host(), Tab::Sessions, cx);
+    sample(&page, &mut cx);
+    click(&mut cx, "resources-session-a");
+    assert_eq!(sheet_width(&mut cx), SHEET_DEFAULT_W);
+
+    let edge = cx
+        .debug_bounds("resources-sheet-resize")
+        .expect("the edge is drawn")
+        .center();
+    cx.simulate_mouse_down(edge, MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_move(point(edge.x - px(20.), edge.y), MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_move(point(edge.x - px(100.), edge.y), MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_up(point(edge.x - px(100.), edge.y), MouseButton::Left, Modifiers::none());
+    let dragged = sheet_width(&mut cx);
+    assert!(
+        (dragged - (SHEET_DEFAULT_W + 100.)).abs() <= 3.,
+        "the edge follows the pointer: {dragged}"
+    );
+
+    // Dragged far past the list's room, it stops where the list keeps its names.
+    let edge = cx
+        .debug_bounds("resources-sheet-resize")
+        .expect("the edge is drawn")
+        .center();
+    let page_width = f32::from(cx.debug_bounds("resources-page").expect("the page").size.width);
+    cx.simulate_mouse_down(edge, MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_move(point(px(10.), edge.y), MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_move(point(px(0.), edge.y), MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_up(point(px(0.), edge.y), MouseButton::Left, Modifiers::none());
+    assert_eq!(sheet_width(&mut cx), sheet_max_width(page_width));
+
+    // ← widens, → narrows, by 16, with the edge focused.
+    page.update_in(&mut cx, |page, window, cx| {
+        page.resize_sheet(SHEET_DEFAULT_W, cx);
+        window.focus(&page.sheet_edge, cx);
+    });
+    cx.simulate_keystrokes("right right");
+    assert_eq!(sheet_width(&mut cx), SHEET_DEFAULT_W - 32.);
+    cx.simulate_keystrokes("left");
+    assert_eq!(sheet_width(&mut cx), SHEET_DEFAULT_W - 16.);
+    assert!(
+        page.read_with(&cx, |page, _| page.sheet.is_some()),
+        "the arrows leave the sheet open"
+    );
+}
+
 #[gpui_kit::test]
 fn a_build_stops_on_its_own_and_a_subsession_opens_its_own_sheet(cx: &mut TestAppContext) {
     let host = host();

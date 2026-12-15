@@ -538,6 +538,20 @@ pub fn save_side_pane_width(width: f32) {
     });
 }
 
+/// The Resources page's session sheet's width, as the person last dragged it (`resourcesSheetWidth`). A file read: call
+/// it off the UI thread.
+pub fn resources_sheet_width() -> Option<f32> {
+    stored_setting("resourcesSheetWidth")
+        .and_then(|width| width.as_f64())
+        .map(|width| width as f32)
+}
+
+pub fn save_resources_sheet_width(width: f32) {
+    update_app_settings(|stored| {
+        stored.insert("resourcesSheetWidth".into(), Value::from(width.round() as i64));
+    });
+}
+
 /// Whether crash reports go without asking (`errorReports`, Settings, Appearance): Nexus UI's "Send crash and error
 /// reports", kept per computer as the Nexus app keeps it. Off by default: a desktop crash report carries the person's
 /// name, email and organization, and the open build is opt-in (PRIVACY.md, "Crash reports"). Nexus UI on

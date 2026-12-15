@@ -229,6 +229,43 @@ pub fn step(shown: &[String], id: &str, step: isize) -> Option<String> {
         .then(|| shown[next as usize].clone())
 }
 
+/// The sheet's width as it opens the first time: it covers the list's number columns, so the names stay readable.
+pub const SHEET_DEFAULT_W: f32 = 480.;
+/// The narrowest sheet: the metric switch and a group's numbers still fit on one line.
+pub const SHEET_MIN_W: f32 = 360.;
+/// What the sheet leaves of the page at its widest: the session's name and its state.
+const LIST_MIN_W: f32 = 320.;
+/// One press of ← or → on the sheet's edge.
+const SHEET_KEY_STEP: f32 = 16.;
+
+/// The widest the sheet goes on a page `page` px wide: it leaves the list room for the names, and is never under the
+/// narrowest.
+pub fn sheet_max_width(page: f32) -> f32 {
+    (page - LIST_MIN_W).floor().max(SHEET_MIN_W)
+}
+
+/// `width` held between the narrowest and the widest the page allows, in whole pixels. A width that is not a number
+/// (a broken setting) is the default.
+pub fn sheet_width(width: f32, page: f32) -> f32 {
+    let width = if width.is_finite() { width } else { SHEET_DEFAULT_W };
+    width.round().clamp(SHEET_MIN_W, sheet_max_width(page))
+}
+
+/// The width a drag gives: the sheet's left edge follows the pointer, its right edge stays on the page's.
+pub fn sheet_width_at(pointer_x: f32, page_right: f32, page: f32) -> f32 {
+    sheet_width(page_right - pointer_x, page)
+}
+
+/// The width ← or → gives with the edge focused: ← widens, as the edge moves left. None for other keys.
+pub fn sheet_key_width(width: f32, page: f32, key: &str) -> Option<f32> {
+    let step = match key {
+        "left" => SHEET_KEY_STEP,
+        "right" => -SHEET_KEY_STEP,
+        _ => return None,
+    };
+    Some(sheet_width(width + step, page))
+}
+
 #[cfg(test)]
 #[path = "sheet_rules_tests.rs"]
 mod tests;

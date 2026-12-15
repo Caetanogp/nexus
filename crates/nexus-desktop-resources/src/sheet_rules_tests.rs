@@ -15,6 +15,29 @@ fn usage(rss_mb: u32, cpu: f32) -> Usage {
 }
 
 #[test]
+fn the_sheet_width_stays_between_its_narrowest_and_the_room_the_list_needs() {
+    // A 1200 px page: the sheet goes up to 880, leaving the list 320.
+    assert_eq!(sheet_max_width(1200.), 880.);
+    assert_eq!(sheet_width(600.4, 1200.), 600.);
+    assert_eq!(sheet_width(100., 1200.), SHEET_MIN_W);
+    assert_eq!(sheet_width(2000., 1200.), 880.);
+    assert_eq!(sheet_width(f32::NAN, 1200.), SHEET_DEFAULT_W);
+    // A page too narrow for both keeps the narrowest sheet.
+    assert_eq!(sheet_width(500., 500.), SHEET_MIN_W);
+}
+
+#[test]
+fn a_drag_puts_the_left_edge_under_the_pointer_and_keys_step_it() {
+    // The page's right edge at 1400, the page 1200 wide: the pointer at 800 makes the sheet 600.
+    assert_eq!(sheet_width_at(800., 1400., 1200.), 600.);
+    assert_eq!(sheet_width_at(100., 1400., 1200.), 880.);
+    assert_eq!(sheet_key_width(480., 1200., "left"), Some(496.));
+    assert_eq!(sheet_key_width(480., 1200., "right"), Some(464.));
+    assert_eq!(sheet_key_width(SHEET_MIN_W, 1200., "right"), Some(SHEET_MIN_W));
+    assert_eq!(sheet_key_width(480., 1200., "up"), None);
+}
+
+#[test]
 fn a_ticking_number_reads_as_its_usage_would() {
     for metric in [Metric::Memory, Metric::Cpu, Metric::DiskIo] {
         let usage = Usage {

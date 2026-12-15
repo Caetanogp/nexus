@@ -58,6 +58,16 @@ pub struct ResourcesPage {
     pub(crate) sheet_leaving: Option<crate::sheet::Sheet>,
     /// How many times a sheet closed: a close's timer clears `sheet_leaving` only if no later close took its place.
     pub(crate) sheet_leaves: usize,
+    /// The sheet's width as the person dragged it, before the page's room holds it (`sheet_rules::sheet_width`).
+    pub(crate) sheet_width: f32,
+    /// The page's width at its last layout, so the sheet keeps the list its room.
+    pub(crate) page_width: std::rc::Rc<std::cell::Cell<f32>>,
+    /// The sheet's left edge, for ← and → once it has the keys.
+    pub(crate) sheet_edge: FocusHandle,
+    /// Saves the width once a drag settles.
+    pub(crate) _save_sheet_width: Option<Task<()>>,
+    /// Where a settled width goes: the app's settings, or nowhere for a page under test.
+    pub(crate) keep_sheet_width: Option<fn(f32)>,
     /// The bulk bar's last selection, while the bar fades out.
     pub(crate) bar_leaving: Option<crate::selection::Selection>,
     /// The sheet's commands that stopped, by group, while they fade and fold. The sheet draws from `&self`.
@@ -79,7 +89,24 @@ impl ResourcesPage {
     pub fn new(host: Rc<dyn ResourcesHost>, tab: Tab, cx: &mut Context<Self>) -> Self {
         let sampling = Sampling::shared(cx);
         let disk = cx.new(|_| DiskScan::new());
-        Self::with(host, tab, sampling, disk, cx)
+        let mut page = Self::with(host, tab, sampling, disk, cx);
+        page.keep_sheet_width = Some(nexus_desktop_services::paths::save_resources_sheet_width);
+        // The width the person last dragged the sheet to: a file read, so off the UI thread.
+        cx.spawn(async move |this, cx| {
+            let stored = cx
+                .background_executor()
+                .spawn(async { nexus_desktop_services::paths::resources_sheet_width() })
+                .await;
+            if let Some(width) = stored {
+                this.update(cx, |this, cx| {
+                    this.sheet_width = width;
+                    cx.notify();
+                })
+                .ok();
+            }
+        })
+        .detach();
+        page
     }
 
     /// The page over a given sampler and disk scan: tests give idle ones with known numbers.
@@ -124,6 +151,11 @@ impl ResourcesPage {
             sheet: None,
             sheet_leaving: None,
             sheet_leaves: 0,
+            sheet_width: crate::sheet_rules::SHEET_DEFAULT_W,
+            page_width: Default::default(),
+            sheet_edge: cx.focus_handle(),
+            _save_sheet_width: None,
+            keep_sheet_width: None,
             bar_leaving: None,
             sheet_items: Default::default(),
             disk_ui: Default::default(),
@@ -405,10 +437,25 @@ impl Render for ResourcesPage {
                 }
                 cx.stop_propagation();
             }))
+            // The sheet's edge, dragged: its left edge follows the pointer, held to the page's room.
+            .on_drag_move(cx.listener(
+                |this, event: &gpui_kit::DragMoveEvent<crate::sheet::SheetResize>, _, cx| {
+                    let page = event.bounds;
+                    this.resize_sheet(
+                        crate::sheet_rules::sheet_width_at(
+                            f32::from(event.event.position.x),
+                            f32::from(page.right()),
+                            f32::from(page.size.width),
+                        ),
+                        cx,
+                    );
+                },
+            ))
             .relative()
             .size_full()
             .min_w(px(0.))
             .text_color(palette.foreground)
+            .child(crate::sheet::measure_page(self.page_width.clone()))
             .child(self.render_head(palette, cx))
             .child(self.render_tabs(palette, cx))
             .child(
