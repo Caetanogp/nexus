@@ -808,6 +808,10 @@ impl Workspace {
         if let Some(project) = in_project {
             self.open_new_code(window, cx);
             self.code_form.project = None;
+            // The session is the project's: not the last New session's No project, nor the repository it had on Cloud.
+            // The project's own default applies afresh, as "Cloud by default for this project" does.
+            self.leave_plain();
+            self.leave_cloud(cx);
             let (id, name) = (project.id.clone(), project.name.clone());
             self.enter_project(Some(project), window, cx);
             if !self.cloud_ui.on {
@@ -829,6 +833,8 @@ impl Workspace {
             return;
         };
         self.open_new_code(window, cx);
+        // A session on the project's repository has a project, whatever the last New session had.
+        self.leave_plain();
         self.cloud_ui.on = true;
         self.cloud_ui.repo = Some(crate::cloud::CloudRepo {
             name: repo.path.clone(),

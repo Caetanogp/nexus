@@ -514,6 +514,52 @@ fn the_plus_with_no_copy_here_names_the_project(cx: &mut TestAppContext) {
     assert_eq!(project_chip(&workspace, cx), "Web App");
 }
 
+/// The project's "+" after a New session with No project on Cloud, on another repository: the chip names the project,
+/// as the where line draws it, and the session opens on the project's repository.
+#[gpui_kit::test]
+fn the_plus_after_no_project_names_the_project(cx: &mut TestAppContext) {
+    // A fixed agent catalog: New session reads none from the code thread.
+    let _agents = crate::code_run::fixture_agents(Vec::new());
+    let (workspace, backend, cx) = window(cx);
+    gateway(&workspace, &backend, "acme", cx);
+    answer(&backend, &setup("web"), Ok(status("ok")), cx);
+    answer(&backend, &setup("pay"), Ok(status("ok")), cx);
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.open_new_code(window, cx);
+        workspace.code_form.plain = true;
+        workspace.cloud_ui.on = true;
+        workspace.cloud_ui.repo = Some(CloudRepo {
+            name: "acme/notes".into(),
+            url: "https://github.com/acme/notes".into(),
+            private: false,
+            pushed_at: None,
+        });
+    });
+    workspace.update_in(cx, |workspace, window, cx| {
+        let lead = workspace
+            .gateway_view(cx)
+            .expect("Gateway mode")
+            .leads()
+            .into_iter()
+            .find(|lead| lead.name == "Web App")
+            .expect("Web App's group");
+        workspace.open_new_in_gateway(&lead, None, window, cx);
+    });
+    cx.run_until_parked();
+    workspace.read_with(cx, |workspace, cx| {
+        assert!(!workspace.code_form.plain, "the project's session has a project");
+        let label = workspace.where_project_label(workspace.code_form.plain, cx);
+        assert_eq!(label.to_string(), "Web App", "not No project");
+        let repo = workspace.cloud_ui.repo.as_ref().map(|repo| repo.name.clone());
+        assert_eq!(
+            repo.as_deref(),
+            Some("acme/web"),
+            "the project's repository, not the last one"
+        );
+    });
+    assert_eq!(project_start(&workspace, cx).as_deref(), Some("web"));
+}
+
 #[gpui_kit::test]
 fn a_project_session_shows_in_its_project_and_is_not_local(cx: &mut TestAppContext) {
     // A fixed agent catalog: New session reads none from the code thread.
