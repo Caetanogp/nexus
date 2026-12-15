@@ -9,6 +9,8 @@
 pub mod agent;
 pub mod agent_questions;
 pub mod attached_files;
+pub mod bot_cron;
+pub mod bot_schedule;
 pub mod bots;
 pub mod bots_rows;
 pub mod bots_run_state;
