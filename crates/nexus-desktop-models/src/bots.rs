@@ -15,6 +15,9 @@
 //!   [`Bots::delete`] (`bots_edit.rs`).
 //! - Bot page, Chat: [`Bots::chat`] after [`Bots::open_chat`]; [`Bots::send`] and [`Bots::sending`] for the box
 //!   (`bots_chat.rs`), and [`compose::composing`] for what the box can do now.
+//! - Bot page, Overview's When it runs: [`Bots::triggers`] after [`Bots::load_triggers`]; [`Bots::set_trigger_enabled`],
+//!   [`Bots::save_trigger`] and [`Bots::delete_trigger`], with [`Bots::trigger_write`] for their state
+//!   (`bots_trigger_store.rs`).
 //! - Bot page, memory timeline: [`Bots::memory`] after [`Bots::load_memory`].
 //! - New bot form: the view keeps a [`NewBot`](super::bots_rows::NewBot) draft and calls [`Bots::create`].
 //!   While it sends, [`Bots::creating`] is [`WriteState::Sending`]. It ends with [`BotsEvent::Created`] or
@@ -29,7 +32,7 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use gpui_kit::{Context, EventEmitter, Task};
-use nexus_client::bot_triggers::{self, BotTriggerRequest};
+use nexus_client::bot_triggers::{self, BotTrigger, BotTriggerRequest};
 use nexus_client::bots::{self, Bot, BotMemoryItem, BotRun};
 use nexus_desktop_services::gateway_call::{DetailedRequest, Verb};
 use serde_json::Value;
@@ -44,6 +47,8 @@ pub use chat::Chat;
 
 #[path = "bots_edit.rs"]
 mod edit;
+#[path = "bots_trigger_store.rs"]
+mod trigger_store;
 
 /// The Gateway calls the bots model makes, for the account it reads. Paths come from `nexus_client::bots`. The
 /// window's account Gateway answers them; tests use a fake.
@@ -122,6 +127,9 @@ pub enum BotsEvent {
     DeleteFailed { id: String, error: String },
     /// Bot `id`'s chat was read, or a message to it was sent or failed ([`Bots::chat`], [`Bots::sending`]).
     Chat(String),
+    /// Bot `id`'s triggers were read, or one was saved, turned on or off, or deleted, or that failed
+    /// ([`Bots::triggers`], [`Bots::trigger_write`]).
+    Triggers(String),
 }
 
 /// What a running call is for. A new call for the same thing replaces the old one, which stops.
@@ -139,6 +147,8 @@ enum Call {
     Send(String),
     /// The wait before a live chat is read again.
     Follow(String),
+    Triggers(String),
+    TriggerWrite(String),
 }
 
 /// One window's bots for one organization.
@@ -156,6 +166,8 @@ pub struct Bots {
     saving: HashMap<String, WriteState>,
     chats: HashMap<String, Load<Chat>>,
     sending: HashMap<String, WriteState>,
+    triggers: HashMap<String, Load<Vec<BotTrigger>>>,
+    trigger_writes: HashMap<String, WriteState>,
     calls: HashMap<Call, Task<()>>,
 }
 

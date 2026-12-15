@@ -45,6 +45,8 @@ pub struct ScheduleEditor {
     draft: ScheduleDraft,
     /// This computer's time zone (IANA).
     local: String,
+    /// The bot's runs an hour: a schedule above it can't be saved.
+    cap: usize,
     at: Entity<InputState>,
     cron: Entity<InputState>,
     day: Entity<InputState>,
@@ -75,6 +77,7 @@ impl ScheduleEditor {
         let mut editor = Self {
             draft: ScheduleDraft::new(local),
             local: local.to_string(),
+            cap: RUNS_PER_HOUR,
             at,
             cron,
             day,
@@ -82,6 +85,11 @@ impl ScheduleEditor {
         };
         editor.set(ScheduleDraft::new(local), window, cx);
         editor
+    }
+
+    /// The bot's own runs an hour, when it is not the default.
+    pub fn set_cap(&mut self, cap: usize) {
+        self.cap = cap;
     }
 
     /// The schedule as the fields hold it now.
@@ -210,7 +218,7 @@ impl Render for ScheduleEditor {
             )
             .on_click(cx.listener(move |this, _, window, cx| this.switch_mode(mode, window, cx)))
         }));
-        let checked = draft.check(RUNS_PER_HOUR);
+        let checked = draft.check(self.cap);
         let wrong = checked.as_ref().err().and_then(|error| error.part());
         let said = match &checked {
             Ok(cron) => {

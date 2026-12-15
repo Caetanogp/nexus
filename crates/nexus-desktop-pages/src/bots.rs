@@ -17,6 +17,9 @@ use nexus_desktop_services::clock::now_ms;
 use nexus_desktop_ui::facet::{Look, facet};
 use nexus_desktop_ui::floating_dock::{DockHeight, floating_dock};
 
+#[path = "bots_overview.rs"]
+mod overview;
+
 use super::{palette, ui};
 use crate::palette::Palette;
 
@@ -47,6 +50,8 @@ pub struct BotPage {
     composer: Option<BotComposer>,
     /// The box's height at the last frame: the chat leaves that much room under its end.
     dock_height: DockHeight,
+    /// Overview's When it runs, made on its first draw (`bots_overview.rs`).
+    schedules: Option<Entity<overview::BotSchedules>>,
     _watch: Subscription,
 }
 
@@ -72,6 +77,7 @@ impl BotPage {
             tab: Tab::default(),
             composer: None,
             dock_height: DockHeight::default(),
+            schedules: None,
             _watch: watch,
         }
     }
@@ -343,9 +349,7 @@ impl Render for BotPage {
         let problems: Vec<_> = problems.collect();
         let body = match self.tab {
             Tab::Chat => self.render_chat(&bot, window, cx).into_any_element(),
-            Tab::Overview => self
-                .render_intro(&bot, Some("Its runs, triggers and limits come here next."), palette)
-                .into_any_element(),
+            Tab::Overview => self.render_overview(&bot, window, cx),
         };
         v_flex()
             .id("bot-page")
