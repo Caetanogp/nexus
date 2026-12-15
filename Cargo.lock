@@ -6038,6 +6038,7 @@ dependencies = [
  "nexus-cloud",
  "nexus-credentials",
  "nexus-desktop-agents",
+ "nexus-desktop-composer",
  "nexus-desktop-core",
  "nexus-desktop-gateway",
  "nexus-desktop-keep-awake",

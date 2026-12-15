@@ -14,7 +14,7 @@
 //! - A bot's "…" menu, in its row and its page's head: the rows from `bots_menu::offer`; [`Bots::rename`] and
 //!   [`Bots::delete`] (`bots_edit.rs`).
 //! - Bot page, Chat: [`Bots::chat`] after [`Bots::open_chat`]; [`Bots::send`] and [`Bots::sending`] for the box
-//!   (`bots_chat.rs`).
+//!   (`bots_chat.rs`), and [`compose::composing`] for what the box can do now.
 //! - Bot page, memory timeline: [`Bots::memory`] after [`Bots::load_memory`].
 //! - New bot form: the view keeps a [`NewBot`](super::bots_rows::NewBot) draft and calls [`Bots::create`].
 //!   While it sends, [`Bots::creating`] is [`WriteState::Sending`]. It ends with [`BotsEvent::Created`] or
@@ -38,6 +38,8 @@ use super::bots_rows::{NewBot, NewBotError, Sidebar, Status, sidebar, status};
 
 #[path = "bots_chat.rs"]
 pub mod chat;
+#[path = "bots_compose.rs"]
+pub mod compose;
 pub use chat::Chat;
 
 #[path = "bots_edit.rs"]

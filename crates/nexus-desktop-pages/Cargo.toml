@@ -26,6 +26,7 @@ nexus-desktop-core = { path = "../nexus-desktop-core" }
 nexus-desktop-ui = { path = "../nexus-desktop-ui" }
 nexus-desktop-services = { path = "../nexus-desktop-services" }
 nexus-desktop-models = { path = "../nexus-desktop-models" }
+nexus-desktop-composer = { path = "../nexus-desktop-composer" }
 nexus-desktop-agents = { path = "../nexus-desktop-agents" }
 nexus-desktop-voice = { path = "../nexus-desktop-voice" }
 nexus-desktop-keep-awake = { path = "../nexus-desktop-keep-awake" }
