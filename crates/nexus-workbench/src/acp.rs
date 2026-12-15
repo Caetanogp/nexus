@@ -1787,10 +1787,13 @@ impl Protocol for Driver {
                 text,
                 person: false,
                 images,
+                ..
             } if images.is_empty() && self.steering.supports_steering() && (self.running || self.own_turn) => {
                 self.steer(SteerOrigin::Notice, text)
             }
-            Say::Steer { text, images, person } if self.running => {
+            Say::Steer {
+                text, images, person, ..
+            } if self.running => {
                 let queued = crate::driver::QueuedTurn::steer(person, &text);
                 self.waiting.push((text, images));
                 vec![Out::TurnQueued(queued)]

@@ -265,6 +265,8 @@ pub enum Say {
         text: String,
         images: Vec<Image>,
         person: bool,
+        /// Desktop settings authority attached to this exact message by Workbench.
+        mcp_setup: Option<String>,
     },
     /// A linked session's message or inbox nudge. Its refusal leaves the message in the inbox.
     LinkedSteer {
@@ -326,6 +328,8 @@ pub enum Say {
 #[derive(Debug, Clone, PartialEq)]
 pub enum QueuedTurn {
     Person,
+    /// An input Codex itself queued ahead of Workbench's held inputs.
+    RetriedSteer(Option<String>),
     Notice(String),
 }
 

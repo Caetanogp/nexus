@@ -278,6 +278,7 @@ async fn a_deferred_interrupt_waits_for_its_prompt_after_an_older_steer() {
                     text: "older steer".into(),
                     images: vec![],
                     person: false,
+                    mcp_setup: None,
                 },
             );
             let prompt = if seq.is_none() {

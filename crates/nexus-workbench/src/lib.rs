@@ -5007,6 +5007,7 @@ impl Workbench {
                 text: said,
                 images: images.clone(),
                 person: true,
+                mcp_setup: None,
             }
         } else {
             Say::User {
@@ -5266,7 +5267,10 @@ impl Workbench {
     ) -> Result<bool> {
         use steered_notices::TurnCause;
         let turn_id = format!("turn_{}", short_id());
-        let mcp_setup = (person && seq.is_some()).then(app_actions::mcp::direct_input).flatten();
+        let mcp_setup = match cause {
+            TurnCause::RetriedSteer(authority) => authority.map(str::to_owned),
+            _ => (person && seq.is_some()).then(app_actions::mcp::direct_input).flatten(),
+        };
         // Nexus's notice (`steer_notice`): logged as a `Notice` once a turn took it, before the agent gets it. A refused
         // one leaves no row, and the agent's first events come after it.
         let notice_text = match (&say, person, seq) {
@@ -5367,7 +5371,15 @@ impl Workbench {
                         SteerSource::Linked
                     };
                     state.steering.insert(seq, source);
-                    let first_in_line = state.line_up(Some(seq), Say::Steer { text, images, person });
+                    let first_in_line = state.line_up(
+                        Some(seq),
+                        Say::Steer {
+                            text,
+                            images,
+                            person,
+                            mcp_setup,
+                        },
+                    );
                     (false, false, Some((seq, first_in_line)), None)
                 }
                 // A notice joins the running turn without opening a new turn or changing the person's halt.
@@ -5414,7 +5426,9 @@ impl Workbench {
                     if first {
                         state.paused = false;
                         state.turns.push_front(turn);
-                    } else if notice && let Some(at) = state.turns.iter().position(|turn| turn.held.is_some()) {
+                    } else if (notice || matches!(cause, TurnCause::RetriedSteer(_)))
+                        && let Some(at) = state.turns.iter().position(|turn| turn.held.is_some())
+                    {
                         state.turns.insert(at, turn);
                     } else {
                         state.paused |= park_message && !has_open_turn;
@@ -5597,13 +5611,13 @@ impl Workbench {
 
     /// Rewrites the queued message numbered `seq` before the agent gets it. Its images stay.
     pub fn queue_edit(&self, thread_id: &str, seq: i64, text: &str) -> Result<()> {
-        self.queue_edit_as(thread_id, seq, text, "", Vec::new())
+        self.queue_edit_as(thread_id, seq, text, "", Vec::new(), None)
     }
 
     /// [`Workbench::queue_edit`] that also adds `images` to the message's own, as the person attached them while
     /// rewriting it in the composer.
     pub fn queue_edit_adding(&self, thread_id: &str, seq: i64, text: &str, images: Vec<Image>) -> Result<()> {
-        self.queue_edit_as(thread_id, seq, text, "", images)
+        self.queue_edit_as(thread_id, seq, text, "", images, None)
     }
 
     /// [`Workbench::queue_edit`] for another session's message: the agent gets `lead` (who wrote it and how to
@@ -5616,6 +5630,7 @@ impl Workbench {
         text: &str,
         lead: &str,
         added: Vec<Image>,
+        desktop_authority: Option<String>,
     ) -> Result<()> {
         let text = text.trim_end();
         if commands::native_name(text).is_some() {
@@ -5634,7 +5649,8 @@ impl Workbench {
             }
             // The rewrite is saved: it holds the queue no longer (`queue_hold.rs`).
             state.turns[at].editing = false;
-            state.turns[at].mcp_setup = None;
+            let turn = &mut state.turns[at];
+            turn.mcp_setup = if turn.person { desktop_authority } else { None };
         }
         // The rewritten text no longer holds the results said in front of it.
         self.release_message(thread_id, seq);
@@ -5727,6 +5743,7 @@ impl Workbench {
                     text,
                     images,
                     person: true,
+                    mcp_setup: queued.mcp_setup,
                 },
             )
         };
@@ -5764,6 +5781,7 @@ impl Workbench {
             text: text.into(),
             images: vec![],
             person: false,
+            mcp_setup: None,
         };
         // `begin_turn_if` logs the `Notice` row once a turn took it.
         if !self.begin_turn_if(

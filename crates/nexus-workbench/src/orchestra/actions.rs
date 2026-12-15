@@ -73,7 +73,12 @@ pub(crate) async fn call(
         ),
         DO => {
             let origin = grant
-                .filter(|_| args.get("id").and_then(Value::as_str) == Some(app_actions::mcp::ADD))
+                .filter(|_| {
+                    matches!(
+                        args.get("id").and_then(Value::as_str),
+                        Some(app_actions::mcp::ADD | app_actions::mcp::STATUS)
+                    )
+                })
                 .and_then(|grant| app_actions::mcp::origin(workbench, caller, grant));
             let workbench = workbench.clone();
             let caller = caller.to_string();

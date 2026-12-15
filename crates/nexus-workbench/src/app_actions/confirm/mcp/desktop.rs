@@ -60,7 +60,7 @@ impl Action {
         origin: Option<&Origin>,
         args: &Value,
     ) -> Value {
-        let Some(grant) = grant else {
+        let (Some(grant), Some(origin)) = (grant, origin) else {
             return Status::Unavailable.response(None);
         };
         let Some(store) = wb.inner.host.mcp_setup() else {
@@ -74,12 +74,12 @@ impl Action {
         };
         let one_argument = |name: &str| args.as_object().filter(|args| args.len() == 1)?.get(name)?.as_str();
         let result = match self {
-            Action::Add => origin
-                .ok_or(Error::Unavailable)
-                .and_then(|origin| owner.propose(origin, one_argument("definition").ok_or(Error::Invalid)?)),
+            Action::Add => one_argument("definition")
+                .ok_or(Error::Invalid)
+                .and_then(|text| owner.propose(origin, text)),
             Action::Status => one_argument("request")
                 .ok_or(Error::Invalid)
-                .and_then(|id| owner.status(id)),
+                .and_then(|id| owner.status(origin, id)),
         };
         result.unwrap_or_else(|error| Status::from_error(&error).response(None))
     }
@@ -190,7 +190,7 @@ struct Session<'a> {
 }
 
 impl Session<'_> {
-    fn record(&self) -> Result<crate::store::ThreadRecord, Error> {
+    fn bound_record(&self) -> Result<crate::store::ThreadRecord, Error> {
         let record = self.wb.record(self.caller).map_err(|_| Error::Unavailable)?;
         let current = self.wb.live(self.caller).and_then(|live| live.state().grant.clone());
         if current.is_none_or(|grant| {
@@ -199,11 +199,31 @@ impl Session<'_> {
             || record.summary.parent_thread_id.is_some()
             || record.summary.side_chat
             || record.summary.archived
-            || !record.summary.orchestration
         {
             return Err(Error::Unavailable);
         }
         Ok(record)
+    }
+
+    fn record(&self) -> Result<crate::store::ThreadRecord, Error> {
+        let record = self.bound_record()?;
+        if !record.summary.orchestration {
+            return Err(Error::Unavailable);
+        }
+        Ok(record)
+    }
+
+    fn origin_run(&self, origin: &Origin) -> Result<Arc<crate::Live>, Error> {
+        if origin.authority != self.store.authority() {
+            return Err(Error::Unavailable);
+        }
+        self.wb.live(self.caller).ok_or(Error::Unavailable)
+    }
+
+    fn origin_is_current(&self, origin: &Origin, state: &crate::LiveState, binding: &Binding) -> bool {
+        origin.matches(state, self.run)
+            && self.store.is_current(&binding.account, &binding.scope)
+            && self.wb.in_scope(&binding.scope)
     }
 
     fn context_for(&self, target: Target) -> Result<(Access, Binding), Error> {
@@ -245,15 +265,12 @@ impl Session<'_> {
             proposal::Endpoint::Http { url, header_names } => Endpoint::Http { url, header_names },
         };
         let runtime = tokio::runtime::Handle::try_current().map_err(|_| Error::Unavailable)?;
-        if origin.authority != self.store.authority() {
-            return Err(Error::Unavailable);
-        }
+        let live = self.origin_run(origin)?;
         let now = Instant::now();
         let prepared = super::Pending::prepare(self, Definition { name, endpoint }, now)?;
-        let live = self.wb.live(self.caller).ok_or(Error::Unavailable)?;
         let timeout = {
             let state = live.state();
-            if !origin.matches(&state, self.run) {
+            if !self.origin_is_current(origin, &state, &prepared.binding) {
                 return Err(Error::Unavailable);
             }
             self.wb.app_requests().enqueue_add(prepared, Instant::now())?
@@ -270,25 +287,26 @@ impl Session<'_> {
         Ok(answer)
     }
 
-    fn status(&self, id: &str) -> Result<Value, Error> {
+    fn status(&self, origin: &Origin, id: &str) -> Result<Value, Error> {
         let context = change_context(self)?;
+        let live = self.origin_run(origin)?;
+        let state = live.state();
+        if !self.origin_is_current(origin, &state, &context) {
+            return Err(Error::Unavailable);
+        }
         let mut requests = self.wb.app_requests();
         requests.remove_expired(Instant::now());
-        let status = if let Some(pending) = requests
+        let status = if requests
             .additions
             .iter()
-            .find(|pending| pending.request.id == id && context.same_target(&pending.binding))
+            .any(|pending| pending.request.id == id && context.same_run(&pending.binding))
         {
-            Some(if pending.binding.run == context.run {
-                Status::Pending
-            } else {
-                Status::Unavailable
-            })
+            Some(Status::Pending)
         } else {
             requests
                 .mcp_results
                 .iter()
-                .find(|receipt| receipt.id == id && context.same_target(&receipt.binding))
+                .find(|receipt| receipt.id == id && context.same_run(&receipt.binding))
                 .map(|receipt| receipt.status)
         };
         Ok(status.map_or_else(
@@ -405,7 +423,9 @@ impl Workbench {
             run: &binding.run,
             store,
         };
-        owner.record().map_err(|error| Status::from_error(&error).message())?;
+        owner
+            .bound_record()
+            .map_err(|error| Status::from_error(&error).message())?;
         let decision = if approve { Decision::Approve } else { Decision::Decline };
         let outcome = Answer { id: &id, decision }
             .apply(&self.inner.app_requests, &binding, &mut owner, Instant::now())
@@ -442,7 +462,7 @@ impl Workbench {
             run: &binding.run,
             store,
         };
-        if !owner.store.is_current(&binding.account, &binding.scope) || owner.record().is_err() {
+        if !owner.store.is_current(&binding.account, &binding.scope) || owner.bound_record().is_err() {
             return;
         }
         // Use this exact live process throughout, including any queued delivery.
@@ -457,6 +477,7 @@ impl Workbench {
             text: text.clone(),
             images: vec![],
             person: false,
+            mcp_setup: None,
         };
         let sent = self.begin_turn_if(
             caller,

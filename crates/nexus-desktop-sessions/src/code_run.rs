@@ -1716,7 +1716,12 @@ impl CodeRunner {
 
     /// Rewrite a queued message before the agent reads it.
     pub fn queue_edit(&self, thread_id: String, seq: i64, text: String) {
-        self.run(move |api| async move { api.queue_edit(thread_id, seq, text).await.map(|()| None) });
+        let authority = self.host.mcp_setup.authority();
+        self.run(move |api| async move {
+            nexus_workbench::app_actions::mcp::with_desktop_input(authority, api.queue_edit(thread_id, seq, text))
+                .await
+                .map(|()| None)
+        });
     }
 
     /// Move a queued message just before the queued message `before`, or last when `before` is None.

@@ -462,7 +462,9 @@ impl Protocol for Driver {
         };
         match say {
             Say::LinkedSteer { seq, .. } => vec![Out::LinkedSteer { seq, taken: false }],
-            Say::Steer { text, images, person } if self.running => {
+            Say::Steer {
+                text, images, person, ..
+            } if self.running => {
                 let queued = crate::driver::QueuedTurn::steer(person, &text);
                 self.waiting.push((text, images));
                 vec![Out::TurnQueued(queued)]
@@ -786,6 +788,7 @@ mod tests {
             text: text.into(),
             images: Vec::new(),
             person,
+            mcp_setup: None,
         };
         assert_eq!(
             nexus.say(steer("a notice", false)),

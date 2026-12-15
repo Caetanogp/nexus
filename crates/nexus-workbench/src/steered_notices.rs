@@ -14,6 +14,7 @@ pub(super) enum NoticeKind {
 #[derive(Clone, Copy)]
 pub(super) enum TurnCause<'a> {
     Ordinary,
+    RetriedSteer(Option<&'a str>),
     Own,
     Notice(NoticeKind),
     QueuedNotice(&'a str),
@@ -61,7 +62,10 @@ pub(super) fn admission(state: &crate::LiveState, person_message: bool, cause: T
     let park_message = person_message && notice_holds;
     let has_open_turn = !state.turns.is_empty() && !state.paused;
     let continues_notice = matches!(cause, TurnCause::Notice(_)) && notice_holds && !has_open_turn;
-    let automatic = matches!(cause, TurnCause::Own | TurnCause::QueuedNotice(_));
+    let automatic = matches!(
+        cause,
+        TurnCause::Own | TurnCause::QueuedNotice(_) | TurnCause::RetriedSteer(_)
+    );
     Admission {
         park_message,
         has_open_turn,
@@ -139,7 +143,7 @@ impl SteeredNotices {
             false
         });
         match cause {
-            TurnCause::Ordinary => false,
+            TurnCause::Ordinary | TurnCause::RetriedSteer(_) => false,
             TurnCause::Own => {
                 // Without a matching receipt, the new turn can settle without waiting for another notice.
                 // A late exact receipt restores the holds for other notices this turn could still leave unread.
@@ -284,6 +288,7 @@ impl crate::Workbench {
         use crate::driver::QueuedTurn;
         let (person, cause) = match &queued {
             QueuedTurn::Person => (true, TurnCause::Ordinary),
+            QueuedTurn::RetriedSteer(authority) => (true, TurnCause::RetriedSteer(authority.as_deref())),
             QueuedTurn::Notice(text) => (false, TurnCause::QueuedNotice(text)),
         };
         self.begin_turn_if(id, live, false, None, None, person, |_| true, cause)?;

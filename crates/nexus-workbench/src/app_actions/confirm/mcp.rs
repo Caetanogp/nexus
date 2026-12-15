@@ -92,8 +92,12 @@ impl Binding {
             && self.device == other.device
     }
 
+    fn same_run(&self, other: &Self) -> bool {
+        self.same_target(other) && self.run == other.run
+    }
+
     fn same_review(&self, other: &Self) -> bool {
-        self.same_target(other) && self.run == other.run && self.revision == other.revision
+        self.same_run(other) && self.revision == other.revision
     }
 }
 

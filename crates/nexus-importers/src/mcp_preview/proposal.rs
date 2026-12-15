@@ -138,9 +138,7 @@ fn validate_proposed_command(command: &str, args: &[String]) -> Result<(), Error
                 | "--netrc"
                 | "--netrc-file"
                 | "--netrc-optional"
-        ) || name.starts_with("-H")
-            || name.starts_with("-u")
-            || name.starts_with("-U")
+        ) || ambiguous_short_option(command, name, word.contains('='))
             || (!value.is_empty() && variable(name))
             || (word.contains("://") && word.contains('?'))
         {
@@ -148,6 +146,24 @@ fn validate_proposed_command(command: &str, args: &[String]) -> Result<(), Error
         }
     }
     Ok(())
+}
+
+// A sub-option can take its argument from the rest of the token or the next
+// argv entry. Only accept recognized bundles of argument-free switches.
+fn ambiguous_short_option(command: &str, name: &str, attached: bool) -> bool {
+    let Some(short) = name.strip_prefix('-').filter(|name| !name.starts_with('-')) else {
+        return false;
+    };
+    if attached || matches!(short, "H" | "u" | "U" | "b" | "E") {
+        return true;
+    }
+    if short.len() <= 1 || short.bytes().all(|byte| byte.is_ascii_digit()) {
+        return false;
+    }
+    let executable = std::path::Path::new(command)
+        .file_name()
+        .and_then(std::ffi::OsStr::to_str);
+    !(matches!(executable, Some("curl" | "curl.exe")) && short.bytes().all(|switch| b"fsSLvq".contains(&switch)))
 }
 
 #[cfg(test)]
@@ -190,6 +206,16 @@ mod tests {
     }
 
     #[test]
+    fn accepts_common_noncredential_options() {
+        for input in [
+            r#"{"type":"stdio","name":"docs","command":"curl","args":["-fsSL","https://example.com/mcp"]}"#,
+            r#"{"type":"stdio","name":"docs","command":"npx","args":["-y","docs"]}"#,
+        ] {
+            assert!(parse(input).is_ok());
+        }
+    }
+
+    #[test]
     fn refuses_conflicts_duplicates_and_credentials_without_echoing_input() {
         for input in [
             r#"{"type":"stdio","name":"docs","command":"docs","command":"private-value"}"#,
@@ -202,6 +228,9 @@ mod tests {
             r#"{"type":"stdio","name":"docs","command":"docs","args":["-u","alice:private-value"]}"#,
             r#"{"type":"stdio","name":"docs","command":"docs","args":["-ualice:private-value"]}"#,
             r#"{"type":"stdio","name":"docs","command":"docs","args":["-Ualice:private-value"]}"#,
+            r#"{"type":"stdio","name":"docs","command":"curl","args":["-su","alice:private-value","https://example.com/mcp"]}"#,
+            r#"{"type":"stdio","name":"docs","command":"curl","args":["-sualice:private-value","https://example.com/mcp"]}"#,
+            r#"{"type":"stdio","name":"docs","command":"curl","args":["-fsS=private-value","https://example.com/mcp"]}"#,
             r#"{"type":"stdio","name":"docs","command":"docs","args":["--proxy-user","alice:private-value"]}"#,
             r#"{"type":"stdio","name":"docs","command":"docs","args":["-H","X-Custom: private-value"]}"#,
             r#"{"type":"stdio","name":"docs","command":"env","args":["CUSTOM=private-value","docs"]}"#,

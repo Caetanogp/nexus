@@ -617,3 +617,166 @@ async fn protocol_schedules_each_timeout_even_when_a_summary_sweeps_both() {
     }
     clock.abort();
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn status_requires_a_trusted_turn_and_the_original_run() {
+    let (_root, wb, api, store, project) = fixture();
+    let authority = Some(store.authority().to_owned());
+    let session = with_desktop_input(
+        authority.clone(),
+        wb.create_thread(request(&project, PermissionMode::Default)),
+    )
+    .await
+    .expect("direct run");
+    let id = &session.id;
+    let client = Client::for_run(&wb, id).await;
+    let proposal = client.propose(EXAMPLE).await;
+    assert_eq!(client.status(&proposal).await["status"], "pending");
+    api.call("wb_send", json!({"threadId": id, "text": "wire steer", "images": []}))
+        .await
+        .expect("same process took the wire input");
+    assert_eq!(client.status(&proposal).await["status"], "unavailable");
+    assert!(client.status(&proposal).await.get("request").is_none());
+
+    finish_turn(&wb, id).await;
+    with_desktop_input(authority.clone(), wb.send(id, "status from Desktop"))
+        .await
+        .expect("second Desktop turn");
+    let card = wb.app_action_requests(id).remove(0);
+    let consent = wb.displayed_mcp_consent(id, &card).expect("displayed");
+    wb.answer_mcp_setup(consent, false).expect("declined");
+    assert_eq!(client.status(&proposal).await["status"], "declined");
+
+    wb.stop(id).expect("retire the old run");
+    with_desktop_input(authority, wb.send(id, "start a replacement Desktop run"))
+        .await
+        .expect("replacement run");
+    let replacement = Client::for_run(&wb, id).await;
+    let status = replacement.status(&proposal).await;
+    assert_eq!(status["status"], "unavailable");
+    assert!(status.get("request").is_none());
+    assert_eq!(replacement.propose(EXAMPLE).await["status"], "pending");
+    wb.stop(id).expect("stop replacement");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn queued_edits_use_the_rewrites_origin() {
+    let (_root, wb, api, store, project) = fixture();
+    let authority = Some(store.authority().to_owned());
+    let session = with_desktop_input(
+        authority.clone(),
+        wb.create_thread(request(&project, PermissionMode::Default)),
+    )
+    .await
+    .expect("direct run");
+    let id = &session.id;
+    let client = Client::for_run(&wb, id).await;
+    let live = wb.live(id).expect("original process");
+    let tail_seq = || live.state().turns.back().and_then(|t| t.seq).expect("queued input");
+    let find = || client.tool("find_app_action", json!({"query": "mcp.add"}));
+
+    api.call(
+        "wb_send",
+        json!({"threadId": id, "text": "queued wire input", "images": [], "queued": true}),
+    )
+    .await
+    .expect("queue from IPC");
+    with_desktop_input(
+        authority.clone(),
+        api.queue_edit(id.clone(), tail_seq(), "Desktop rewrite".into()),
+    )
+    .await
+    .expect("trusted local edit across the blocking boundary");
+    finish_turn(&wb, id).await;
+    assert_eq!(find().await["actions"][0]["id"], ADD);
+
+    with_desktop_input(
+        authority.clone(),
+        api.send_files_as(id, "Desktop queue", vec![], vec![], true),
+    )
+    .await
+    .expect("trusted queued input");
+    with_desktop_input(
+        authority,
+        api.call(
+            "wb_queue_edit",
+            json!({"threadId": id, "seq": tail_seq(), "text": "IPC rewrite", "images": []}),
+        ),
+    )
+    .await
+    .expect("even an in-process call uses the wire route's provenance");
+    finish_turn(&wb, id).await;
+    assert_eq!(client.propose(EXAMPLE).await["status"], "unavailable");
+    wb.stop(id).expect("stop");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn declined_displayed_card_after_turning_off_orchestration() {
+    let (_root, wb, _, store, project) = fixture();
+    let session = with_desktop_input(
+        Some(store.authority().to_owned()),
+        wb.create_thread(request(&project, PermissionMode::Default)),
+    )
+    .await
+    .expect("direct run");
+    let id = &session.id;
+    let client = Client::for_run(&wb, id).await;
+    let proposal = client.propose(EXAMPLE).await;
+    let card = wb.app_action_requests(id).remove(0);
+    wb.update(
+        id,
+        crate::ThreadPatch {
+            orchestration: Some(false),
+            ..Default::default()
+        },
+    )
+    .expect("turn off orchestration");
+    assert_eq!(client.propose(EXAMPLE).await["status"], "unavailable");
+    let consent = wb.displayed_mcp_consent(id, &card).expect("card remains dismissible");
+    assert_eq!(
+        wb.answer_mcp_setup(consent, false).expect("declined")["status"],
+        "declined"
+    );
+    assert!(wb.app_action_requests(id).is_empty());
+    assert!(store.saved().is_empty());
+    assert_eq!(
+        notices(&wb, id, proposal["request"].as_str().expect("pending id")).len(),
+        1
+    );
+    wb.stop(id).expect("stop");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn provider_retries_take_their_own_origin_ahead_of_held_messages() {
+    let (_root, wb, api, store, project) = fixture();
+    let authority = Some(store.authority().to_owned());
+    let session = wb
+        .create_thread(request(&project, PermissionMode::Default))
+        .await
+        .expect("outside run");
+    let id = &session.id;
+    let client = Client::for_run(&wb, id).await;
+    with_desktop_input(
+        authority.clone(),
+        api.send_files_as(id, "held Desktop input", vec![], vec![], true),
+    )
+    .await
+    .expect("held input");
+    let live = wb.live(id).expect("same process");
+    for retry in [None, authority] {
+        wb.handle(
+            id,
+            &live,
+            crate::driver::Out::TurnQueued(crate::driver::QueuedTurn::RetriedSteer(retry)),
+        )
+        .expect("reserve the provider's next input");
+    }
+
+    finish_turn(&wb, id).await;
+    assert_eq!(client.propose(EXAMPLE).await["status"], "unavailable");
+    finish_turn(&wb, id).await;
+    assert_eq!(client.propose(EXAMPLE).await["status"], "pending");
+    finish_turn(&wb, id).await;
+    assert_eq!(client.propose(EXAMPLE_STDIO).await["status"], "pending");
+    wb.stop(id).expect("stop");
+}

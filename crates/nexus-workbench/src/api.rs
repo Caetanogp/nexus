@@ -2747,7 +2747,8 @@ impl Api {
     /// Rewrites a queued message before the agent reads it.
     pub async fn queue_edit(&self, thread_id: String, seq: i64, text: String) -> Result<()> {
         let wb = self.wb.clone();
-        blocking(move || wb.queue_edit(&thread_id, seq, &text)).await
+        let authority = crate::app_actions::mcp::direct_input();
+        blocking(move || wb.queue_edit_as(&thread_id, seq, &text, "", Vec::new(), authority)).await
     }
 
     /// [`Api::queue_edit`] with what the rewrite added: `images` join the message's own, and `files` are saved on this
