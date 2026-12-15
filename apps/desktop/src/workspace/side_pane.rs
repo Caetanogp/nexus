@@ -1154,8 +1154,8 @@ impl Workspace {
             Ok(place) => place.agent_drives(),
             Err(_) => false,
         };
-        // A cloud machine's addresses are the machine's own: its browser opens only what Preview forwards.
-        let url = url.filter(|_| place.as_ref().is_ok_and(Place::checks_servers));
+        // A cloud machine's or a server's addresses open through a forward to it (`server_preview.rs`).
+        let url = url.filter(|_| place.is_ok());
         let managed = agent || matches!(&self.view, View::Code(view) if view.id == key);
         let browser = cx.new(|cx| {
             let mut browser = Browser::new(key.clone(), place.ok(), profile, url, window, cx);

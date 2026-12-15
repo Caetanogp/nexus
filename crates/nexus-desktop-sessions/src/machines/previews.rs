@@ -31,9 +31,21 @@ impl Machines {
         .flatten()
     }
 
-    /// The port on this computer that reaches `port` on server `machine`: a live forward's, else a new one. Run it on
-    /// the app's Tokio runtime: it starts `ssh` and waits until the forward accepts.
+    /// Whether a session on `machine` opens its `localhost` addresses through a forward to the machine: a server's,
+    /// or a cloud machine's.
+    pub fn forwards_previews(&self, machine: &str) -> bool {
+        self.is_server(machine) || self.is_cloud(machine)
+    }
+
+    /// The port on this computer that reaches `port` on `machine`: a live forward's, else a new one. A server's
+    /// forwards are kept here; a cloud machine's are the cloud machines' (`Cloud::preview`). Run it on the app's Tokio
+    /// runtime: it starts `ssh` and waits until the forward accepts.
     pub async fn preview(&self, machine: &str, port: u16) -> Result<u16, String> {
+        if self.is_cloud(machine) {
+            let cloud = self.cloud_machines().ok_or_else(|| super::NOT_HERE.to_string())?;
+            let address = cloud.preview(machine, port).await?;
+            return local_port(&address).ok_or_else(|| "The preview address is invalid.".to_string());
+        }
         let target = self
             .server_target(machine)
             .ok_or_else(|| "This server is no longer in your servers.".to_string())?;
@@ -48,6 +60,7 @@ impl Machines {
     }
 
     /// Closes the forwards to server `machine`, or to every server.
+    /// A cloud machine's forwards close with the machine (`Cloud`), not here.
     pub(super) fn close_previews(&self, machine: Option<&str>) {
         let closed: Vec<Arc<Forwards>> = match self.previews.lock() {
             Ok(mut previews) => match machine {
@@ -63,10 +76,52 @@ impl Machines {
     }
 }
 
+/// The port of a cloud forward's address, `http://127.0.0.1:<port>`.
+fn local_port(address: &str) -> Option<u16> {
+    address
+        .strip_prefix("http://127.0.0.1:")
+        .map(|rest| rest.trim_end_matches('/'))
+        .and_then(|port| port.parse().ok())
+        .filter(|port| *port != 0)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::machines::tests::{Fake, machines, settings};
+
+    #[test]
+    fn a_cloud_forwards_address_names_its_port_here() {
+        assert_eq!(local_port("http://127.0.0.1:41234"), Some(41234));
+        assert_eq!(local_port("http://127.0.0.1:41234/"), Some(41234));
+        for bad in [
+            "http://127.0.0.1:0",
+            "http://127.0.0.1:x",
+            "http://localhost:3000",
+            "",
+            "41234",
+        ] {
+            assert_eq!(local_port(bad), None, "{bad:?}");
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_cloud_machines_previews_go_through_the_cloud_machines() {
+        let machines = machines(&Fake::new(nexus_workbench::api::PROTOCOL));
+        let mut saved = settings(&[("c1", "cloud")]);
+        saved.machines[0].kind = "cloud".into();
+        machines.sync(&saved);
+        assert!(machines.is_cloud("c1"));
+        assert!(!machines.is_server("c1"));
+        assert!(machines.forwards_previews("c1"));
+        // No SSH forward of its own: the cloud machines hold it, and they do not run here yet.
+        assert_eq!(
+            machines.preview("c1", 3000).await,
+            Err(crate::machines::NOT_HERE.to_string())
+        );
+        assert!(machines.previews.lock().is_ok_and(|previews| previews.is_empty()));
+        machines.shutdown();
+    }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn only_a_server_gets_previews_and_they_close_with_it() {
@@ -75,6 +130,8 @@ mod tests {
         assert_eq!(machines.server_name("m1").as_deref(), Some("m1"));
         assert!(machines.is_server("m1"));
         assert!(!machines.is_server("m2"));
+        assert!(machines.forwards_previews("m1"));
+        assert!(!machines.forwards_previews("m2"));
         assert_eq!(
             machines.server_target("m1"),
             Some(Target::Ssh {

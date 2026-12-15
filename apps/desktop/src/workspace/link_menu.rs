@@ -55,11 +55,16 @@ impl Workspace {
         let session = match &self.view {
             // ChatBrowser registers a local preview target for Gateway chats too.
             View::Chat => Some(Session::Local),
-            View::Code(view) if !view.is_draft() => Some(if crate::machines::get().machine_of(&view.id).is_some() {
-                Session::Remote
-            } else {
-                Session::Local
-            }),
+            // A server's or a cloud machine's session opens its `localhost` through a forward (`server_preview.rs`).
+            View::Code(view) if !view.is_draft() => {
+                let machines = crate::machines::get();
+                let forwards = |machine: String| machines.forwards_previews(&machine);
+                Some(if machines.machine_of(&view.id).is_none_or(forwards) {
+                    Session::Local
+                } else {
+                    Session::Remote
+                })
+            }
             _ => None,
         };
         let ui = self.gateway.site_url();

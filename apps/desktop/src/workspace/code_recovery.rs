@@ -292,8 +292,10 @@ impl Workspace {
         let scope = self.code_scope.clone();
         let machines = self.machine_source.clone();
         let machine = machines.machine_of(&id);
-        // This computer's dev servers, or a server's through an SSH forward (`auto_preview.rs`); not a cloud machine's.
-        let local_preview = machine.as_deref().is_none_or(|machine| machines.is_server(machine));
+        // This computer's dev servers, or a server's or a cloud machine's through an SSH forward (`auto_preview.rs`).
+        let local_preview = machine
+            .as_deref()
+            .is_none_or(|machine| machines.forwards_previews(machine));
         let local = self.code.as_ref().map(CodeStore::reader);
         let last_seq = view.last_seq;
         let loaded = view.loaded;

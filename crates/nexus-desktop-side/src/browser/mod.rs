@@ -245,7 +245,7 @@ impl Browser {
             session,
             server: place
                 .as_ref()
-                .and_then(Place::server)
+                .and_then(Place::machine)
                 .map(server_preview::ServerPreview::new),
             forwarding: None,
             place,
@@ -1121,9 +1121,9 @@ impl Browser {
     }
 
     /// The local addresses the session printed, newest first. New ones are checked at once.
-    /// A cloud machine's addresses are the machine's own, not this computer's: they are not checked or opened here.
+    /// A cloud machine's or a server's addresses are checked through a forward to it.
     pub fn set_found(&mut self, found: Vec<String>, cx: &mut Context<Self>) {
-        if !self.place.as_ref().is_some_and(Place::checks_servers) {
+        if self.place.is_none() {
             return;
         }
         let found: Vec<String> = found
@@ -1937,7 +1937,7 @@ fn empty(place: Option<&Place>, palette: Palette) -> Div {
                 .child("Nothing open"),
         )
         .child(div().text_size(px(12.)).text_color(palette.muted).child(match place {
-            Some(Place::Cloud(_)) => "Open a port with Preview under the session's Cloud button, or enter a URL above.",
+            Some(Place::Cloud(_)) => "Type a dev server's address on the machine, like localhost:3000, or start one.",
             Some(Place::Server(_)) => "Type a dev server's address on the server, like localhost:3000, or start one.",
             _ => "Type a URL, or start a dev server and its page opens here.",
         }))
