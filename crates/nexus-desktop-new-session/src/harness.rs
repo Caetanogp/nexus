@@ -54,24 +54,26 @@ pub fn offers_agent_on(agent: SessionAgent, remote: bool) -> bool {
 }
 
 /// The command that installs `agent`: here, or over `ssh` on a server.
-pub fn install_command(agent: SessionAgent, gateway: &str, ssh: Option<&str>) -> String {
+pub fn install_command(agent: SessionAgent, gateway: &str, ssh: Option<&str>) -> Option<String> {
     // A coding agent installs with its entry's command; Nexus's own agent from this Gateway's installer.
-    let command = match agent.coding() {
-        Some(coding) if ssh.is_none() => coding.local_install_command().to_string(),
-        Some(coding) => coding.entry().install.command.to_string(),
-        None => format!(
+    use nexus_workbench::event::SessionKind;
+    let command = match agent.kind() {
+        SessionKind::Coding(coding) if ssh.is_none() => coding.local_install_command().to_string(),
+        SessionKind::Coding(coding) => coding.entry().install.command.to_string(),
+        SessionKind::Acp => return None,
+        SessionKind::Nexus => format!(
             "curl -fsSL {} | bash",
             nexus_workbench::open::shell_quote(&format!("{}/install.sh", gateway.trim_end_matches('/')))
         ),
     };
-    match ssh {
+    Some(match ssh {
         Some(ssh) => format!(
             "ssh -t {} {}",
             nexus_workbench::open::shell_quote(ssh),
             nexus_workbench::open::shell_quote(&command)
         ),
         None => command,
-    }
+    })
 }
 
 #[cfg(test)]
@@ -122,12 +124,15 @@ mod tests {
 
     #[test]
     fn remote_install_hints_use_the_selected_server() {
+        assert!(install_command(SessionAgent::Acp, "https://gateway", None).is_none());
+        assert!(install_command(SessionAgent::Acp, "https://gateway", Some("dev@example")).is_none());
         assert_eq!(
-            install_command(SessionAgent::Codex, "https://gateway", Some("dev@example")),
+            install_command(SessionAgent::Codex, "https://gateway", Some("dev@example")).expect("built-in installer"),
             "ssh -t 'dev@example' 'npm install -g @openai/codex'"
         );
         assert!(
             install_command(SessionAgent::Nexus, "https://gateway/", Some("dev@example"))
+                .expect("Nexus installer")
                 .contains("https://gateway/install.sh")
         );
         let info = AgentInfo {

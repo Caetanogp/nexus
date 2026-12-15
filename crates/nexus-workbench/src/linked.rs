@@ -703,6 +703,9 @@ impl Workbench {
         approved_project: Option<&str>,
         starter: Starter,
     ) -> Result<StartedChild, OrchError> {
+        if let Err(reason) = crate::local_acp::require_builtin(child.agent) {
+            return refuse(OrchCode::BadInput, reason);
+        }
         let limits = self.config().orchestration;
         let Some(parent) = self.reader().thread(parent_id)?.filter(|p| self.in_scope(&p.scope)) else {
             return refuse(

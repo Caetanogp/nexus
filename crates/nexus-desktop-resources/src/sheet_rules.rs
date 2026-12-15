@@ -56,6 +56,17 @@ pub fn value_words(usage: &Usage, metric: Metric) -> String {
     }
 }
 
+/// A metric's number (as `Usage::value` reads it) in the sheet's words: a total that ticks over `UI_LONG` writes each
+/// step with this.
+pub fn number_words(value: f64, metric: Metric) -> String {
+    let value = value.max(0.);
+    match metric {
+        Metric::Memory => memory_words(value.round() as u64),
+        Metric::Cpu => cores(value as f32),
+        Metric::DiskIo => format!("{value:.1} MB/s"),
+    }
+}
+
 /// Percent of one core as cores: "3.4 cores", "1 core", "0 cores".
 pub fn cores(cpu: f32) -> String {
     let cores = cpu / 100.;

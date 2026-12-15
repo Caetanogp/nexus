@@ -104,6 +104,7 @@ pub fn find(agent: SessionAgent, env: &HashMap<String, String>, cwd: &Path) -> O
             .ok()
             .flatten(),
         SessionKind::Nexus => crate::nexus_runtime::select(env).ready().map(Path::to_path_buf),
+        SessionKind::Acp => None,
     }
 }
 
@@ -112,12 +113,13 @@ pub fn find(agent: SessionAgent, env: &HashMap<String, String>, cwd: &Path) -> O
 fn provider_model(agent: SessionAgent, model: &str) -> String {
     match agent.kind() {
         SessionKind::Coding(client) => agents::provider_model_id(client, model),
-        SessionKind::Nexus => model.to_string(),
+        SessionKind::Nexus | SessionKind::Acp => model.to_string(),
     }
 }
 
 /// The model the agent should run, by Gateway's rules, as the desktop app and `nexus claude` decide it.
 pub async fn choose_model(client: &Client, agent: SessionAgent, asked: Option<&str>) -> Result<Option<String>, String> {
+    crate::local_acp::require_builtin(agent)?;
     let name = agent.as_str();
     if agents::is_auto_name(asked) {
         let check = client
@@ -579,6 +581,7 @@ pub async fn local_subscription(
             cwd: request.cwd.clone(),
         },
         nexus_session: None,
+        subscription_usage: None,
         local_run: Some(format!("local_{}", uuid::Uuid::new_v4())),
         local_provider: None,
         model,
@@ -696,14 +699,20 @@ pub async fn open_session(
     auto: Option<AutoContext<'_>>,
     facts: &crate::provider::SessionFacts,
 ) -> Result<OpenedSession, String> {
+    let plan_folder = facts
+        .usage_data
+        .then(|| crate::plan_tier::launch_folder(request.agent, request.account_dir.as_deref(), &env))
+        .flatten();
     let (model, args) = prepare_with_auto(client, request, program, env, home, auto).await?;
     let mut body = json!({
         "agent": request.agent.as_str(),
         "via": request.via.as_str(),
         "model": model,
     });
-    if facts.usage_data {
-        crate::plan_tier::add_to(&mut body, request.agent, request.account_dir.as_deref());
+    if facts.usage_data
+        && (request.via == Via::Subscription || matches!(request.agent, SessionAgent::Claude | SessionAgent::Codex))
+    {
+        crate::plan_tier::add_to(&mut body, request.agent, plan_folder.as_deref());
     }
     let opened = client
         .post("/v1/agents/sessions", body)

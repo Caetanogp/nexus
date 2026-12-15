@@ -74,8 +74,8 @@ pub struct Billing {
     /// How it runs through Gateway. `None` for an agent that runs only on the person's own plan: both CLIs then
     /// refuse the Gateway route (`route_unsupported`), and the offline catalog marks it unavailable.
     pub gateway: Option<GatewayBinding>,
-    /// Whether Gateway accepts usage reports for a run on the person's own plan. Without them Gateway refuses the report
-    /// (`usage_unsupported`), and the CLI shows the run's usage as unavailable.
+    /// Whether Gateway accepts usage reports for a run on the person's own plan.
+    /// Gateway refuses reports from other runs with `usage_unsupported`.
     pub accepts_subscription_usage: bool,
     /// What would make it bill something other than the person's plan: removed for a subscription run and for its
     /// status check.

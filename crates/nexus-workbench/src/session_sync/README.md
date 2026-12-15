@@ -264,6 +264,11 @@ Deletion does not require a successful content-policy lookup.
 Deletion can wait for the current thread's bounded requests.
 Integrating hosts must show progress while deletion awaits its lock.
 
+Antigravity, OpenCode and Grok use the same event log and sealing as Claude Code, Codex and Nexus.
+When the organization's policy is `NeverLeaves`, sync sends metadata without sealed content.
+An older Gateway can refuse an ACP agent id.
+The client keeps the binding and local events, and tries the upload again after restart.
+
 ## Limits and validation
 
 The worker wakes every 250 milliseconds, and at once when a CLI run logs events. It stages at most 32 events, and caps a batch at 512 KiB.

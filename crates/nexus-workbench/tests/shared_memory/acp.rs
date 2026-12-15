@@ -180,7 +180,9 @@ async fn check_startup(agent: SessionAgent, prefix: &str) {
         SessionAgent::Grok => true,
         #[cfg(feature = "opencode")]
         SessionAgent::Opencode => false,
-        SessionAgent::Claude | SessionAgent::Codex | SessionAgent::Nexus => panic!("expected an ACP agent"),
+        SessionAgent::Claude | SessionAgent::Codex | SessionAgent::Nexus | SessionAgent::Acp => {
+            panic!("expected an ACP agent")
+        }
     };
     if opens_with_metadata {
         resume(&s, &started.id, "again").await;
@@ -294,7 +296,9 @@ fn startup(s: &Setup, agent: SessionAgent) -> String {
             }
             prompt
         }
-        SessionAgent::Claude | SessionAgent::Codex | SessionAgent::Nexus => panic!("expected an ACP agent"),
+        SessionAgent::Claude | SessionAgent::Codex | SessionAgent::Nexus | SessionAgent::Acp => {
+            panic!("expected an ACP agent")
+        }
     }
 }
 

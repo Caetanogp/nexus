@@ -121,7 +121,7 @@ pub fn terminal_command(
     gateway: &str,
     server: Option<(&str, &str)>,
     terminal_on: Option<&str>,
-) -> String {
+) -> Option<String> {
     let ssh = server.filter(|(id, _)| terminal_on != Some(*id)).map(|(_, ssh)| ssh);
     install_command(agent, gateway, ssh)
 }

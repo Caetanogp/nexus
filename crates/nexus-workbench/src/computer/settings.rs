@@ -41,6 +41,7 @@ pub(crate) fn accepts(choices: &[AgentChoices], agent: SessionAgent, selection: 
 /// Whether the phone may start `agent` on this computer.
 pub(super) fn phone_offers(agent: SessionAgent) -> bool {
     match agent {
+        SessionAgent::Acp => false,
         SessionAgent::Claude | SessionAgent::Codex | SessionAgent::Nexus => true,
         SessionAgent::Antigravity => false,
         #[cfg(feature = "grok")]

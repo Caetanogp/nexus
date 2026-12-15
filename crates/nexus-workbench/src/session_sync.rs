@@ -73,6 +73,7 @@ pub enum FailureKind {
     InvalidEpoch,
     TooLarge,
     InvalidMetadata,
+    AcpAgentUnsupported,
     /// Gateway refused events sealed with an older key ([`KEY_ROTATED`]); the next pass seals them again.
     KeyRotated,
     /// The person's synced threads are full ([`STORE_FULL`]).
@@ -94,6 +95,8 @@ pub struct Report {
 #[derive(Default)]
 pub(crate) struct Coordinator {
     retry: HashMap<String, (u32, Instant)>,
+    /// Bindings the current Gateway refuses. A fresh launch can try again after an upgrade.
+    unsupported_agents: HashSet<String>,
     next_keys: Option<Instant>,
     /// Set when a pass met [`FailureKind::ApproverUnconfirmed`]: no pass runs before it, and any success clears it.
     approver_wait: Option<Instant>,
@@ -158,6 +161,7 @@ async fn remote<T>(call: BoxFuture<'_, Result<T>>) -> SyncResult<T> {
         .await
         .map_err(|_| FailureKind::Unavailable)?
         .map_err(|error| match error.as_str() {
+            ACP_AGENT_UNSUPPORTED => FailureKind::AcpAgentUnsupported,
             KEY_ROTATED => FailureKind::KeyRotated,
             STORE_FULL => FailureKind::StoreFull,
             THREAD_GONE => FailureKind::ThreadGone,
@@ -328,6 +332,7 @@ impl Workbench {
             }
             coordinator.next_keys = Some(now + KEY_REFRESH_INTERVAL);
         }
+        targets.retain(|target| target.deleted || !coordinator.unsupported_agents.contains(&target.sync_id));
         {
             let active: HashSet<_> = targets.iter().map(|target| target.sync_id.as_str()).collect();
             coordinator.retry.retain(|sync_id, _| active.contains(sync_id.as_str()));
@@ -377,6 +382,12 @@ impl Workbench {
                     report.deleted_threads += usize::from(target.deleted);
                 }
                 Err(kind) => {
+                    if kind == FailureKind::AcpAgentUnsupported && !target.deleted {
+                        coordinator.unsupported_agents.insert(target.sync_id.clone());
+                        coordinator.retry.remove(&target.sync_id);
+                        report.failures.push((target.local, kind));
+                        continue;
+                    }
                     if kind == FailureKind::ApproverUnconfirmed {
                         // The pass-wide wait is the only throttle: no per-thread backoff builds up behind it, so the
                         // first pass after the person confirms syncs every thread.
@@ -667,6 +678,11 @@ impl Workbench {
             remote(backend.set_private(&target.sync_id)).await?;
         }
         let through = match remote(backend.append(batch.clone())).await {
+            Err(FailureKind::AcpAgentUnsupported) => {
+                // Gateway rejected the body before append. Keep the binding and local events for the next launch.
+                local(self.store().sync_unstage(&target))?;
+                return Err(FailureKind::AcpAgentUnsupported);
+            }
             Err(FailureKind::KeyRotated) => {
                 // Gateway refuses a whole upload and stores none of it, so its new events are certainly not stored.
                 // Only this definite refusal replaces staged ciphertext; an uncertain failure still retries it unchanged.

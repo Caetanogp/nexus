@@ -119,7 +119,9 @@ fn a_build_stops_on_its_own_and_a_subsession_opens_its_own_sheet(cx: &mut TestAp
     );
     click(&mut cx, "resources-item-stop-299");
     assert_eq!(host.asked(), vec!["stop a 299".to_string()]);
-    // Subsessions is closed by default: open it, then the subsession's row.
+    // Subsessions is closed by default: open it, then the subsession's row. The group unfolds over `COLLAPSE` on the
+    // real clock; less motion opens it at once, so the row is where the click lands.
+    cx.update(|_, cx| cx.set_reduce_motion(true));
     click(&mut cx, "resources-group-subsessions");
     let child = cx
         .debug_bounds("resources-item-400")

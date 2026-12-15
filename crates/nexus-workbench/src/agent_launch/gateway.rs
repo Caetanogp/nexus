@@ -59,6 +59,7 @@ impl Start<'_> {
         Setup: Future<Output = Result<HostSetup, String>>,
     {
         let request = self.request;
+        crate::local_acp::require_builtin(request.agent)?;
         let agent = request
             .agent
             .coding()
@@ -161,6 +162,12 @@ impl Start<'_> {
                 env,
                 cwd: request.cwd.clone(),
             },
+            subscription_usage: crate::subscription_usage::Reporter::for_session(
+                self.client,
+                request.agent,
+                request.via,
+                &session_id,
+            ),
             nexus_session: Some(session_id),
             local_run: None,
             local_provider: None,

@@ -1530,7 +1530,8 @@ impl Workspace {
         palette: Palette,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let cancel = menu_row("project-delete-cancel", Lucide::X, tr("Cancel"), palette)
+        // Buttons, not menu rows: a row's icon and full-width hover read as a stray red block beside Cancel.
+        let cancel = crate::pages::ui::ghost_button("project-delete-cancel", tr("Cancel"), palette)
             .debug_selector(|| "project-delete-cancel".into())
             .on_click(cx.listener(|this, _, _, cx| {
                 cx.stop_propagation();
@@ -1538,9 +1539,8 @@ impl Workspace {
             }));
         let delete = {
             let (name, ids) = (name.to_string(), ids.to_vec());
-            menu_row("project-delete-confirm", Lucide::Trash, tr("Delete"), palette)
+            crate::pages::ui::danger_button("project-delete-confirm", tr("Delete"), palette)
                 .debug_selector(|| "project-delete-confirm".into())
-                .text_color(palette.destructive)
                 .on_click(cx.listener(move |this, _, _, cx| {
                     cx.stop_propagation();
                     this.delete_project(name.clone(), ids.clone(), cx);
@@ -1562,7 +1562,16 @@ impl Workspace {
                     .text_color(palette.muted)
                     .child(tr(super::project_delete::WHAT_HAPPENS)),
             )
-            .child(h_flex().gap(px(6.)).justify_end().child(cancel).child(delete))
+            .child(
+                h_flex()
+                    .gap(px(6.))
+                    .justify_end()
+                    .px(px(4.))
+                    .pt(px(4.))
+                    .pb(px(4.))
+                    .child(cancel)
+                    .child(delete),
+            )
     }
 
     /// Removes the project from each computer that has it, then says how that went.

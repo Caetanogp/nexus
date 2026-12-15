@@ -110,6 +110,7 @@ impl Host for FakeHost {
     fn launch(&self, request: LaunchRequest) -> BoxFuture<'static, crate::Result<Launch>> {
         Box::pin(async move {
             Ok(Launch {
+                subscription_usage: None,
                 spawn: Spawn {
                     program: "/bin/sh".into(),
                     args: vec!["-c".into(), "while IFS= read -r row; do :; done".into()],

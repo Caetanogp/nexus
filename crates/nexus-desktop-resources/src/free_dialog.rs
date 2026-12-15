@@ -72,6 +72,7 @@ impl ResourcesPage {
             let mut freed = Freed { bytes: 0, skipped: 0 };
             let mut removed = Vec::new();
             for step in steps {
+                let removed_before = removed.len();
                 let done = match &step {
                     Step::Clear { path, .. } => {
                         let Ok(reply) = this.update(cx, |this, cx| this.host.clear_output(path.clone(), cx)) else {
@@ -119,9 +120,14 @@ impl ResourcesPage {
                     freed.skipped += 1;
                 }
                 let so_far = freed.bytes;
+                let gone: Vec<String> = removed[removed_before..].to_vec();
                 let Ok(()) = this.update(cx, |this, cx| {
                     if let Some(freeing) = &mut this.freeing {
                         freeing.freed = Some(so_far);
+                    }
+                    // A removed worktree leaves the list now, so the rows fade and fold one by one (board D3).
+                    if !gone.is_empty() {
+                        this.disk.update(cx, |disk, cx| disk.drop_rows(&gone, cx));
                     }
                     cx.notify();
                 }) else {

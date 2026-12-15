@@ -211,6 +211,9 @@ impl Host for ServeHost {
     }
 
     fn launch(&self, request: LaunchRequest) -> BoxFuture<'static, Result<Launch, String>> {
+        if let Err(reason) = nexus_workbench::local_acp::require_builtin(request.agent) {
+            return Box::pin(async move { Err(reason) });
+        }
         let client = self.client.clone();
         let (gateway, token, scope) = (self.gateway.clone(), self.token.clone(), self.scope.clone());
         let env = self.env.clone();
@@ -242,6 +245,7 @@ impl Host for ServeHost {
                         cwd: request.cwd,
                     },
                     nexus_session: None,
+                    subscription_usage: None,
                     local_run: None,
                     local_provider: None,
                     model: None,

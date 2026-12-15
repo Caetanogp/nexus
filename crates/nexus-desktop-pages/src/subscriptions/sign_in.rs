@@ -147,7 +147,8 @@ impl Ops {
             add: Rc::new(|agent| {
                 Box::pin(super::off_thread(move || {
                     let root = super::accounts_root().ok_or("This computer has no app data folder.")?;
-                    accounts::add(&root, agent, &super::agent_home(agent))
+                    let home = super::agent_home(agent).ok_or("This agent manages its own accounts.")?;
+                    accounts::add(&root, agent, &home)
                 }))
             }),
             forget: Rc::new(|agent, id| {

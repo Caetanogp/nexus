@@ -791,6 +791,7 @@ async fn e6_mode_clamp_on_resume() {
             SessionAgent::Opencode => unreachable!("not among the agents this test runs"),
             #[cfg(feature = "grok")]
             SessionAgent::Grok => {}
+            SessionAgent::Acp => unreachable!("custom sessions cannot be linked"),
             SessionAgent::Nexus | SessionAgent::Antigravity => {}
         }
         s.workbench.shutdown().await;

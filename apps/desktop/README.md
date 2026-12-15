@@ -318,7 +318,8 @@ It records CPU, resident memory, disk I/O, page faults and the system's memory a
 ### Diagnose a frozen window
 
 GPUI draws every frame on the app's main thread. When work there runs long, the window stops drawing, and KDE or
-GNOME marks it "Not Responding" as soon as a move or a resize asks it for an answer.
+GNOME marks it "Not Responding" as soon as a move or a resize asks it for an answer. macOS shows the spinning wait
+cursor over it.
 
 - **Is there a stall?** The watchdog (`../../crates/nexus-desktop-services/src/watchdog.rs`) logs a line for each stall:
   `UI thread stalled 4400 ms; longest span: …`. Every build logs stalls of 250 ms or more in the first minute after
@@ -342,6 +343,18 @@ GNOME marks it "Not Responding" as soon as a move or a resize asks it for an ans
   `target/{release,fast,dist,debug}` build, gpui-dev's builder (`~/.local/state/gpui-dev/checkout/target/release`),
   or `--binary <path>`. `eu-addr2line -e nexus-desktop-gpui.debug <address>` names one address the same way.
   Each run saves its samples, so `report` can name them again later with another binary.
+- **What ran, on macOS?** The same commands work. `ui_stacks.py` samples with `sample`, which is part of macOS and
+  needs no root, even for the signed app. It names the code with `atos` (the Xcode command line tools). `sample` adds
+  the samples up instead of keeping their order, so the report has no timeline: it lists the app's functions found
+  most often on the stack while the thread was busy. The names come from the release's `.dSYM`, matched by the
+  binary's UUID. Download `nexus-desktop-<version>-macos-<arch>.dSYM.tar.xz` and unpack it under your home folder,
+  for example in `~/Downloads`. Spotlight indexes each `.dSYM` by UUID, and macOS's own tools look there too:
+  Activity Monitor's "Sample Process", `sample`, `spindump` and the crash reports in Console then name the app's
+  frames, with no script at all. Or pass `--binary <path>/nexus-desktop-gpui.dSYM`. Do not put the `.dSYM` inside
+  `Nexus.app`: that breaks the app's signature. For a local build, `cargo build` with
+  `CARGO_PROFILE_<PROFILE>_SPLIT_DEBUGINFO=packed` leaves a `.dSYM` beside the binary in `target/`, which the script
+  finds. `atos -o nexus-desktop-gpui.dSYM -l <load address> -i <address>` names one address the same way. For the
+  order of the samples, `sudo spindump <pid> 10 10 -timeline` keeps it.
 
 ## Package it
 

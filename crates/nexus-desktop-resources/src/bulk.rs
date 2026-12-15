@@ -30,11 +30,26 @@ impl ResourcesPage {
         cx.notify();
     }
 
+    /// ✕, Esc, or a bulk action done: the selection clears and the bar fades out over `UI_EXIT` (board X1). Less
+    /// motion takes it away at once.
     pub(crate) fn clear_selection(&mut self, cx: &mut Context<Self>) {
-        if !self.sessions_ui.selection.is_empty() {
-            self.sessions_ui.selection.clear();
-            cx.notify();
+        if self.sessions_ui.selection.is_empty() {
+            return;
         }
+        if !cx.reduce_motion() {
+            self.bar_leaving = Some(self.sessions_ui.selection.clone());
+            cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(motion::UI_EXIT).await;
+                this.update(cx, |this, cx| {
+                    this.bar_leaving = None;
+                    cx.notify();
+                })
+                .ok();
+            })
+            .detach();
+        }
+        self.sessions_ui.selection.clear();
+        cx.notify();
     }
 
     pub(crate) fn render_header_box(
@@ -86,10 +101,38 @@ impl ResourcesPage {
 
     /// The docked bar while rows are picked (board S3): what they hold, Stop, Archive and ✕.
     pub(crate) fn render_bulk_bar(&self, palette: Palette, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let selection = &self.sessions_ui.selection;
-        if selection.is_empty() {
-            return None;
+        if self.sessions_ui.selection.is_empty() {
+            let leaving = self.bar_leaving.as_ref()?;
+            let bar = self.render_bar_for(leaving, "resources-bulk-leaving", palette, cx)?;
+            return Some(
+                bar_dock(
+                    bar.with_animation(
+                        "resources-bulk-out",
+                        Animation::new(motion::UI_EXIT).with_easing(motion::ease_out),
+                        |bar, t| bar.opacity(1. - t),
+                    ),
+                    palette,
+                )
+                .into_any_element(),
+            );
         }
+        let bar = self.render_bar_for(&self.sessions_ui.selection, "resources-bulk", palette, cx)?;
+        // The bar rises 8 px and fades in over `UI`, ease out. Less motion shows it in place.
+        let bar = bar.with_animation(
+            "resources-bulk-in",
+            Animation::new(motion::UI).with_easing(motion::ease_out),
+            |bar, t| bar.opacity(t).relative().top(px(8. * (1. - t))),
+        );
+        Some(bar_dock(bar, palette).into_any_element())
+    }
+
+    fn render_bar_for(
+        &self,
+        selection: &crate::selection::Selection,
+        selector: &'static str,
+        palette: Palette,
+        cx: &mut Context<Self>,
+    ) -> Option<gpui_kit::Div> {
         let (lines, _) = self.session_lines(cx);
         let picked: Vec<&Line> = lines.iter().filter(|line| selection.has(&line.row.id)).collect();
         if picked.is_empty() {
@@ -115,7 +158,7 @@ impl ResourcesPage {
             "Stop and free disk…"
         };
         let bar = h_flex()
-            .debug_selector(|| "resources-bulk".into())
+            .debug_selector(move || selector.into())
             .h(px(52.))
             .pl(px(16.))
             .pr(px(10.))
@@ -187,24 +230,20 @@ impl ResourcesPage {
                     .child(glyph(Lucide::X, palette.icon))
                     .on_click(cx.listener(|this, _, _, cx| this.clear_selection(cx))),
             );
-        // The bar rises 8 px and fades in over `UI`, ease out. Less motion shows it in place.
-        let bar = bar.with_animation(
-            "resources-bulk-in",
-            Animation::new(motion::UI).with_easing(motion::ease_out),
-            |bar, t| bar.opacity(t).relative().top(px(8. * (1. - t))),
-        );
-        Some(
-            div()
-                .flex_none()
-                .px(px(GUTTER))
-                .pt(px(12.))
-                .pb(px(16.))
-                .border_t_1()
-                .border_color(palette.border)
-                .child(bar)
-                .into_any_element(),
-        )
+        Some(bar)
     }
+}
+
+/// Where the bar docks: under a hairline, below the scroll area.
+fn bar_dock(bar: impl IntoElement, palette: Palette) -> gpui_kit::Div {
+    div()
+        .flex_none()
+        .px(px(GUTTER))
+        .pt(px(12.))
+        .pb(px(16.))
+        .border_t_1()
+        .border_color(palette.border)
+        .child(bar)
 }
 
 /// A 16 px box: empty, a dash for some, a check for all.

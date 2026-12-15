@@ -190,6 +190,7 @@ pub async fn prepare(
             cwd: request.cwd.clone(),
         },
         nexus_session: None,
+        subscription_usage: None,
         local_run: Some(format!("local_{}", uuid::Uuid::new_v4())),
         model,
         local_provider: Some(run),
@@ -560,6 +561,7 @@ mod tests {
                 env: HashMap::from([("NEXUS_API_KEY".into(), "credential".into())]),
             },
             nexus_session: None,
+            subscription_usage: None,
             local_run: Some("local-test".into()),
             model: None,
             local_provider: Some(Run {

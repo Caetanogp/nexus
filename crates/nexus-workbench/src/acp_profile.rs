@@ -4,7 +4,7 @@
 
 mod policy;
 mod registry;
-pub use registry::{Profiles, Review};
+pub use registry::{ApprovedProfile, Profiles, Review};
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};

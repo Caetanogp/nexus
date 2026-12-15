@@ -79,6 +79,7 @@ fn subscription_codex_isolates_duplicate_tokens() {
             env: Default::default(),
         },
         nexus_session: None,
+        subscription_usage: None,
         local_run: Some("run".into()),
         model: None,
         local_provider: None,

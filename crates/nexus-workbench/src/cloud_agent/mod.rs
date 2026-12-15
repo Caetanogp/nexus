@@ -17,6 +17,7 @@ mod antigravity;
 mod claude;
 mod codex;
 mod grok;
+mod local_acp;
 mod nexus;
 mod opencode;
 
@@ -83,6 +84,7 @@ pub fn cloud_agent(agent: SessionAgent) -> &'static dyn CloudAgent {
     match agent.kind() {
         SessionKind::Coding(coding) => coding_cloud_agent(coding),
         SessionKind::Nexus => &Nexus,
+        SessionKind::Acp => &crate::local_acp::Acp,
     }
 }
 

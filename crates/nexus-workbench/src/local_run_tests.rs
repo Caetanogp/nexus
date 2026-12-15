@@ -70,6 +70,7 @@ impl Host for LocalHost {
                 },
                 attribution: None,
                 nexus_session: None,
+                subscription_usage: None,
                 local_run: Some("local_test".into()),
                 local_provider: None,
                 model: None,

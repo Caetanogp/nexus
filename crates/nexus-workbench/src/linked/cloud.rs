@@ -74,6 +74,16 @@ pub struct CloudStart {
     pub started_by: StartedBy,
 }
 
+impl CloudStart {
+    pub fn check_agent(&self) -> Result<(), CloudRefusal> {
+        crate::local_acp::require_builtin_wire(&self.agent).map_err(|message| CloudRefusal {
+            status: 0,
+            code: None,
+            message,
+        })
+    }
+}
+
 pub use nexus_client::sessions::{Session as CloudSession, StartedBy, State as CloudState};
 
 /// A Gateway refusal: its HTTP status, its machine-readable code and its words.
@@ -131,6 +141,7 @@ impl CloudSessions for GatewaySessions {
     fn start(&self, start: CloudStart) -> BoxFuture<'static, Result<CloudSession, CloudRefusal>> {
         let client = self.client.clone();
         Box::pin(async move {
+            start.check_agent()?;
             let body = serde_json::to_value(&start).unwrap_or(Value::Null);
             sessions::start(&client, body, &start.idempotency_key, &[])
                 .await
@@ -191,6 +202,9 @@ pub(crate) fn cloud_start(
     started_by: StartedBy,
     key: String,
 ) -> Result<CloudStart, OrchError> {
+    if let Err(reason) = crate::local_acp::require_builtin(child.agent) {
+        return refuse(OrchCode::BadInput, reason);
+    }
     let prompt = child.prompt.trim();
     if prompt.is_empty() || prompt.chars().count() > MAX_PROMPT {
         return refuse(
@@ -233,6 +247,9 @@ impl Workbench {
         child: StartChild,
         transport: ChildTransport,
     ) -> Result<ChildStart, OrchError> {
+        if let Err(reason) = crate::local_acp::require_builtin(child.agent) {
+            return refuse(OrchCode::BadInput, reason);
+        }
         match transport {
             ChildTransport::Local => self
                 .start_child(parent_id, child)

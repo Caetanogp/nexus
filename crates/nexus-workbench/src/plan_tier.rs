@@ -1,4 +1,4 @@
-//! The tier of the person's own Claude or ChatGPT plan, as `POST /v1/agents/sessions` takes it in `plan` (the
+//! The tier of the person's own coding-agent plan, as `POST /v1/agents/sessions` takes it in `plan` (the
 //! collection contract). The app learns the agent's raw plan name when Settings probes the plans
 //! ([`crate::plans`]) and when a session starts (Claude Code's `initialize` answer, Codex's `account/read`). It keeps
 //! the latest tier per agent and login folder in memory, and adds it to the next session it opens. Only the tier
@@ -26,6 +26,11 @@ fn known_tiers() -> &'static Tiers {
 /// `team`) or Codex's `planType` (`plus`, `business`, `edu`). A name outside the lists is `unknown`. Nexus's own
 /// agent has no plan.
 pub fn tier(agent: SessionAgent, raw: &str) -> Option<&'static str> {
+    #[cfg(feature = "grok")]
+    if agent == SessionAgent::Grok {
+        let name = raw.chars().filter(char::is_ascii_alphanumeric).collect::<String>();
+        return harness(agent).plan_tier(&name.to_ascii_lowercase());
+    }
     let lower = raw.trim().to_ascii_lowercase();
     // "Claude Max", "max_20x", "max-5x": the first word after the product's name.
     let word = lower
@@ -59,6 +64,26 @@ pub fn forget(agent: SessionAgent, folder: Option<&Path>) {
 pub fn known(agent: SessionAgent, folder: Option<&Path>) -> Option<&'static str> {
     let known = known_tiers().lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     known.get(&(agent.as_str(), folder.map(Path::to_path_buf))).copied()
+}
+
+/// Use the same profile the local plan probes read.
+pub(crate) fn launch_folder(
+    agent: SessionAgent,
+    account: Option<&Path>,
+    env: &HashMap<String, String>,
+) -> Option<PathBuf> {
+    match agent.coding() {
+        Some(nexus_agents::Agent::Antigravity) => agy_home(env),
+        Some(nexus_agents::Agent::Grok) => nexus_local_agents::grok::profile_dir(&|key| env.get(key).cloned()),
+        _ => account.map(Path::to_path_buf),
+    }
+}
+
+pub(crate) fn agy_home(env: &HashMap<String, String>) -> Option<PathBuf> {
+    env.get("HOME")
+        .or_else(|| env.get("USERPROFILE"))
+        .filter(|home| !home.is_empty())
+        .map(PathBuf::from)
 }
 
 /// Adds `plan` to a session's open body when the tier is known; leaves it out otherwise (the Gateway refuses a
@@ -106,6 +131,39 @@ mod tests {
             assert_eq!(tier(SessionAgent::Codex, raw), Some(tier_name), "{raw}");
         }
         assert_eq!(tier(SessionAgent::Nexus, "pro"), None, "Nexus's agent has no plan");
+    }
+
+    #[test]
+    fn maps_acp_plans_without_sending_raw_names() {
+        assert_eq!(tier(SessionAgent::Antigravity, "Google AI"), Some("unknown"));
+        #[cfg(feature = "opencode")]
+        assert_eq!(tier(SessionAgent::Opencode, "pro"), None);
+        #[cfg(feature = "grok")]
+        for (raw, expected) in [("Free", "free"), ("SuperGrok", "supergrok"), ("Other Tier", "unknown")] {
+            assert_eq!(tier(SessionAgent::Grok, raw), Some(expected));
+        }
+    }
+
+    #[test]
+    fn uses_the_local_plan_profiles_when_opening_acp_sessions() {
+        let root = std::env::temp_dir().join("nexus-plan-tier-profile-test");
+        let agy_home = root.join("agy");
+        let grok_home = root.join("grok");
+        let env = HashMap::from([
+            ("HOME".to_string(), agy_home.to_string_lossy().into_owned()),
+            ("GROK_HOME".to_string(), grok_home.to_string_lossy().into_owned()),
+        ]);
+        let mut cases = vec![(SessionAgent::Antigravity, agy_home, "Google AI", "unknown")];
+        if let Some(agent) = SessionAgent::parse("grok") {
+            cases.push((agent, grok_home, "SuperGrok", "supergrok"));
+        }
+        for (agent, profile, raw, expected) in cases {
+            remember(agent, Some(&profile), Some(raw));
+            let mut body = json!({});
+            add_to(&mut body, agent, launch_folder(agent, None, &env).as_deref());
+            assert_eq!(body["plan"], expected);
+            forget(agent, Some(&profile));
+        }
     }
 
     #[test]

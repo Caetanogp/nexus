@@ -257,7 +257,11 @@ fn every_agent_has_a_supported_default_mode() {
             }
             #[cfg(feature = "grok")]
             SessionAgent::Grok => None,
-            SessionAgent::Claude | SessionAgent::Codex | SessionAgent::Antigravity | SessionAgent::Nexus => None,
+            SessionAgent::Claude
+            | SessionAgent::Codex
+            | SessionAgent::Antigravity
+            | SessionAgent::Nexus
+            | SessionAgent::Acp => None,
         };
         assert_eq!(harness.no_auto_reason(), no_auto_reason, "{agent:?}");
         assert!(expected.contains(&harness.default_mode()), "{agent:?}");
@@ -273,7 +277,7 @@ fn restart_policy_matches_every_acp_mode_mapping() {
             SessionAgent::Opencode => opencode::ACP_PROFILE,
             #[cfg(feature = "grok")]
             SessionAgent::Grok => grok::ACP_PROFILE,
-            SessionAgent::Claude | SessionAgent::Codex | SessionAgent::Nexus => continue,
+            SessionAgent::Claude | SessionAgent::Codex | SessionAgent::Nexus | SessionAgent::Acp => continue,
         };
         let mapping = profile.modes.expect("ACP mode mapping");
         for started in EVERY_MODE {

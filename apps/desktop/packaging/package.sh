@@ -191,7 +191,7 @@ PLIST
       echo "  <key>NSSpeechRecognitionUsageDescription</key><string>Nexus transcribes what you say in a screen recording on this Mac, so an agent can read it. Your voice is not sent anywhere.</string>"
       # The Assistant's text cards (crates/nexus-desktop-services/src/contacts.rs): Nexus finds the person you asked it to text.
       echo "  <key>NSContactsUsageDescription</key><string>Nexus finds the person you ask it to text in your contacts, and opens Messages with your text. Your contacts stay on this Mac.</string>"
-      echo "  <key>NSAppleEventsUsageDescription</key><string>Nexus notes the address of the browser tab you record, so an agent knows which page it is.</string>"
+      echo "  <key>NSAppleEventsUsageDescription</key><string>Nexus notes the address of the browser tab you record, so an agent knows which page it is. Agents you run in Nexus can also control other apps, such as Codex with computer use.</string>"
     fi
     echo "</dict>"
     echo "</plist>"

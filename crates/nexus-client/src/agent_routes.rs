@@ -16,6 +16,11 @@ pub fn conversation_children(conversation: &str) -> String {
     format!("/v1/agents/conversations/{}/children", enc(conversation))
 }
 
+/// The OTLP logs endpoint for one subscription session.
+pub fn session_usage(session: &str) -> String {
+    format!("{SESSIONS}/{}/usage", enc(session))
+}
+
 /// `POST`: the coding agent's own key for one agent session, in place of the person's sign-in. Gateway answers
 /// `{ "token", "expiresAt", "chatCompletions"? }`. The key reaches only that session's model calls and usage report,
 /// and Gateway's OpenAI-compatible chat route too when `chatCompletions` is `true` ([`CHAT_COMPLETIONS`]).

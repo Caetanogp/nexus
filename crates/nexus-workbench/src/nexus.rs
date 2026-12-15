@@ -94,6 +94,7 @@ pub fn launch(
             cwd: request.cwd.clone(),
         },
         nexus_session: None,
+        subscription_usage: None,
         local_run: None,
         local_provider: None,
         model: request.model.clone(),

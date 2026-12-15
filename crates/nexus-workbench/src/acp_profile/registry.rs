@@ -54,6 +54,32 @@ impl Entry {
     }
 }
 
+/// The declaration and its identity from the same current approval.
+pub struct ApprovedProfile<'a> {
+    pub(super) id: ProfileId,
+    pub(super) revision: Uuid,
+    pub(super) profile: &'a super::Profile,
+    pub(super) declaration: &'a Declaration,
+}
+
+impl<'a> ApprovedProfile<'a> {
+    pub fn id(&self) -> ProfileId {
+        self.id
+    }
+
+    pub fn revision(&self) -> Uuid {
+        self.revision
+    }
+
+    pub fn name(&self) -> &'a str {
+        self.profile.name()
+    }
+
+    pub fn declaration(&self) -> &'a Declaration {
+        self.declaration
+    }
+}
+
 /// Keep one registry per local user and installation. Edits replace the old entry.
 pub struct Profiles {
     instance: Uuid,
@@ -150,9 +176,18 @@ impl Profiles {
     /// Add approved values explicitly. Never inherit the parent environment.
     /// Approval compares declarations. It cannot detect new bytes at the same path.
     pub fn authorized(&mut self, id: ProfileId, scope: LocalScope) -> Option<&Declaration> {
+        self.resolve(id, scope).map(|profile| profile.declaration())
+    }
+
+    pub fn resolve(&mut self, id: ProfileId, scope: LocalScope) -> Option<ApprovedProfile<'_>> {
         let entry = self.entry_mut(id, scope).ok()?;
         entry.approval.as_ref()?;
         entry.current().ok()?;
-        entry.approval.as_ref()
+        Some(ApprovedProfile {
+            id,
+            revision: entry.revision,
+            profile: entry.local.profile(),
+            declaration: entry.approval.as_ref()?,
+        })
     }
 }

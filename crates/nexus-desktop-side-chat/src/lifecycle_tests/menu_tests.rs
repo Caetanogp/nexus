@@ -35,6 +35,31 @@ fn text(chat: &Entity<SideChat>, cx: &mut VisualTestContext) -> String {
 }
 
 #[gpui_kit::test]
+fn only_nexus_side_chats_accept_gateway_models(cx: &mut TestAppContext) {
+    let rpc = Rpc::default();
+    let (chat, cx) = chat(cx, &rpc);
+    let model = crate::model::ModelChoice {
+        id: "gateway/model".into(),
+        name: "Gateway model".into(),
+        maker: "Gateway".into(),
+        hint: None,
+        usable: true,
+        off: false,
+        output_usd: None,
+    };
+    chat.update_in(cx, |chat, _, _| {
+        for agent in [SessionAgent::Claude, SessionAgent::Acp, SessionAgent::Nexus] {
+            chat.summary.agent = agent;
+            chat.gateway_models(std::slice::from_ref(&model));
+            assert_eq!(
+                chat.models.first().map(|entry| entry.id.as_str()),
+                (agent == SessionAgent::Nexus).then_some(model.id.as_str())
+            );
+        }
+    });
+}
+
+#[gpui_kit::test]
 fn the_menu_lists_the_side_chats_commands_then_its_agents(cx: &mut TestAppContext) {
     let rpc = Rpc::default();
     let (chat, cx) = chat(cx, &rpc);

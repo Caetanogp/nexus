@@ -124,6 +124,15 @@ impl Workspace {
         if !matches!(self.view, View::NewCode) {
             return Vec::new();
         }
+        if self.code_form.agent == SessionAgent::Acp {
+            return vec![Item {
+                title: "Custom ACP unavailable".into(),
+                text: nexus_workbench::local_acp::UNAVAILABLE.into(),
+                command: None,
+                actions: Vec::new(),
+                step: None,
+            }];
+        }
         if self.is_local() && (self.code_form.provider_loading() || self.code_form.provider_validation.is_some()) {
             return vec![Item {
                 title: "Loading your local provider…".into(),
@@ -242,7 +251,7 @@ impl Workspace {
         let mut items: Vec<Item> = session_readiness::blockers(facts).into_iter().map(|kind| {
             match kind {
                 // Nexus's own agent (no coding agent) installs from Gateway with one press.
-                Blocker::Install if agent.coding().is_none() && !remote => Item {
+                Blocker::Install if agent == SessionAgent::Nexus && !remote => Item {
                     title: found.and_then(|agent| agent.problem.as_ref()).map_or_else(|| format!("{name} isn't installed on {where_}."), |_| "The nexus CLI here can't run Nexus's agent.".into()),
                     text: self.code_form.nexus_install_error.clone().or_else(|| found.and_then(|agent| agent.problem.clone()))
                         .unwrap_or_else(|| "Install puts the native nexus CLI in place from your Gateway.".into()),
@@ -253,12 +262,13 @@ impl Workspace {
                 // The Workbench runs the install where the person sees it, over ssh for a server.
                 Blocker::Install => {
                     let command = super::harness::install_command(agent, self.gateway.url(), server.map(|server| server.ssh.as_str()));
+                    let step = command.as_ref().map(|command| AgentStep::Install { command: command.clone(), place: where_.to_string(), settings: !remote });
                     Item {
                         title: format!("{name} isn't installed on {where_}."),
                         text: String::new(),
-                        command: Some(command.clone()),
+                        command,
                         actions: Vec::new(),
-                        step: Some(AgentStep::Install { command, place: where_.to_string(), settings: !remote }),
+                        step,
                     }
                 }
                 Blocker::Offline => {

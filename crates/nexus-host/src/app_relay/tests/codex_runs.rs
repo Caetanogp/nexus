@@ -92,6 +92,7 @@ fn local_codex_runs_receive_independent_grants() {
                 local_run: Some(run.into()),
                 local_provider: None,
                 nexus_session: None,
+                subscription_usage: None,
                 attribution: None,
                 model: None,
                 session_mcp: Default::default(),

@@ -1094,6 +1094,7 @@ async fn each_agent_is_started_with_the_server_and_its_token_only_in_its_environ
                 assert_eq!(launch.args[at_server - 1], "-c");
                 assert_eq!(launch.args.last().map(String::as_str), Some("app-server"));
             }
+            SessionAgent::Acp => unreachable!("custom sessions cannot be linked"),
             #[cfg(feature = "opencode")]
             SessionAgent::Opencode => unreachable!("not among the agents this test runs"),
             #[cfg(feature = "grok")]
@@ -1216,6 +1217,7 @@ async fn end_to_end(name: &str, agent: SessionAgent) {
         SessionAgent::Claude => "Message 1 of this session.",
         SessionAgent::Codex => "Message 1 of this thread.",
         SessionAgent::Nexus => "You said:",
+        SessionAgent::Acp => unreachable!("custom sessions cannot be linked"),
         #[cfg(feature = "opencode")]
         SessionAgent::Opencode => unreachable!("not among the agents this test runs"),
         #[cfg(feature = "grok")]

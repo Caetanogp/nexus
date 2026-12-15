@@ -39,6 +39,7 @@ pub(crate) fn test_live(protocol: impl Protocol + 'static) -> (Arc<Live>, mpsc::
             confirmed: 0.0,
             estimate: 0.0,
             nexus_session: None,
+            subscription_usage: None,
             local_run: None,
             initialized: false,
             grok_memory_rules: None,

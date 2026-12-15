@@ -22,6 +22,7 @@ use nexus_client::local_agents::agents::{CLAUDE_NO_CONVERSATION, FILE_CLOCK_SLAC
 use nexus_client::local_agents::{LocalAgent, Login, command as agent_command, login_with};
 
 use crate::Context;
+use crate::agent_capabilities::{UsageSource, usage_reporting};
 use crate::antigravity_usage;
 use crate::cli::{cli_client, cli_client_with_timeout};
 use crate::client::enc;
@@ -1381,15 +1382,20 @@ pub fn launch_agent(agent: Agent, argv: &[String], ctx: &Context, config: &Confi
         } else {
             &style.fail
         };
-        let spent = if route == Route::Subscription && !agent.entry().billing.accepts_subscription_usage {
-            "usage unavailable".into()
-        } else if route == Route::Subscription {
-            // A run whose usage `nexus agy` could not read says only that: the reason is nothing the person can act on.
-            let unknown = agent == Agent::Antigravity && !matches!(agy_usage, Some(antigravity_usage::Usage::Known(_)));
-            match ended.as_ref().and_then(|e| e.get("usage")).filter(|u| !u.is_null()) {
-                _ if unknown => "usage unknown".into(),
-                Some(usage) => usage_line(style, usage),
-                None => "no usage reported yet".into(),
+        let spent = if route == Route::Subscription {
+            let usage = ended
+                .as_ref()
+                .and_then(|end| end.get("usage"))
+                .filter(|usage| !usage.is_null());
+            match (usage_reporting(agent), usage) {
+                (None, _) => DESKTOP_USAGE_NOTE.into(),
+                (Some(UsageSource::ConversationDb), _)
+                    if !matches!(agy_usage, Some(antigravity_usage::Usage::Known(_))) =>
+                {
+                    "usage unknown".into()
+                }
+                (_, Some(usage)) => usage_line(style, usage),
+                (_, None) => "no usage reported yet".into(),
             }
         } else {
             let access = ended
@@ -1737,6 +1743,8 @@ pub fn not_checked_line(agent_label: &str) -> String {
     format!("Sign-in not checked: {agent_label} runs on the account it is signed in to.")
 }
 
+const DESKTOP_USAGE_NOTE: &str = "usage is available in Nexus Desktop sessions";
+
 /// The line before the agent starts: where its calls go, who pays, and where the route came from.
 fn launch_line(
     style: &Style,
@@ -1756,10 +1764,10 @@ fn launch_line(
     if choice.route == Route::Subscription {
         let plan = route_of(&catalog, Route::Subscription).cloned().unwrap_or_default();
         // Claude Code and Codex report each call as it ends; Antigravity's calls are counted from its file at the end.
-        let usage = match agent {
-            Agent::Claude | Agent::Codex => format!("{} reports their usage", agent.entry().identity.name),
-            Agent::Antigravity => format!("usage reported when {command} exits"),
-            Agent::Opencode | Agent::Grok => "usage unavailable".to_string(),
+        let usage = match usage_reporting(agent) {
+            Some(UsageSource::Otel) => format!("{} reports their usage", agent.entry().identity.name),
+            Some(UsageSource::ConversationDb) => format!("usage reported when {command} exits"),
+            None => DESKTOP_USAGE_NOTE.to_string(),
         };
         return format!(
             "{} Nexus Gateway {} session {session_id} {} {command} on your {} subscription{}{from} {} model calls go straight to {} (not metered or checked by Gateway; {usage})",
@@ -2374,12 +2382,7 @@ fn plan_only_help(style: &Style, agent: Agent, access: Option<&Value>) -> Vec<St
     lines
 }
 
-/// A UUID in its 36-character hyphenated form, the only form both CLIs send, as Gateway checks it
-/// (`nexus_control::agents::is_uuid`). Nothing looser: an agent's conversation id ends up in a resume command people
-/// paste into a shell. `Uuid::try_parse` also takes the simple, `{…}` and `urn:uuid:…` forms, but none of 36 characters.
-pub fn is_uuid(text: &str) -> bool {
-    text.len() == 36 && uuid::Uuid::try_parse(text).is_ok()
-}
+pub use nexus_workbench::antigravity_usage::is_uuid;
 
 #[cfg(test)]
 mod tests {

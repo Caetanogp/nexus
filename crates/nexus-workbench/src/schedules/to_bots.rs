@@ -46,8 +46,9 @@ pub struct MoveReport {
 }
 
 /// The agent id Gateway names `agent` by.
-pub fn agent_id(agent: SessionAgent) -> &'static str {
-    match agent {
+pub fn agent_id(agent: SessionAgent) -> Option<&'static str> {
+    Some(match agent {
+        SessionAgent::Acp => return None,
         SessionAgent::Claude => "claude-code",
         SessionAgent::Codex => "codex",
         SessionAgent::Nexus => "nexus",
@@ -56,23 +57,23 @@ pub fn agent_id(agent: SessionAgent) -> &'static str {
         SessionAgent::Opencode => "opencode",
         #[cfg(feature = "grok")]
         SessionAgent::Grok => "grok",
-    }
+    })
 }
 
 /// The new bot's body: a personal bot that runs `local`, paused when the schedule was off.
-pub fn bot_body(schedule: &Schedule) -> Value {
+pub fn bot_body(schedule: &Schedule) -> Option<Value> {
     let mut body = json!({
         "name": schedule.title,
         "job": schedule.prompt,
         "ownerKind": "person",
-        "agent": agent_id(schedule.agent),
+        "agent": agent_id(schedule.agent)?,
         "runsOn": "local",
         "pays": if schedule.via == crate::event::Via::Subscription { "plan" } else { "credits" },
     });
     if let Some(model) = &schedule.model {
         body["model"] = json!(model);
     }
-    body
+    Some(body)
 }
 
 /// The trigger's body, in time zone `timezone` (an IANA name).
@@ -144,7 +145,11 @@ impl Workbench {
                     .push((schedule.id.clone(), "its webhook listens on this computer only".into()));
                 continue;
             }
-            let bot = match gateway.post(nexus_client::bots::BOTS, bot_body(&schedule)).await {
+            let Some(body) = bot_body(&schedule) else {
+                report.kept.push((schedule.id, crate::local_acp::LOCAL_ONLY.into()));
+                continue;
+            };
+            let bot = match gateway.post(nexus_client::bots::BOTS, body).await {
                 Ok(answer) => id_of(&answer),
                 Err(error) => {
                     report
@@ -279,7 +284,7 @@ mod tests {
 
     #[test]
     fn the_bot_is_personal_and_local_and_pays_as_the_schedule_did() {
-        let body = bot_body(&schedule(When::Manual));
+        let body = bot_body(&schedule(When::Manual)).expect("built-in bot");
         assert_eq!(
             body,
             json!({
@@ -290,7 +295,7 @@ mod tests {
         let mut nexus = schedule(When::Manual);
         nexus.via = Via::Nexus;
         nexus.model = None;
-        assert_eq!(bot_body(&nexus)["pays"], "credits");
-        assert!(bot_body(&nexus).get("model").is_none());
+        assert_eq!(bot_body(&nexus).expect("built-in bot")["pays"], "credits");
+        assert!(bot_body(&nexus).expect("built-in bot").get("model").is_none());
     }
 }
