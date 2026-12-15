@@ -145,6 +145,44 @@ fn a_running_session_links_when_the_create_command_s_result_comes() {
     assert!(commands.shell.is_empty(), "only the shell runs commands");
 }
 
+/// A sub-agent's calls carry the id of the tool call that started it (Claude Code's `parent_tool_use_id`). The
+/// pull requests it opens are the session's too.
+#[test]
+fn a_sub_agent_s_create_command_links_its_url() {
+    let in_sub_agent = |mut event: WbEvent| {
+        match &mut event {
+            WbEvent::Tool { parent, .. } | WbEvent::ToolResult { parent, .. } => *parent = Some("task-1".into()),
+            _ => unreachable!("a tool call or its result"),
+        }
+        event
+    };
+    let mut commands = Commands::default();
+    let shell = json!({"command": "git push -u origin HEAD && gh pr create --fill"});
+    assert!(commands.urls(&in_sub_agent(tool_call("t1", "Bash", shell))).is_empty());
+    assert_eq!(commands.urls(&in_sub_agent(tool_result("t1", &created(PR)))), [PR]);
+
+    let command = "gh pr create --fill | cat";
+    let run = tool_call(
+        "t2",
+        "mcp__nexus_app__terminal_run",
+        json!({"command": command, "request_id": "r1"}),
+    );
+    assert!(commands.urls(&in_sub_agent(run)).is_empty());
+    let started = json!({"id": "cmd-1", "command": command, "status": "running", "exitCode": null}).to_string();
+    assert!(commands.urls(&in_sub_agent(tool_result("t2", &started))).is_empty());
+    let read = tool_call("t3", "mcp__nexus_app__terminal_read", json!({"id": "cmd-1"}));
+    assert!(commands.urls(&in_sub_agent(read)).is_empty());
+    let printed = format!("Creating pull request\r\n{PR13}\r\n");
+    assert_eq!(
+        commands.urls(&in_sub_agent(tool_result(
+            "t3",
+            &terminal_read(command, &printed, "process_output")
+        ))),
+        [PR13],
+        "in the shared terminal too"
+    );
+}
+
 fn tool_call(id: &str, name: &str, input: serde_json::Value) -> WbEvent {
     WbEvent::Tool {
         id: id.into(),
