@@ -38,7 +38,6 @@ use crate::motion::{self, TweenExt as _};
 use crate::palette::Palette;
 pub(super) use nexus_desktop_new_session::chips::{cloud_closed, toolbar_chip, usage_donut};
 use nexus_desktop_new_session::chips::{effort_name, home_note};
-use nexus_desktop_new_session::effort_menu::render_effort_menu;
 pub(super) use nexus_desktop_new_session::form::{
     CodeForm, LaunchList, LaunchRow, LocalProviderChoice, PanelPick, PickerGroup, RowNames, RowPay, SessionPick,
     SessionUpdate, default_name, listed_pick_in, plan_only, project_pick, source_at,
@@ -1540,9 +1539,10 @@ impl Workspace {
         }
         let tier = self.composer.state(cx).layout.strip;
         let model: SharedString = self.launch_chip_model().into();
-        // The effort has its own chip after the model, hidden for a model without effort and in a narrow box, where the
-        // model panel holds it; the mode its shield after it.
+        // The effort follows the model in the chip, quieter: not for a model without effort, nor in a narrow box, where
+        // the model's name keeps the room. A mode other than the agent's default adds its shield.
         let efforts = if tier.effort { self.form_efforts() } else { Vec::new() };
+        let mode_note = super::code_dock::mode_note(form.agent, mode_for_agent(form.agent, Some(form.mode)));
         let effort: SharedString = form.effort.map_or("Default", effort_name).into();
         let org = self
             .org_scope
@@ -1612,14 +1612,26 @@ impl Workspace {
                 if pinned { ", picked by you" } else { "" }
             ),
         };
-        let tip = SharedString::from(format!("{} · {model}. {pay_tip}", label(form.agent)));
+        let effort_tip = if efforts.is_empty() {
+            String::new()
+        } else {
+            format!(" · Effort {effort}")
+        };
+        let mode_tip = mode_note
+            .as_ref()
+            .map(|note| format!(" · {}", note.name))
+            .unwrap_or_default();
+        let tip = SharedString::from(format!(
+            "{} · {model}{effort_tip}{mode_tip}. {pay_tip}",
+            label(form.agent)
+        ));
         // One chip, "[mark] Opus 5.5 High": the mark says who pays, and the chip opens the model panel, which also
         // holds who pays, the reasoning and the permissions.
         let model_open = open == Some(LaunchMenu::Model);
         // The model keeps its name at every width (`composer_strip::StripTier`); a long one truncates.
         let model_chip = toolbar_chip("launch-model", model_open, false, palette)
             .min_w_0()
-            .max_w(px(200.))
+            .max_w(px(260.))
             .flex_shrink(1.)
             .aria_label(tip.clone())
             .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
@@ -1631,6 +1643,23 @@ impl Workspace {
             )
             .child(mark)
             .child(div().min_w_0().truncate().child(model))
+            .when(!efforts.is_empty(), |chip| {
+                chip.child(
+                    div()
+                        .flex_none()
+                        .debug_selector(|| "launch-model-effort".into())
+                        .text_color(palette.muted)
+                        .child(effort.clone()),
+                )
+            })
+            .when_some(mode_note, |chip, note| {
+                chip.child(
+                    Icon::new(note.icon)
+                        .size(px(13.))
+                        .flex_none()
+                        .text_color(if note.risky { palette.destructive } else { palette.muted }),
+                )
+            })
             .child(
                 Icon::new(Lucide::ChevronDown)
                     .size(px(14.))
@@ -1654,81 +1683,6 @@ impl Workspace {
                     frame.child(menu_under_box(phase.menu("launch-model-menu", DROP, menu), true))
                 },
             ))
-            .when(!efforts.is_empty(), |chips| {
-                let effort_open = open == Some(LaunchMenu::Effort);
-                let effort_tip = SharedString::from(format!("Effort · {effort}"));
-                chips.child(
-                    div()
-                        .relative()
-                        .child(
-                            super::code_dock::effort_chip(
-                                "launch-effort-chip",
-                                effort.clone(),
-                                effort_open,
-                                false,
-                                Lucide::Brain,
-                                palette,
-                            )
-                            .tooltip(move |window, cx| Tooltip::new(effort_tip.clone()).build(window, cx))
-                            .menu_trigger(
-                                effort_open,
-                                cx,
-                                |this| this.overlay.launch_menu() == Some(LaunchMenu::Effort),
-                                |this, window, cx| this.toggle_launch_menu(LaunchMenu::Effort, window, cx),
-                            ),
-                        )
-                        .when_some(
-                            motion::presence("launch-effort-menu", effort_open, cx),
-                            |frame, phase| {
-                                let menu = render_effort_menu(self, &efforts, palette, cx);
-                                frame.child(menu_under_box(phase.menu("launch-effort-menu", DROP, menu), true))
-                            },
-                        ),
-                )
-            })
-            .child({
-                let mode_open = open == Some(LaunchMenu::Mode);
-                let agent = form.agent;
-                let mode = mode_for_agent(agent, Some(form.mode));
-                div()
-                    .relative()
-                    .child(
-                        super::code_dock::mode_chip(
-                            "launch-mode-chip",
-                            agent,
-                            mode,
-                            mode_open,
-                            // A mode other than the default names itself while the box has room.
-                            tier.where_icons,
-                            false,
-                            palette,
-                        )
-                        .menu_trigger(
-                            mode_open,
-                            cx,
-                            |this| this.overlay.launch_menu() == Some(LaunchMenu::Mode),
-                            |this, window, cx| this.toggle_launch_menu(LaunchMenu::Mode, window, cx),
-                        ),
-                    )
-                    .when_some(motion::presence("launch-mode-menu", mode_open, cx), |frame, phase| {
-                        let menu = super::code_dock::mode_menu(
-                            self.launch_box("launch-mode-menu", 320., palette, cx),
-                            "launch-mode",
-                            agent,
-                            mode,
-                            None,
-                            palette,
-                            |row, mode| {
-                                row.on_click(cx.listener(move |this, _, _, cx| {
-                                    this.code_form.mode = mode;
-                                    this.code_form.remember_mode();
-                                    this.close_launch_menu(cx);
-                                }))
-                            },
-                        );
-                        frame.child(menu_under_box(phase.menu("launch-mode-menu", DROP, menu), true))
-                    })
-            })
             .into_any_element()
     }
 

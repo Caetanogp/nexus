@@ -238,6 +238,27 @@ pub fn mode_chip(
         })
 }
 
+/// What the one model chip says about the permission mode: nothing at the agent's default; else the mode's shield and
+/// name, for its icon and tooltip, and whether it is the riskiest mode, whose shield is red.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ModeNote {
+    pub icon: Lucide,
+    pub name: &'static str,
+    pub risky: bool,
+}
+
+pub fn mode_note(agent: SessionAgent, mode: PermissionMode) -> Option<ModeNote> {
+    if mode == nexus_workbench::harness::harness(agent).default_mode() {
+        return None;
+    }
+    let risky = mode == PermissionMode::BypassPermissions;
+    Some(ModeNote {
+        icon: if risky { Lucide::ShieldX } else { Lucide::Shield },
+        name: mode_words(agent, mode).0,
+        risky,
+    })
+}
+
 /// Whether the mode chip writes the mode's name beside its icon. The agent's default mode and a compact composer show
 /// only the icon. So does the riskiest mode: its red icon is the signal, and its tooltip names it.
 pub fn mode_chip_names(mode: PermissionMode, quiet: bool, compact: bool) -> bool {

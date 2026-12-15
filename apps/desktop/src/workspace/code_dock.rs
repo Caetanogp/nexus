@@ -48,14 +48,14 @@ pub(super) use crate::ui::card_buttons::{
 #[cfg(test)]
 use crate::ui::dock_pieces::QUEUE_LINE;
 use crate::ui::dock_pieces::{QUEUE_OPEN_EXTRA, QUEUED_CHIP_LINE, queue_actions, queue_opens};
-pub(super) use crate::ui::dock_pieces::{action_button, effort_chip, queue_line, queued_chip, queued_header};
+pub(super) use crate::ui::dock_pieces::{action_button, queue_line, queued_chip, queued_header};
 
 pub(super) use crate::models::effort::{self, EFFORTS};
 pub(super) use nexus_desktop_code_view::dock::{Dock, Menu, QUESTIONS, QueueRow, plan_title};
 pub(super) use nexus_desktop_code_view::dock_parts::{
     KEEP_PLANNING, ON_QUEUE_CAP, ON_QUEUE_LINE, PLAN_ANSWERS, SKIPPED, enter_hint, fast_hint, interrupt_title, keycap,
-    mode_chip, mode_menu, mode_restart_hint, next_prompt_mode, on_queue_row, on_queue_words, session_model_label,
-    step_mark, todo_bar, todo_row,
+    mode_note, mode_restart_hint, next_prompt_mode, on_queue_row, on_queue_words, session_model_label, step_mark,
+    todo_bar, todo_row,
 };
 #[cfg(test)]
 pub(super) use nexus_desktop_code_view::dock_parts::{
@@ -1106,10 +1106,14 @@ impl Workspace {
         } else {
             effort_label
         };
-        // The effort chip is hidden for a model without effort, unless Fast still lives in its menu.
+        // The effort shows for a model that takes one, or while Fast lives in the panel.
         let show_effort = !efforts.is_empty() || fast;
+        let mode_note = mode_note(session.agent, shown.mode);
         let open = view.dock.menu;
-        // As a new session's: "Opus 5.5 High", the model bright and the effort faint, no chevrons.
+        // One chip, as a new session's: "[mark] Opus 5.5 High", the model bright and the effort quieter. It opens the
+        // model panel, which holds the model, the reasoning, the speed and the permissions. A mode other than the
+        // agent's default adds its shield, so a session that runs freer says so.
+        let tip_effort = show_effort.then(|| effort_label.clone());
         h_flex()
             .min_w_0()
             .flex_shrink(1.)
@@ -1128,13 +1132,38 @@ impl Workspace {
                         )
                         .min_w_0()
                         .flex_shrink(1.)
-                        .when(shown.waiting_model, |chip| chip.opacity(0.6))
+                        .when(show_effort, |chip| {
+                            chip.child(
+                                div()
+                                    .flex_none()
+                                    .debug_selector(|| "code-model-chip-effort".into())
+                                    .text_color(palette.muted)
+                                    .child(effort_label.clone()),
+                            )
+                        })
+                        .when_some(mode_note.clone(), |chip, note| {
+                            chip.child(
+                                gpui_kit::component::Icon::new(note.icon)
+                                    .size(px(13.))
+                                    .flex_none()
+                                    .text_color(if note.risky { palette.destructive } else { palette.muted }),
+                            )
+                        })
+                        .when(
+                            shown.waiting_model || shown.waiting_effort || shown.waiting_mode,
+                            |chip| chip.opacity(0.6),
+                        )
                         .tooltip(move |window, cx| {
-                            let text = if shown.waiting_model {
-                                format!("{model_label}. {}", nexus_workbench::picker_values::APPLIES_LATER)
-                            } else {
-                                model_label.to_string()
-                            };
+                            let mut text = model_label.to_string();
+                            if let Some(effort) = &tip_effort {
+                                text = format!("{text} · Effort {effort}");
+                            }
+                            if let Some(note) = &mode_note {
+                                text = format!("{text} · {}", note.name);
+                            }
+                            if shown.waiting_model || shown.waiting_effort || shown.waiting_mode {
+                                text = format!("{text}. {}", nexus_workbench::picker_values::APPLIES_LATER);
+                            }
                             gpui_kit::component::tooltip::Tooltip::new(text).build(window, cx)
                         })
                         .menu_trigger(
@@ -1157,90 +1186,6 @@ impl Workspace {
                             // The same menu as a new session's, its rail narrowed to this session's agent.
                             let menu = phase.menu("dock-model-menu", 4., self.render_launch_model_menu(palette, cx));
                             frame.child(menu_layer(menu, Anchor::BottomLeft))
-                        },
-                    ),
-            )
-            .when(show_effort, |chips| {
-                chips.child(
-                    div()
-                        .relative()
-                        .child(
-                            effort_chip(
-                                "code-effort-chip",
-                                effort_label.clone(),
-                                open == Some(Menu::Effort),
-                                self.composer.state(cx).layout.control_icons,
-                                Lucide::Brain,
-                                palette,
-                            )
-                            .when(shown.waiting_effort, |chip| chip.opacity(0.6))
-                            .tooltip({
-                                let text = if shown.waiting_effort {
-                                    format!(
-                                        "Effort · {effort_label}. {}",
-                                        nexus_workbench::picker_values::APPLIES_LATER
-                                    )
-                                } else {
-                                    format!("Effort · {effort_label}")
-                                };
-                                move |window, cx| {
-                                    gpui_kit::component::tooltip::Tooltip::new(text.clone()).build(window, cx)
-                                }
-                            })
-                            .menu_trigger(
-                                open == Some(Menu::Effort),
-                                cx,
-                                |this| this.dock_menu_is(Menu::Effort),
-                                |this, _, cx| this.toggle_dock_menu(Menu::Effort, cx),
-                            ),
-                        )
-                        .when_some(
-                            motion::presence("dock-effort-menu", open == Some(Menu::Effort), cx),
-                            |frame, phase| {
-                                let menu = self.render_effort_menu(session, &efforts, palette, cx);
-                                frame.child(menu_layer(phase.menu("dock-effort-menu", 4., menu), Anchor::BottomLeft))
-                            },
-                        ),
-                )
-            })
-            .child(
-                div()
-                    .relative()
-                    .child(
-                        mode_chip(
-                            "code-mode-chip",
-                            session.agent,
-                            shown.mode,
-                            open == Some(Menu::Mode),
-                            self.composer.state(cx).layout.control_icons,
-                            shown.waiting_mode,
-                            palette,
-                        )
-                        .menu_trigger(
-                            open == Some(Menu::Mode),
-                            cx,
-                            |this| this.dock_menu_is(Menu::Mode),
-                            |this, _, cx| this.toggle_dock_menu(Menu::Mode, cx),
-                        ),
-                    )
-                    .when_some(
-                        motion::presence("dock-mode-menu", open == Some(Menu::Mode), cx),
-                        |frame, phase| {
-                            let agent = session.agent;
-                            let menu = mode_menu(
-                                menu_panel("code-mode-menu", 320., palette, cx),
-                                "code-mode",
-                                agent,
-                                shown.mode,
-                                session.started_mode,
-                                palette,
-                                |row, mode| {
-                                    row.on_click(cx.listener(move |this, _, _, cx| {
-                                        this.update_session(None, None, Some(mode), cx)
-                                    }))
-                                },
-                            );
-                            frame.child(menu_layer(phase.menu("dock-mode-menu", 4., menu), Anchor::BottomLeft))
                         },
                     ),
             )
@@ -1272,64 +1217,6 @@ impl Workspace {
             &self.agent_catalog(session.agent),
             shown.model.as_deref(),
         )
-    }
-
-    fn render_effort_menu(
-        &self,
-        session: &CodeSession,
-        efforts: &[(Effort, &'static str)],
-        palette: Palette,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let shown = session.picker_values();
-        let mut menu = menu_panel("code-effort-menu", 300., palette, cx);
-        if !efforts.is_empty() {
-            menu = menu
-                .child(menu_label("Reasoning", palette))
-                .child(
-                    menu_row(
-                        "code-effort-default",
-                        "Default".into(),
-                        None,
-                        shown.effort.is_none(),
-                        palette,
-                    )
-                    .on_click(cx.listener(|this, _, _, cx| this.update_session(None, Some(None), None, cx))),
-                )
-                .children(efforts.iter().map(|&(effort, label)| {
-                    menu_row(
-                        SharedString::from(format!("code-effort-{}", effort.as_str())),
-                        label.into(),
-                        None,
-                        shown.effort == Some(effort),
-                        palette,
-                    )
-                    .on_click(
-                        cx.listener(move |this, _, _, cx| this.update_session(None, Some(Some(effort)), None, cx)),
-                    )
-                }));
-        }
-        // Fast sits at the foot of the effort menu, as one row that turns it on and off (open decision 6's default).
-        if self.session_has_fast(session) {
-            let on = session.fast_shown();
-            let off = session
-                .connection
-                .as_ref()
-                .and_then(|connection| connection.fast_off.as_deref());
-            menu = menu
-                .when(!efforts.is_empty(), |menu| menu.child(menu_divider(palette)))
-                .child(
-                    menu_row(
-                        "code-speed-fast",
-                        "Fast".into(),
-                        Some(fast_hint(session.agent, on.then_some(off).flatten()).into()),
-                        on,
-                        palette,
-                    )
-                    .on_click(cx.listener(move |this, _, _, cx| this.set_session_fast(!on, cx))),
-                );
-        }
-        menu.into_any_element()
     }
 
     /// The agent's questions (`question.tsx`): one at a time with a tab for each and a review when there are several,
@@ -1739,12 +1626,6 @@ pub(super) use crate::ui::receipt_row::receipt_row;
 
 /// A hairline between a menu's groups (`ui::menu`).
 pub(super) use crate::ui::menu::menu_divider;
-
-/// A menu's box (`.wb-pop`). A click outside closes it.
-fn menu_panel(id: &'static str, width: f32, palette: Palette, cx: &mut Context<Workspace>) -> Stateful<Div> {
-    menu_box(id, width, palette)
-        .on_mouse_down_out(cx.listener(|this, _: &MouseDownEvent, _, cx| this.close_dock_menu(cx)))
-}
 
 pub(crate) use crate::ui::menu::{
     MenuTrigger, glass_menu_box, menu_box, menu_item_hover, menu_label, menu_row, menu_row_still,

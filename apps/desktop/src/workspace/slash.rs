@@ -298,9 +298,10 @@ impl Workspace {
             Action::Browser => self.pick_tool(Tool::Browser, window, cx),
             Action::Terminal => self.pick_tool(Tool::Terminal, window, cx),
             Action::Status => self.show_connection(window, cx),
-            Action::Model if session => self.open_dock_menu(Menu::Model, window, cx),
-            Action::Effort if session => self.open_dock_menu(Menu::Effort, window, cx),
-            Action::Permissions if session => self.open_dock_menu(Menu::Mode, window, cx),
+            // The model panel holds the effort and the permissions too, in a session as in a new one.
+            Action::Model | Action::Effort | Action::Permissions if session => {
+                self.open_dock_menu(Menu::Model, window, cx)
+            }
             Action::Model => self.open_launch_menu(LaunchMenu::Model, window, cx),
             Action::Effort | Action::Permissions => self.open_launch_menu(LaunchMenu::Model, window, cx),
             Action::Mcp => self.open_settings(SettingsSection::Page(crate::pages::PageId::Mcp), window, cx),
@@ -1216,11 +1217,7 @@ mod tests {
                 } else {
                     View::NewCode
                 };
-                for (command, menu) in [
-                    ("model", Menu::Model),
-                    ("effort", Menu::Effort),
-                    ("permissions", Menu::Mode),
-                ] {
+                for command in ["model", "effort", "permissions"] {
                     workspace.open_overlay(Overlay::LaunchMenu(LaunchMenu::Model));
                     if let View::Code(view) = &mut workspace.view {
                         view.dock.menu = Some(Menu::Model);
@@ -1235,7 +1232,7 @@ mod tests {
                     assert_eq!(workspace.composer.text.read(cx).value().as_ref(), prompt);
                     assert!(workspace.slash_submit(&prompt, window, cx));
                     if let View::Code(view) = &workspace.view {
-                        assert_eq!(view.dock.menu, Some(menu));
+                        assert_eq!(view.dock.menu, Some(Menu::Model), "the model panel holds them all");
                         assert_eq!(workspace.overlay.launch_menu(), None);
                     } else {
                         // The model panel holds the effort and the permissions too.
