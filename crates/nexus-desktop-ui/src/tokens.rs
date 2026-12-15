@@ -53,6 +53,15 @@ pub const COMPOSER_PADDING: f32 = 10.;
 /// Monospace face for source buffers and their gutters.
 pub const CODE_FONT: &str = "Geist Mono";
 
+/// The interface font: the system's own on macOS (SF Pro) and Windows (Segoe UI), as t3code and native apps use. GPUI
+/// maps `.SystemUIFont` to it. Linux has no one system font GPUI resolves, so it keeps DM Sans, bundled with the app
+/// (main.rs).
+pub const UI_FONT: &str = if cfg!(any(target_os = "macos", target_os = "windows")) {
+    ".SystemUIFont"
+} else {
+    "DM Sans"
+};
+
 pub const HEAD: f32 = 44.;
 
 /// A hairline's weight: the dividers between panes and the rule under the window's head. Colour is `Palette::border`.

@@ -323,7 +323,8 @@ fn main() {
         // fringes every glyph with red and blue, which reads as cheap next to the web, and is wrong over a frosted
         // window anyway.
         cx.set_text_rendering_mode(gpui_kit::TextRenderingMode::Grayscale);
-        // Nexus UI's text faces (brand v5), bundled so it does not depend on what the computer has.
+        // DM Sans (brand v5): the interface face on Linux, where GPUI resolves no system font (`tokens::UI_FONT`). macOS
+        // and Windows draw the interface in the system font.
         let fonts = [
             include_bytes!("../assets/fonts/DMSans-Regular.ttf").as_slice(),
             include_bytes!("../assets/fonts/DMSans-Medium.ttf").as_slice(),

@@ -474,8 +474,8 @@ const CODE_SETTLE: Duration = Duration::from_millis(150);
 /// How often the unread count is read again, and the Inbox's list while it is open.
 const INBOX_COUNT_POLL: Duration = Duration::from_secs(60);
 const INBOX_LIST_POLL: Duration = Duration::from_secs(8);
-/// The interface font, bundled with the app (main.rs).
-const FONT: &str = "DM Sans";
+/// The interface font (`tokens::UI_FONT`).
+const FONT: &str = crate::tokens::UI_FONT;
 use nexus_desktop_composer::PLACEHOLDER;
 const FIND_HINT: &str = if cfg!(target_os = "macos") { "⌘K" } else { "Ctrl K" };
 const BACK_HINT: &str = if cfg!(target_os = "macos") { "⌘[" } else { "Alt ←" };
