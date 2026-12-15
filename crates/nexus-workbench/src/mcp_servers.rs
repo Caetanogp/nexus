@@ -719,7 +719,8 @@ pub fn browser(servers: &[McpServer], program: &str, address: &str, token: &str)
 }
 
 /// Settings' servers as an app hands them to its background service (nexus-host's `local`): the enabled servers, and
-/// only the values their secrets name. The service keeps them in memory, never on disk.
+/// only the values their secrets name. The app's own service keeps them in memory, never on disk. A server or a cloud
+/// machine saves them in an owner-only file, so they outlive a restart (nexus-host's `saved_mcp`).
 #[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(from = "identity::Incoming")]
 pub struct Handed {

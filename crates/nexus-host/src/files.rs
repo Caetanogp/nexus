@@ -6,6 +6,8 @@
 //! - `device-key` and `session-sync-keys.sqlite3`: the server's device key and the content keys it holds, for session
 //!   sync ([`crate::session_sync`]).
 //! - `workbench.sqlite3`: the sessions and their event logs.
+//! - `mcp-servers.json`: on a server or a cloud machine, Settings' MCP servers as the app last handed them
+//!   ([`crate::saved_mcp`]).
 //! - `native-sessions.json`: on a server, the native sessions Gateway started here, by thread ([`crate::session_runner`]).
 //! - `run/host.sock`: the WebSocket; `run/host.port` when it listens on a loopback port instead; `run/host.lock`: one
 //!   host per person. The desktop app's own background service ([`crate::local`]) puts its socket elsewhere
@@ -85,6 +87,11 @@ impl Paths {
     /// On a cloud machine only: where its own setup at boot stands (nexus-workbench `cloud_setup`).
     pub fn setup(&self) -> PathBuf {
         self.dir.join("setup.json")
+    }
+
+    /// On a server or a cloud machine: Settings' MCP servers as the app last handed them ([`crate::saved_mcp`]).
+    pub fn mcp_servers(&self) -> PathBuf {
+        self.dir.join(crate::saved_mcp::FILE)
     }
 
     pub fn store(&self) -> PathBuf {
