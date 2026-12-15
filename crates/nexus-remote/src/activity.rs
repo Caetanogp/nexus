@@ -53,6 +53,15 @@ pub fn wakes(call: &str) -> bool {
     !NO_WAKE.contains(&call) && !READS.contains(&call) && !nexus_workbench::shell_pty::QUIET.contains(&call)
 }
 
+/// The shared terminal's reads (`host_terminal`'s `op`): a Commands pane polls them while it is on screen.
+pub const TERMINAL_READS: [&str; 3] = ["list", "read", "submissions"];
+
+/// Whether a `host_terminal` action `op` wakes a sleeping cloud machine: the person's actions (Run, Decline, input,
+/// stop) do, and the pane's polls ([`TERMINAL_READS`]) do not.
+pub fn terminal_wakes(op: &str) -> bool {
+    !TERMINAL_READS.contains(&op)
+}
+
 /// Whether `call` is a read the app makes by itself, not the person using the machine: the [`NO_WAKE`] calls, the
 /// host's own calls (`host_status`, which the relay reads on every connect), the relay's catch-up
 /// (`wb_thread_events`), and a shell's reads, resizes and close. Every other call counts as interaction, terminal
@@ -129,6 +138,17 @@ mod tests {
             "term_write",
         ] {
             assert!(!background(call), "{call}");
+        }
+    }
+
+    /// A Commands pane on screen polls its list and output: that wakes no machine. Acting on a command does.
+    #[test]
+    fn a_commands_panes_polls_do_not_wake_and_its_actions_do() {
+        for op in TERMINAL_READS {
+            assert!(!terminal_wakes(op), "{op}");
+        }
+        for op in ["run", "decline", "input", "stop", "interrupt"] {
+            assert!(terminal_wakes(op), "{op}");
         }
     }
 

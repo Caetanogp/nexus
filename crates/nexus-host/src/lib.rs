@@ -262,10 +262,10 @@ pub async fn serve_as(
             .as_ref()
             .map(|_| nexus_workbench::schedules::trigger::DEFAULT_PORT),
         shell: shell.clone(),
-        // The app's service and a person's own server offer their sessions the shared terminal, as the app does when
-        // it runs them: the app's window shows the commands and sends the person's actions (`host_terminal`). A cloud
-        // machine does not yet: the app reaches it through Gateway, which does not carry those actions.
-        terminal: cloud_file.is_none(),
+        // Every host offers its sessions the shared terminal, as the app does when it runs them: the app's window shows
+        // the commands and sends the person's actions (`host_terminal`). On a cloud machine they come through Gateway's
+        // relay, which joins only the machine owner's app.
+        terminal: true,
         // The app's service counts the phone's commands to `nexus claude` runs and `nexus devices serve` on this
         // computer in Settings › Devices' "Last used", as the app does, from the CLI's own files. A server has none.
         control_records: local

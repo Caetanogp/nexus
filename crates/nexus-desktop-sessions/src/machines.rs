@@ -1032,9 +1032,10 @@ impl Machines {
         answered
     }
 
-    /// The person's action on a session's shared terminal on server `machine`, from the window that checked it: the
-    /// host's `host_terminal`, which it takes only over SSH, where the hello carried its token. A cloud machine has no
-    /// shared terminal, and its calls go through Gateway (`Cloud::call`), so this refuses it.
+    /// The person's action on a session's shared terminal on server or cloud machine `machine`, from the window that
+    /// checked it: the host's `host_terminal`, over SSH or through Gateway's relay (`Cloud::call`). A Commands pane's
+    /// poll does not wake a sleeping cloud machine ([`nexus_remote::activity::terminal_wakes`]): it waits for the
+    /// connection instead.
     pub fn terminal(
         &self,
         machine: &str,
@@ -1044,6 +1045,15 @@ impl Machines {
     ) -> oneshot::Receiver<Result<Value, String>> {
         let (answer, answered) = oneshot::channel();
         let remote = match self.caller(machine) {
+            Ok(Caller::Cloud(..))
+                if !nexus_remote::activity::terminal_wakes(op)
+                    && !self.has_feature(machine, nexus_workbench::terminal::FEATURE) =>
+            {
+                Err("Not connected to this machine yet.".to_string())
+            }
+            other => other,
+        };
+        let remote = match remote {
             Ok(remote) => remote,
             Err(error) => {
                 let _ = answer.send(Err(error));

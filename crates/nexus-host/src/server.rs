@@ -7,7 +7,8 @@
 //! 2. Then requests `{ "id", "call", "args" }` (the `wb_*` commands, [`nexus_workbench::api::COMMANDS`], and
 //!    `host_status`), each answered `{ "id", "ok" }` or `{ "id", "error" }`, in the order they finish.
 //!    On a server or a cloud machine, the `wb_shell_*` calls also open and drive the person's own shells there
-//!    ([`nexus_workbench::shell_pty`]), for the person's own app only ([`Peer::is_the_person`]).
+//!    ([`nexus_workbench::shell_pty`]), for the person's own app only ([`Peer::is_the_person`]). `host_terminal`
+//!    takes the person's actions on a session's shared terminal, for the person's own app only too.
 //! 3. Pushed between them: `{ "event": "wb:event", "payload": … }` and the other `wb:*` events ([`Hub`]).
 //!
 //! Catching up after a disconnect is the client's: it reconnects (the host is subscribed before it answers the hello),
@@ -480,7 +481,7 @@ impl Server {
             },
             nexus_workbench::terminal::SERVICE_CALL => Reply {
                 id: request.id,
-                answer: match self.terminal(request.args).await {
+                answer: match self.terminal(request.args, peer).await {
                     Ok(value) => Answer::Ok(value),
                     Err(error) => Answer::Error(error),
                 },
@@ -608,10 +609,13 @@ impl Server {
     }
 
     /// `host_terminal`: the person's action on a session's shared terminal, from the app's window. Only a host whose
-    /// sessions have the shared terminal takes it: the app's own service and a person's own server. The connection
-    /// refuses it from a client Gateway relays ([`RELAYED_TERMINAL`]), so the caller passed the hello's token: the
-    /// person's app. A cloud machine refuses it too: its sessions have no shared terminal.
-    async fn terminal(&self, args: Value) -> Result<Value, String> {
+    /// sessions have the shared terminal takes it: the app's own service, a person's own server and a cloud machine.
+    /// Only the person's own app takes these actions ([`Peer::is_the_person`]), as with shells: a client that passed
+    /// the hello's token, or one Gateway relays after it checked the person.
+    async fn terminal(&self, args: Value, peer: Peer) -> Result<Value, String> {
+        if !peer.is_the_person() {
+            return Err(NOT_THE_PERSON_TERMINAL.into());
+        }
         if !self
             .api
             .workbench()
@@ -744,8 +748,9 @@ fn close(code: CloseCode, reason: &str) -> Message {
     }))
 }
 
-/// Why a relayed client's `host_terminal` is refused: Gateway relays it, so it never passed the hello's token.
-pub const RELAYED_TERMINAL: &str = "terminal_unavailable: A client Gateway relays takes no terminal actions.";
+/// Why a `host_terminal` from a client that is not the person's own app is refused.
+pub const NOT_THE_PERSON_TERMINAL: &str =
+    "terminal_unavailable: Only the person's own app takes terminal actions here.";
 
 /// A `host_terminal` call's body.
 #[derive(Debug, Deserialize)]
@@ -993,13 +998,6 @@ pub async fn serve_socket<S>(
                         });
                     }
                     // Each call runs on its own: a long one (starting a session) does not hold up the others.
-                    // The person's terminal actions come only from a client that passed the hello's token.
-                    Ok(request) if relayed && request.call == nexus_workbench::terminal::SERVICE_CALL => {
-                        let _ = replies.send(Reply {
-                            id: request.id,
-                            answer: Answer::Error(RELAYED_TERMINAL.into()),
-                        });
-                    }
                     Ok(request) => {
                         let (server, replies) = (server.clone(), replies.clone());
                         tokio::spawn(async move {

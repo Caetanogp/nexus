@@ -1983,14 +1983,12 @@ impl Workspace {
     }
 
     /// What Run on a shell block of session `id` does: run it in the session's Commands (`run_in_side_terminal`). A
-    /// server session's Commands run on the server ([`run_offered`]); a cloud session has no Run.
+    /// server's or a cloud machine's session's Commands run on that machine ([`run_offered`]).
     fn run_command(&self, id: &str, cx: &Context<Self>) -> Option<transcript::RunCommand> {
         let machines = crate::machines::get();
-        let offered = run_offered(
-            machines.machine_of(id).as_deref(),
-            |machine| machines.is_cloud(machine),
-            |machine| machines.has_feature(machine, nexus_workbench::terminal::FEATURE),
-        );
+        let offered = run_offered(machines.machine_of(id).as_deref(), |machine| {
+            machines.has_feature(machine, nexus_workbench::terminal::FEATURE)
+        });
         if !offered {
             return None;
         }

@@ -85,15 +85,11 @@ pub fn older_blocks(old: &[Block], new: &[Block]) -> usize {
         .unwrap_or(added)
 }
 
-/// Whether a session on `machine` (None: this computer) offers Run on its shell blocks: this computer's, and an SSH
-/// server's whose host shares its sessions' commands (`terminal` in its hello), where Run uses the server's Commands. A
-/// cloud machine's never: its host refuses the shared terminal to a client that Gateway relays.
-pub fn run_offered(
-    machine: Option<&str>,
-    is_cloud: impl Fn(&str) -> bool,
-    shares_commands: impl Fn(&str) -> bool,
-) -> bool {
-    machine.is_none_or(|machine| !is_cloud(machine) && shares_commands(machine))
+/// Whether a session on `machine` (None: this computer) offers Run on its shell blocks: this computer's, and a server's
+/// or a cloud machine's whose host shares its sessions' commands (`terminal` in its hello), where Run uses that
+/// machine's Commands. An older cloud host does not name it, so its sessions keep no Run.
+pub fn run_offered(machine: Option<&str>, shares_commands: impl Fn(&str) -> bool) -> bool {
+    machine.is_none_or(shares_commands)
 }
 
 /// Where a message the person sent stands with the agent.
@@ -217,16 +213,19 @@ mod run_tests {
     use super::run_offered;
 
     #[test]
-    fn run_shows_here_and_on_a_server_that_shares_its_commands_never_on_a_cloud_machine() {
-        let is_cloud = |machine: &str| machine == "m_cloud";
-        let shares = |machine: &str| machine != "m_old";
-        assert!(run_offered(None, is_cloud, shares), "this computer");
-        assert!(run_offered(Some("m_server"), is_cloud, shares), "a server's Commands");
+    fn run_shows_here_and_on_a_machine_that_shares_its_commands() {
+        let shares = |machine: &str| !machine.ends_with("_old");
+        assert!(run_offered(None, shares), "this computer");
+        assert!(run_offered(Some("m_server"), shares), "a server's Commands");
+        assert!(run_offered(Some("m_cloud"), shares), "a cloud machine's Commands");
         assert!(
-            !run_offered(Some("m_old"), is_cloud, shares),
-            "a host without the shared terminal"
+            !run_offered(Some("m_server_old"), shares),
+            "a server whose host has no shared terminal"
         );
-        assert!(!run_offered(Some("m_cloud"), is_cloud, shares), "a cloud machine");
+        assert!(
+            !run_offered(Some("m_cloud_old"), shares),
+            "an older cloud host, which has no shared terminal"
+        );
     }
 }
 
