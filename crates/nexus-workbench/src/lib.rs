@@ -140,6 +140,7 @@ mod reply_show;
 pub mod reply_stream;
 mod resource_actions;
 pub mod restack;
+mod restart_resume;
 pub mod resume_recovery;
 mod rewind;
 pub mod rotate;
@@ -629,6 +630,9 @@ pub struct Config {
     /// presence heartbeat, the per-thread leases and the live command stream. On by default for one release, so phones
     /// that speak only the mailbox keep working; `NEXUS_LEGACY_MAILBOX=0` turns it off ([`device_link::legacy_mailbox`]).
     pub legacy_mailbox: bool,
+    /// A turn that a host restart cut resumes once, by itself, at the next start ([`restart_resume`]). Off by default:
+    /// a standalone host (a cloud machine) turns it on.
+    pub resume_cut_turns: bool,
 }
 
 impl Default for Config {
@@ -664,6 +668,7 @@ impl Default for Config {
             transcripts: None,
             control_records: Vec::new(),
             legacy_mailbox: device_link::legacy_mailbox(&|name| std::env::var(name).ok()),
+            resume_cut_turns: false,
         }
     }
 }
@@ -2416,7 +2421,7 @@ impl Workbench {
             self.append(
                 &id,
                 WbEvent::Notice {
-                    text: "Nexus closed while this session was working.".into(),
+                    text: restart_resume::CLOSED_NOTICE.into(),
                 },
             )?;
             record.summary.status = ThreadStatus::Interrupted;
@@ -2427,6 +2432,8 @@ impl Workbench {
         self.poke_all_inboxes();
         // Watched commands Nexus closed on sent no notice: their sessions hear it now (`terminal::watch::restart`).
         self.tell_restarted_watches();
+        // A turn the restart cut goes on by itself, where the host asks for it (`restart_resume`).
+        self.resume_cut_turns();
         Ok(())
     }
 
@@ -7792,7 +7799,7 @@ impl Workbench {
                     thread_id,
                     live,
                     WbEvent::Notice {
-                        text: "Stopped when Nexus quit.".into(),
+                        text: restart_resume::QUIT_NOTICE.into(),
                     },
                 )?;
             } else if stop == Some(StopReason::Restart) {
