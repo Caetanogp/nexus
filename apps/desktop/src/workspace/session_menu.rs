@@ -836,7 +836,7 @@ impl Workspace {
             .map(|source| (source.id.clone(), source.title.clone()));
 
         let supported = match &session.machine {
-            Some(machine) => crate::machines::get().has_feature(machine, nexus_workbench::moving::FEATURE),
+            Some(machine) => crate::machines::get().offers(machine, nexus_workbench::moving::FEATURE),
             None => self.runner.is_some(),
         };
         let repository = self

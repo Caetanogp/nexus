@@ -1487,7 +1487,7 @@ impl Workspace {
     fn run_command(&self, id: &str, cx: &Context<Self>) -> Option<transcript::RunCommand> {
         let machines = crate::machines::get();
         let offered = run_offered(machines.machine_of(id).as_deref(), |machine| {
-            machines.has_feature(machine, nexus_workbench::terminal::FEATURE)
+            machines.offers(machine, nexus_workbench::terminal::FEATURE)
         });
         if !offered {
             return None;

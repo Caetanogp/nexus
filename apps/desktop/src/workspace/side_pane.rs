@@ -1857,7 +1857,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Option<Entity<SharedTerminals>> {
         let machines = crate::machines::get();
-        if !machines.has_feature(&machine, nexus_workbench::terminal::FEATURE) {
+        if !machines.offers(&machine, nexus_workbench::terminal::FEATURE) {
             return None;
         }
         let runner = self.runner.clone()?;

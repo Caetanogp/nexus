@@ -470,7 +470,7 @@ impl Workspace {
             }))
             .into_any_element();
         let offered = match &session.machine {
-            Some(machine) => crate::machines::get().has_feature(machine, nexus_workbench::orchestra::FEATURE),
+            Some(machine) => crate::machines::get().offers(machine, nexus_workbench::orchestra::FEATURE),
             None => self.runner.is_some(),
         };
         let mut subsessions = None;

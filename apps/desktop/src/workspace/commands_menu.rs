@@ -34,7 +34,7 @@ impl Workspace {
         let machine = machines.machine_of(id);
         let shells = machine
             .as_deref()
-            .is_some_and(|machine| machines.has_feature(machine, nexus_workbench::shell_pty::FEATURE));
+            .is_some_and(|machine| machines.offers(machine, nexus_workbench::shell_pty::FEATURE));
         scripts::unavailable_on(machine.is_some(), shells)
     }
 
