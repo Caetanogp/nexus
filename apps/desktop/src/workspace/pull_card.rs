@@ -6,8 +6,9 @@
 //!
 //! The watch (`pr_watch.rs`) reads the pull request and pushes each change; this reads what it last pushed, and asks it
 //! to read once when a session first shows. The words are `nexus_pull_requests::card`'s, shared with the Nexus app's
-//! `pull-watch.ts`. A session on a person's own server shows here too: this computer's watch reads its pull request
-//! (`machines/pull_sessions.rs`). A cloud session shows nothing here.
+//! `pull-watch.ts`. A session on a person's own server or cloud machine shows here too: this computer's watch reads its
+//! pull request by the repository's name (`machines/pull_sessions.rs`), once this computer has read the machine's
+//! sessions.
 
 use std::collections::{HashMap, HashSet};
 
@@ -101,6 +102,12 @@ fn shows_check(state: &str, quiet: usize, whole: bool) -> bool {
     !check_is_quiet(state) || !folds_checks(quiet) || whole
 }
 
+/// Whether this computer's watch reads a session's pull request: a session of this computer, or one on a server or
+/// cloud machine whose sessions this computer has read (`read_there`).
+fn reads_pull(on_machine: bool, read_there: bool) -> bool {
+    !on_machine || read_there
+}
+
 /// Whether the section starts open: when something needs fixing.
 fn starts_open(fix: bool, kept: Option<(bool, bool)>) -> bool {
     match kept {
@@ -126,19 +133,22 @@ impl Workspace {
         self.pull_card.rollups.rebuild(members)
     }
 
-    /// The session shown, on this computer or on an SSH server, whose pull request the section reads.
+    /// The session shown, on this computer, a server or a cloud machine, whose pull request the section reads.
     fn pull_session(&self) -> Option<String> {
         let View::Code(view) = &self.view else {
             return None;
         };
         let session = self.session_by_id(&view.id)?;
-        self.watches_pull(&session).then(|| session.id.clone())
+        self.watches_pull(session).then(|| session.id.clone())
     }
 
-    /// Whether this computer's watch reads `session`'s pull request: one of its own, or an SSH server's. A cloud
-    /// session's runs on its machine.
+    /// Whether this computer's watch reads `session`'s pull request ([`reads_pull`]).
     pub(super) fn watches_pull(&self, session: &crate::code::CodeSession) -> bool {
-        session.machine.is_none() || self.machine_source.ssh_session(&session.id).is_some()
+        let on_machine = session.machine.is_some();
+        reads_pull(
+            on_machine,
+            on_machine && self.machine_source.machine_session(&session.id).is_some(),
+        )
     }
 
     /// Asks the watch to read the shown session's pull request, once each time another session shows (the Nexus app's
@@ -613,7 +623,20 @@ enum PullAction {
 
 #[cfg(test)]
 mod tests {
-    use super::{review_is_long, shows_check, starts_open};
+    use super::{reads_pull, review_is_long, shows_check, starts_open};
+
+    #[test]
+    fn the_card_reads_this_computers_sessions_and_the_machine_sessions_it_has_read() {
+        assert!(reads_pull(false, false), "a session on this computer");
+        assert!(
+            reads_pull(true, true),
+            "a server or cloud session this computer has read"
+        );
+        assert!(
+            !reads_pull(true, false),
+            "a cloud machine not read since it slept: its saved link shows instead"
+        );
+    }
 
     #[test]
     fn failed_and_running_checks_always_show_and_more_than_two_quiet_ones_fold() {

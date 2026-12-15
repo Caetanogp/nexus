@@ -222,6 +222,21 @@ impl Runs {
 
     /// The same validated workbench command on a local, service, SSH or cloud session.
     pub fn call(&self, name: &'static str, args: Value) -> oneshot::Receiver<Result<Value, String>> {
+        self.call_within(name, args, Some(CALL_LIMIT))
+    }
+
+    /// [`Runs::call`] with no time limit: a git write such as a push and its pull request (`wb_pull_request`), which
+    /// may first wake a sleeping cloud machine.
+    pub fn call_unbounded(&self, name: &'static str, args: Value) -> oneshot::Receiver<Result<Value, String>> {
+        self.call_within(name, args, None)
+    }
+
+    fn call_within(
+        &self,
+        name: &'static str,
+        args: Value,
+        limit: Option<std::time::Duration>,
+    ) -> oneshot::Receiver<Result<Value, String>> {
         #[cfg(any(test, feature = "test-support"))]
         if let Runs::There(relay) = self
             && let Some(calls) = &relay.calls
@@ -232,7 +247,7 @@ impl Runs {
             Runs::Here(runner) => runner.git(move |api| async move { api.call(name, args).await }),
             Runs::There(relay) => relay.machines.call(&relay.machine, name, args),
         };
-        settle(read, Some(CALL_LIMIT), |answer| match answer {
+        settle(read, limit, |answer| match answer {
             Settled::Answered(result) => result,
             Settled::Lost => Err("The command's answer was lost. Read the current state before retrying.".into()),
             Settled::TimedOut => Err("The command timed out. Read the current state before retrying.".into()),

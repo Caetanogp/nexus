@@ -11,8 +11,9 @@
 //! ([`start_over_service`]): it reads the sessions from the store, as the windows do, and settles, wakes and tells a
 //! session through the service's commands.
 //!
-//! It watches the sessions of the person's own servers too (`machines/pull_sessions.rs`): this computer's `gh` reads
-//! their pull requests by the repository's name, and the server's host takes the watch's changes to them.
+//! It watches the sessions of the person's own servers and cloud machines too (`machines/pull_sessions.rs`): this
+//! computer's `gh` reads their pull requests by the repository's name, and the machine's host takes the watch's
+//! changes to them.
 //!
 //! The windows show what it last read ([`known`]), as the Nexus app's windows keep `wb:pull`: the Workbench's pull
 //! request section (`workspace/pull_card.rs`) and the sidebar's dot ([`needs_you`]). Its actions are the Nexus app's
@@ -135,13 +136,13 @@ impl Shell for GpuiShell {
         held().workbench.read().ok()?.clone()
     }
 
-    /// This computer's sessions, and the SSH servers' (`machines/pull_sessions.rs`).
+    /// This computer's sessions, and the servers' and cloud machines' (`machines/pull_sessions.rs`).
     fn threads(&self) -> Option<Vec<ThreadSummary>> {
         let mut threads = match service() {
             Some(service) => service.threads().ok(),
             None => self.workbench()?.threads().ok(),
         }?;
-        threads.extend(crate::machines::get().ssh_sessions());
+        threads.extend(crate::machines::get().machine_sessions());
         Some(threads)
     }
 
@@ -152,10 +153,10 @@ impl Shell for GpuiShell {
         }
     }
 
-    /// A server session's repository: the watch reads its pull request by name, with this computer's `gh`.
+    /// A machine session's repository: the watch reads its pull request by name, with this computer's `gh`.
     fn repository(&self, thread_id: &str) -> Option<nexus_pull_requests::remote::Repository> {
         crate::machines::get()
-            .ssh_session(thread_id)
+            .machine_session(thread_id)
             .map(|(_, _, repository)| repository)
     }
 
@@ -172,7 +173,7 @@ impl Shell for GpuiShell {
 
     fn wake(&self, thread_id: &str) -> Changed {
         let machines = crate::machines::get();
-        if let Some((machine, thread, _)) = machines.ssh_session(thread_id) {
+        if let Some((machine, thread, _)) = machines.machine_session(thread_id) {
             return machines.pull_wake(&machine, &thread);
         }
         match service() {
@@ -236,7 +237,7 @@ impl Shell for GpuiShell {
         }
     }
 
-    /// This computer's sessions only: a server's store stays on the server.
+    /// This computer's sessions only: a machine's store stays on the machine.
     fn pushed_branches(&self, thread_id: &str) -> Vec<(nexus_workbench::pushed_branches::PushedBranch, i64)> {
         if server_of(thread_id).is_some() {
             return Vec::new();
@@ -262,10 +263,10 @@ impl Shell for GpuiShell {
     }
 }
 
-/// The SSH server that holds session `thread_id`; None for this computer's sessions.
+/// The server or cloud machine that holds session `thread_id`; None for this computer's sessions.
 fn server_of(thread_id: &str) -> Option<String> {
     crate::machines::get()
-        .ssh_session(thread_id)
+        .machine_session(thread_id)
         .map(|(machine, _, _)| machine)
 }
 

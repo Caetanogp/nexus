@@ -1455,9 +1455,8 @@ fn refusal(host: Host, read: Result<PullRequestStatus, String>) -> Result<PullRe
 }
 
 /// Said when the calling session is not one of this computer's.
-const NOT_LOCAL: &str = "This session is not one of this computer's sessions or its servers' sessions. A cloud \
-                         session's pull request is not watched: it runs on its machine, where Nexus for desktop runs \
-                         no gh or glab.";
+const NOT_LOCAL: &str = "This session is not one of this computer's sessions, or a session on its servers or cloud \
+                         machines that Nexus for desktop has read.";
 
 /// `watch_pull_request`: reads the pull request now, and arms the session's watch for its agent.
 async fn arm(shell: &impl Shell, thread_id: &str, target: Option<String>) -> Result<String, String> {
@@ -2060,7 +2059,7 @@ mod tests {
                 .number,
             42
         );
-        assert!(NOT_LOCAL.contains("A cloud session's pull request is not watched"));
+        assert!(NOT_LOCAL.contains("servers or cloud machines"));
     }
 
     #[test]
