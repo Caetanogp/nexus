@@ -13,6 +13,7 @@ pub(crate) use http::{CREW_INSTRUCTIONS, REPORT_INSTRUCTIONS, TERMINAL_INSTRUCTI
 pub mod bots;
 mod inbox_tools;
 mod list_projects;
+mod read_session_result;
 pub mod tools;
 
 use std::path::Path;
@@ -146,6 +147,12 @@ impl AppToolAccess {
     }
 }
 
+pub(crate) enum ResultPageAccess {
+    Unavailable,
+    Granted,
+    AwaitingLaunch,
+}
+
 /// Whether a run gets the app actions: every agent Nexus hands its server to. Claude Code, Codex and the Nexus agent
 /// pre-allow both tools; of the ACP agents ([`AppTools::AcpHttp`]), OpenCode pre-allows them as its rules permit
 /// (`opencode_mcp::app_allows`), Antigravity grants `find_app_action` (`antigravity_grants`) and asks for
@@ -165,7 +172,11 @@ pub(crate) fn definitions(
     steers_mid_turn: bool,
     agents: crate::linked::SubsessionAgents,
 ) -> Vec<Value> {
-    let mut listed = if toolsets.crew { tools::list(agents) } else { Vec::new() };
+    let mut listed = if toolsets.crew {
+        tools::list_with_result_pages(agents)
+    } else {
+        Vec::new()
+    };
     if toolsets.report {
         listed.push(tools::report_definition());
     }
@@ -417,6 +428,28 @@ impl Workbench {
         features
     }
 
+    fn crew_enabled(&self, summary: &crate::event::ThreadSummary) -> bool {
+        summary.orchestration && summary.depth < self.config().orchestration.depth()
+    }
+
+    /// A preview may be written before the parent's next launch sets its grant.
+    pub(crate) fn result_page_access(&self, summary: &crate::event::ThreadSummary) -> ResultPageAccess {
+        if !read_session_result::supported(summary.agent) || !self.crew_enabled(summary) {
+            return ResultPageAccess::Unavailable;
+        }
+        if let Some(live) = self.live(&summary.id) {
+            return match live.state().grant.as_ref() {
+                Some(grant) if grant.toolsets.crew => ResultPageAccess::Granted,
+                _ => ResultPageAccess::Unavailable,
+            };
+        }
+        if harness(summary.agent).app_tools().offered() {
+            ResultPageAccess::AwaitingLaunch
+        } else {
+            ResultPageAccess::Unavailable
+        }
+    }
+
     /// Gives the run its tools between launch and spawn. Children can report at any depth. The crew tools require
     /// orchestration and room below the session. A Claude session whose folder names `nexus_app` starts
     /// without them, and so does any session when the server can't be bound; its log says why.
@@ -438,7 +471,7 @@ impl Workbench {
         };
         mcp.app_servers.tool_access = access;
         let toolsets = access.restrict(Toolsets {
-            crew: summary.orchestration && summary.depth < self.config().orchestration.depth(),
+            crew: self.crew_enabled(summary),
             report: summary.parent_thread_id.is_some(),
             terminal: self.config().terminal,
             // The session the person talks to acts on the app, while its orchestration is on; a subsession reports
@@ -596,6 +629,7 @@ mod tests {
             tools::START
             | tools::MESSAGE
             | tools::WAIT
+            | tools::READ_SESSION_RESULT
             | tools::LIST
             | tools::LIST_PROJECTS
             | tools::STOP
@@ -658,7 +692,7 @@ mod tests {
         let mut codex = spawn(&["app-server"], &[]);
         inject(&mut codex, SessionAgent::Codex, &grant, 1);
         let codex_server = &codex.args[1];
-        for tool in tools::list(crate::linked::SubsessionAgents::all()) {
+        for tool in tools::list_with_result_pages(crate::linked::SubsessionAgents::all()) {
             let name = tool["name"].as_str().expect("a name");
             let full = format!("mcp__{SERVER}__{name}");
             let pre_allowed = claude_allowed.split(',').any(|each| each == full);
@@ -692,7 +726,7 @@ mod tests {
                      \"headers\":{{\"Authorization\":\"Bearer ${{NEXUS_APP_MCP_TOKEN}}\"}}}}}}}}"
                 ),
                 "--allowedTools=mcp__nexus_app__start_session,mcp__nexus_app__message_session,\
-                 mcp__nexus_app__wait_sessions,mcp__nexus_app__list_sessions,mcp__nexus_app__list_projects,mcp__nexus_app__stop_session,\
+                 mcp__nexus_app__wait_sessions,mcp__nexus_app__read_session_result,mcp__nexus_app__list_sessions,mcp__nexus_app__list_projects,mcp__nexus_app__stop_session,\
                  mcp__nexus_app__handoff_session,mcp__nexus_app__archive_session,mcp__nexus_app__subscribe_session,mcp__nexus_app__edit_message,mcp__nexus_app__message_status,\
                  mcp__nexus_app__inbox_send,mcp__nexus_app__inbox_status,mcp__nexus_app__inbox_edit,mcp__nexus_app__inbox_read,\
                  mcp__nexus_app__list_schedules"

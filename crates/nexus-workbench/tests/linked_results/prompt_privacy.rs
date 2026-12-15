@@ -2,6 +2,7 @@
 
 use super::*;
 use nexus_workbench::event::ThreadSummary;
+use nexus_workbench::orchestra::tools::READ_SESSION_RESULT;
 
 struct Fixture {
     setup: Setup,
@@ -81,18 +82,23 @@ impl Fixture {
             panic!("one result expected: {got:?}")
         };
         assert_eq!(result.seq, last_end(&self.setup, &self.child.id));
-        assert!(
-            result
-                .last_message
-                .ends_with("[Cut here: the rest is in that session's log.]")
-        );
         let page = self
             .setup
             .workbench
             .read_session_result(&self.parent.id, &self.child.id, result.seq, 0);
         if readable {
+            assert!(
+                result
+                    .last_message
+                    .contains(&format!("[Cut here: use {READ_SESSION_RESULT}"))
+            );
             assert_eq!(page.expect("full answer").text, expected);
         } else {
+            assert!(
+                result
+                    .last_message
+                    .ends_with("[Cut here: the rest is in that session's log.]")
+            );
             assert_eq!(page.expect_err("person input stays private").code, OrchCode::BadInput);
         }
         relay(&self.setup, &self.parent.id, &got.text()).await;

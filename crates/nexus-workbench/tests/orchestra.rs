@@ -6,6 +6,8 @@
 
 #[path = "orchestra/model_alias.rs"]
 mod model_alias;
+#[path = "orchestra/read_session_result.rs"]
+mod read_session_result;
 #[path = "orchestra/session_choice.rs"]
 mod session_choice;
 mod support;
@@ -1107,6 +1109,7 @@ async fn each_agent_is_started_with_the_server_and_its_token_only_in_its_environ
                 "mcp__nexus_app__start_session",
                 "mcp__nexus_app__message_session",
                 "mcp__nexus_app__wait_sessions",
+                "mcp__nexus_app__read_session_result",
                 "mcp__nexus_app__list_sessions",
                 "mcp__nexus_app__list_projects",
                 "mcp__nexus_app__stop_session",

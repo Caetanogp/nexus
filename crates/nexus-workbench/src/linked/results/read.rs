@@ -4,10 +4,13 @@ use std::collections::HashSet;
 
 use super::prompt_queue::PromptQueue;
 use super::{
-    End, FILES_TAG, OrchCode, OrchError, ResultStatus, Workbench, cut_preview, escape, frame_attribute, read_in, refuse,
+    CUT_MARK, End, FILES_TAG, OrchCode, OrchError, ResultStatus, Way, Workbench, cut_preview, escape, frame_attribute,
+    read_in_with_active, refuse,
 };
+use crate::TurnPhase;
 use crate::event::{StoredEvent, WbEvent};
 use crate::linked::Halt;
+use crate::orchestra::{ResultPageAccess, tools::READ_SESSION_RESULT};
 use crate::store::ThreadRecord;
 
 /// Raw UTF-8 bytes per page. Even JSON control escapes fit under the tool output cap.
@@ -20,11 +23,65 @@ pub struct SessionResultPage {
     pub next_offset: Option<usize>,
 }
 
+fn retrieval_marker(access: ResultPageAccess) -> String {
+    let instruction = match access {
+        ResultPageAccess::Unavailable => return CUT_MARK.to_owned(),
+        ResultPageAccess::Granted => format!("use {READ_SESSION_RESULT}"),
+        ResultPageAccess::AwaitingLaunch => format!("If {READ_SESSION_RESULT} is available, use it"),
+    };
+    format!("\n[Cut here: {instruction} with this result's session as session_id and seq as turn_end_seq.]")
+}
+
 impl Workbench {
+    pub(super) fn result_preview(
+        &self,
+        child: &ThreadRecord,
+        parent_id: Option<&str>,
+        end: &End,
+        status: ResultStatus,
+        text: String,
+    ) -> crate::Result<String> {
+        let Some(generic) = cut_preview(&text, CUT_MARK) else {
+            return Ok(text);
+        };
+        let Some(parent_id) = parent_id else {
+            return Ok(generic);
+        };
+        let Some(parent) = self.reader().thread(parent_id)? else {
+            return Ok(generic);
+        };
+        if child.scope != parent.scope
+            || !self.in_scope(&parent.scope)
+            || parent.summary.archived
+            || Halt::of(&parent).is_some()
+            || status != ResultStatus::of(end.status)
+        {
+            return Ok(generic);
+        }
+        let access = self.result_page_access(&parent.summary);
+        // A diagnostic or composed preview cannot identify a page of the original turn.
+        if matches!(access, ResultPageAccess::Unavailable)
+            || self.readable_answer(child, parent_id, end)?.as_deref() != Some(text.as_str())
+        {
+            return Ok(generic);
+        }
+        Ok(cut_preview(&text, &retrieval_marker(access)).unwrap_or(generic))
+    }
+
+    fn readable_answer(&self, child: &ThreadRecord, parent_id: &str, end: &End) -> crate::Result<Option<String>> {
+        if end.error.is_some() {
+            return Ok(None);
+        }
+        let Some(start) = self.parent_answer_start(child, parent_id, end)? else {
+            return Ok(None);
+        };
+        self.reader().last_text(&child.summary.id, start, end.seq)
+    }
+
     /// Reads a page of the final answer at the original positive turn-end sequence.
     ///
     /// Start at byte offset zero and reuse the returned offset with the same child and sequence.
-    /// This works for local children. The parent's answered wait or kept log must contain the truncated preview.
+    /// This works for local children. The parent must already have the preview in a wait answer or a delivered message.
     /// A held continuation can expose its own final text once that text has a preview.
     /// Reports and previews of synthetic diagnostics have no readable answer.
     /// Unconfirmed person input blocks access to its turn and continuations.
@@ -67,39 +124,67 @@ impl Workbench {
         let reader = self.reader();
         let end = self
             .turn_end_through(child_id, turn_end_seq)?
-            .filter(|end| end.seq == turn_end_seq && end.error.is_none())
+            .filter(|end| end.seq == turn_end_seq)
             .ok_or_else(unavailable)?;
-        let start = self
-            .parent_answer_start(&child, parent_id, &end)?
-            .ok_or_else(unavailable)?;
-        let text = reader.last_text(child_id, start, end.seq)?.ok_or_else(unavailable)?;
-        let preview = cut_preview(&text).ok_or_else(unavailable)?;
+        let text = self.readable_answer(&child, parent_id, &end)?.ok_or_else(unavailable)?;
+        if super::fits_result_message(&text) {
+            return Err(unavailable());
+        }
+        // Old previews and previews made before a grant are both valid delivery proofs.
+        let previews: Vec<_> = [
+            ResultPageAccess::Unavailable,
+            ResultPageAccess::Granted,
+            ResultPageAccess::AwaitingLaunch,
+        ]
+        .into_iter()
+        .filter_map(|access| cut_preview(&text, &retrieval_marker(access)))
+        .collect();
         let status = ResultStatus::of(end.status);
-        let answered_run = self
-            .links()
-            .slots
-            .get(parent_id)
-            .filter(|slot| {
-                !slot.open
-                    && slot.results.iter().any(|result| {
-                        result.session_id == child_id
-                            && result.seq == end.seq
-                            && result.status == status
-                            && result.last_message == preview
-                    })
-            })
-            .map(|slot| slot.run.clone());
+        let (answered_run, carrier) = {
+            let links = self.links();
+            let answered_run = links
+                .slots
+                .get(parent_id)
+                .filter(|slot| {
+                    !slot.open
+                        && slot.results.iter().any(|result| {
+                            result.session_id == child_id
+                                && result.seq == end.seq
+                                && result.status == status
+                                && previews.contains(&result.last_message)
+                        })
+                })
+                .map(|slot| slot.run.clone());
+            let carrier = links
+                .carried
+                .get(&(child_id.to_owned(), 0))
+                .and_then(|carried| match carried.way {
+                    Way::Message(row) if row > 0 && carried.parent == parent_id && carried.seq == end.seq => Some(row),
+                    _ => None,
+                });
+            (answered_run, carrier)
+        };
+        let live = self.live(parent_id);
         let in_answered_wait = answered_run.is_some_and(|answered_run| {
-            self.live(parent_id)
+            live.as_ref()
                 .is_some_and(|live| std::ptr::eq(answered_run.as_ptr(), live.as_ref()))
         });
         if !in_answered_wait {
+            let active = carrier.filter(|row| {
+                live.as_ref().is_some_and(|live| {
+                    live.state()
+                        .turns
+                        .front()
+                        .is_some_and(|turn| turn.phase == TurnPhase::Active && turn.seq == Some(*row))
+                })
+            });
             let events = reader.events_after(parent_id, 0)?;
             let spans = crate::reverted_spans(&events);
             let kept: Vec<_> = events.iter().filter(|row| !undone(row, &spans)).collect();
-            let (session, preview) = (escape(child_id), escape(&preview));
-            if !read_in(&kept).into_iter().any(|(at, batch)| {
-                at >= child.summary.created_at && has_preview(batch, &session, end.seq, status, &preview)
+            let session = escape(child_id);
+            let previews: Vec<_> = previews.iter().map(|preview| escape(preview)).collect();
+            if !read_in_with_active(&kept, active).into_iter().any(|(at, batch)| {
+                at >= child.summary.created_at && has_preview(batch, &session, end.seq, status, &previews)
             }) {
                 return Err(unavailable());
             }
@@ -273,7 +358,7 @@ fn undone(row: &StoredEvent, spans: &[(i64, i64)]) -> bool {
     spans.iter().any(|(after, end)| *after < row.seq && row.seq < *end)
 }
 
-fn has_preview(batch: &str, session: &str, seq: i64, status: ResultStatus, preview: &str) -> bool {
+fn has_preview(batch: &str, session: &str, seq: i64, status: ResultStatus, previews: &[String]) -> bool {
     let files = format!("\n<{FILES_TAG}>");
     batch
         .split("<nexus-session-result")
@@ -291,6 +376,6 @@ fn has_preview(batch: &str, session: &str, seq: i64, status: ResultStatus, previ
                 && frame_attribute(tag, "seq").and_then(|seq| seq.parse().ok()) == Some(seq)
                 && frame_attribute(tag, "status") == Some(status.as_str())
                 && frame_attribute(tag, "report").is_none()
-                && message == preview
+                && previews.iter().any(|preview| preview == message)
         })
 }

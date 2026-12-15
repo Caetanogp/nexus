@@ -219,7 +219,7 @@ async fn a_wait_from_an_old_run_cannot_authorize_a_result_read() {
     }
     let end = wb.last_end("child").expect("read end").expect("turn end");
     let view = wb.view(child).expect("child view");
-    let result = wb.result_of(&view, &end).expect("result");
+    let result = wb.result_of(&view, &end, Some("t")).expect("result");
     wb.links().slots.insert(
         "t".into(),
         Slot {

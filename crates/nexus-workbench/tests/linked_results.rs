@@ -757,7 +757,8 @@ async fn a_long_last_message_is_cut_at_8_kib() {
     let result = &got.results[0];
     let message = &result.last_message;
     assert!(message.starts_with("Message 1 of this session. Heard: recall z&"));
-    assert!(message.ends_with("[Cut here: the rest is in that session's log.]"));
+    assert!(message.contains("[Cut here: use read_session_result"));
+    assert!(message.ends_with("seq as turn_end_seq.]"));
     assert!(escape(message).len() <= MAX_MESSAGE);
     assert_eq!(got.text().matches("</nexus-session-result>").count(), 1);
 
@@ -875,7 +876,12 @@ async fn a_truncated_first_result_from_a_persons_child_stays_private() {
         .expect("person child");
     let got = answer(&s, &lead.id, all(&[&child.id])).await;
     let result = &got.results[0];
-    assert!(result.last_message.contains("[Cut here:"));
+    assert!(
+        result
+            .last_message
+            .ends_with("[Cut here: the rest is in that session's log.]"),
+        "{result:?}"
+    );
     assert_eq!(
         s.workbench
             .read_session_result(&lead.id, &child.id, result.seq, 0)
