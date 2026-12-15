@@ -245,6 +245,7 @@ impl Host for ServeHost {
                         cwd: request.cwd,
                     },
                     nexus_session: None,
+                    subscription_usage: None,
                     local_run: None,
                     local_provider: None,
                     model: None,

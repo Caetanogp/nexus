@@ -746,6 +746,18 @@ pub struct Store {
 }
 
 impl Store {
+    /// Continue ACP's usage indices from the previously recorded turns on this thread.
+    pub(crate) fn subscription_usage_turns(&self, thread: &str) -> Result<u64> {
+        self.db
+            .query_row(
+                "select count(*) from events where thread_id = ?1 and body like '{\"kind\":\"usage\"%'",
+                [thread],
+                |row| row.get::<_, i64>(0),
+            )
+            .map(|count| count as u64)
+            .map_err(sql)
+    }
+
     pub fn open(path: &Path) -> Result<Store> {
         // Only the person may read it: it holds whole conversations, project paths and webhook tokens.
         if let Some(dir) = path.parent() {

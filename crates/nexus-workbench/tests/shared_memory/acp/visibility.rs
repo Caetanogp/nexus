@@ -76,6 +76,7 @@ async fn assert_no_local_memory(
             cwd: s.root.join("repo"),
         },
         nexus_session: None,
+        subscription_usage: None,
         local_run: Some("local_fixture".into()),
         local_provider,
         model: None,

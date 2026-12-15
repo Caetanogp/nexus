@@ -37,7 +37,7 @@ static GROK: AgentEntry = AgentEntry {
     billing: Billing {
         configured_provider: None,
         gateway: None,
-        accepts_subscription_usage: false,
+        accepts_subscription_usage: true,
         plan_overrides: &["XAI_API_KEY", "GROK_CLI_CHAT_PROXY_BASE_URL"],
     },
     // https://docs.x.ai/build/settings

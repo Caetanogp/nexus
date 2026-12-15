@@ -133,6 +133,22 @@ pub(crate) fn refusal(error: &ClientError) -> String {
     }
 }
 
+/// Older Gateways cannot deserialize these agent ids. Only this definite refusal pauses uploads.
+fn rejects_acp_agent(error: &ClientError, agent: crate::event::SessionAgent) -> bool {
+    let ClientError::Core(core) = error else {
+        return false;
+    };
+    core.status == 400
+        && matches!(
+            agent.coding(),
+            Some(nexus_agents::Agent::Antigravity | nexus_agents::Agent::Grok | nexus_agents::Agent::Opencode)
+        )
+        && core
+            .message
+            .strip_prefix("the request body is not valid:")
+            .is_some_and(|message| message.contains(&format!("unknown variant `{}`", agent.as_str())))
+}
+
 /// Why a directory read refused this device, for the Devices page. `listed_here`: Gateway lists this device's key.
 fn hindrance(error: &str, listed_here: bool) -> super::control::Hindrance {
     use super::control::Hindrance;
@@ -932,7 +948,17 @@ impl Backend for GatewayBackend {
                 .client
                 .post(&format!("/v1/threads/{thread}/events"), json!({ "events": events }))
                 .await
-                .map_err(|error| refusal(&error))?;
+                .map_err(|error| {
+                    if batch
+                        .events
+                        .first()
+                        .is_some_and(|event| rejects_acp_agent(&error, event.agent))
+                    {
+                        super::ACP_AGENT_UNSUPPORTED.to_string()
+                    } else {
+                        refusal(&error)
+                    }
+                })?;
             Ok(last_seq(&answer)?.ok_or(INVALID_ANSWER)?)
         })
     }
@@ -1092,6 +1118,25 @@ mod tests {
         let mut not_base64 = event(Some(0), None);
         not_base64.sealed = Some("not base64!".into());
         assert_eq!(wire_event(&not_base64), Err(INVALID_EVENT));
+    }
+
+    #[test]
+    fn only_an_old_gateway_agent_refusal_pauses_acp_sync() {
+        let message = "the request body is not valid: events[0].agent: unknown variant `antigravity`";
+        let error = |status, message| {
+            nexus_client::error::core_error(status, &json!({ "error": { "message": message } })).into()
+        };
+        let agent = crate::event::SessionAgent::Antigravity;
+        assert!(rejects_acp_agent(&error(400, message), agent));
+        assert!(!rejects_acp_agent(
+            &error(400, message),
+            crate::event::SessionAgent::Claude
+        ));
+        assert!(!rejects_acp_agent(&error(422, message), agent));
+        assert!(!rejects_acp_agent(
+            &error(400, "the request body is not valid: unsupported event"),
+            agent
+        ));
     }
 
     #[test]

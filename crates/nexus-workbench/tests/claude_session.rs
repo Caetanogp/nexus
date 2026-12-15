@@ -82,6 +82,7 @@ impl Host for TestHost {
                     cwd: request.cwd,
                 },
                 nexus_session: Some(format!("ns_{n}")),
+                subscription_usage: None,
                 local_run: None,
                 local_provider: None,
                 model,

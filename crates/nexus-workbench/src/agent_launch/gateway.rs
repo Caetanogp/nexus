@@ -162,6 +162,12 @@ impl Start<'_> {
                 env,
                 cwd: request.cwd.clone(),
             },
+            subscription_usage: crate::subscription_usage::Reporter::for_session(
+                self.client,
+                request.agent,
+                request.via,
+                &session_id,
+            ),
             nexus_session: Some(session_id),
             local_run: None,
             local_provider: None,

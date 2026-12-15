@@ -238,7 +238,7 @@ impl Harness for Grok {
     }
 
     fn syncs(&self) -> bool {
-        false
+        true
     }
 
     fn mode_settings(&self, mode: PermissionMode, run: &RunFacts) -> ModeSettings {
@@ -324,8 +324,12 @@ impl Harness for Grok {
         }
     }
 
-    fn plan_tier(&self, _name: &str) -> Option<&'static str> {
-        None
+    fn plan_tier(&self, name: &str) -> Option<&'static str> {
+        Some(match name {
+            "free" => "free",
+            "supergrok" => "supergrok",
+            _ => "unknown",
+        })
     }
 
     fn observed_plan(&self, _observation: &Value) -> PlanSeen {

@@ -370,12 +370,9 @@ pub const CLOUD_USAGE_NOTE: &str = "Antigravity doesn't report usage for a Googl
 /// sees, unlike the temporary folder.
 pub async fn antigravity(program: PathBuf, env: HashMap<String, String>) -> PlanUsage {
     use nexus_client::local_agents::{Login, antigravity_cloud_project, antigravity_usage};
-    let home = env
-        .get("HOME")
-        .or_else(|| env.get("USERPROFILE"))
-        .filter(|home| !home.is_empty())
-        .cloned();
-    let cwd = home.as_deref().map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
+    let folder = crate::plan_tier::agy_home(&env);
+    let home = folder.as_deref().and_then(|path| path.to_str()).map(str::to_owned);
+    let cwd = folder.clone().unwrap_or_else(std::env::temp_dir);
     let read = tokio::task::spawn_blocking(move || {
         (
             antigravity_usage(&program, &env, &cwd),
@@ -388,6 +385,7 @@ pub async fn antigravity(program: PathBuf, env: HashMap<String, String>) -> Plan
         Err(error) => (Err(error), None),
     };
     let mut usage = PlanUsage::signed_out(SessionAgent::Antigravity, None);
+    let no_plan = matches!(read, Ok(Some((Login::SignedOut | Login::ApiKey, _))));
     match read {
         // A Google Cloud sign-in answers placeholders, which are no limits. agy's settings keep the last Google Cloud
         // project after a personal sign-in, so the project only names a sign-in the answer shows to be Google Cloud's.
@@ -424,6 +422,12 @@ pub async fn antigravity(program: PathBuf, env: HashMap<String, String>) -> Plan
             );
         }
         Err(_) => usage.error = Some("The quota check stopped before it answered.".into()),
+    }
+    // /usage confirms the sign-in and quota, but does not name the Google AI tier.
+    if usage.signed_in && !usage.google_cloud {
+        crate::plan_tier::remember(SessionAgent::Antigravity, folder.as_deref(), usage.plan.as_deref());
+    } else if usage.signed_in || no_plan {
+        crate::plan_tier::forget(SessionAgent::Antigravity, folder.as_deref());
     }
     usage
 }
@@ -913,6 +917,7 @@ mod tests {
         assert!(plan.signed_in && plan.google_cloud && plan.error.is_none(), "{plan:?}");
         assert_eq!(plan.plan.as_deref(), Some("Google Cloud · ai-tools-example"));
         assert!(plan.limits.is_empty());
+        assert_eq!(crate::plan_tier::known(SessionAgent::Antigravity, Some(&home)), None);
         let _ = std::fs::remove_dir_all(&home);
     }
 
@@ -927,6 +932,11 @@ mod tests {
         assert!(plan.signed_in && !plan.google_cloud, "{plan:?}");
         assert_eq!(plan.plan.as_deref(), Some("Google AI"));
         assert_eq!(plan.limits.len(), 2);
+        assert_eq!(
+            crate::plan_tier::known(SessionAgent::Antigravity, Some(&home)),
+            Some("unknown")
+        );
+        crate::plan_tier::forget(SessionAgent::Antigravity, Some(&home));
         let _ = std::fs::remove_dir_all(&home);
     }
 

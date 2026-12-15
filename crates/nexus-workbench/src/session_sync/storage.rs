@@ -62,6 +62,7 @@ const COLUMNS: &str = "s.thread_id, s.scope, s.owner, s.sync_id, s.confirmed, s.
 /// every upload of an agent that does not sync ([`crate::session_sync::syncs`]), so such a binding retries forever
 /// and confirms nothing. Each one with nothing confirmed becomes a deletion, as in [`Store::delete_thread`], which also
 /// removes any content key Gateway holds for it. The session itself stays, on this computer only.
+/// A Gateway that rejects an agent this client supports does not trigger this cleanup.
 pub(super) fn unbind_unsynced_agents(db: &rusqlite::Connection) -> Result<()> {
     let bound: Vec<(String, String)> = {
         let mut statement = db

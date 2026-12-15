@@ -520,7 +520,7 @@ pub fn agent_lines(style: &Style, agent: &Value) -> Vec<String> {
     let current = s(agent, "route").and_then(Route::parse).unwrap_or(Route::Gateway);
     let reports_usage = s(agent, "agent")
         .and_then(Agent::parse)
-        .is_none_or(|agent| agent.entry().billing.accepts_subscription_usage);
+        .is_none_or(|agent| crate::agent_capabilities::usage_reporting(agent).is_some());
     for route in Route::ALL {
         let view = route_of(agent, route);
         let chosen = current == route;
@@ -685,6 +685,21 @@ mod tests {
         assert!(help.contains(&format!("on your own {plans} plan")), "{help}");
         assert_eq!(prose_list(&["a".into()], "or"), "a");
         assert_eq!(prose_list(&[], "or"), "");
+    }
+
+    #[test]
+    fn lists_subscription_usage_only_for_launchers_that_report_it() {
+        for (agent, reports) in [
+            (Agent::Antigravity, true),
+            (Agent::Opencode, false),
+            (Agent::Grok, false),
+        ] {
+            if Agent::ALL.contains(&agent) {
+                let entry = agent_entry(None, agent);
+                let lines = agent_lines(&Style::new(false), &entry);
+                assert_eq!(lines.iter().any(|line| line.contains(", usage reported")), reports);
+            }
+        }
     }
 
     #[test]
