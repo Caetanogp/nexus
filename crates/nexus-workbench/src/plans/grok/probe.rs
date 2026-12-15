@@ -133,7 +133,7 @@ impl Session {
     pub(crate) fn answered(&self, host: &Arc<dyn crate::Host>, reply: BillingReply) {
         match reply {
             BillingReply::Usage(plan) => {
-                super::remember_tier(self.profile.as_deref(), &plan);
+                crate::plan_tier::after_read(self.profile.as_deref(), &plan);
                 let mut cache = cache();
                 if plan.signed_in {
                     cache.last_live_at = Some(Instant::now());
@@ -219,28 +219,36 @@ pub(crate) fn signed_out(message: &Value) -> PlanUsage {
     }
 }
 
-/// Check saved sign-in only when reading the log. Share its refresh window across callers.
+/// Record the tier when a log-only read refreshes the cached log.
 pub(super) async fn fallback(path: PathBuf, end: Instant) -> Option<PlanUsage> {
+    cached_log(&path, end, |profile| {
+        let plan = read_verified_log(profile);
+        crate::plan_tier::after_read(Some(profile), &plan);
+        plan
+    })
+    .await
+}
+
+/// Check saved sign-in only when reading the log. Share its refresh window across callers.
+async fn cached_log(path: &Path, end: Instant, read: fn(&Path) -> PlanUsage) -> Option<PlanUsage> {
     type Readings = HashMap<PathBuf, (Instant, PlanUsage)>;
     static LOG: LazyLock<tokio::sync::Mutex<Readings>> = LazyLock::new(Default::default);
     tokio::time::timeout_at(end, async {
         let mut log = LOG.lock().await;
         let now = Instant::now();
-        if let Some((at, plan)) = log.get(&path)
+        if let Some((at, plan)) = log.get(path)
             && now.duration_since(*at) < FRESH
         {
             return Some(plan.clone());
         }
         let previous = log
-            .get(&path)
+            .get(path)
             .map(|(_, plan)| plan.clone())
             .unwrap_or_else(|| PlanUsage::signed_out(SessionAgent::Grok, None));
-        log.insert(path.clone(), (now, previous));
-        let profile = path.clone();
-        let plan = tokio::task::spawn_blocking(move || read_verified_log(&profile))
-            .await
-            .ok()?;
-        log.insert(path, (now, plan.clone()));
+        log.insert(path.to_path_buf(), (now, previous));
+        let profile = path.to_path_buf();
+        let plan = tokio::task::spawn_blocking(move || read(&profile)).await.ok()?;
+        log.insert(path.to_path_buf(), (now, plan.clone()));
         Some(plan)
     })
     .await
@@ -308,7 +316,7 @@ pub(crate) async fn read_live(probe: PlanProbe) -> PlanUsage {
     let missing = matches!(&result, Some(ProbeReply::Billing(BillingReply::Missing(_))));
     let unsupported = match result {
         Some(ProbeReply::Billing(BillingReply::Usage(plan))) => {
-            super::remember_tier(path.as_deref(), &plan);
+            crate::plan_tier::after_read(path.as_deref(), &plan);
             let mut cache = cache();
             if plan.signed_in {
                 cache.last_live_at = Some(Instant::now());
@@ -324,8 +332,8 @@ pub(crate) async fn read_live(probe: PlanProbe) -> PlanUsage {
         None if !attempt && !recent && !unsupported && last.is_some() => return prefer(last, None),
         Some(ProbeReply::Failed) | None => unsupported,
     };
-    let log = if let Some(path) = path {
-        fallback(path, end).await
+    let log = if let Some(path) = path.as_deref() {
+        cached_log(path, end, read_verified_log).await
     } else {
         None
     };
@@ -350,6 +358,7 @@ pub(crate) async fn read_live(probe: PlanProbe) -> PlanUsage {
     } else if failed {
         explain_empty_reading(&mut plan, NoReading::Failed);
     }
+    crate::plan_tier::after_read(path.as_deref(), &plan);
     plan
 }
 

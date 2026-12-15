@@ -550,8 +550,21 @@ fn main() {
                     );
                     continue;
                 }
+                let initialize = message.pointer("/request/subtype").and_then(Value::as_str) == Some("initialize");
+                if initialize && std::env::var_os("FAKE_CLAUDE_FAIL_INIT").is_some() {
+                    out(json!({"type": "control_response", "response": {
+                        "subtype": "error", "request_id": id, "error": "account unavailable"
+                    }}));
+                    continue;
+                }
+                let response = if initialize && let Ok(account) = std::env::var("FAKE_CLAUDE_INIT_ACCOUNT") {
+                    let account: Value = serde_json::from_str(&account).expect("Claude account fixture");
+                    json!({"account": account})
+                } else {
+                    json!({})
+                };
                 out(
-                    json!({"type": "control_response", "response": {"subtype": "success", "request_id": id, "response": {}}}),
+                    json!({"type": "control_response", "response": {"subtype": "success", "request_id": id, "response": response}}),
                 );
                 if message.pointer("/request/subtype").and_then(Value::as_str) == Some("interrupt")
                     && let Ok(dir) = std::env::var("FAKE_CLAUDE_DIR")
@@ -559,7 +572,7 @@ fn main() {
                     std::fs::write(std::path::Path::new(&dir).join(format!("interrupt-{session}")), "")
                         .expect("write interrupt marker");
                 }
-                if message.pointer("/request/subtype").and_then(Value::as_str) == Some("initialize") {
+                if initialize {
                     per_task_stop = message.pointer("/request/perTaskStopAffordance") == Some(&json!(true));
                 }
                 if !initialized {

@@ -244,6 +244,12 @@ fn main() {
         match method(&message) {
             "initialize" => out(json!({"id": id, "result": {"userAgent": "fake-codex/0.164.0 (fake)"}})),
             "account/read" => {
+                if let Ok(reply) = std::env::var("FAKE_CODEX_ACCOUNT_REPLY") {
+                    let mut reply: Value = serde_json::from_str(&reply).expect("Codex account reply fixture");
+                    reply["id"] = id.clone();
+                    out(reply);
+                    continue;
+                }
                 account_reads += 1;
                 let mode = std::env::var("FAKE_CODEX_CONNECTION").unwrap_or_default();
                 if account_reads > 1 && ["expires", "timeout"].contains(&mode.as_str()) {
@@ -268,6 +274,9 @@ fn main() {
                     );
                 }
             }
+            "account/rateLimits/read" => out(json!({"id":id,"result":{"rateLimits":{
+                "primary":{"usedPercent":9,"windowDurationMins":300},"planType":"free"
+            }}})),
             "mcpServerStatus/list" => {
                 mcp_reads += 1;
                 let mode = std::env::var("FAKE_CODEX_CONNECTION").unwrap_or_default();
