@@ -188,6 +188,39 @@ fn codexs_check_runs_login_status_without_its_api_key() {
     );
 }
 
+#[test]
+fn opencodes_check_lists_stored_sign_ins_as_json() {
+    let checked = check(
+        Agent::Opencode,
+        r#"[{"name":"OpenCode","connections":[{"label":"Nexus Labs","method":"oauth"}]}]"#,
+        "",
+        0,
+    );
+    assert_eq!(
+        checked.read,
+        Some((Login::Plan, Some("OpenCode (Nexus Labs)".into()), None))
+    );
+    assert_eq!(
+        checked.seen,
+        Seen {
+            args: strings(&["auth", "list", "--format", "json", "--standalone"]),
+            env: person_without(&checked.dir, &[]),
+            cwd: checked.canonical,
+        }
+    );
+}
+
+#[test]
+fn opencode_ignores_json_from_an_unsuccessful_check() {
+    let checked = check(
+        Agent::Opencode,
+        r#"[{"name":"OpenCode","connections":[{"label":"Nexus Labs","method":"oauth"}]}]"#,
+        "",
+        1,
+    );
+    assert_eq!(checked.read, Some((Login::Unknown, None, None)));
+}
+
 /// Each answer of Claude Code's `auth status --json` (stdout, stderr, exit status) and what it reads as: the sign-in,
 /// the plan, and the account only on the plan.
 #[test]

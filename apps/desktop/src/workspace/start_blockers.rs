@@ -14,6 +14,12 @@ use crate::palette::Palette;
 use crate::setup::agent as agent_setup;
 use crate::setup::{self, SetupLine};
 
+fn uses_launcher_readiness(agent: SessionAgent) -> bool {
+    agent
+        .coding()
+        .is_none_or(|agent| agent.entry().session.has_cli_launcher())
+}
+
 #[derive(Clone)]
 enum Fix {
     Install,
@@ -190,9 +196,10 @@ impl Workspace {
             .and_then(|local| local.iter().find(|local| local.agent == agent.as_str()));
         // A signed-in extra account (Claude or Codex) is a plan login even when the agent's own folder is signed out.
         let another_account = matches!(self.plan_probe.plans(), Some(plans) if plans.iter().any(|plan| plan.agent == agent && plan.account.is_some() && plan.signed_in));
-        let checks_login = agent
-            .coding()
-            .is_none_or(|agent| agent.entry().sign_in.status_args.is_some());
+        let checks_login = uses_launcher_readiness(agent)
+            && agent
+                .coding()
+                .is_none_or(|agent| agent.entry().sign_in.status_args.is_some());
         let login_needed = via == Via::Subscription && checks_login && !remote && !self.cloud_ui.on;
         let login_blocks = session_readiness::plan_login_blocks(
             login_needed,
@@ -411,6 +418,7 @@ impl Workspace {
             && !self.cloud_ui.on
             && self.harness_machine().is_none()
             && self.code_form.effective_via() == Via::Subscription
+            && uses_launcher_readiness(self.code_form.agent)
             && self.readiness.local.is_none()
             && self.readiness.local_checking.is_some()
             && !(crate::agents::ui(self.code_form.agent).extra_account_starts()
@@ -855,6 +863,13 @@ mod tests {
                 models: None,
                 problem: None,
             }];
+            workspace.readiness.local_checking = Some(gpui_kit::Task::ready(()));
+            assert!(workspace.plan_login_waiting());
+            workspace.code_form.agent = SessionAgent::Opencode;
+            assert!(!workspace.plan_login_waiting());
+            workspace.code_form.agent = SessionAgent::Claude;
+            workspace.readiness.local_checking = None;
+
             let mut local = LocalAgent {
                 agent: "claude".into(),
                 installed: true,

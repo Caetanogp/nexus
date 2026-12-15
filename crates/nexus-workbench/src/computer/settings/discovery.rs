@@ -303,7 +303,10 @@ async fn agent_choices(
         for (payer, expected, label) in [
             (BillingPayer::Plan, Login::Plan, plan.as_str()),
             (BillingPayer::ApiKey, Login::ApiKey, "Provider API key on this computer"),
-        ] {
+        ]
+        .into_iter()
+        .filter(|(payer, _, _)| *payer != BillingPayer::ApiKey || coding.entry().billing.configured_provider.is_none())
+        {
             let (state, detail) = direct_state(
                 installed,
                 gateway.subscriptions(),
@@ -455,6 +458,49 @@ pub(crate) async fn check_spawn_payer(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(all(unix, feature = "opencode"))]
+    #[tokio::test]
+    async fn opencode_stored_sign_in_enables_the_plan_route_on_a_linked_computer() {
+        let root = tempfile::tempdir().expect("test directory");
+        let program = root.path().join("opencode");
+        crate::process::write_fake_script(
+            &program,
+            r#"#!/bin/sh
+case "$*" in
+    "auth list --format json --standalone") printf '%s\n' '[{"name":"OpenCode","connections":[{"label":"Nexus Labs","method":"api-key"}]}]' ;;
+    "api GET /api/model") printf '%s\n' '{"data":[{"providerID":"local","id":"model"}]}' ;;
+    "api GET /api/model/default") printf '%s\n' '{"data":{"providerID":"local","id":"model"}}' ;;
+    *) exit 1 ;;
+esac
+"#,
+        );
+        let (choices, login) = agent_choices(
+            AgentInfo {
+                agent: SessionAgent::Opencode,
+                path: Some(program.display().to_string()),
+                version: Some("2.5.1".into()),
+                models: None,
+                problem: None,
+            },
+            &GatewayChoices {
+                access: Some(serde_json::json!({"agentSubscriptions": true})),
+                policy: None,
+                catalog: None,
+            },
+            &HashMap::from([("HOME".into(), root.path().display().to_string())]),
+            &AccountProfiles::default(),
+        )
+        .await;
+        assert_eq!(login, Login::Plan);
+        let direct_routes: Vec<_> = choices
+            .routes
+            .iter()
+            .filter(|route| route.via == Via::Subscription)
+            .map(|route| (route.payer, route.state))
+            .collect();
+        assert_eq!(direct_routes, [(BillingPayer::Plan, Availability::Usable)]);
+    }
 
     #[test]
     fn choices_apply_only_the_requested_agent_profile() {

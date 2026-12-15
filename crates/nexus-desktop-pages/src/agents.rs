@@ -7,6 +7,7 @@
 //! CLI see the same choice. What is installed and signed in is read here with `nexus_client::local_agents`. The plan accounts are this computer's ([`super::subscriptions::Plans`]), drawn by [`accounts`].
 
 mod accounts;
+mod checklist;
 mod computer_setup;
 mod opencode_reads;
 mod plans_off;
@@ -469,7 +470,7 @@ impl AgentsPage {
         });
     }
 
-    /// Look for Claude Code and Codex on this computer, off the UI thread: each status command may take seconds.
+    /// Check installation and sign-in off the UI thread.
     fn check_computer(&mut self, cx: &mut Context<Self>) {
         #[cfg(any(test, feature = "test-support"))]
         if crate::code_run::agent_catalog_is_fixture() {
@@ -485,7 +486,7 @@ impl AgentsPage {
         let (send, receive) = futures::channel::oneshot::channel();
         std::thread::spawn(move || {
             let env = |name: &str| std::env::var(name).ok();
-            send.send(nexus_client::local_agents::detect_all(&env)).ok();
+            send.send(nexus_client::local_agents::detect_setup_agents(&env)).ok();
         });
         cx.spawn(async move |this, cx| {
             let found = receive.await;
@@ -894,17 +895,7 @@ impl AgentsPage {
         for (n, step) in steps.iter().enumerate() {
             let finished = step.done == Some(true);
             let provider = checklist_provider(step, &entry.agent);
-            let detail = if provider.is_some() && can_connect {
-                "Sign in using your browser."
-            } else if finished {
-                "Done."
-            } else if step.who == "admin" {
-                "An owner or admin of your organization does this step."
-            } else if step.done.is_none() {
-                "Nexus cannot check this step. Skip it if you did it already."
-            } else {
-                "You do this step on this computer."
-            };
+            let detail = checklist::detail(step, &entry.agent, provider.is_some() && can_connect);
             let mark = h_flex()
                 .flex_none()
                 .justify_center()
@@ -1337,6 +1328,59 @@ mod tests {
         );
         assert!(!steps.iter().any(|step| step.id == "route_unsupported"));
         assert_eq!(heading_status(&steps).0, "1 step left");
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn an_installed_signed_in_opencode_is_ready_on_the_subscription_route() {
+        use nexus_client::{agent_entries::Agent, local_agents};
+
+        let dir = tempfile::tempdir().expect("test directory");
+        let program = dir.path().join("opencode");
+        nexus_workbench::process::write_fake_script(
+            &program,
+            r#"#!/bin/sh
+if [ "$1" = --version ]; then
+    printf '2.5.1\n'
+else
+    printf '%s\n' '[{"name":"OpenCode","connections":[{"label":"Nexus Labs","method":"oauth"}]}]'
+fi
+"#,
+        );
+        let local = local_agents::local_with(Agent::Opencode, Some(&program), &Default::default(), dir.path());
+        let access = read_access(&serde_json::json!({
+            "agentSubscriptions": true,
+            "agents": [{
+                "agent": "opencode", "name": "OpenCode", "route": "subscription",
+                "routes": [{"route": "subscription", "available": true, "plan": "configured provider"}]
+            }]
+        }));
+        let entry = &access.agents[0];
+        let steps = agent_setup::setup_steps(
+            &entry.raw,
+            entry.route,
+            SetupOptions {
+                local: Some(&local),
+                signed_in: Some(true),
+                agent_subscriptions: Some(true),
+                cli_install: None,
+            },
+        );
+        for id in ["install", "plan_login"] {
+            assert_eq!(
+                steps.iter().find(|step| step.id == id).and_then(|step| step.done),
+                Some(true),
+                "{id}"
+            );
+        }
+        assert_eq!(heading_status(&steps), ("Ready".into(), true));
+        assert_eq!(
+            computer_line(entry, Some(&local)),
+            (
+                "Version 2.5.1 is installed and signed in to OpenCode (Nexus Labs).".into(),
+                Health::Fine
+            )
+        );
     }
 
     #[test]

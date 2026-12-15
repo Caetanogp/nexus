@@ -15,6 +15,8 @@ use super::{CatalogFuture, LocalAgentT, ModelFuture};
 use crate::Login;
 use crate::launch::{CredentialEnv, LaunchOptions, SESSION_HEADER, TEAM_HEADER, after, credential_of};
 
+mod sign_in;
+
 /// The environment variable OpenCode reads its Nexus key from (`{env:NEXUS_OPENCODE_API_KEY}` inside
 /// `OPENCODE_CONFIG_CONTENT`), keeping the secret out of the JSON config string and out of argv.
 pub const OPENCODE_KEY_ENV: &str = nexus_credentials::machine_key::OPENCODE_KEY_ENV;
@@ -71,8 +73,11 @@ impl LocalAgentT for Opencode {
         None
     }
 
-    fn read_status(&self, _stdout: &str, _stderr: &str) -> (Login, Option<String>) {
-        (Login::Unknown, None)
+    fn read_status(&self, stdout: &str, _stderr: &str) -> (Login, Option<String>) {
+        match sign_in::stored_sign_in(stdout) {
+            Some(name) => (Login::Plan, Some(name)),
+            None => (Login::Unknown, None),
+        }
     }
 
     fn read_account(&self, _stdout: &str) -> Option<String> {
@@ -284,6 +289,36 @@ fn gateway_config(core: &str, session_id: &str, team: Option<&str>, model: Optio
 mod tests {
     use super::*;
     use crate::launch::Route;
+
+    #[test]
+    fn opencode_auth_list_reports_configured_provider_sign_ins() {
+        let oauth = r#"[{"id":"opencode","name":"OpenCode","connections":[{"type":"credential","id":"cred_fixture","label":"Nexus Labs","method":"oauth"}]}]"#;
+        let two =
+            r#"[{"name":"Unused"},{"name":"OpenCode","connections":[{"label":"Nexus Labs","type":"credential"}]}]"#;
+        let api_key =
+            r#"[{"name":"OpenCode","connections":[{"type":"api-key","method":"api-key","label":"Nexus Labs"}]}]"#;
+        let banner = format!("[info] OpenCode is ready\n  {oauth}\n");
+        let trailing_warning = format!("{oauth}\nwarning: local check completed");
+        let expected = (Login::Plan, Some("OpenCode (Nexus Labs)".to_owned()));
+        for stdout in [oauth, two, api_key, &banner, &trailing_warning] {
+            assert_eq!(Opencode.read_status(stdout, ""), expected, "{stdout}");
+        }
+
+        for stdout in [
+            "[]",
+            r#"[{"name":"OpenCode"}]"#,
+            r#"[{"name":"OpenCode","connections":[]}]"#,
+            r#"[{"connections":[{}]}]"#,
+            r#"[{"connections":[{"method":"oauth","status":"expired"}]}]"#,
+            r#"[{"connections":[{"type":"credential","state":"FAILED"}]}]"#,
+            r#"[{"connections":[{"method":"oauth","status":"invalid"}]}]"#,
+            r#"[{"connections":[{"method":"oauth","status":"revoked"}]}]"#,
+            "Integration  Label       Status\nOpenCode     Nexus Labs  stored\n",
+            "",
+        ] {
+            assert_eq!(Opencode.read_status(stdout, ""), (Login::Unknown, None), "{stdout}");
+        }
+    }
 
     #[test]
     fn opencode_gateway_launch_locks_provider_to_nexus_and_strips_overrides() {
