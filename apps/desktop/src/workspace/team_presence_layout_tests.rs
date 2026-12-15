@@ -132,3 +132,29 @@ fn with_many_sessions_and_projects_the_team_sections_last_link_scrolls_above_the
     let (workspace, cx) = drawn(cx, projects);
     last_link_reachable(&workspace, cx);
 }
+
+/// The online teammates' discs sit in the Team section's head, beside its count, while it is shut; open, its rows
+/// name them and the discs go. New session keeps its shortcut, not the discs.
+#[gpui_kit::test]
+fn the_online_discs_sit_in_the_team_head_while_it_is_shut(cx: &mut TestAppContext) {
+    let (workspace, cx) = drawn(cx, vec![]);
+    assert!(
+        cx.debug_bounds("presence-online-stack").is_none(),
+        "open, the rows name who is online"
+    );
+    workspace.update(cx, |workspace, cx| {
+        workspace.org_scope.team_presence.open = false;
+        workspace.org_scope.team_presence = std::mem::take(&mut workspace.org_scope.team_presence).settled();
+        cx.notify();
+    });
+    settle(cx);
+    let head = bounds(cx, "sidebar-team-toggle");
+    let stack = bounds(cx, "presence-online-stack");
+    assert!(
+        stack.left() >= head.left()
+            && stack.right() <= head.right()
+            && stack.top() >= head.top()
+            && stack.bottom() <= head.bottom(),
+        "the discs are in the Team head: stack {stack:?}, head {head:?}"
+    );
+}

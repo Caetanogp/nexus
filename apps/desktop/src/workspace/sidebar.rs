@@ -354,11 +354,7 @@ impl Workspace {
                             chat_selected,
                             palette,
                         )
-                        // Online teammates take the hint's place, as the web's home row puts them in its `meta`.
-                        .map(|row| match self.render_online_stack(palette, cx) {
-                            Some(stack) => row.child(stack),
-                            None => row.child(shortcut_hint(NEW_HINT, palette)),
-                        })
+                        .child(shortcut_hint(NEW_HINT, palette))
                         .on_click(sb.ask(SidebarEvent::NewSession)),
                     )
                     // Search, third among the places; the same palette the head's icon opens.
