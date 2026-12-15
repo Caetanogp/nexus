@@ -55,7 +55,7 @@ pub fn find_actions(args: &Map<String, Value>) -> Result<Value, String> {
         Some(Value::String(query)) => Some(query.as_str()),
         Some(_) => return Err("query must be a string.".into()),
     };
-    let actions: Vec<Value> = nexus_workbench::app_actions::find(query)
+    let actions: Vec<Value> = nexus_workbench::app_actions::find_outside(query)
         .iter()
         .map(|action| action.describe())
         .collect();
@@ -604,7 +604,15 @@ mod tests {
         let all = find_actions(&Map::new()).expect("all");
         assert_eq!(
             all["actions"].as_array().map(Vec::len),
-            Some(nexus_workbench::app_actions::find(None).len())
+            Some(nexus_workbench::app_actions::find_outside(None).len())
+        );
+        let mcp = find_actions(&args(json!({"query": "mcp.add"}))).expect("outside discovery");
+        assert!(
+            mcp["actions"]
+                .as_array()
+                .expect("action list")
+                .iter()
+                .all(|action| { !matches!(action["id"].as_str(), Some("mcp.add" | "mcp.status")) })
         );
     }
 

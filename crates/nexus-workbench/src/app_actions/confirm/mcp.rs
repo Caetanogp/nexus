@@ -1,7 +1,10 @@
 //! Review and consent for a single disabled MCP server.
 
 use super::{ActionRequest, Requests};
-use std::sync::Mutex;
+use std::sync::{
+    Arc, Mutex,
+    atomic::{AtomicBool, Ordering},
+};
 mod card;
 pub(super) mod desktop;
 mod person;
@@ -10,9 +13,10 @@ use card::review;
 pub use desktop::{
     ADD, Action, Consent, EXAMPLE, EXAMPLE_STDIO, Revision, STATUS, STATUSES, Store, Target, with_desktop_input,
 };
-pub(crate) use desktop::{available, direct_input, instructions, outside};
+pub(crate) use desktop::{Origin, available, direct_input, instructions, origin, outside};
 pub(super) use person::Approved;
-use std::time::{Duration, Instant};
+use std::time::Duration;
+use tokio::time::Instant;
 
 const REVIEW_LIMIT: usize = 512;
 const LIFETIME: Duration = Duration::from_secs(300);
@@ -22,7 +26,6 @@ pub enum Endpoint {
     Stdio {
         command: String,
         args: Vec<String>,
-        cwd: String,
         env_names: Vec<String>,
     },
     Http {
@@ -81,6 +84,19 @@ pub(super) struct Binding {
     pub revision: desktop::Revision,
 }
 
+impl Binding {
+    fn same_target(&self, other: &Self) -> bool {
+        self.caller == other.caller
+            && self.account == other.account
+            && self.scope == other.scope
+            && self.device == other.device
+    }
+
+    fn same_review(&self, other: &Self) -> bool {
+        self.same_target(other) && self.run == other.run && self.revision == other.revision
+    }
+}
+
 /// The owner resolves unique display names from trusted state, without ID fallbacks.
 #[derive(Clone, PartialEq, Eq)]
 pub(super) struct Labels {
@@ -117,48 +133,39 @@ pub(super) trait Owner: Proposer {
     fn add_disabled(&mut self, approved: Approved) -> Result<(), Error>;
 }
 
-enum Intent {
-    Change,
-    Dismiss,
-}
-
-fn binding(owner: &dyn Proposer, intent: Intent) -> Result<Binding, Error> {
+fn change_context(owner: &dyn Proposer) -> Result<Binding, Error> {
     match owner.context()? {
         #[cfg(test)]
         (Access::Child | Access::Outside, _) => Err(Error::Denied),
-        (Access::Session(PermissionMode::Plan), _) if matches!(intent, Intent::Change) => Err(Error::Denied),
-        (Access::Session(_), binding) => {
-            let labels = &binding.labels;
-            let ids = [
-                &binding.caller,
-                &binding.run,
-                &binding.device,
-                &binding.account,
-                &binding.scope,
-            ];
-            if ids
-                .iter()
-                .any(|id| id.is_empty() || id.len() > REVIEW_LIMIT || !id.bytes().all(|b| b.is_ascii_graphic()))
-            {
-                return Err(Error::Invalid);
-            }
-            if matches!(intent, Intent::Dismiss) {
-                return Ok(binding);
-            }
-            if [
-                (&labels.session, &binding.caller),
-                (&labels.device, &binding.device),
-                (&labels.scope, &binding.scope),
-            ]
-            .into_iter()
-            .any(|(label, id)| {
-                label.is_empty() || label.trim() != label.as_str() || label.contains("  ") || label == id
-            }) {
-                return Err(Error::Invalid);
-            }
-            Ok(binding)
-        }
+        (Access::Session(PermissionMode::Plan), _) => Err(Error::Denied),
+        (Access::Session(_), binding) => Ok(binding),
     }
+}
+
+fn review_binding(owner: &dyn Proposer) -> Result<Binding, Error> {
+    let binding = change_context(owner)?;
+    let labels = &binding.labels;
+    let ids = [
+        &binding.caller,
+        &binding.run,
+        &binding.device,
+        &binding.account,
+        &binding.scope,
+    ];
+    if ids
+        .iter()
+        .any(|id| id.is_empty() || id.len() > REVIEW_LIMIT || !id.bytes().all(|b| b.is_ascii_graphic()))
+        || [
+            (&labels.session, &binding.caller),
+            (&labels.device, &binding.device),
+            (&labels.scope, &binding.scope),
+        ]
+        .into_iter()
+        .any(|(label, id)| label.is_empty() || label.trim() != label.as_str() || label.contains("  ") || label == id)
+    {
+        return Err(Error::Invalid);
+    }
+    Ok(binding)
 }
 
 pub(super) struct Pending {
@@ -167,33 +174,61 @@ pub(super) struct Pending {
     expires: Instant,
     request: ActionRequest,
     order: u64,
+    notify_expired: Arc<AtomicBool>,
 }
 
-pub(super) fn propose_add(
+/// An expiration belongs to its proposal even when the status receipt is swept or evicted.
+struct Timeout {
+    id: String,
+    binding: Binding,
+    deadline: Instant,
+    notify_expired: Arc<AtomicBool>,
+}
+
+impl Timeout {
+    fn claim(&self, queue: &Mutex<Requests>, now: Instant) -> bool {
+        if now < self.deadline {
+            return false;
+        }
+        if let Ok(mut queue) = queue.lock() {
+            queue.remove_expired(now);
+        }
+        self.notify_expired.swap(false, Ordering::AcqRel)
+    }
+}
+
+#[cfg(test)]
+fn propose_add(
     queue: &Mutex<Requests>,
     owner: &dyn Proposer,
     definition: Definition,
     now: Instant,
-) -> Result<String, Error> {
+) -> Result<Timeout, Error> {
     let prepared = Pending::prepare(owner, definition, now)?;
     queue.lock().map_err(|_| Error::Unavailable)?.enqueue_add(prepared, now)
 }
 
 impl Requests {
-    fn enqueue_add(&mut self, mut prepared: Pending, now: Instant) -> Result<String, Error> {
+    fn enqueue_add(&mut self, mut prepared: Pending, now: Instant) -> Result<Timeout, Error> {
         if self.full_for(prepared.caller(), now) {
             return Err(Error::Full);
         }
-        let id = prepared.request.id.clone();
+        let timeout = Timeout {
+            id: prepared.request.id.clone(),
+            binding: prepared.binding.clone(),
+            deadline: prepared.expires,
+            notify_expired: Arc::clone(&prepared.notify_expired),
+        };
         prepared.order = self.next_order();
         self.additions.push(prepared);
-        Ok(id)
+        Ok(timeout)
     }
 
     pub(super) fn remove_expired(&mut self, now: Instant) {
         let expired: Vec<_> = self.additions.extract_if(.., |p| now >= p.expires).collect();
         for pending in expired {
-            self.finish_add(&pending.binding, &pending.request.id, desktop::Status::Unavailable, now);
+            self.finish_add(&pending.binding, &pending.request.id, desktop::Status::Expired, now);
+            pending.notify_expired.store(true, Ordering::Release);
         }
         self.mcp_results.retain(|result| now < result.expires);
     }
@@ -205,7 +240,7 @@ impl Pending {
     }
 
     fn prepare(owner: &dyn Proposer, definition: Definition, now: Instant) -> Result<Self, Error> {
-        let binding = binding(owner, Intent::Change)?;
+        let binding = review_binding(owner)?;
         owner.validate_add(&definition)?;
         let request = ActionRequest {
             id: format!("r_{}", uuid::Uuid::new_v4().simple()),
@@ -219,6 +254,7 @@ impl Pending {
             request,
             expires: now + LIFETIME,
             order: 0,
+            notify_expired: Arc::default(),
         })
     }
 }

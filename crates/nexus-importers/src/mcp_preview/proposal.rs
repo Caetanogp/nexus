@@ -103,13 +103,44 @@ pub fn parse(text: &str) -> Result<Proposal, Error> {
 
 fn validate_proposed_command(command: &str, args: &[String]) -> Result<(), Error> {
     validate_command(command, args)?;
+    let drive_prefix = matches!(command.as_bytes(), [first, b':', ..] if first.is_ascii_alphabetic());
+    if (command.contains(['/', '\\']) || drive_prefix) && !std::path::Path::new(command).is_absolute() {
+        return Err(Error::InvalidCommand);
+    }
     for word in std::iter::once(command)
         .chain(args.iter().map(String::as_str))
         .flat_map(str::split_whitespace)
     {
         let (name, value) = word.split_once('=').unwrap_or((word, ""));
-        if matches!(name, "--header" | "--http-header")
-            || name.starts_with("-H")
+        let option = name.to_ascii_lowercase();
+        if matches!(
+            option.as_str(),
+            "--header"
+                | "--http-header"
+                | "--user"
+                | "--username"
+                | "--login"
+                | "--login-options"
+                | "--proxy-user"
+                | "--http-user"
+                | "--ftp-user"
+                | "--auth-user"
+                | "--proxy-username"
+                | "--userpwd"
+                | "--proxy-userpwd"
+                | "--userpass"
+                | "--user-password"
+                | "--login-password"
+                | "--pass"
+                | "--passwd"
+                | "--pwd"
+                | "--password-file"
+                | "--netrc"
+                | "--netrc-file"
+                | "--netrc-optional"
+        ) || name.starts_with("-H")
+            || name.starts_with("-u")
+            || name.starts_with("-U")
             || (!value.is_empty() && variable(name))
             || (word.contains("://") && word.contains('?'))
         {
@@ -126,19 +157,36 @@ mod tests {
     #[test]
     fn keeps_exact_argv_and_credential_names() {
         let (name, endpoint) = parse(
-            r#"{"type":"stdio","name":"local-docs","command":"/opt/local docs","args":["a b",""],"env_names":["DOCS_TOKEN"]}"#,
+            r#"{"type":"stdio","name":"local-docs","command":"local docs","args":["a b",""],"env_names":["DOCS_TOKEN"]}"#,
         )
         .expect("valid proposal")
         .into_parts();
         assert_eq!(name, "local-docs");
         assert!(matches!(endpoint, Endpoint::Stdio { command, args, env_names }
-            if command == "/opt/local docs" && args == ["a b", ""] && env_names == ["DOCS_TOKEN"]));
+            if command == "local docs" && args == ["a b", ""] && env_names == ["DOCS_TOKEN"]));
         let (_, endpoint) =
             parse(r#"{"type":"http","name":"docs","url":"https://example.com/mcp","header_names":["Authorization"]}"#)
                 .expect("valid proposal")
                 .into_parts();
         assert!(matches!(endpoint, Endpoint::Http { url, header_names }
             if url == "https://example.com/mcp" && header_names == ["Authorization"]));
+    }
+
+    #[test]
+    fn accepts_only_bare_or_platform_absolute_executables() {
+        for command in ["bin/docs", "./docs", "bin\\docs", "C:docs", "C:bin\\docs"] {
+            let input = serde_json::json!({"type": "stdio", "name": "docs", "command": command});
+            assert!(matches!(parse(&input.to_string()), Err(Error::InvalidCommand)));
+        }
+        let absolute = if cfg!(windows) {
+            r"C:\Tools\docs.exe"
+        } else {
+            "/opt/docs"
+        };
+        for command in ["docs", absolute] {
+            let input = serde_json::json!({"type": "stdio", "name": "docs", "command": command, "args": ["--root", "my project"]});
+            assert!(parse(&input.to_string()).is_ok());
+        }
     }
 
     #[test]
@@ -149,6 +197,12 @@ mod tests {
             r#"{"type":"stdio","name":"docs","command":"docs","env":{"DOCS_TOKEN":"private-value"}}"#,
             r#"{"type":"stdio","name":"docs","command":"docs","env_names":["DOCS_TOKEN=private-value"]}"#,
             r#"{"type":"stdio","name":"docs","command":"docs","args":["--token","private-value"]}"#,
+            r#"{"type":"stdio","name":"docs","command":"docs","args":["--user","alice:private-value"]}"#,
+            r#"{"type":"stdio","name":"docs","command":"docs","args":["--user=alice:private-value"]}"#,
+            r#"{"type":"stdio","name":"docs","command":"docs","args":["-u","alice:private-value"]}"#,
+            r#"{"type":"stdio","name":"docs","command":"docs","args":["-ualice:private-value"]}"#,
+            r#"{"type":"stdio","name":"docs","command":"docs","args":["-Ualice:private-value"]}"#,
+            r#"{"type":"stdio","name":"docs","command":"docs","args":["--proxy-user","alice:private-value"]}"#,
             r#"{"type":"stdio","name":"docs","command":"docs","args":["-H","X-Custom: private-value"]}"#,
             r#"{"type":"stdio","name":"docs","command":"env","args":["CUSTOM=private-value","docs"]}"#,
             r#"{"type":"stdio","name":"docs","command":"docs","args":["--url=https://example.com/api?custom=private-value"]}"#,

@@ -72,12 +72,15 @@ pub(crate) async fn call(
             grant.is_some_and(|grant| app_actions::mcp::available(workbench, caller, grant)),
         ),
         DO => {
+            let origin = grant
+                .filter(|_| args.get("id").and_then(Value::as_str) == Some(app_actions::mcp::ADD))
+                .and_then(|grant| app_actions::mcp::origin(workbench, caller, grant));
             let workbench = workbench.clone();
             let caller = caller.to_string();
             let args = args.clone();
             let grant = grant.cloned();
             // Store work is blocking (SQLite): off the async workers.
-            tokio::task::spawn_blocking(move || run(&workbench, &caller, grant.as_ref(), &args))
+            tokio::task::spawn_blocking(move || run(&workbench, &caller, grant.as_ref(), origin.as_ref(), &args))
                 .await
                 .unwrap_or_else(|error| Err(OrchError::from(error.to_string())))
         }
@@ -92,9 +95,8 @@ fn find(args: &Map<String, Value>, mcp_setup: bool) -> Result<Value, OrchError> 
         Some(Value::String(query)) => Some(query.as_str()),
         Some(_) => return Err(OrchError::new(OrchCode::BadInput, "query is text.")),
     };
-    let actions: Vec<Value> = app_actions::find(query)
+    let actions: Vec<Value> = app_actions::find_available(query, mcp_setup)
         .iter()
-        .filter(|action| mcp_setup || !matches!(action.runs, Runs::Mcp(_)))
         .map(|action| action.describe())
         .collect();
     Ok(json!({ "actions": actions }))
@@ -104,6 +106,7 @@ fn run(
     workbench: &Workbench,
     caller: &str,
     grant: Option<&super::Grant>,
+    origin: Option<&app_actions::mcp::Origin>,
     args: &Map<String, Value>,
 ) -> Result<Value, OrchError> {
     let id = match args.get("id") {
@@ -123,7 +126,7 @@ fn run(
     };
     let args = args.get("args").unwrap_or(&Value::Null);
     if let Runs::Mcp(action) = action.runs {
-        return Ok(action.run(workbench, caller, grant, args));
+        return Ok(action.run(workbench, caller, grant, origin, args));
     }
     let title = gate(workbench, caller, action)?;
     if let Runs::Undo = action.runs {

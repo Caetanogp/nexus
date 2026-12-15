@@ -27,13 +27,11 @@ pub(super) fn review(context: &Binding, definition: &Definition) -> Result<Strin
         Endpoint::Stdio {
             command,
             args,
-            cwd,
             env_names,
         } => format!(
-            "Command {} Args {} Session folder {} Environment names {}",
+            "Command {} Args {} Environment names {}. Working directory follows future sessions.",
             quoted(command)?,
             list(args)?,
-            quoted(cwd)?,
             list(env_names)?
         ),
         Endpoint::Http { url, header_names } => {

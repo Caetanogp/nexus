@@ -396,6 +396,13 @@ fn personal_mcp_help_and_outside_refusal_are_local() {
             .expect("statuses")
             .contains(&json!("applied"))
     );
+    assert!(human.contains("expired"));
+    assert!(
+        json_help["personalMcp"]["statuses"]
+            .as_array()
+            .expect("statuses")
+            .contains(&json!("expired"))
+    );
     let refused: Value =
         serde_json::from_str(&run(&["app", "do", "mcp.add", "test-value", "--json"])).expect("JSON refusal");
     assert_eq!(refused["status"], "unavailable");

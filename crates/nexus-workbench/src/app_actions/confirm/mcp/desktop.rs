@@ -2,13 +2,15 @@
 //! the displayed Desktop card receives a consent capability.
 
 use std::sync::Arc;
-use std::time::Instant;
+use tokio::time::Instant;
 
 use nexus_importers::mcp_preview::proposal;
 use serde_json::{Value, json};
 
 use super::person::{Answer, Decision, Outcome};
-use super::{Access, Approved, Binding, Definition, Endpoint, Error, Labels, Owner, Proposer, Requests, binding};
+use super::{
+    Access, Approved, Binding, Definition, Endpoint, Error, Labels, Owner, Proposer, Requests, Timeout, change_context,
+};
 use crate::app_actions::ActionRequest;
 use crate::event::PermissionMode;
 use crate::{Workbench, orchestra};
@@ -46,12 +48,19 @@ impl Action {
     pub(crate) fn status_args() -> Value {
         json!({
             "type": "object", "required": ["request"], "additionalProperties": false,
-            "properties": {"request": {"type": "string", "description": "Request id from mcp.add."}}
+            "properties": {"request": {"type": "string", "description": "Request id from mcp.add. Expired means the review ended without a save. Unavailable means the request or route is inaccessible."}}
         })
     }
 
-    pub(crate) fn run(self, wb: &Workbench, caller: &str, grant: Option<&orchestra::Grant>, args: &Value) -> Value {
-        let Some(grant) = grant.filter(|grant| available(wb, caller, grant)) else {
+    pub(crate) fn run(
+        self,
+        wb: &Workbench,
+        caller: &str,
+        grant: Option<&orchestra::Grant>,
+        origin: Option<&Origin>,
+        args: &Value,
+    ) -> Value {
+        let Some(grant) = grant else {
             return Status::Unavailable.response(None);
         };
         let Some(store) = wb.inner.host.mcp_setup() else {
@@ -65,9 +74,9 @@ impl Action {
         };
         let one_argument = |name: &str| args.as_object().filter(|args| args.len() == 1)?.get(name)?.as_str();
         let result = match self {
-            Action::Add => one_argument("definition")
-                .ok_or(Error::Invalid)
-                .and_then(|text| owner.propose(text)),
+            Action::Add => origin
+                .ok_or(Error::Unavailable)
+                .and_then(|origin| owner.propose(origin, one_argument("definition").ok_or(Error::Invalid)?)),
             Action::Status => one_argument("request")
                 .ok_or(Error::Invalid)
                 .and_then(|id| owner.status(id)),
@@ -94,19 +103,45 @@ pub(crate) fn direct_input() -> Option<String> {
     DESKTOP_INPUT.try_with(Clone::clone).ok().flatten()
 }
 
-pub(crate) fn available(wb: &Workbench, caller: &str, grant: &orchestra::Grant) -> bool {
-    let Some(store) = wb.inner.host.mcp_setup() else {
-        return false;
-    };
+pub(crate) struct Origin {
+    turn: String,
+    authority: String,
+}
+
+impl Origin {
+    fn matches(&self, state: &crate::LiveState, run: &str) -> bool {
+        state.grant.as_ref().is_some_and(|grant| grant.agent_id == run)
+            && state.turns.front().is_some_and(|turn| {
+                turn.phase == crate::TurnPhase::Active
+                    && turn.id == self.turn
+                    && turn.mcp_setup.as_deref() == Some(self.authority.as_str())
+            })
+    }
+}
+
+pub(crate) fn origin(wb: &Workbench, caller: &str, grant: &orchestra::Grant) -> Option<Origin> {
+    let store = wb.inner.host.mcp_setup()?;
     let session = Session {
         wb,
         caller,
         run: &grant.agent_id,
         store,
     };
-    session
-        .record()
-        .is_ok_and(|record| wb.mode_in_force(&record) != PermissionMode::Plan)
+    let record = session.record().ok()?;
+    if !session.store.writable() || wb.mode_in_force(&record) == PermissionMode::Plan {
+        return None;
+    }
+    let live = wb.live(caller)?;
+    let state = live.state();
+    let origin = Origin {
+        turn: state.turns.front()?.id.clone(),
+        authority: session.store.authority().to_owned(),
+    };
+    origin.matches(&state, &grant.agent_id).then_some(origin)
+}
+
+pub(crate) fn available(wb: &Workbench, caller: &str, grant: &orchestra::Grant) -> bool {
+    origin(wb, caller, grant).is_some()
 }
 
 /// Fingerprint of the saved server definitions captured for the review.
@@ -133,6 +168,9 @@ pub trait Store: Send + Sync {
     fn authority(&self) -> &str;
     /// True while this authority is current. Does not read settings or credentials.
     fn is_current(&self, account: &str, scope: &str) -> bool;
+    fn writable(&self) -> bool {
+        true
+    }
     fn target(&self) -> Result<Target, Error>;
     fn validate_add(&self, definition: &Definition) -> Result<(), Error>;
     /// Invoke recheck once, under the settings and account guards, after blocking
@@ -156,9 +194,7 @@ impl Session<'_> {
         let record = self.wb.record(self.caller).map_err(|_| Error::Unavailable)?;
         let current = self.wb.live(self.caller).and_then(|live| live.state().grant.clone());
         if current.is_none_or(|grant| {
-            grant.agent_id != self.run
-                || grant.mcp_setup.as_deref() != Some(self.store.authority())
-                || grant.choice_identity != self.wb.inner.host.session_choice_identity()
+            grant.agent_id != self.run || grant.choice_identity != self.wb.inner.host.session_choice_identity()
         }) || !self.store.is_current(self.store.authority(), &record.scope)
             || record.summary.parent_thread_id.is_some()
             || record.summary.side_chat
@@ -193,7 +229,7 @@ impl Session<'_> {
         ))
     }
 
-    fn propose(&self, text: &str) -> Result<Value, Error> {
+    fn propose(&self, origin: &Origin, text: &str) -> Result<Value, Error> {
         let (name, endpoint) = proposal::parse(text).map_err(|_| Error::Invalid)?.into_parts();
         crate::mcp_servers::CustomName::parse(&name).map_err(|_| Error::Conflict)?;
         let endpoint = match endpoint {
@@ -201,56 +237,47 @@ impl Session<'_> {
                 command,
                 args,
                 env_names,
-            } => {
-                let record = self.wb.record(self.caller).map_err(|_| Error::Unavailable)?;
-                let cwd = self.wb.workdir(&record).ok_or(Error::Unavailable)?;
-                let cwd = cwd.to_str().ok_or(Error::Invalid)?.to_owned();
-                Endpoint::Stdio {
-                    command,
-                    args,
-                    cwd,
-                    env_names,
-                }
-            }
+            } => Endpoint::Stdio {
+                command,
+                args,
+                env_names,
+            },
             proposal::Endpoint::Http { url, header_names } => Endpoint::Http { url, header_names },
         };
-        let id = super::propose_add(
-            &self.wb.inner.app_requests,
-            self,
-            Definition { name, endpoint },
-            Instant::now(),
-        )?;
-        self.wb.emit_summary(self.caller);
-        let wb = self.wb.clone();
-        let caller = self.caller.to_owned();
-        let expires = super::LIFETIME;
-        if let Ok(runtime) = tokio::runtime::Handle::try_current() {
-            let request = id.clone();
-            runtime.spawn(async move {
-                tokio::time::sleep(expires).await;
-                let expired = {
-                    let mut queue = wb.app_requests();
-                    let expired = queue.additions.iter().any(|entry| entry.request.id == request);
-                    queue.remove_expired(Instant::now());
-                    expired
-                };
-                wb.emit_summary(&caller);
-                if expired {
-                    wb.tell_agent(&caller, &request, &Status::Unavailable.response(Some(&request)));
-                }
-            });
+        let runtime = tokio::runtime::Handle::try_current().map_err(|_| Error::Unavailable)?;
+        if origin.authority != self.store.authority() {
+            return Err(Error::Unavailable);
         }
-        Ok(Status::Pending.response(Some(&id)))
+        let now = Instant::now();
+        let prepared = super::Pending::prepare(self, Definition { name, endpoint }, now)?;
+        let live = self.wb.live(self.caller).ok_or(Error::Unavailable)?;
+        let timeout = {
+            let state = live.state();
+            if !origin.matches(&state, self.run) {
+                return Err(Error::Unavailable);
+            }
+            self.wb.app_requests().enqueue_add(prepared, Instant::now())?
+        };
+        let answer = Status::Pending.response(Some(&timeout.id));
+        let wb = Arc::downgrade(&self.wb.inner);
+        runtime.spawn(async move {
+            tokio::time::sleep_until(timeout.deadline).await;
+            if let Some(inner) = wb.upgrade() {
+                Workbench { inner }.expire_mcp_setup(&timeout);
+            }
+        });
+        self.wb.emit_summary(self.caller);
+        Ok(answer)
     }
 
     fn status(&self, id: &str) -> Result<Value, Error> {
-        let context = binding(self, super::Intent::Change)?;
+        let context = change_context(self)?;
         let mut requests = self.wb.app_requests();
         requests.remove_expired(Instant::now());
         let status = if let Some(pending) = requests
             .additions
             .iter()
-            .find(|pending| pending.request.id == id && same_target(&context, &pending.binding))
+            .find(|pending| pending.request.id == id && context.same_target(&pending.binding))
         {
             Some(if pending.binding.run == context.run {
                 Status::Pending
@@ -261,7 +288,7 @@ impl Session<'_> {
             requests
                 .mcp_results
                 .iter()
-                .find(|receipt| receipt.id == id && same_target(&context, &receipt.binding))
+                .find(|receipt| receipt.id == id && context.same_target(&receipt.binding))
                 .map(|receipt| receipt.status)
         };
         Ok(status.map_or_else(
@@ -290,12 +317,6 @@ impl Owner for Session<'_> {
             if !matches!(access, Access::Session(mode) if mode != PermissionMode::Plan) {
                 return Err(Error::Denied);
             }
-            if let Endpoint::Stdio { cwd, .. } = &definition.endpoint {
-                let record = self.wb.record(self.caller).map_err(|_| Error::Unavailable)?;
-                if self.wb.workdir(&record).as_deref().and_then(std::path::Path::to_str) != Some(cwd) {
-                    return Err(Error::Conflict);
-                }
-            }
             approved
                 .take()
                 .ok_or(Error::Missing)?
@@ -311,8 +332,7 @@ impl Owner for Session<'_> {
 
 /// Identifies a specific rendered card. This capability has no wire representation.
 pub struct Consent {
-    caller: String,
-    run: String,
+    binding: Binding,
     id: String,
     store: Arc<dyn Store>,
 }
@@ -370,8 +390,7 @@ impl Workbench {
                 && store.is_current(&entry.binding.account, &entry.binding.scope)
         })?;
         Some(Consent {
-            caller: caller.into(),
-            run: pending.binding.run.clone(),
+            binding: pending.binding.clone(),
             id: displayed.id.clone(),
             store,
         })
@@ -379,22 +398,80 @@ impl Workbench {
 
     /// Consume a displayed approval. The generic app-action answer route cannot call this.
     pub fn answer_mcp_setup(&self, consent: Consent, approve: bool) -> Result<Value, String> {
-        let Consent { caller, run, id, store } = consent;
+        let Consent { binding, id, store } = consent;
         let mut owner = Session {
             wb: self,
-            caller: &caller,
-            run: &run,
+            caller: &binding.caller,
+            run: &binding.run,
             store,
         };
+        owner.record().map_err(|error| Status::from_error(&error).message())?;
         let decision = if approve { Decision::Approve } else { Decision::Decline };
-        let outcome = Answer { id: &id, decision }.apply(&self.inner.app_requests, &mut owner, Instant::now());
-        self.emit_summary(&caller);
+        let outcome = Answer { id: &id, decision }
+            .apply(&self.inner.app_requests, &binding, &mut owner, Instant::now())
+            .map_err(|error| Status::from_error(&error).message())?;
+        self.emit_summary(&binding.caller);
         let status = Status::from_outcome(&outcome);
         let answer = status.response(Some(&id));
-        self.tell_agent(&caller, &id, &answer);
+        self.tell_mcp_caller(&binding, &id, &answer);
         match status {
             Status::Applied | Status::Declined => Ok(answer),
             _ => Err(status.message().into()),
+        }
+    }
+
+    fn expire_mcp_setup(&self, timeout: &Timeout) {
+        if timeout.claim(&self.inner.app_requests, Instant::now()) {
+            self.emit_summary(&timeout.binding.caller);
+            self.tell_mcp_caller(
+                &timeout.binding,
+                &timeout.id,
+                &Status::Expired.response(Some(&timeout.id)),
+            );
+        }
+    }
+
+    fn tell_mcp_caller(&self, binding: &Binding, id: &str, answer: &Value) {
+        let caller = &binding.caller;
+        let (Some(store), Some(live)) = (self.inner.host.mcp_setup(), self.live(caller)) else {
+            return;
+        };
+        let owner = Session {
+            wb: self,
+            caller,
+            run: &binding.run,
+            store,
+        };
+        if !owner.store.is_current(&binding.account, &binding.scope) || owner.record().is_err() {
+            return;
+        }
+        // Use this exact live process throughout, including any queued delivery.
+        let current = |state: &crate::LiveState| {
+            state.grant.as_ref().is_some_and(|grant| {
+                grant.agent_id == binding.run && grant.choice_identity == self.inner.host.session_choice_identity()
+            }) && self.in_scope(&binding.scope)
+                && owner.store.is_current(&binding.account, &binding.scope)
+        };
+        let text = format!("The answer to your app action request {id}: {answer}");
+        let say = crate::driver::Say::Steer {
+            text: text.clone(),
+            images: vec![],
+            person: false,
+        };
+        let sent = self.begin_turn_if(
+            caller,
+            &live,
+            true,
+            Some(say),
+            None,
+            false,
+            current,
+            crate::steered_notices::TurnCause::Notice(crate::steered_notices::NoticeKind::Other),
+        );
+        // If the turn cannot take a steer, record it there once for the person.
+        // An error can follow admission and logging, so never replay that send.
+        if matches!(sent, Ok(false)) && current(&live.state()) {
+            let _ = self.append_from(caller, &live, crate::event::WbEvent::Notice { text });
         }
     }
 }
@@ -405,15 +482,17 @@ pub(super) enum Status {
     Declined,
     Conflict,
     Unavailable,
+    Expired,
     Applied,
     Invalid,
 }
 
-pub const STATUSES: [&str; 6] = [
+pub const STATUSES: [&str; 7] = [
     Status::Pending.label(),
     Status::Declined.label(),
     Status::Conflict.label(),
     Status::Unavailable.label(),
+    Status::Expired.label(),
     Status::Applied.label(),
     Status::Invalid.label(),
 ];
@@ -425,6 +504,7 @@ impl Status {
             Self::Declined => "declined",
             Self::Conflict => "conflict",
             Self::Unavailable => "unavailable",
+            Self::Expired => "expired",
             Self::Applied => "applied",
             Self::Invalid => "invalid",
         }
@@ -441,7 +521,8 @@ impl Status {
         match error {
             Error::Invalid => Self::Invalid,
             Error::Conflict => Self::Conflict,
-            Error::Denied | Error::Unavailable | Error::Expired | Error::Missing | Error::Full => Self::Unavailable,
+            Error::Expired => Self::Expired,
+            Error::Denied | Error::Unavailable | Error::Missing | Error::Full => Self::Unavailable,
         }
     }
 
@@ -451,6 +532,7 @@ impl Status {
             Self::Declined => "The person declined the save.",
             Self::Conflict => "The name is unavailable or the reviewed settings changed. Start a new proposal.",
             Self::Unavailable => "MCP setup or this request is unavailable in this session.",
+            Self::Expired => "The review expired without a save. Submit a new proposal to try again.",
             Self::Applied => "Saved disabled. Use Desktop Settings to enter credentials and enable the server.",
             Self::Invalid => "Provide one stdio command or HTTP URL with credential names only.",
         }
@@ -472,11 +554,13 @@ pub(in crate::app_actions::confirm) struct Receipt {
     pub(super) expires: Instant,
 }
 
-fn same_target(a: &Binding, b: &Binding) -> bool {
-    a.caller == b.caller && a.account == b.account && a.scope == b.scope && a.device == b.device
-}
-
 impl Requests {
+    pub(super) fn was_expired(&self, binding: &Binding, id: &str) -> bool {
+        self.mcp_results
+            .iter()
+            .any(|receipt| receipt.id == id && receipt.binding == *binding && receipt.status == Status::Expired)
+    }
+
     pub(super) fn finish_add(&mut self, binding: &Binding, id: &str, status: Status, now: Instant) {
         self.mcp_results
             .retain(|result| result.id != id && now < result.expires);

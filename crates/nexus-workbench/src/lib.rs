@@ -877,6 +877,8 @@ struct Turn {
     /// Its message is the person's, not a linked session's (`WbEvent::User::from`): a notice that it went unread is
     /// for them.
     person: bool,
+    /// The Desktop settings authority captured from this turn's original prompt.
+    mcp_setup: Option<String>,
     /// Reserved for Nexus's notice whose steer the agent refused (`Out::TurnQueued`): when it begins,
     /// a halt or a spend trip interrupts it at once (`Workbench::notice_turn_begun`).
     notice: bool,
@@ -4930,6 +4932,11 @@ impl Workbench {
             })
         {
             Gated::gate(self).check_saved_provider_start(thread_id, creating)?;
+            if let Some(live) = self.live(thread_id)
+                && let Some(turn) = live.state().turns.front_mut()
+            {
+                turn.mcp_setup = None;
+            }
             return self.send_native_command(thread_id, name, text, images).map(|()| None);
         }
         // Until `start` has handed the message over, a revert waits its turn (it is refused), and the other way round.
@@ -5131,7 +5138,13 @@ impl Workbench {
         let mut started = None;
         let sent = live.tell_if(say, |state, _| {
             if let Some(seq) = linked_seq {
-                return state.linked_steer_current(seq) && self.message_refusal(thread_id).is_none();
+                if !state.linked_steer_current(seq) || self.message_refusal(thread_id).is_some() {
+                    return false;
+                }
+                if let Some(turn) = state.turns.front_mut() {
+                    turn.mcp_setup = None;
+                }
+                return true;
             }
             if state.done || state.stop.is_some() {
                 return false;
@@ -5253,6 +5266,7 @@ impl Workbench {
     ) -> Result<bool> {
         use steered_notices::TurnCause;
         let turn_id = format!("turn_{}", short_id());
+        let mcp_setup = (person && seq.is_some()).then(app_actions::mcp::direct_input).flatten();
         // Nexus's notice (`steer_notice`): logged as a `Notice` once a turn took it, before the agent gets it. A refused
         // one leaves no row, and the agent's first events come after it.
         let notice_text = match (&say, person, seq) {
@@ -5268,7 +5282,7 @@ impl Workbench {
         // A failed write costs only the row: the agent still gets the notice, so the caller must not send it again.
         let log_notice = || {
             if let Some(text) = &notice_text
-                && let Err(error) = self.append(thread_id, WbEvent::Notice { text: text.clone() })
+                && let Err(error) = self.append_from(thread_id, live, WbEvent::Notice { text: text.clone() })
             {
                 eprintln!("nexus-workbench: {thread_id}: {error}");
             }
@@ -5341,6 +5355,9 @@ impl Workbench {
                     }
                     if let Some(turn) = state.turns.front_mut() {
                         turn.person |= person;
+                        if turn.mcp_setup != mcp_setup {
+                            turn.mcp_setup = None;
+                        }
                         turn.watch_turn = false;
                         turn.spontaneous = false;
                     }
@@ -5388,6 +5405,7 @@ impl Workbench {
                         editing: false,
                         seq,
                         person,
+                        mcp_setup,
                         notice,
                         watch_turn,
                         spontaneous: matches!(cause, TurnCause::Own),
@@ -5616,6 +5634,7 @@ impl Workbench {
             }
             // The rewrite is saved: it holds the queue no longer (`queue_hold.rs`).
             state.turns[at].editing = false;
+            state.turns[at].mcp_setup = None;
         }
         // The rewritten text no longer holds the results said in front of it.
         self.release_message(thread_id, seq);
@@ -5690,9 +5709,17 @@ impl Workbench {
                 drop(state);
                 return self.resume_queue(thread_id, &live, true);
             }
-            let Some(Say::User { text, images }) = state.turns.remove(at).and_then(|turn| turn.held) else {
+            let Some(queued) = state.turns.remove(at) else {
                 return Ok(());
             };
+            let Some(Say::User { text, images }) = queued.held else {
+                return Ok(());
+            };
+            if let Some(turn) = state.turns.front_mut()
+                && turn.mcp_setup != queued.mcp_setup
+            {
+                turn.mcp_setup = None;
+            }
             state.steering.insert(seq, SteerSource::Person);
             state.line_up(
                 Some(seq),

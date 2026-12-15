@@ -175,7 +175,7 @@ pub const CATALOG: &[Action] = &[
     },
     Action {
         id: mcp::STATUS,
-        summary: "Check the status of a personal MCP server setup request.",
+        summary: "Check a personal MCP setup request. Expired reviews require a new proposal.",
         args: mcp::Action::status_args,
         tier: Tier::Read,
         runs: Runs::Mcp(mcp::Action::Status),
@@ -422,6 +422,18 @@ pub fn find(query: Option<&str>) -> Vec<&'static Action> {
     // Stable: equal scores keep the catalog's order.
     scored.sort_by_key(|(score, _)| std::cmp::Reverse(*score));
     scored.into_iter().map(|(_, action)| action).collect()
+}
+
+/// Discover actions available from Outside access.
+pub fn find_outside(query: Option<&str>) -> Vec<&'static Action> {
+    find_available(query, false)
+}
+
+pub(crate) fn find_available(query: Option<&str>, mcp_setup: bool) -> Vec<&'static Action> {
+    find(query)
+        .into_iter()
+        .filter(|action| mcp_setup || !matches!(action.runs, Runs::Mcp(_)))
+        .collect()
 }
 
 /// Runs `action` with `args` against the store. The caller has already decided the call may run.

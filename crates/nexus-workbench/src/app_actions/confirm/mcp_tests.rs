@@ -1,13 +1,21 @@
 use super::person::{Decision, Outcome, decide_add};
 use super::*;
 
+fn propose_add(
+    queue: &Mutex<Requests>,
+    owner: &dyn Proposer,
+    definition: Definition,
+    now: Instant,
+) -> Result<String, Error> {
+    super::propose_add(queue, owner, definition, now).map(|timeout| timeout.id)
+}
+
 fn local() -> Definition {
     Definition {
         name: "docs".into(),
         endpoint: Endpoint::Stdio {
             command: "/bin/docs".into(),
             args: vec!["a b".into(), r#"x"\y"#.into(), "".into()],
-            cwd: "/my project".into(),
             env_names: vec!["DOCS_KEY".into()],
         },
     }
@@ -110,7 +118,7 @@ fn auto_waits_for_exact_review_and_cannot_replace_or_replay() {
     assert_eq!(card.question, "Save this MCP server disabled?");
     assert_eq!(
         card.detail,
-        r#"Server "docs" From session "Research" Device "Laptop" Scope "Local workspace". No agent access. Command "/bin/docs" Args ["a b", "x\"\\y", ""] Session folder "/my project" Environment names ["DOCS_KEY"]"#
+        r#"Server "docs" From session "Research" Device "Laptop" Scope "Local workspace". No agent access. Command "/bin/docs" Args ["a b", "x\"\\y", ""] Environment names ["DOCS_KEY"]. Working directory follows future sessions."#
     );
     assert_eq!(
         decide_add(&queue, &mut owner, &id, Decision::Approve, now),
@@ -149,7 +157,6 @@ fn decline_consumes_http_review() {
 fn reject_stale_context_and_write_races() {
     let now = Instant::now();
     for change in [
-        |f: &mut Fake| f.binding.labels.scope.push('2'),
         |f: &mut Fake| f.binding.revision = desktop::Revision::from([3; 32]),
         |f: &mut Fake| f.conflict = true,
     ] {
@@ -381,13 +388,13 @@ fn session_title_can_match_an_unrelated_account_id() {
     let mut owner = Fake::new();
     owner.binding.labels.session = "personal".into();
     assert_eq!(owner.binding.labels.session, owner.binding.account);
-    assert!(binding(&owner, Intent::Change).is_ok());
+    assert!(review_binding(&owner).is_ok());
     owner.binding.labels.session = owner.binding.caller.clone();
-    assert!(matches!(binding(&owner, Intent::Change), Err(Error::Invalid)));
+    assert!(matches!(review_binding(&owner), Err(Error::Invalid)));
 }
 
 #[test]
-fn person_can_dismiss_after_switching_to_plan() {
+fn plan_answer_is_terminal_and_a_new_card_can_be_declined_in_plan() {
     let mut owner = Fake::new();
     let queue = Mutex::new(Requests::default());
     let now = Instant::now();
@@ -397,6 +404,14 @@ fn person_can_dismiss_after_switching_to_plan() {
         decide_add(&queue, &mut owner, &id, Decision::Approve, now),
         Err(Error::Denied)
     );
+    owner.access = Access::Session(PermissionMode::Default);
+    assert_eq!(
+        decide_add(&queue, &mut owner, &id, Decision::Approve, now),
+        Err(Error::Missing)
+    );
+
+    let id = propose_add(&queue, &owner, local(), now).expect("new reviewed request");
+    owner.access = Access::Session(PermissionMode::Plan);
     assert_eq!(
         decide_add(&queue, &mut owner, &id, Decision::Decline, now),
         Ok(Outcome::Declined)

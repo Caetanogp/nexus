@@ -1,6 +1,9 @@
 //! The direct Desktop runner's MCP settings authority and card answer.
 
-use std::sync::{Arc, RwLock, Weak};
+use std::sync::{
+    Arc, RwLock, Weak,
+    atomic::{AtomicBool, Ordering},
+};
 
 use nexus_desktop_gateway::account::AccountGateway;
 use nexus_desktop_services::mcp_setup as settings;
@@ -28,7 +31,7 @@ impl Slot {
 
     pub(super) fn clear(&self) {
         if let Ok(mut slot) = self.0.write() {
-            *slot = None;
+            Self::replace(&mut slot, None);
         }
     }
 
@@ -36,13 +39,13 @@ impl Slot {
         if let Ok(mut slot) = self.0.write()
             && slot.as_ref().is_some_and(|owner| owner.scope != scope)
         {
-            *slot = None;
+            Self::replace(&mut slot, None);
         }
     }
 
     fn set(&self, scope: &str, target: Option<(AccountGateway, String)>) {
         let Ok(mut slot) = self.0.write() else { return };
-        *slot = target.map(|(account, label)| {
+        let next = target.map(|(account, label)| {
             if let Some(existing) = slot.as_ref()
                 && existing.scope == scope
                 && existing.label == label
@@ -56,8 +59,19 @@ impl Slot {
                 id: uuid::Uuid::new_v4().simple().to_string(),
                 scope: scope.into(),
                 label,
+                active: AtomicBool::new(true),
             })
         });
+        Self::replace(&mut slot, next);
+    }
+
+    fn replace(slot: &mut Option<Arc<DesktopStore>>, next: Option<Arc<DesktopStore>>) {
+        if let Some(previous) = slot.as_ref()
+            && next.as_ref().is_none_or(|current| !Arc::ptr_eq(previous, current))
+        {
+            previous.active.store(false, Ordering::Release);
+        }
+        *slot = next;
     }
 }
 
@@ -67,6 +81,7 @@ pub(super) struct DesktopStore {
     id: String,
     scope: String,
     label: String,
+    active: AtomicBool,
 }
 
 impl DesktopStore {
@@ -95,11 +110,15 @@ impl Store for DesktopStore {
     }
 
     fn is_current(&self, account: &str, scope: &str) -> bool {
-        self.id == account && self.scope == scope && self.account.current() && crate::desktop_settings::writable()
+        self.id == account && self.scope == scope && self.active.load(Ordering::Acquire) && self.account.current()
+    }
+
+    fn writable(&self) -> bool {
+        crate::desktop_settings::writable()
     }
 
     fn target(&self) -> Result<Target, Error> {
-        if !crate::desktop_settings::writable() || !self.account.current() {
+        if !self.writable() || !self.is_current(&self.id, &self.scope) {
             return Err(Error::Unavailable);
         }
         self.snapshot(&settings::read()?)

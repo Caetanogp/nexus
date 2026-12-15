@@ -23,6 +23,8 @@ struct FileStore {
     path: PathBuf,
     guard: Mutex<()>,
     race: AtomicBool,
+    target_unavailable: AtomicBool,
+    read_only: AtomicBool,
 }
 
 impl FileStore {
@@ -55,7 +57,14 @@ impl Store for FileStore {
         account == self.authority() && scope == SCOPE
     }
 
+    fn writable(&self) -> bool {
+        !self.read_only.load(Ordering::SeqCst)
+    }
+
     fn target(&self) -> Result<Target, Error> {
+        if self.target_unavailable.load(Ordering::SeqCst) || !self.writable() {
+            return Err(Error::Unavailable);
+        }
         Ok(self.snapshot(&self.bytes()))
     }
 
@@ -230,8 +239,7 @@ fn request(project: &str, mode: PermissionMode) -> NewThread {
     }
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn direct_desktop_mcp_discovery_review_save_status_and_refusals() {
+fn fixture() -> (tempfile::TempDir, Workbench, Api, Arc<FileStore>, String) {
     let root = tempfile::tempdir().expect("temporary project");
     let path = root.path().join("settings.json");
     std::fs::write(&path, "[]").expect("initial settings");
@@ -239,6 +247,8 @@ async fn direct_desktop_mcp_discovery_review_save_status_and_refusals() {
         path,
         guard: Mutex::new(()),
         race: AtomicBool::new(false),
+        target_unavailable: AtomicBool::new(false),
+        read_only: AtomicBool::new(false),
     });
     let host = Arc::new(FakeHost(store.clone()));
     let wb = Workbench::new(
@@ -252,10 +262,16 @@ async fn direct_desktop_mcp_discovery_review_save_status_and_refusals() {
     )
     .expect("workbench");
     let api = Api::new(wb.clone(), host);
-    let project = wb.add_project(root.path()).expect("project");
+    let project = wb.add_project(root.path()).expect("project").id;
+    (root, wb, api, store, project)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn direct_desktop_mcp_discovery_review_save_status_and_refusals() {
+    let (_root, wb, api, store, project) = fixture();
     let direct = with_desktop_input(
         Some(store.authority().to_owned()),
-        wb.create_thread(request(&project.id, PermissionMode::Auto)),
+        wb.create_thread(request(&project, PermissionMode::Auto)),
     )
     .await
     .expect("direct run");
@@ -304,6 +320,15 @@ async fn direct_desktop_mcp_discovery_review_save_status_and_refusals() {
         .displayed_mcp_consent(&direct.id, &card)
         .expect("exact displayed card");
     let replay = wb.displayed_mcp_consent(&direct.id, &card).expect("duplicate delivery");
+
+    wb.update(
+        &direct.id,
+        crate::ThreadPatch {
+            title: Some("Automatic title updated".into()),
+            ..Default::default()
+        },
+    )
+    .expect("renamed while displayed");
     assert_eq!(wb.answer_mcp_setup(consent, true).expect("saved")["status"], "applied");
     assert!(wb.answer_mcp_setup(replay, true).is_err());
     assert_eq!(client.status(&proposal).await["status"], "applied");
@@ -333,8 +358,44 @@ async fn direct_desktop_mcp_discovery_review_save_status_and_refusals() {
     assert_eq!(client.status(&pending).await["status"], "conflict");
     assert_eq!(store.saved().len(), 1);
 
+    let failed = client.propose(&alternate).await;
+    let card = wb.app_action_requests(&direct.id).remove(0);
+    let consent = wb.displayed_mcp_consent(&direct.id, &card).expect("displayed");
+    store.target_unavailable.store(true, Ordering::SeqCst);
+    assert!(wb.answer_mcp_setup(consent, true).is_err());
+    store.target_unavailable.store(false, Ordering::SeqCst);
+    assert!(wb.displayed_mcp_consent(&direct.id, &card).is_none());
+    assert_eq!(client.status(&failed).await["status"], "unavailable");
+
+    let declined = client.propose(&alternate).await;
+    let card = wb.app_action_requests(&direct.id).remove(0);
+    store.target_unavailable.store(true, Ordering::SeqCst);
+    store.read_only.store(true, Ordering::SeqCst);
+    assert_eq!(
+        wb.app_action_requests(&direct.id).as_slice(),
+        std::slice::from_ref(&card)
+    );
+    let consent = wb
+        .displayed_mcp_consent(&direct.id, &card)
+        .expect("decline is available");
+    assert_eq!(
+        wb.answer_mcp_setup(consent, false).expect("decline without target")["status"],
+        "declined"
+    );
+    assert_eq!(client.propose(&alternate).await["status"], "unavailable");
+    store.target_unavailable.store(false, Ordering::SeqCst);
+    store.read_only.store(false, Ordering::SeqCst);
+    assert_eq!(client.status(&declined).await["status"], "declined");
+
+    let refused = client
+        .propose(r#"{"type":"stdio","name":"search","command":"search","args":["--user","alice:private-value"]}"#)
+        .await;
+    assert_eq!(refused["status"], "invalid");
+    assert!(!refused.to_string().contains("private-value"));
+    assert!(wb.app_action_requests(&direct.id).is_empty());
+
     let outside = wb
-        .create_thread(request(&project.id, PermissionMode::Auto))
+        .create_thread(request(&project, PermissionMode::Auto))
         .await
         .expect("non-Desktop run");
     let non_desktop = Client::for_run(&wb, &outside.id).await;
@@ -381,4 +442,178 @@ fn raw_proposals_are_removed_from_tool_events() {
         panic!("tool")
     };
     assert_eq!(input, json!({"id": ADD}));
+}
+
+async fn finish_turn(wb: &Workbench, caller: &str) {
+    let live = wb.live(caller).expect("same fake process");
+    wb.handle(
+        caller,
+        &live,
+        crate::driver::Out::Result {
+            total_cost_usd: None,
+            duration_ms: 1,
+            error: None,
+            interrupted: false,
+            context_window: None,
+        },
+    )
+    .expect("fake agent completed one turn");
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while live
+            .state()
+            .turns
+            .front()
+            .is_some_and(|turn| turn.phase == crate::TurnPhase::Waiting)
+        {
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+    })
+    .await
+    .expect("queued input released after its checkpoint");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn authority_follows_original_input_on_the_reused_process_and_queue() {
+    let (_root, wb, api, store, project) = fixture();
+    let direct = with_desktop_input(
+        Some(store.authority().to_owned()),
+        wb.create_thread(request(&project, PermissionMode::Default)),
+    )
+    .await
+    .expect("direct run");
+    let client = Client::for_run(&wb, &direct.id).await;
+    let find = || client.tool("find_app_action", json!({"query": "mcp.add"}));
+    assert_eq!(find().await["actions"][0]["id"], ADD);
+
+    api.call(
+        "wb_send",
+        json!({"threadId": direct.id, "text": "outside prompt", "images": []}),
+    )
+    .await
+    .expect("untrusted steer from wire");
+    assert_eq!(client.propose(EXAMPLE).await["status"], "unavailable");
+
+    with_desktop_input(
+        Some(store.authority().to_owned()),
+        api.send_files_as(&direct.id, "queued Desktop message", vec![], vec![], true),
+    )
+    .await
+    .expect("trusted queued input");
+    assert_eq!(client.propose(EXAMPLE).await["status"], "unavailable");
+    finish_turn(&wb, &direct.id).await;
+    assert_eq!(find().await["actions"][0]["id"], ADD);
+
+    api.call(
+        "wb_send",
+        json!({"threadId": direct.id, "text": "queued outside message", "images": [], "queued": true}),
+    )
+    .await
+    .expect("outside queue input");
+    assert_eq!(find().await["actions"][0]["id"], ADD);
+    finish_turn(&wb, &direct.id).await;
+    assert_eq!(client.propose(EXAMPLE).await["status"], "unavailable");
+    finish_turn(&wb, &direct.id).await;
+
+    with_desktop_input(
+        Some(store.authority().to_owned()),
+        wb.send(&direct.id, "direct new turn"),
+    )
+    .await
+    .expect("trusted composer on the same process");
+    assert_eq!(find().await["actions"][0]["id"], ADD);
+    wb.stop(&direct.id).expect("stop");
+
+    let external = wb
+        .create_thread(request(&project, PermissionMode::Default))
+        .await
+        .expect("outside process");
+    let client = Client::for_run(&wb, &external.id).await;
+    assert_eq!(client.propose(EXAMPLE).await["status"], "unavailable");
+    with_desktop_input(
+        Some(store.authority().to_owned()),
+        api.send_files_as(&external.id, "queued Desktop message", vec![], vec![], true),
+    )
+    .await
+    .expect("trusted queue on an outside-started process");
+    finish_turn(&wb, &external.id).await;
+    assert_eq!(
+        client.tool("find_app_action", json!({"query": "mcp.add"})).await["actions"][0]["id"],
+        ADD
+    );
+    wb.stop(&external.id).expect("stop outside process");
+}
+
+fn notices(wb: &Workbench, caller: &str, id: &str) -> Vec<String> {
+    wb.events(caller, 0)
+        .expect("log")
+        .into_iter()
+        .filter_map(|row| match row.event {
+            crate::event::WbEvent::Notice { text } if text.contains(id) => Some(text),
+            _ => None,
+        })
+        .collect()
+}
+
+#[tokio::test(start_paused = true)]
+async fn protocol_schedules_each_timeout_even_when_a_summary_sweeps_both() {
+    // Keep time under the test's control while loopback and blocking calls run.
+    let clock = tokio::spawn(async {
+        loop {
+            tokio::task::yield_now().await;
+        }
+    });
+    let (_root, wb, _, store, project) = fixture();
+    let new = || {
+        with_desktop_input(
+            Some(store.authority().to_owned()),
+            wb.create_thread(request(&project, PermissionMode::Default)),
+        )
+    };
+    let first = new().await.expect("first process");
+    let second = new().await.expect("second process");
+    let replaced = new().await.expect("third process");
+    let first_client = Client::for_run(&wb, &first.id).await;
+    let second_client = Client::for_run(&wb, &second.id).await;
+    let replaced_client = Client::for_run(&wb, &replaced.id).await;
+    let a = first_client.propose(EXAMPLE).await;
+    let b = second_client.propose(EXAMPLE).await;
+    let c = replaced_client.propose(EXAMPLE).await;
+    let waiting = second_client.propose(EXAMPLE_STDIO).await;
+    let a_id = a["request"].as_str().expect("first proposal");
+    let b_id = waiting["request"].as_str().expect("second proposal");
+    let c_id = c["request"].as_str().expect("old run proposal");
+    assert_eq!(first_client.status(&a).await["status"], "pending");
+    let dismiss = wb.app_action_requests(&second.id)[0].clone();
+    let consent = wb.displayed_mcp_consent(&second.id, &dismiss).expect("displayed");
+    assert_eq!(
+        wb.answer_mcp_setup(consent, false).expect("declined")["status"],
+        "declined"
+    );
+    assert_eq!(second_client.status(&b).await["status"], "declined");
+    // Simulate a sweep of overdue proposals before their timers run.
+    wb.app_requests()
+        .remove_expired(Instant::now() + super::super::LIFETIME);
+    assert_eq!(second_client.status(&waiting).await["status"], "expired");
+    assert!(wb.app_action_requests(&first.id).is_empty());
+    assert!(notices(&wb, &first.id, a_id).is_empty());
+    assert!(notices(&wb, &second.id, b_id).is_empty());
+    wb.live(&replaced.id).expect("third process").state().grant = Some(orchestra::Grant::new());
+    tokio::time::advance(super::super::LIFETIME).await;
+    for _ in 0..20 {
+        tokio::task::yield_now().await;
+    }
+    assert_eq!(notices(&wb, &first.id, a_id).len(), 1);
+    assert_eq!(notices(&wb, &second.id, b_id).len(), 1);
+    assert!(notices(&wb, &first.id, a_id)[0].contains("\"expired\""));
+    assert_eq!(first_client.status(&a).await["status"], "expired");
+    assert_eq!(
+        notices(&wb, &second.id, b["request"].as_str().expect("declined request id")).len(),
+        1
+    );
+    assert!(notices(&wb, &replaced.id, c_id).is_empty());
+    assert!(store.saved().is_empty());
+    for session in [first, second, replaced] {
+        wb.stop(&session.id).expect("stop");
+    }
+    clock.abort();
 }
