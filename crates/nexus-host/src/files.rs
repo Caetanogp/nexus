@@ -67,7 +67,7 @@ impl Paths {
 
     /// On a cloud machine only: its id and Gateway, written by Gateway at create ([`crate::cloud`]).
     pub fn cloud(&self) -> PathBuf {
-        self.dir.join("cloud.json")
+        self.dir.join(CLOUD)
     }
 
     /// On a person's own server that `login --pair` paired: `cloud.json`'s shape, read by the line out
@@ -191,6 +191,9 @@ pub(crate) fn make_private(path: &Path) {
         let _ = set_mode(path, 0o600);
     }
 }
+
+/// [`Paths::cloud`]'s name in the host's folder.
+pub const CLOUD: &str = "cloud.json";
 
 /// [`Paths::paired`]'s name in the host's folder.
 pub const PAIRED: &str = "paired.json";

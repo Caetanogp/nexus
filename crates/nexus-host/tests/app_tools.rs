@@ -1,5 +1,5 @@
-//! The app's tools on a person's own server: the binary serves them, and a client Gateway relays may not
-//! hand the host MCP servers or answer its agents' tool calls.
+//! The app's tools on a person's own server and a cloud machine: the binary serves them. A client Gateway relays may
+//! not hand the host MCP servers, and answers its agents' tool calls on a cloud machine only.
 
 mod common;
 
@@ -232,10 +232,108 @@ fn only_a_client_gateway_relays_is_refused_the_apps_hand_offs() {
         (nexus_workbench::mcp_servers::SERVICE_CALL, RELAYED_MCP_SERVERS),
         (nexus_workbench::app_socket::REPLY_CALL, RELAYED_APP_REPLY),
     ] {
-        assert_eq!(relayed_refusal(true, call), Some(refusal));
-        assert_eq!(relayed_refusal(false, call), None);
+        assert_eq!(relayed_refusal(true, false, call), Some(refusal));
+        assert_eq!(relayed_refusal(false, false, call), None);
+        assert_eq!(relayed_refusal(false, true, call), None);
     }
-    assert_eq!(relayed_refusal(true, "wb_overview"), None);
+    assert_eq!(relayed_refusal(true, false, "wb_overview"), None);
+    // A cloud machine's owner answers its agents' tool calls through Gateway's relay.
+    assert_eq!(
+        relayed_refusal(true, true, nexus_workbench::app_socket::REPLY_CALL),
+        None
+    );
+    assert_eq!(
+        relayed_refusal(true, true, nexus_workbench::mcp_servers::SERVICE_CALL),
+        Some(RELAYED_MCP_SERVERS)
+    );
+}
+
+/// On a cloud machine (`cloud.json`), the app Gateway relays gets the agent's tool call and its answer reaches the
+/// agent: the same path as a person's own server over SSH.
+#[tokio::test]
+async fn a_relayed_app_answers_a_cloud_machines_tool_call() {
+    use nexus_host::app_relay::{AppRelay, AppTools, Current};
+    use nexus_host::gateway::HeadlessHost;
+    use nexus_host::server::Server;
+    use nexus_workbench::mcp_servers::{PULL_REQUEST_TOOLS, REPLY_WAIT};
+
+    let running = start("apptools-cloud");
+    std::fs::write(running.root.join("cloud.json"), br#"{"machineId":"cm_test"}"#).expect("cloud.json");
+    let host = Arc::new(HeadlessHost::new(
+        None,
+        running.root.clone(),
+        running.hub.clone(),
+        nexus_workbench::process::Shell::sh(),
+        true,
+        nexus_workbench::provider::LocalProvidersOptIn::Disabled,
+    ));
+    let current: Current = Arc::new(|| ("gw|acme".to_string(), "me".to_string()));
+    let relay = AppRelay::bind(running.hub.clone(), current).expect("bind");
+    host.set_app_tools(AppTools::new(env!("CARGO_BIN_EXE_nexus-host").into(), relay.clone()));
+    let credential = relay.grant("t1", "gw|acme", "ns_1", "me");
+    let server = Arc::new(Server {
+        api: running.api.clone(),
+        hub: running.hub.clone(),
+        token: common::TOKEN.into(),
+        info: running.server.info.clone(),
+        local: None,
+        provision: Some(nexus_host::provision::Places::with_vars(
+            running.root.clone(),
+            running.root.join("home"),
+            |_| None,
+        )),
+        shells: None,
+        runners: None,
+        tools_host: Some(host),
+    });
+
+    let (app, side) = tokio::io::duplex(64 * 1024);
+    let (_stop, stopped) = watch::channel(false);
+    tokio::spawn(async move {
+        let ws = tokio_tungstenite::accept_async(side)
+            .await
+            .unwrap_or_else(|e| panic!("{e}"));
+        serve_socket(ws, server, stopped, Peer::Relayed).await;
+    });
+    let (mut ws, _) = tokio_tungstenite::client_async("ws://relayed/", app)
+        .await
+        .unwrap_or_else(|e| panic!("{e}"));
+    let hello = json!({ "hello": { "token": "", "protocol": PROTOCOL } });
+    ws.send(Message::Text(hello.to_string().into()))
+        .await
+        .unwrap_or_else(|e| panic!("{e}"));
+    let mut agent = None;
+    let answer = json!({"jsonrpc": "2.0", "id": 5, "result": {"content": [], "isError": false}});
+    while let Some(Ok(message)) = ws.next().await {
+        let Message::Text(text) = message else { continue };
+        let value: Value = serde_json::from_str(text.as_str()).unwrap_or_else(|e| panic!("{e}"));
+        if value.get("hello").is_some() {
+            // The agent's call on the host's socket, once the app is connected.
+            let (address, token) = (relay.address(), credential.clone());
+            agent = Some(std::thread::spawn(move || {
+                let request = json!({"token": token, "tools": PULL_REQUEST_TOOLS,
+                    "message": {"jsonrpc": "2.0", "id": 5}});
+                nexus_workbench::app_socket::relay(&address, &request, REPLY_WAIT).expect("the host's reply")
+            }));
+            continue;
+        }
+        if value["event"] == nexus_workbench::app_socket::CALL_EVENT {
+            assert_eq!(value["payload"]["thread"], "t1", "{value}");
+            let reply = json!({ "id": 9, "call": nexus_workbench::app_socket::REPLY_CALL,
+                "args": {"id": value["payload"]["id"], "reply": answer} });
+            ws.send(Message::Text(reply.to_string().into()))
+                .await
+                .unwrap_or_else(|e| panic!("{e}"));
+            continue;
+        }
+        if value["id"] == 9 {
+            assert!(value.get("error").is_none(), "{value}");
+            break;
+        }
+    }
+    let said = agent.expect("the agent called").join().expect("the agent's thread");
+    let said: Value = serde_json::from_str(said.trim()).expect("JSON");
+    assert_eq!(said, answer);
 }
 
 #[tokio::test]

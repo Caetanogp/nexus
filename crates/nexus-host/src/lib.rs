@@ -371,13 +371,13 @@ pub async fn serve_as(
             nexus_workbench::clone::resume_deepen_if_blobless(project.path.into(), tool_path.clone());
         }
     }
-    // The app's service and a person's own server: their agents get the app's tools, as the app's own do. The service
-    // runs the app's binary for them; a server runs this one (`mcp.rs`). A cloud machine gets none: Gateway relays its
-    // app, which hands it no tools.
+    // Every host's agents get the app's tools, as the app's own do. The service runs the app's binary for them; a server
+    // and a cloud machine run this one (`mcp.rs`). A cloud machine's app comes through Gateway's relay, which lets only
+    // the machine's owner in, and its agents read the notes' copy ([`app_relay::AppTools::with_memory_copy`]).
+    let on_cloud = local.is_none() && cloud::CloudFile::load(&paths.cloud()).is_some();
     let program = match local.as_ref() {
         Some(local) => local.app_program.clone(),
-        None if cloud::CloudFile::load(&paths.cloud()).is_none() => std::env::current_exe().ok(),
-        None => None,
+        None => std::env::current_exe().ok(),
     };
     let relay = match program {
         Some(program) => {
@@ -386,7 +386,8 @@ pub async fn serve_as(
                 Arc::new(move || signed_in.upgrade().map(|host| host.signed_in()).unwrap_or_default());
             let relay = match app_relay::AppRelay::bind(hub.clone(), current) {
                 Ok(relay) => Some(relay),
-                Err(error) if nexus_workbench::Host::local_providers_opt_in(host.as_ref()).enabled() => {
+                // A cloud machine's agents keep the Gateway tools alone (`cloud_tools`).
+                Err(error) if on_cloud || nexus_workbench::Host::local_providers_opt_in(host.as_ref()).enabled() => {
                     eprintln!("nexus-host: the app tools socket: {error}");
                     None
                 }
@@ -398,15 +399,19 @@ pub async fn serve_as(
             {
                 relay.write_secrets_in(paths.dir.join("secret-files"));
             }
-            host.set_app_tools(
-                app_relay::AppTools::with_relay(program, relay.clone()).with_local_memory(local.is_some()),
-            );
+            if !on_cloud || relay.is_some() {
+                host.set_app_tools(
+                    app_relay::AppTools::with_relay(program, relay.clone())
+                        .with_local_memory(local.is_some())
+                        .with_memory_copy(on_cloud.then(|| paths.memory_copy())),
+                );
+            }
             relay
         }
         None => None,
     };
-    // A cloud machine has no app attached: its agents get the Gateway tools alone, served by this binary
-    // (`cloud_tools`).
+    // A cloud machine's Gateway tools alone (`cloud_tools`), when its app's socket could not open. They also mark the
+    // host as a cloud machine for its launches.
     if local.is_none()
         && cloud::CloudFile::load(&paths.cloud()).is_some()
         && let Ok(program) = std::env::current_exe()

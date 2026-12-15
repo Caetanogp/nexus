@@ -2,12 +2,13 @@
 //! (`nexus-host --mcp`, [`crate::mcp`]), as the desktop app and a person's own server give theirs.
 //!
 //! Every session is told to publish pages with the `nexus` server's `createPage` and `writePageVersion`
-//! (`page-instructions.txt`). On the desktop app's service and on a server the host hands its agents that server through
-//! [`crate::app_relay::AppTools`], with the app's socket for the pull request tools, `request_secret` and the browser.
-//! A cloud machine has no app attached: a cloud session starts from any device and keeps running with none of them
-//! open. So its agents get the Gateway tools alone, signed in as the machine (its own token, which the agent already
-//! holds on the Gateway route, and which `NEXUS_MACHINE_TOKEN_SCOPE` holds to its machine), and nothing that would need
-//! a device. OpenCode starts this same server through ACP with a one-time launch credential.
+//! (`page-instructions.txt`). Every host hands its agents that server through [`crate::app_relay::AppTools`], with the
+//! app's socket for the pull request tools, `request_secret` and the browser. A cloud machine's app comes through
+//! Gateway's relay, and its tool calls fail at once while no app is connected. This module is the fallback for a cloud
+//! machine whose app socket could not open: its agents get the Gateway tools alone, signed in as the machine (its own
+//! token, which the agent already holds on the Gateway route, and which `NEXUS_MACHINE_TOKEN_SCOPE` holds to its
+//! machine), and nothing that would need a device. OpenCode starts this same server through ACP with a one-time launch
+//! credential.
 //!
 //! For agents that read the machine's `mcp.json`, a server named `nexus` there wins. Inside
 //! a native session the server also gets the session's fence, so its connector writes are the lease's: Codex passes a

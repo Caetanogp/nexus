@@ -296,7 +296,7 @@ pub struct HeadlessHost {
     /// Session sync's backend while this server is a trusted device ([`crate::session_sync`]); none, the default,
     /// syncs nothing.
     sync: Arc<crate::session_sync::HostSync>,
-    /// The desktop app's service only: the built-in Nexus server its agents get ([`crate::app_relay`]).
+    /// The built-in Nexus server and the app's socket its agents get ([`crate::app_relay`]).
     app_tools: OnceLock<Arc<crate::app_relay::AppTools>>,
     /// A cloud machine only: this binary, which serves its agents the built-in Nexus server, and the notes' read-only
     /// copy ([`crate::cloud_tools`]).
@@ -474,7 +474,7 @@ impl HeadlessHost {
         let _ = self.runners.set(runners);
     }
 
-    /// Gives the agents started from now on the built-in Nexus server. The desktop app's service only.
+    /// Gives the agents started from now on the built-in Nexus server and the app's socket.
     pub fn set_app_tools(&self, tools: crate::app_relay::AppTools) {
         let redaction_dir = self.history_secrets().map(|_| self.data.clone());
         let _ = self.app_tools.set(Arc::new(tools.with_redaction_dir(redaction_dir)));
@@ -1064,7 +1064,7 @@ impl Host for HeadlessHost {
             // app's tools (the app's service, a person's own server), the built-in server runs on it too, and the tools
             // key makes its own connector link.
             let app_builtin = offers_tools && app_tools.as_ref().is_some_and(|tools| tools.relay.is_some());
-            let tools = if (cloud_tools.is_some() && app_tools.is_none()) || app_builtin {
+            let tools = if cloud_tools.is_some() || app_builtin {
                 agent_tools_key_for(
                     &client,
                     request.agent,

@@ -311,9 +311,9 @@ pub struct Server {
     pub shells: Option<nexus_workbench::shell_pty::Shells>,
     /// The native sessions this server runs ([`crate::session_runner`]). None: the app's own service.
     pub runners: Option<Arc<crate::session_runner::SessionRunners>>,
-    /// The host whose agents may get the app's tools: the app's own service or a person's own server
+    /// The host whose agents may get the app's tools: the app's own service, a person's own server or a cloud machine
     /// ([`crate::app_relay`]). It takes Settings' MCP servers and the app's answers only once it has them
-    /// (`app_tools()`), which a cloud machine never does. None: none (tests).
+    /// (`app_tools()`). None: none (tests).
     pub tools_host: Option<Arc<crate::gateway::HeadlessHost>>,
 }
 
@@ -321,6 +321,13 @@ impl Server {
     /// The app's tools of this host's agents, when they get them.
     fn app_tools(&self) -> Option<Arc<crate::app_relay::AppTools>> {
         self.tools_host.as_ref().and_then(|host| host.app_tools())
+    }
+
+    /// Whether this host is a cloud machine Nexus made (`cloud.json`): not a paired server, not the app's own service.
+    fn on_cloud(&self) -> bool {
+        self.provision
+            .as_ref()
+            .is_some_and(|places| places.root.join(crate::files::CLOUD).exists())
     }
 }
 
@@ -754,16 +761,17 @@ fn parse_terminal_call(args: Value) -> Result<TerminalCall, String> {
     serde_json::from_value(args).map_err(|error| format!("Not a terminal action: {error}."))
 }
 
-/// Why a client Gateway relays may not make `call`: Settings' MCP servers with their secrets, and the app's answers to
-/// its agents' tool calls, come only from the person's own app over SSH, whose hello carried the host's token
-///. None: it may.
-pub fn relayed_refusal(relayed: bool, call: &str) -> Option<&'static str> {
+/// Why a client Gateway relays may not make `call`: Settings' MCP servers with their secrets come only from the person's
+/// own app over SSH, whose hello carried the host's token. A cloud machine (`on_cloud`) takes the app's answers to its
+/// agents' tool calls through Gateway's relay, which lets only the machine's owner in; a paired server does not. None:
+/// it may.
+pub fn relayed_refusal(relayed: bool, on_cloud: bool, call: &str) -> Option<&'static str> {
     if !relayed {
         return None;
     }
     match call {
         nexus_workbench::mcp_servers::SERVICE_CALL => Some(RELAYED_MCP_SERVERS),
-        nexus_workbench::app_socket::REPLY_CALL => Some(RELAYED_APP_REPLY),
+        nexus_workbench::app_socket::REPLY_CALL if !on_cloud => Some(RELAYED_APP_REPLY),
         _ => None,
     }
 }
@@ -952,6 +960,7 @@ pub async fn serve_socket<S>(
     }
     let (replies, mut answered) = mpsc::unbounded_channel::<Reply>();
     let relayed = peer == Peer::Relayed;
+    let on_cloud = server.on_cloud();
     let ping = nexus_remote::relay::PING;
     let mut pings = tokio::time::interval_at(tokio::time::Instant::now() + ping, ping);
     let silence = tokio::time::sleep(nexus_remote::relay::SILENCE);
@@ -976,8 +985,8 @@ pub async fn serve_socket<S>(
                 Some(Ok(Message::Text(body))) => match serde_json::from_str::<Request>(body.as_str()) {
                     // What only the person's own app may hand the host comes only from a client that passed the
                     // hello's token.
-                    Ok(request) if relayed_refusal(relayed, &request.call).is_some() => {
-                        let refusal = relayed_refusal(relayed, &request.call).unwrap_or_default();
+                    Ok(request) if relayed_refusal(relayed, on_cloud, &request.call).is_some() => {
+                        let refusal = relayed_refusal(relayed, on_cloud, &request.call).unwrap_or_default();
                         let _ = replies.send(Reply {
                             id: request.id,
                             answer: Answer::Error(refusal.into()),

@@ -8,6 +8,9 @@
 //! (`nexus_workbench::app_socket::REPLY_CALL`). With no app connected, the call answers at once that the app is not
 //! open.
 //!
+//! A person's own server and a cloud machine relay their agents' calls the same way, over the app's SSH connection or
+//! Gateway's relay. On a cloud machine, several of the person's apps may be connected: the first answer wins.
+//!
 //! The agents also get the MCP servers from the app's Settings, with their keychain values, which the app hands the
 //! service in its sign-in and again when Settings saves the list ([`AppTools::set_servers`]).
 //!
@@ -223,10 +226,7 @@ impl AppRelay {
     fn ask(&self, grant: Grant, input: &Value) -> Value {
         let message = &input["message"];
         if self.hub.clients() == 0 {
-            return relayed(
-                message,
-                Err("no Nexus app is connected to the background service".into()),
-            );
+            return relayed(message, Err("no Nexus app is connected to this machine".into()));
         }
         let wait = if input["tools"] == SECRET_TOOLS {
             SECRET_WAIT + Duration::from_secs(20)
@@ -309,6 +309,8 @@ impl Drop for AppRelay {
 /// it, and the servers from the app's Settings, as the app last handed them ([`AppTools::set_servers`]).
 pub struct AppTools {
     local_memory: bool,
+    /// A cloud machine only: the read-only copy of the person's notes (`crate::files::Paths::memory_copy`).
+    memory_copy: Option<PathBuf>,
     redaction_dir: Option<PathBuf>,
     pub program: PathBuf,
     pub relay: Option<Arc<AppRelay>>,
@@ -334,6 +336,7 @@ impl AppTools {
     pub(crate) fn with_relay(program: PathBuf, relay: Option<Arc<AppRelay>>) -> AppTools {
         AppTools {
             local_memory: false,
+            memory_copy: None,
             redaction_dir: None,
             program,
             relay,
@@ -343,6 +346,12 @@ impl AppTools {
 
     pub(crate) fn with_local_memory(mut self, local_memory: bool) -> Self {
         self.local_memory = local_memory;
+        self
+    }
+
+    /// On a cloud machine: the memory tools read the notes' copy at `root`, as `crate::cloud_tools` gives them.
+    pub(crate) fn with_memory_copy(mut self, root: Option<PathBuf>) -> Self {
+        self.memory_copy = root;
         self
     }
 
@@ -424,7 +433,9 @@ impl AppTools {
             if mcp_servers::launcher_strips_fence(agent) {
                 mcp_servers::with_fence(&mut server, &mut own, fence);
             }
-            if self.local_memory {
+            if let Some(root) = &self.memory_copy {
+                mcp_servers::with_memory_copy(&mut server, &mut own, agent, thread, root);
+            } else if self.local_memory {
                 mcp_servers::with_shared_memory(&mut server, &mut own, agent, thread, memory);
             }
             app_servers.nexus = true;
@@ -801,6 +812,37 @@ mod tests {
     /// The entry Claude gets for a stdio server `name`: the launcher, with no variables of its own.
     fn launcher_entry(program: &str, name: &str) -> Value {
         json!({"type": "stdio", "command": program, "args": [format!("--mcp-launch={name}")], "env": {}})
+    }
+
+    /// A cloud machine's agent gets the app's socket and the browser, as a server's does, and its memory tools read
+    /// the notes' copy the app sent.
+    #[test]
+    fn a_cloud_machines_built_in_server_has_the_apps_socket_and_the_notes_copy() {
+        use nexus_agent_memory::tools::{COPY_ENV, ROOT_ENV};
+        let relay = AppRelay::bind(Hub::new(), signed_in_as("nx_tok")).expect("bind");
+        let copy = PathBuf::from("/var/nexus-host/memory-copy");
+        let tools = AppTools::new("/usr/bin/nexus-host".into(), relay.clone()).with_memory_copy(Some(copy.clone()));
+        let Launched { env, names, .. } = tools.launch(
+            SessionAgent::Claude,
+            "t1",
+            "gw|acme",
+            "ns_1",
+            "https://gw",
+            "nx_tok",
+            None,
+            nexus_agent_memory::Sharing::Off,
+            &[],
+        );
+        assert_eq!(names, vec!["nexus".to_string(), BROWSER.to_string()]);
+        let launch_token = env_value(&env, APP_TOKEN_VAR).expect("a launch credential");
+        let nexus = ask_launch(&relay, &launch_token, "nexus");
+        assert!(nexus["result"]["env"][APP_TOKEN_VAR].is_string(), "{nexus}");
+        assert_eq!(
+            nexus["result"]["env"][ROOT_ENV],
+            copy.to_string_lossy().as_ref(),
+            "{nexus}"
+        );
+        assert!(nexus["result"]["env"][COPY_ENV].is_string(), "{nexus}");
     }
 
     #[test]

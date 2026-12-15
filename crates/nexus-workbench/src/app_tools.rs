@@ -89,7 +89,8 @@ pub fn secret_tool_definition() -> Value {
             value never enters this conversation: you get the path of a file that holds it, readable only by this user, \
             deleted when this agent run ends or {} minutes after it is written. Read it only inside a shell command, \
             for example `API_KEY=\"$(cat <path>)\" the-command` or a tool's --from-file option. Never print it, echo \
-            it, or copy it into files in the repository. Not available in sessions on a cloud machine.",
+            it, or copy it into files in the repository. In a cloud session, it works only while the person's Nexus app \
+            is open.",
             SECRET_WAIT.as_secs() / 60, SECRET_TTL.as_secs() / 60),
         "inputSchema": {"type": "object", "properties": {
             "name": {"type": "string", "maxLength": SECRET_MAX_NAME, "description": "What the secret is, as the person knows it: \"OpenAI API key\", \"STRIPE_SECRET_KEY\"."},

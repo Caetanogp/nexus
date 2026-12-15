@@ -1541,3 +1541,5 @@ async fn a_refused_notes_copy_does_not_stop_the_start() {
     let host = host.host.lock().expect("the host");
     assert!(host.memory.is_empty(), "the host took no copy");
 }
+
+mod tool_calls;
