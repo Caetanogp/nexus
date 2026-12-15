@@ -299,9 +299,16 @@ impl Gateway {
     ) -> impl std::future::Future<Output = Reply> + 'static + use<> {
         let mut call = self.prepare(verb, path, body);
         call.key = key.filter(|_| verb != Verb::Get);
-        let mut task = self.inner.runtime.spawn(call.clone().execute());
+        #[cfg(any(test, feature = "test-support"))]
+        let offline = self.inner.offline.load(Ordering::SeqCst);
+        #[cfg(not(any(test, feature = "test-support")))]
+        let offline = false;
+        let first = (!offline).then(|| self.inner.runtime.spawn(call.clone().execute()));
         let runtime = self.inner.runtime.clone();
         async move {
+            let Some(mut task) = first else {
+                return std::future::pending().await;
+            };
             // A write can finish while a GET waits on either executor. Re-read, at most twice.
             let mut retries = 2;
             loop {
@@ -370,6 +377,22 @@ impl Gateway {
 mod tests {
     use super::*;
     use futures::{pin_mut, poll};
+
+    #[test]
+    fn a_view_tests_gateway_leaves_its_requests_unanswered() {
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .enable_all()
+            .build()
+            .unwrap();
+        let gateway = Gateway::for_view_test(runtime.handle().clone());
+        let mut answer = Box::pin(gateway.request_result(Verb::Get, "/v1/me".into(), None));
+        let waited =
+            runtime.block_on(async { tokio::time::timeout(std::time::Duration::from_millis(50), &mut answer).await });
+        assert!(waited.is_err(), "no answer, not even a failed one");
+        assert_eq!(runtime.metrics().num_alive_tasks(), 0, "nothing was sent");
+    }
+
     #[test]
     fn a_queued_chat_preload_does_not_use_a_later_sign_in() {
         let runtime = tokio::runtime::Builder::new_current_thread()

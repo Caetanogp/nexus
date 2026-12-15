@@ -449,6 +449,9 @@ struct Inner {
     cache_epoch: Arc<AtomicU64>,
     #[cfg(any(test, feature = "test-support"))]
     fixture_account: AtomicBool,
+    /// No request leaves this Gateway, and none is answered ([`Gateway::for_view_test`]).
+    #[cfg(any(test, feature = "test-support"))]
+    offline: AtomicBool,
     cache_revision: Arc<AtomicU64>,
     chat_read_sequence: AtomicU64,
     read_versions: Mutex<std::collections::HashMap<String, queries::ReadVersion>>,
@@ -591,10 +594,14 @@ impl Gateway {
         Gateway::at(runtime, &url)
     }
 
-    /// An isolated signed-out backend for view tests; no saved settings or keychain is read.
+    /// An isolated signed-out backend for view tests; no saved settings or keychain is read. Its requests stay
+    /// unanswered: a real one fails on a runtime thread, and the answer wakes the view from outside GPUI's test
+    /// scheduler, which panics ("Your test is not deterministic") on a machine slow enough to still run the test.
     #[cfg(any(test, feature = "test-support"))]
     pub fn for_view_test(runtime: tokio::runtime::Handle) -> Gateway {
-        Self::for_view_test_at(runtime, "https://gateway.example.test")
+        let gateway = Self::for_view_test_at(runtime, "https://gateway.example.test");
+        gateway.inner.offline.store(true, Ordering::SeqCst);
+        gateway
     }
 
     /// A local fake Gateway for view tests; no saved settings or keychain is read.
@@ -673,6 +680,8 @@ impl Gateway {
             cache_epoch: Arc::new(AtomicU64::new(0)),
             #[cfg(any(test, feature = "test-support"))]
             fixture_account: AtomicBool::new(false),
+            #[cfg(any(test, feature = "test-support"))]
+            offline: AtomicBool::new(false),
             cache_revision: Arc::new(AtomicU64::new(0)),
             chat_read_sequence: AtomicU64::new(0),
             read_versions: Mutex::new(Default::default()),
