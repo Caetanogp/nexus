@@ -55,6 +55,17 @@ impl ResourcesPage {
 
     /// Compute the Sessions tab's derived state again. Call it when an input changes, never from `render`.
     pub(crate) fn recompute_sessions(&mut self, cx: &mut Context<Self>) {
+        let sampled = self
+            .sampling
+            .read(cx)
+            .latest()
+            .map(|latest| latest.sessions.clone())
+            .unwrap_or_default();
+        let seen = crate::session_rules::Seen {
+            sampled: &sampled,
+            holds: &self.holds,
+        };
+        self.sessions = crate::session_rules::running(&self.listed_sessions, seen);
         let measuring = self.measuring(cx);
         let (lines, figures) = self.session_lines(cx);
         let lines: Vec<Rc<Line>> = lines.into_iter().map(Rc::new).collect();

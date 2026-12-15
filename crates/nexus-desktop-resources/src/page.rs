@@ -41,6 +41,9 @@ pub struct ResourcesPage {
     /// Why each live session stays loaded, by id.
     pub(crate) holds: HashMap<String, Hold>,
     /// The sessions as last read from the host.
+    pub(crate) listed_sessions: Vec<SessionRow>,
+    /// The same rows with `live` from what this page sees: a turn runs, or the sampler found the session's processes
+    /// (`session_rules::running`). Computed again with each sample.
     pub(crate) sessions: Vec<SessionRow>,
     /// The host's session list has been read: an empty list is then "no sessions", not "still reading".
     pub(crate) sessions_read: bool,
@@ -142,6 +145,7 @@ impl ResourcesPage {
             sampling,
             disk,
             holds: HashMap::new(),
+            listed_sessions: Vec::new(),
             sessions: Vec::new(),
             sessions_read: false,
             holds_read: false,
@@ -204,10 +208,10 @@ impl ResourcesPage {
 
     /// Read the sessions again, and tell the sampler each subsession's parent.
     pub fn refresh_sessions(&mut self, cx: &mut Context<Self>) {
-        self.sessions = self.host.sessions(cx);
+        self.listed_sessions = self.host.sessions(cx);
         self.sessions_read = self.host.sessions_loaded(cx);
         let parents: HashMap<String, String> = self
-            .sessions
+            .listed_sessions
             .iter()
             .filter_map(|row| Some((row.id.clone(), row.parent.clone()?)))
             .collect();
