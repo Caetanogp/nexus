@@ -296,6 +296,7 @@ mod server_folder;
 mod session_export;
 pub(crate) mod session_keys;
 mod session_menu;
+mod session_menu_offer;
 pub(crate) use session_menu::pull_color;
 #[cfg(test)]
 mod browser_origin_tests;

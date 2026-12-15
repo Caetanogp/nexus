@@ -15,18 +15,24 @@ use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
+use super::overlay::{Overlay, OverlaySlot};
+use super::session_menu::{MenuPage, SessionMenu};
 use super::sidebar::Sidebar;
-use super::sidebar::{ROW, status_mark};
+use super::sidebar::{ROW, small_button, status_mark};
 use super::{SettingsSection, Workspace, glyph};
 use crate::cloud::words;
 use crate::code::Status;
 use crate::i18n::tr;
 use crate::machine_view::{Action, Tone};
 use crate::machines::CloudView;
+use crate::motion;
 use crate::pages::PageId;
 use crate::palette::Palette;
+use crate::workspace::MenuTrigger;
 
 const THIS_COMPUTER: &str = crate::code::THIS_COMPUTER;
+/// The "…" button's width (`sidebar::small_button`): a cloud row keeps that room for it at its end.
+const MORE: f32 = 22.;
 
 impl Workspace {
     /// Where a project runs, as its icon: a folder on this computer, a server, or the cloud. The sidebar has one list
@@ -387,14 +393,23 @@ impl Workspace {
 
     /// `CloudRow`: a cloud session whose machine was not read yet, by its title, a cloud, and its machine's state as a
     /// small mark (`machine_state_mark`). It sits under its repository's project (`indent` 24) or in Recent (8). A
-    /// machine made before sessions had their own opens Settings › Cloud.
+    /// machine made before sessions had their own opens Settings › Cloud. As a read session's row, "…" takes the
+    /// mark's place on hover and a right-click opens the same menu, with the rows that work before the machine is
+    /// read (`session_menu_offer.rs`).
     pub(super) fn cloud_row(
         &self,
         machine: &CloudView,
         indent: f32,
         palette: Palette,
         cx: &mut Context<Self>,
-    ) -> impl IntoElement {
+    ) -> AnyElement {
+        let session = machine.info.session_id.clone();
+        if let Some(row) = session
+            .as_deref()
+            .and_then(|id| self.render_rename_row(id, indent, palette, cx))
+        {
+            return row;
+        }
         let view = words::cloud_view(&machine.info, &machine.status, now_ms());
         let title: SharedString = cloud_title(machine).into();
         let tip: SharedString = [
@@ -407,13 +422,24 @@ impl Workspace {
         .collect::<Vec<_>>()
         .join(" · ")
         .into();
-        let session = machine.info.session_id.clone();
         let asleep = words::is_asleep(&machine.info);
         let selected = session
             .as_deref()
             .is_some_and(|session| matches!(&self.view, super::View::Code(open) if open.id == session));
-        h_flex()
+        let menu_open = session.as_deref().is_some_and(|id| self.row_menu_open(id));
+        let group = SharedString::from(format!("cloud-row-{}", machine.id));
+        let mark = (view.tone != Tone::Busy)
+            .then(|| machine_state_mark(machine, palette))
+            .flatten();
+        let clicked = session.clone();
+        let row = h_flex()
             .id(SharedString::from(format!("cloud-{}", machine.id)))
+            .debug_selector({
+                let selector = format!("cloud-{}", machine.id);
+                move || selector.clone()
+            })
+            .group(group.clone())
+            .relative()
             .h(px(ROW))
             .pl(px(indent))
             .pr(px(8.))
@@ -424,8 +450,10 @@ impl Workspace {
             .text_color(palette.secondary)
             .cursor_pointer()
             .hover(|style| style.bg(palette.hover).text_color(palette.foreground))
-            .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
-            .on_click(cx.listener(move |this, _, window, cx| match &session {
+            .when(!menu_open, |row| {
+                row.tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+            })
+            .on_click(cx.listener(move |this, _, window, cx| match &clicked {
                 Some(session) => this.open_cloud_session(session, window, cx),
                 None => this.open_settings(SettingsSection::Page(PageId::Cloud), window, cx),
             }))
@@ -442,10 +470,102 @@ impl Workspace {
                     .truncate()
                     .when(asleep, |title| title.text_color(palette.faint))
                     .child(title),
-            )
-            .when(view.tone != Tone::Busy, |row| {
-                row.children(machine_state_mark(machine, palette))
+            );
+        let Some(id) = session else {
+            return row.children(mark).into_any_element();
+        };
+        let more = small_button(
+            SharedString::from(format!("session-more-{id}")),
+            Lucide::Ellipsis,
+            palette,
+        )
+        .debug_selector({
+            let selector = format!("session-more-{id}");
+            move || selector.clone()
+        })
+        .menu_trigger(
+            menu_open,
+            cx,
+            {
+                let id = id.clone();
+                move |this| this.row_menu_open(&id)
+            },
+            {
+                let id = id.clone();
+                move |this, window, cx| this.toggle_session_menu(&id, false, window, cx)
+            },
+        );
+        // "…" takes the mark's place on hover, and stays while its menu is open. Both keep their layout: a hover
+        // changes only what paints (a display change at paint would skip the button's prepaint).
+        let tail = h_flex()
+            .relative()
+            .flex_none()
+            .min_w(px(MORE))
+            .h_full()
+            .items_center()
+            .justify_end()
+            .children(mark.map(|mark| {
+                div()
+                    .flex()
+                    .when(menu_open, |slot| slot.opacity(0.))
+                    .group_hover(group.clone(), |style| style.opacity(0.))
+                    .child(mark)
+            }))
+            .child(
+                div()
+                    .absolute()
+                    .right_0()
+                    .top_0()
+                    .h_full()
+                    .flex()
+                    .items_center()
+                    .when(!menu_open, |slot| {
+                        slot.invisible().group_hover(group.clone(), |style| style.visible())
+                    })
+                    .child(more),
+            );
+        row.child(tail)
+            .on_mouse_down(MouseButton::Right, {
+                let id = id.clone();
+                cx.listener(move |this, _: &MouseDownEvent, _, cx| {
+                    cx.stop_propagation();
+                    this.peek.dismiss();
+                    this.remember_session_anchor(&id, false, cx);
+                    this.open_overlay(Overlay::SessionMenu(SessionMenu {
+                        id: id.clone(),
+                        page: MenuPage::Main,
+                        in_title: false,
+                    }));
+                    cx.notify();
+                })
             })
+            .when_some(
+                // While it leaves, the page it was on.
+                motion::presence_of(
+                    format!("session-menu-row-{id}"),
+                    self.overlay
+                        .session_menu()
+                        .as_ref()
+                        .filter(|menu| menu.id == id && !menu.in_title)
+                        .map(|menu| menu.page),
+                    cx,
+                ),
+                |row, (phase, page)| {
+                    row.children(self.cloud_stand_in(&id).map(|stand_in| {
+                        self.render_session_menu(&stand_in, now_ms(), phase, page, false, palette, cx)
+                            .into_any_element()
+                    }))
+                },
+            )
+            .into_any_element()
+    }
+
+    /// Whether session `id`'s menu is open from its row (not from the top bar).
+    fn row_menu_open(&self, id: &str) -> bool {
+        self.overlay
+            .session_menu()
+            .as_ref()
+            .is_some_and(|menu| menu.id == id && !menu.in_title)
     }
 }
 
@@ -511,7 +631,7 @@ fn troubled(view: &crate::machine_view::StatusView) -> bool {
 }
 
 /// A cloud session's title as Gateway keeps it, else its machine's name.
-fn cloud_title(machine: &CloudView) -> String {
+pub(super) fn cloud_title(machine: &CloudView) -> String {
     machine
         .info
         .title
@@ -579,6 +699,10 @@ fn now_ms() -> i64 {
         .map(|d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
         .unwrap_or_default()
 }
+
+#[cfg(test)]
+#[path = "cloud_row_menu_tests.rs"]
+mod cloud_row_menu_tests;
 
 #[cfg(test)]
 mod tests {

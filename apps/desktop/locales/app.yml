@@ -659,6 +659,9 @@ _version: 2
 "Copy path":
   es: "Copiar ruta"
   pt-BR: "Copiar caminho"
+"Copy session ID":
+  es: "Copiar ID de la sesión"
+  pt-BR: "Copiar ID da sessão"
 "Open in Workbench":
   es: "Abrir en Workbench"
   pt-BR: "Abrir no Workbench"
