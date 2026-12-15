@@ -725,6 +725,36 @@ impl Engine {
         }
     }
 
+    /// Removes a worktree's build output, unless its agent runs. The bytes freed.
+    pub async fn worktree_clear_output(&self, path: &str) -> Result<u64, String> {
+        match &self.service {
+            Some(remote) => Self::relay(remote, "wb_worktree_clear_output", json!({ "path": path })).await,
+            None => self.api.worktree_clear_output(path).await,
+        }
+    }
+
+    /// Stops one command of a session and what it started, never the session's agent.
+    pub async fn process_stop(&self, thread_id: &str, pid: u32) -> Result<(), String> {
+        match &self.service {
+            Some(remote) => {
+                Self::relay::<Value>(remote, "wb_process_stop", json!({ "threadId": thread_id, "pid": pid }))
+                    .await
+                    .map(drop)
+            }
+            None => self.api.process_stop(thread_id, pid).await,
+        }
+    }
+
+    /// Why each live session stays loaded, and when the idle stop ends it.
+    pub async fn idle_holds(
+        &self,
+    ) -> Result<std::collections::HashMap<String, nexus_workbench::idle_hold::Hold>, String> {
+        match &self.service {
+            Some(remote) => Self::relay(remote, "wb_idle_holds", json!({})).await,
+            None => self.api.idle_holds().await,
+        }
+    }
+
     /// The worktree sweep by `rules`. Over the service, it sweeps its own sessions, as a server's host does.
     pub async fn worktree_cleanup(&self, rules: &Rules) -> Result<Report, String> {
         match &self.service {

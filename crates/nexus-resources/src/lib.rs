@@ -20,6 +20,7 @@ mod procfs;
 pub mod recorder;
 pub mod report;
 mod sampler;
+pub mod tree;
 
 pub use classify::{Facts, classify, find_app};
 pub use model::{Category, GroupUsage, ProcSample, ProcUsage, Role, SessionInfo, Snapshot, SystemUsage};

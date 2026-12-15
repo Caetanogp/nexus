@@ -6580,6 +6580,7 @@ dependencies = [
  "nexus-local-agents",
  "nexus-process-tree",
  "nexus-providers",
+ "nexus-resources",
  "nix 0.31.3",
  "portable-pty",
  "reqwest",

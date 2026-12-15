@@ -1371,6 +1371,7 @@ async fn every_shared_command_takes_the_contracts_arguments() {
         ("wb_worktree_remove", json!({ "threadId": t })),
         ("wb_worktrees", json!({})),
         ("wb_worktree_remove_orphan", json!({ "path": "/nowhere" })),
+        ("wb_worktree_clear_output", json!({ "path": "/nowhere" })),
         (
             "wb_worktree_cleanup",
             json!({ "rules": { "merged": false, "archived": true, "idleDays": 14 } }),
@@ -1415,6 +1416,8 @@ async fn every_shared_command_takes_the_contracts_arguments() {
         ("wb_task_stop", json!({ "threadId": t, "taskId": "a1" })),
         ("wb_task_background", json!({ "threadId": t, "toolUseId": "toolu_1" })),
         ("wb_task_output", json!({ "threadId": t, "taskId": "b1" })),
+        ("wb_process_stop", json!({ "threadId": t, "pid": 1 })),
+        ("wb_idle_holds", json!({})),
         ("wb_connection", json!({ "threadId": t })),
         ("wb_compact", json!({ "threadId": t, "instructions": null })),
         ("wb_stop", json!({ "threadId": t })),

@@ -264,6 +264,7 @@ pub const COMMANDS: &[&str] = &[
     "wb_worktree_remove",
     "wb_worktrees",
     "wb_worktree_remove_orphan",
+    "wb_worktree_clear_output",
     "wb_worktree_cleanup",
     "wb_move_to_worktree",
     "wb_subsession_merge",
@@ -292,6 +293,8 @@ pub const COMMANDS: &[&str] = &[
     "wb_task_stop",
     "wb_task_background",
     "wb_task_output",
+    "wb_process_stop",
+    "wb_idle_holds",
     "wb_stop",
     "wb_compact",
     "wb_connection",
@@ -539,6 +542,14 @@ struct AgentSwitchArgs {
 struct TaskArgs {
     thread_id: String,
     task_id: String,
+}
+
+/// `wb_process_stop`'s arguments.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ProcessArgs {
+    thread_id: String,
+    pid: u32,
 }
 
 #[derive(Deserialize)]
@@ -1199,6 +1210,10 @@ impl Api {
                 let a: PathArg = args_of(name, args)?;
                 json(self.worktree_remove_orphan(&a.path).await)
             }
+            "wb_worktree_clear_output" => {
+                let a: PathArg = args_of(name, args)?;
+                json(self.worktree_clear_output(&a.path).await)
+            }
             "wb_move_to_worktree" => {
                 let a: ThreadArg = args_of(name, args)?;
                 json(self.move_to_worktree(&a.thread_id).await)
@@ -1431,6 +1446,11 @@ impl Api {
                 let a: TaskArgs = args_of(name, args)?;
                 json(self.task_stop(&a.thread_id, &a.task_id).await)
             }
+            "wb_process_stop" => {
+                let a: ProcessArgs = args_of(name, args)?;
+                json(self.process_stop(&a.thread_id, a.pid).await)
+            }
+            "wb_idle_holds" => json(self.idle_holds().await),
             "wb_task_background" => {
                 let a: CallArgs = args_of(name, args)?;
                 json(
@@ -2458,6 +2478,23 @@ impl Api {
     /// Removes a worktree no session names, unless that would lose work.
     pub async fn worktree_remove_orphan(&self, path: &str) -> Result<()> {
         self.wb.remove_orphan_worktree(path).await
+    }
+
+    /// Removes a worktree's build output, unless its agent runs. The bytes freed.
+    pub async fn worktree_clear_output(&self, path: &str) -> Result<u64> {
+        self.wb.clear_build_output(path).await
+    }
+
+    /// Stops one command of a session and what it started, never the session's agent.
+    pub async fn process_stop(&self, thread_id: &str, pid: u32) -> Result<()> {
+        let (wb, thread_id) = (self.wb.clone(), thread_id.to_string());
+        blocking(move || wb.stop_process(&thread_id, pid)).await
+    }
+
+    /// Why each live session stays loaded, and when the idle stop ends it ([`crate::idle_hold`]).
+    pub async fn idle_holds(&self) -> Result<std::collections::HashMap<String, crate::idle_hold::Hold>> {
+        let wb = self.wb.clone();
+        blocking(move || Ok(wb.idle_holds())).await
     }
 
     pub async fn rewind_message(&self, thread_id: &str, seq: i64) -> Result<()> {

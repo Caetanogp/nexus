@@ -81,6 +81,7 @@ pub mod git;
 pub mod gitlab;
 pub mod harness;
 pub mod hooks;
+pub mod idle_hold;
 pub mod inline_media;
 pub mod interrupt;
 pub mod limit_stop;
@@ -133,6 +134,7 @@ pub mod reader;
 mod receipt;
 mod reply_show;
 pub mod reply_stream;
+mod resource_actions;
 pub mod restack;
 pub mod resume_recovery;
 mod rewind;
@@ -8838,32 +8840,9 @@ impl Workbench {
     pub fn reap_idle(&self) {
         let idle_after = self.config().idle_after;
         self.sweep_links();
-        let (now, grace) = (now_ms(), self.config().wake_timing.grace);
         for (id, live) in self.all_live() {
-            let (idle, quiet) = {
-                let state = live.state();
-                let quiet = state.last_activity.elapsed();
-                // A wake-up the agent set lives in its process: stopping it would cancel the wake-up.
-                let waking = state
-                    .wake
-                    .as_ref()
-                    .is_some_and(|pending| wake::may_come(pending.wake.at, now, grace));
-                let idle = !waking
-                    && !state.steered_notices.holds()
-                    && state.turns.is_empty()
-                    && state.pending.is_empty()
-                    && quiet >= idle_after;
-                (
-                    idle && (state.background.is_empty() || quiet >= idle_after * BACKGROUND_IDLE_FACTOR),
-                    quiet,
-                )
-            };
-            // A parent whose children are at work, or whose results it has not read, or a session with a watched
-            // terminal command still running, gets the background-work time: results and notices go into its live run.
-            if idle
-                && (quiet >= idle_after * BACKGROUND_IDLE_FACTOR
-                    || (!self.holds_crew(&id) && !self.inner.terminals.has_watched_running(&self.config().scope, &id)))
-            {
+            // The rule lives in `idle_hold`, so the Resources page's "stops in" reads the same one.
+            if idle_hold::hold(self.facts(&id, &live), idle_after).stops_now() {
                 self.stop_live(&live, StopReason::Idle, None);
             }
         }

@@ -61,6 +61,8 @@ nexus-agents = { path = "../nexus-agents" }
 nexus-providers = { path = "../nexus-providers" }
 # What an agent run left behind, found by the mark in its environment (src/run_mark.rs).
 nexus-process-tree = { path = "../nexus-process-tree" }
+# A worktree's build output, and a command's process tree (src/resource_actions.rs).
+nexus-resources = { path = "../nexus-resources" }
 # Pinned to the desktop app's versions.
 serde = { version = "=1.0.230", features = ["derive"] }
 serde_json = { version = "=1.0.157", features = ["preserve_order"] }

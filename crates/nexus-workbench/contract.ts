@@ -358,6 +358,16 @@ export interface PullError {
 export type SourceHost = "github" | "gitlab";
 
 /** An open pull request of a project's repository, as the GitHub CLI lists it (or a GitLab merge request, as `glab` does). */
+/**
+ * Why a live session stays loaded (`idle_hold::Hold`): a turn runs, a wake-up may come, work it left keeps it for the
+ * longer time, or nothing does. `stopsInMs`: until the idle stop ends it.
+ */
+export type IdleHold =
+  | { kind: "working" }
+  | { kind: "waking" }
+  | { kind: "keeps"; commands: number; crew: boolean; watched: boolean; stopsInMs: number }
+  | { kind: "idle"; stopsInMs: number };
+
 /** A worktree as Settings › Worktrees lists it (`cleanup::Listed`): a session's, or one no session names. */
 export interface ListedWorktree {
   path: string;
@@ -1466,6 +1476,8 @@ export interface Commands {
   wb_worktrees: { args: Record<string, never>; result: ListedWorktree[] };
   /** Removes a worktree no session names (one `wb_worktrees` lists without a `threadId`), unless that would lose work. */
   wb_worktree_remove_orphan: { args: { path: string }; result: null };
+  /** Removes a listed worktree's build and dependency folders (`target/`, `dist/`, `node_modules/`), unless its agent runs. The bytes freed. */
+  wb_worktree_clear_output: { args: { path: string }; result: number };
   /** A host's sweep of its own sessions by the rules (the app sends its own on each connected server). */
   wb_worktree_cleanup: { args: { rules: CleanupRules }; result: CleanupReport };
   /**
@@ -1732,6 +1744,13 @@ export interface Commands {
    * the agent refuses (then the log gets a notice too). The task's own `stopped` row confirms the stop.
    */
   wb_task_stop: { args: { threadId: string; taskId: string }; result: null };
+  /**
+   * Stops one process of a session's tree, and every process below it (SIGTERM). The process and its parent must carry
+   * the session's `NEXUS_SESSION_ID`, so the session's agent itself is refused: `wb_stop` ends it.
+   */
+  wb_process_stop: { args: { threadId: string; pid: number }; result: null };
+  /** Why each live session stays loaded, and when the idle stop ends it, by session id. */
+  wb_idle_holds: { args: Record<string, never>; result: Record<string, IdleHold> };
   /**
    * Moves a running foreground command (its tool call) to the background, when `capabilities.background` lists
    * "shell". `backgrounded: false`: the agent did not move it. Rejects with the reason when the command is not running

@@ -282,6 +282,29 @@ impl Projects {
         })
     }
 
+    /// Removes a worktree's build output (`wb_worktree_clear_output`), unless its agent runs. The bytes freed.
+    pub fn clear_build_output(&self, path: String) -> Answer<u64> {
+        ask(&self.api, &self.runtime, move |api| async move {
+            api.worktree_clear_output(&path).await
+        })
+    }
+
+    /// Stops one command of a session and what it started (`wb_process_stop`), never the session's agent.
+    pub fn stop_process(&self, thread_id: String, pid: u32) -> Answer<()> {
+        ask(&self.api, &self.runtime, move |api| async move {
+            api.process_stop(&thread_id, pid).await
+        })
+    }
+
+    /// Why each live session stays loaded, and when the idle stop ends it (`wb_idle_holds`).
+    pub fn idle_holds(&self) -> Answer<std::collections::HashMap<String, nexus_workbench::idle_hold::Hold>> {
+        ask(
+            &self.api,
+            &self.runtime,
+            move |api| async move { api.idle_holds().await },
+        )
+    }
+
     /// What the last sweep did, by the hour or by Clean up now; None before the first.
     pub fn last_cleanup(&self) -> Option<LastCleanup> {
         self.sweeps.last()
