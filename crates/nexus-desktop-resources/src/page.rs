@@ -52,8 +52,10 @@ pub struct ResourcesPage {
     pub(crate) sessions_ui: crate::sessions_tab::SessionsUi,
     /// The session sheet, when one is open.
     pub(crate) sheet: Option<crate::sheet::Sheet>,
-    /// The sheet that just closed, while it fades out.
+    /// The sheet that just closed, while it slides and fades out.
     pub(crate) sheet_leaving: Option<crate::sheet::Sheet>,
+    /// How many times a sheet closed: a close's timer clears `sheet_leaving` only if no later close took its place.
+    pub(crate) sheet_leaves: usize,
     /// The bulk bar's last selection, while the bar fades out.
     pub(crate) bar_leaving: Option<crate::selection::Selection>,
     /// The sheet's commands that stopped, by group, while they fade and fold. The sheet draws from `&self`.
@@ -114,6 +116,7 @@ impl ResourcesPage {
             sessions_ui: Default::default(),
             sheet: None,
             sheet_leaving: None,
+            sheet_leaves: 0,
             bar_leaving: None,
             sheet_items: Default::default(),
             disk_ui: Default::default(),

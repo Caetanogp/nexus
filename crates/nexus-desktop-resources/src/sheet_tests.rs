@@ -110,6 +110,50 @@ fn a_row_opens_the_sheet_and_arrows_and_esc_move_and_close_it(cx: &mut TestAppCo
     page.read_with(&cx, |page, _| assert!(page.sheet.is_none()));
 }
 
+/// Where the panel sits in its frame: 0 at rest, `SHEET_SLIDE` when it starts in or ends out.
+fn panel_offset(cx: &mut VisualTestContext, frame: &'static str) -> Option<f32> {
+    cx.update(|window, _| window.refresh());
+    cx.run_until_parked();
+    let frame = cx.debug_bounds(frame)?;
+    let panel = cx.debug_bounds("resources-sheet-panel")?;
+    Some(f32::from(panel.left() - frame.left()))
+}
+
+/// The sheet comes and goes as the Workbench drawer does: it slides `SHEET_SLIDE` px in from the right as it fades in,
+/// and back out as it fades, each over `PANEL`; then it is gone.
+#[gpui_kit::test]
+fn the_sheet_slides_in_and_out_as_the_drawer_does(cx: &mut TestAppContext) {
+    use crate::sheet::{SHEET_MOTION, SHEET_SLIDE};
+    let (page, mut cx) = open(host(), Tab::Sessions, cx);
+    sample(&page, &mut cx);
+    click(&mut cx, "resources-session-a");
+    let start = panel_offset(&mut cx, "resources-sheet").expect("the sheet opens");
+    assert!((start - SHEET_SLIDE).abs() < 0.5, "it starts out to the right: {start}");
+    cx.executor().advance_clock(SHEET_MOTION / 2);
+    let halfway = panel_offset(&mut cx, "resources-sheet").expect("the sheet opens");
+    assert!(halfway > 0. && halfway < SHEET_SLIDE, "it moves in: {halfway}");
+    cx.executor().advance_clock(SHEET_MOTION);
+    assert_eq!(panel_offset(&mut cx, "resources-sheet"), Some(0.), "it rests in place");
+
+    focus(&page, &mut cx);
+    cx.simulate_keystrokes("escape");
+    assert!(cx.debug_bounds("resources-sheet").is_none());
+    assert_eq!(
+        panel_offset(&mut cx, "resources-sheet-leaving"),
+        Some(0.),
+        "it leaves from where it was"
+    );
+    cx.executor().advance_clock(SHEET_MOTION / 2);
+    let leaving = panel_offset(&mut cx, "resources-sheet-leaving").expect("it is still leaving");
+    assert!(leaving > 0. && leaving < SHEET_SLIDE, "it moves out: {leaving}");
+    cx.executor().advance_clock(SHEET_MOTION);
+    cx.run_until_parked();
+    assert!(
+        panel_offset(&mut cx, "resources-sheet-leaving").is_none(),
+        "then it is gone"
+    );
+}
+
 #[gpui_kit::test]
 fn a_build_stops_on_its_own_and_a_subsession_opens_its_own_sheet(cx: &mut TestAppContext) {
     let host = host();

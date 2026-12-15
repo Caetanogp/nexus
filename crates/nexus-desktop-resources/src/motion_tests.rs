@@ -37,9 +37,9 @@ fn the_sheet_fades_out_before_it_leaves(cx: &mut TestAppContext) {
     assert!(cx.debug_bounds("resources-sheet").is_none());
     assert!(
         cx.debug_bounds("resources-sheet-leaving").is_some(),
-        "it fades out first"
+        "it slides and fades out first"
     );
-    cx.executor().advance_clock(motion::UI_EXIT);
+    cx.executor().advance_clock(crate::sheet::SHEET_MOTION);
     cx.run_until_parked();
     assert!(cx.debug_bounds("resources-sheet-leaving").is_none());
 }

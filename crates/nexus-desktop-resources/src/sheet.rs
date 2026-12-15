@@ -15,6 +15,7 @@ use gpui_kit::{
 };
 use nexus_desktop_ui::buttons::{disclosure, glyph};
 use nexus_desktop_ui::format::disk_size;
+use nexus_desktop_ui::glass::FloatingGround as _;
 use nexus_desktop_ui::motion;
 use nexus_desktop_ui::palette::Palette;
 use nexus_desktop_ui::tokens::radius;
@@ -31,6 +32,10 @@ use crate::sheet_rules::{self, SheetMetric};
 
 /// The sheet's width: it covers the list's number columns, so the names stay readable.
 pub const SHEET_W: f32 = 480.;
+/// How far the sheet travels as it comes and goes, with its fade: the Workbench drawer's (`pane_motion.rs`).
+pub const SHEET_SLIDE: f32 = 16.;
+/// How long it comes and goes: the Workbench drawer's `PANEL`, both ways.
+pub const SHEET_MOTION: std::time::Duration = motion::PANEL;
 /// A command's row in a group.
 const ITEM_H: f32 = 40.;
 /// Columns in the sparkline.
@@ -176,15 +181,21 @@ impl ResourcesPage {
         }
     }
 
-    /// Esc or ✕: the sheet fades out over `UI_EXIT`, with no slide (board X2). Less motion takes it away at once.
+    /// Esc or ✕: the sheet leaves as the Workbench drawer does, back out to the right as it fades, over `PANEL` on the
+    /// drawer's in-out curve. Less motion takes it away at once.
     pub(crate) fn close_sheet(&mut self, cx: &mut Context<Self>) {
         let Some(sheet) = self.sheet.take() else { return };
         if !cx.reduce_motion() {
+            self.sheet_leaves += 1;
+            let leave = self.sheet_leaves;
             self.sheet_leaving = Some(sheet);
             cx.spawn(async move |this, cx| {
-                cx.background_executor().timer(motion::UI_EXIT).await;
+                cx.background_executor().timer(SHEET_MOTION).await;
                 this.update(cx, |this, cx| {
-                    this.sheet_leaving = None;
+                    // A sheet opened and closed again meanwhile leaves on its own timer.
+                    if this.sheet_leaves == leave {
+                        this.sheet_leaving = None;
+                    }
                     cx.notify();
                 })
                 .ok();
@@ -263,11 +274,19 @@ impl ResourcesPage {
                 Animation::new(motion::HOVER).with_easing(motion::standard),
                 |content, delta| content.opacity(delta),
             );
-            // It slides 16 px in from the right as it fades in, over `PANEL`.
+            // It comes in as the Workbench drawer does: `SHEET_SLIDE` px from the right as it fades in, over `PANEL`,
+            // ease out.
             let panel = if still {
                 sheet_panel(palette).child(content).into_any_element()
             } else {
-                motion::slide_in(sheet_panel(palette).child(content), "resources-sheet-in").into_any_element()
+                sheet_panel(palette)
+                    .child(content)
+                    .with_animation(
+                        "resources-sheet-in",
+                        Animation::new(SHEET_MOTION).with_easing(motion::ease_out),
+                        at_position,
+                    )
+                    .into_any_element()
             };
             return Some(sheet_frame("resources-sheet").child(panel).into_any_element());
         }
@@ -277,8 +296,8 @@ impl ResourcesPage {
             sheet_frame("resources-sheet-leaving")
                 .child(sheet_panel(palette).child(content).with_animation(
                     "resources-sheet-out",
-                    Animation::new(motion::UI_EXIT).with_easing(motion::ease_out),
-                    |panel, delta| panel.opacity(1. - delta),
+                    Animation::new(SHEET_MOTION).with_easing(leave_curve),
+                    |panel, delta| at_position(panel, 1. - delta),
                 ))
                 .into_any_element(),
         )
@@ -873,6 +892,16 @@ impl ResourcesPage {
     }
 }
 
+/// The panel at `position` of its way in: 0 is `SHEET_SLIDE` px to the right and clear, 1 in place and solid.
+fn at_position<E: Styled>(panel: E, position: f32) -> E {
+    panel.opacity(position).left(px(SHEET_SLIDE * (1. - position)))
+}
+
+/// The Workbench drawer's curve for leaving (`pane_motion.rs`): `cubic-bezier(0.65, 0, 0.35, 1)`.
+fn leave_curve(t: f32) -> f32 {
+    motion::cubic_bezier(0.65, 0., 0.35, 1., t)
+}
+
 /// The sheet's place over the right side of the page. It holds the panel, which moves inside it.
 fn sheet_frame(id: &'static str) -> gpui_kit::Stateful<gpui_kit::Div> {
     div()
@@ -887,12 +916,17 @@ fn sheet_frame(id: &'static str) -> gpui_kit::Stateful<gpui_kit::Div> {
         .overflow_hidden()
 }
 
-/// The sheet's surface: it scrolls.
+/// The sheet's surface: it scrolls. It floats over the list, so it lies on the floating ground as the Workbench's
+/// drawer, menus and dialogs do (`glass::FloatingGround`): solid on an opaque window, and on Frost or Glass the
+/// floating tier over a backdrop blur at the Transparency setting's Blur, so the rows under it blur instead of reading
+/// through. Its glass stays on the frame while the content scrolls.
 fn sheet_panel(palette: Palette) -> gpui_kit::Stateful<gpui_kit::Div> {
     div()
         .id("resources-sheet-panel")
+        .debug_selector(|| "resources-sheet-panel".into())
+        .relative()
         .size_full()
-        .bg(palette.pop)
+        .floating_scroll_ground(0., palette.pop, &palette)
         .border_l_1()
         .border_color(palette.border)
         .overflow_y_scroll()
