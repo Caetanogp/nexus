@@ -547,6 +547,12 @@ pub(crate) const BUILTIN: &str = "nexus";
 /// What the built-in server's relayed calls say in `tools`, so the socket hands them to the pull request watch.
 pub const PULL_REQUEST_TOOLS: &str = "pull_request";
 
+/// What a cloud session's relayed `remember`, `edit` and `forget` say in `tools`: the person's app writes their notes.
+pub const MEMORY_TOOLS: &str = "memory";
+
+/// How long a relayed memory write waits for the app: it writes, then sends the machine a fresh copy of the notes.
+pub const MEMORY_WAIT: Duration = Duration::from_secs(30);
+
 /// How long a relayed call waits for the app's reply, unless it says otherwise.
 pub const REPLY_WAIT: Duration = Duration::from_secs(15);
 

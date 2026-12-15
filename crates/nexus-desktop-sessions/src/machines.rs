@@ -34,6 +34,7 @@ use serde_json::{Value, json};
 
 use crate::cloud::{Cloud, CloudInfo, CloudProgress};
 
+mod cloud_memory;
 mod server_tools;
 pub use server_tools::ServerTools;
 
@@ -866,6 +867,9 @@ impl Machines {
             let threads = serde_json::from_value::<Vec<ThreadSummary>>(overview["threads"].clone()).unwrap_or_default();
             machines.with_server(&machine, |server| server.read_overview(projects, threads));
             machines.changed(&machine);
+            if machines.is_cloud(&machine) {
+                machines.refresh_memory(&machine).await;
+            }
         });
     }
 

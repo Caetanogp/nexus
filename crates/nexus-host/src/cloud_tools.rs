@@ -16,7 +16,8 @@
 //!
 //! The server also has the shared memory tools on the read-only copy of the person's notes that the app sends with a
 //! new session (`host_memory`, [`CloudHost::memory_copy`]). `recall` reads the copy at each call, since the app may
-//! reach the machine after the agent starts; `remember`, `edit` and `forget` say that cloud sessions can't save notes.
+//! reach the machine after the agent starts. With the app's socket, `remember`, `edit` and `forget` go to the person's
+//! app (`crate::app_relay`); in this fallback, with no socket, they say that this session can't save notes.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;

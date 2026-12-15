@@ -11,6 +11,9 @@
 //! A person's own server and a cloud machine relay their agents' calls the same way, over the app's SSH connection or
 //! Gateway's relay. On a cloud machine, several of the person's apps may be connected: the first answer wins.
 //!
+//! A cloud session's `remember`, `edit` and `forget` go the same way (`MEMORY_TOOLS`): the app writes the person's
+//! notes and sends a fresh copy first. With no app connected, the agent hears at once that the note was not saved.
+//!
 //! The agents also get the MCP servers from the app's Settings, with their keychain values, which the app hands the
 //! service in its sign-in and again when Settings saves the list ([`AppTools::set_servers`]).
 //!
@@ -39,7 +42,9 @@ use nexus_workbench::app_socket::{
 use nexus_workbench::app_tools::SECRET_TTL;
 use nexus_workbench::event::SessionAgent;
 use nexus_workbench::linked::OrchError;
-use nexus_workbench::mcp_servers::{self, BROWSER, BROWSER_WAIT, Handed, REPLY_WAIT, SECRET_TOOLS, SECRET_WAIT};
+use nexus_workbench::mcp_servers::{
+    self, BROWSER, BROWSER_WAIT, Handed, MEMORY_TOOLS, MEMORY_WAIT, REPLY_WAIT, SECRET_TOOLS, SECRET_WAIT,
+};
 use nexus_workbench::secret_files;
 use serde_json::{Value, json};
 
@@ -225,10 +230,16 @@ impl AppRelay {
     /// Passes a granted call to the app and waits for its answer, as long as the built-in server waits.
     fn ask(&self, grant: Grant, input: &Value) -> Value {
         let message = &input["message"];
+        let memory = input["tools"] == MEMORY_TOOLS;
         if self.hub.clients() == 0 {
+            if memory {
+                return nexus_workbench::memory::no_app(message);
+            }
             return relayed(message, Err("no Nexus app is connected to this machine".into()));
         }
-        let wait = if input["tools"] == SECRET_TOOLS {
+        let wait = if memory {
+            MEMORY_WAIT
+        } else if input["tools"] == SECRET_TOOLS {
             SECRET_WAIT + Duration::from_secs(20)
         } else if input["tools"].is_null() {
             // The browser's: the person may be asked to allow it.
@@ -561,6 +572,42 @@ mod tests {
         assert_eq!(answer["result"]["isError"], true);
         let text = answer["result"]["content"][0]["text"].as_str().unwrap_or_default();
         assert!(text.contains("no Nexus app is connected"), "{text}");
+    }
+
+    /// A cloud session's note write with no app connected says at once that the note was not saved, and why.
+    #[test]
+    fn a_memory_write_with_no_app_connected_is_not_saved() {
+        let relay = AppRelay::bind(Hub::new(), signed_in("gw|acme", "me")).expect("bind");
+        let token = relay.grant("t1", "gw|acme", "ns_1", "me");
+        let started = std::time::Instant::now();
+        let result = nexus_workbench::memory::relay_write(&relay.address(), &token, "remember", &json!({"text": "x"}));
+        assert!(started.elapsed() < Duration::from_secs(5), "it does not wait");
+        assert_eq!(result["isError"], true);
+        let text = result["content"][0]["text"].as_str().unwrap_or_default();
+        assert!(text.contains(nexus_agent_memory::tools::NO_APP), "{text}");
+    }
+
+    /// A cloud session's note write goes to the app as a `memory` call, and the app's result is the tool's.
+    #[test]
+    fn a_memory_write_goes_to_the_app_and_its_result_comes_back() {
+        let hub = Hub::new();
+        let mut pushes = hub.subscribe();
+        let relay = AppRelay::bind(hub, signed_in("gw|acme", "me")).expect("bind");
+        let token = relay.grant("t1", "gw|acme", "ns_1", "me");
+        let address = relay.address();
+        let caller = std::thread::spawn(move || {
+            nexus_workbench::memory::relay_write(&address, &token, "forget", &json!({"id": "n1"}))
+        });
+        let push: Value = serde_json::from_str(&pushes.blocking_recv().expect("the call's push")).expect("json");
+        let call = Relayed::from_payload(&push["payload"]).expect("a relayed call");
+        assert_eq!(call.input["tools"], MEMORY_TOOLS);
+        assert_eq!(call.input["message"]["params"]["name"], "forget");
+        assert_eq!(call.input["message"]["params"]["arguments"]["id"], "n1");
+        let result = json!({"content": [{"type": "text", "text": "{\"deleted\": true}"}], "isError": false});
+        relay
+            .answered(&call.reply(json!({"jsonrpc": "2.0", "id": 1, "result": result})))
+            .expect("answered");
+        assert_eq!(caller.join().expect("caller"), result);
     }
 
     #[test]

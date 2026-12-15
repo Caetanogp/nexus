@@ -39,8 +39,8 @@ async fn opencode_reads_the_cloud_copy_with_read_only_guidance() {
     let prompt = startup(&s, SessionAgent::Opencode);
     assert_present(&prompt, "");
     assert!(prompt.contains("This cloud session has a read-only copy"), "{prompt}");
-    assert!(prompt.contains("Cloud sessions can't save notes yet"), "{prompt}");
-    assert!(!prompt.contains("before confirming that it was saved"), "{prompt}");
+    assert!(prompt.contains("through their Nexus app"), "{prompt}");
+    assert!(prompt.contains("nothing is saved"), "{prompt}");
     cleanup(s).await;
 }
 

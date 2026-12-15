@@ -16,8 +16,20 @@ pub const PROJECT_OFF: &str = "Shared memory is off for this project. Turn it on
 pub const PERSONAL_REFUSAL: &str = "Only the person can save personal memory. They can add it in Desktop Shared memory settings or run nexus memory add.";
 /// Set to `1` on a cloud machine: [`ROOT_ENV`] is a read-only copy of the person's notes ([`Store::install_copy`]).
 pub const COPY_ENV: &str = "NEXUS_MEMORY_COPY";
-/// What `remember`, `edit` and `forget` answer in a cloud session.
-pub const CLOUD_REFUSAL: &str = "Cloud sessions can't save, edit or forget notes yet. The notes here are a read-only copy from the person's computer. Ask them to make the change in a session on their computer, or in Desktop Shared memory settings.";
+/// What `remember`, `edit` and `forget` answer in a cloud session whose tools have no link to the person's app.
+pub const CLOUD_REFUSAL: &str = "This cloud session can't save, edit or forget notes: its tools have no link to the person's Nexus app. The notes here are a read-only copy from the person's computer. Ask them to make the change in a session on their computer, or in Desktop Shared memory settings.";
+/// What `remember`, `edit` and `forget` answer in a cloud session while no app of the person's is connected to the
+/// machine: a cloud session writes the person's notes through their app.
+pub const NO_APP: &str = "The note was not saved: a cloud session saves, edits and forgets notes through the person's Nexus app, and no app of theirs is connected to this machine now. Ask the person to open Nexus on their computer, then try again.";
+/// The tools a cloud session hands to the person's app ([`Session::for_cloud_write`]).
+pub const WRITES: [&str; 3] = ["remember", "edit", "forget"];
+
+/// What a cloud session's write answers when the person's app took it but no answer came back: it may have been saved.
+pub fn not_answered(error: &str) -> String {
+    format!(
+        "The note may not have been saved: the person's Nexus app did not answer ({error}). Call recall to check before you try again."
+    )
+}
 /// What `recall` answers in a cloud session that has no copy.
 pub const NO_COPY: &str = "No shared notes reached this cloud session. Shared memory may be off on the person's computer, or their Nexus app has not reached this machine since the session started.";
 
@@ -87,11 +99,21 @@ pub(crate) fn cloud_guidance(server: &str, names: ToolNames, claude: bool, left_
         ToolNames::Native => format!("`{recall}`"),
         ToolNames::Bare | ToolNames::ServerQualified => format!("the `{server}` MCP server's `{recall}`"),
     };
+    // The built-in server hands writes to the person's app (`nexus_workbench::memory::relay_write`). Native tools (the
+    // CLI's own agent) have no link to it.
+    let writes = match names {
+        ToolNames::Native => format!(
+            "This session can't save notes: `{remember}`, `{edit}` and `{forget}` refuse here. When the person asks to remember something, tell them so, and that they can save it from a session on their computer."
+        ),
+        ToolNames::Bare | ToolNames::ServerQualified => format!(
+            "`{remember}`, `{edit}` and `{forget}` change the person's notes on their computer, through their Nexus app, and the copy here follows. When the person asks to remember something, call `{remember}` before confirming that it was saved. They work only while the person's app is connected to this machine: otherwise they refuse, nothing is saved, and you tell the person so."
+        ),
+    };
     let mut guidance = format!(
         "# Nexus Shared memory\n\
          This cloud session has a read-only copy of the person's shared notes for this project, from their computer. Use {recall_tool} to read them: pass an ID to read one note, or a text query to find matching notes, including notes outside the startup index.\n\
          If a listed note matches the task, call `{recall}` before writing code, documentation, or a pull request.\n\
-         Cloud sessions can't save notes yet: `{remember}`, `{edit}` and `{forget}` refuse here. When the person asks to remember something, tell them so, and that they can save it from a session on their computer."
+         {writes}"
     );
     if left_out > 0 {
         guidance.push_str(&format!(
@@ -100,7 +122,7 @@ pub(crate) fn cloud_guidance(server: &str, names: ToolNames, claude: bool, left_
     }
     if claude {
         guidance.push_str(&format!(
-            "\nIf the memory tool is deferred, use `ToolSearch` with `select:mcp__{server}__recall` to load it before calling it."
+            "\nIf a memory tool is deferred, use `ToolSearch` to load it before making the call. Use `select:mcp__{server}__recall` to read or `select:mcp__{server}__remember` to save."
         ));
     }
     guidance
@@ -204,6 +226,28 @@ impl Session {
             sharing: Sharing::Shared,
             copy: true,
         }
+    }
+
+    /// The person's own store, written for cloud session `session` on `repository` in mode `sharing` (the person's app,
+    /// for a write the session's machine hands it). The same checks as a local session's: None while shared memory is
+    /// off, and [`Session::call`] refuses what the project's choice refuses.
+    pub fn for_cloud_write(
+        store: Store,
+        repository: Option<Repository>,
+        agent: String,
+        session: String,
+        sharing: Sharing,
+    ) -> Option<Self> {
+        if !store.enabled().ok()? || store.copy_mark().is_some() {
+            return None;
+        }
+        Some(Self {
+            store,
+            repository,
+            source: Source::Session { agent, session },
+            sharing,
+            copy: false,
+        })
     }
 
     /// `sharing` is [`SHARING_ENV`]'s value; None follows the repository's CLI choice.

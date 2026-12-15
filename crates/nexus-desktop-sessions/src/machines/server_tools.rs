@@ -7,6 +7,7 @@
 //!   (`secret_request::answer_remote`), and the server's host writes the file the agent reads.
 //! - The pull request tools: the same watch as a session here (`pr_watch.rs`).
 //! - `nexus_browser`: the session's browser in this build, while the person is signed in to the run's organization.
+//! - A cloud session's `remember`, `edit` and `forget`: the person's notes here (`cloud_memory.rs`).
 //!
 //! The machine also gets Settings' MCP servers with their values from the keychain (`host_mcp_servers`), when it
 //! connects and after each save. A cloud machine's go through Gateway's relay, which lets only the machine's owner in.
@@ -46,6 +47,13 @@ pub(super) struct Held {
     tools: Option<ServerTools>,
     ended: HashSet<String>,
     mcp: Option<Value>,
+}
+
+impl Held {
+    /// The store's folder, once the session runner set the tools: where this computer's projects are read.
+    pub(super) fn data(&self) -> Option<PathBuf> {
+        self.tools.as_ref().map(|tools| tools.data.clone())
+    }
 }
 
 /// Whether a server's browser call still holds: this build is signed in to the run's organization, and the run goes
@@ -236,6 +244,10 @@ fn answer(
         Some(nexus_desktop_mcp::secret_request::TOOLS) => tools.runtime.block_on(
             nexus_desktop_mcp::secret_request::answer_remote(&tools.secrets, &grant.thread, &grant.run, message),
         ),
+        Some(nexus_workbench::mcp_servers::MEMORY_TOOLS) => match me.upgrade() {
+            Some(machines) => machines.memory_write(tools, machine, grant, message),
+            None => nexus_workbench::app_socket::relayed(message, Err("the app is closing".into())),
+        },
         Some(_) => crate::app_socket::call(grant, input, &tools.runtime, &tools.secrets),
         None => {
             let valid: Arc<dyn Fn() -> bool + Send + Sync> = {
