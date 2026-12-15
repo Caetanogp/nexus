@@ -1547,11 +1547,7 @@ impl Protocol for Driver {
                 mcp_setup,
             } => {
                 let steer = input(&text, &images);
-                let retry = if person {
-                    crate::driver::QueuedTurn::RetriedSteer(mcp_setup)
-                } else {
-                    crate::driver::QueuedTurn::Notice(text)
-                };
+                let retry = crate::driver::QueuedTurn::steer(person, &text, mcp_setup);
                 match &self.turn {
                     Turn::Running { id } => {
                         let id = id.clone();
@@ -2650,7 +2646,7 @@ mod tests {
         );
         assert_eq!(
             refused(&mut c, 5),
-            [Out::TurnQueued(crate::driver::QueuedTurn::RetriedSteer(None))]
+            [Out::TurnQueued(crate::driver::QueuedTurn::DriverInput(None))]
         );
         assert_eq!(
             refused(&mut c, 6),
@@ -2687,10 +2683,8 @@ mod tests {
         assert_eq!(
             queued,
             [
-                Out::TurnQueued(crate::driver::QueuedTurn::RetriedSteer(None)),
-                Out::TurnQueued(crate::driver::QueuedTurn::RetriedSteer(Some(
-                    "desktop-authority".into()
-                ))),
+                Out::TurnQueued(crate::driver::QueuedTurn::DriverInput(None)),
+                Out::TurnQueued(crate::driver::QueuedTurn::DriverInput(Some("desktop-authority".into()))),
             ]
         );
     }

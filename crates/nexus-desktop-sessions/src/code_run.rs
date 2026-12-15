@@ -1724,6 +1724,24 @@ impl CodeRunner {
         });
     }
 
+    pub(crate) fn queue_edit_attached(
+        &self,
+        thread_id: String,
+        seq: i64,
+        text: String,
+        images: Vec<nexus_workbench::event::Image>,
+        files: Vec<nexus_workbench::attachments::FileInput>,
+    ) -> Answer<()> {
+        let authority = self.host.mcp_setup.authority();
+        self.ask(move |api| async move {
+            nexus_workbench::app_actions::mcp::with_desktop_input(
+                authority,
+                api.queue_edit_attached(thread_id, seq, text, images, files),
+            )
+            .await
+        })
+    }
+
     /// Move a queued message just before the queued message `before`, or last when `before` is None.
     pub fn queue_move(&self, thread_id: String, seq: i64, before: Option<i64>) {
         self.run(move |api| async move { api.queue_move(thread_id, seq, before).await.map(|()| None) });

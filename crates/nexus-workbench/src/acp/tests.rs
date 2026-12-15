@@ -607,7 +607,7 @@ fn messages_wait_for_the_conversation_and_for_the_turn_under_way() {
             text: "two".into(),
             images: Vec::new()
         }),
-        [Out::TurnQueued(crate::driver::QueuedTurn::Person)]
+        [Out::TurnQueued(crate::driver::QueuedTurn::DriverInput(None))]
     );
     let out = opened(&mut acp);
     let prompt = sent(&out).pop().unwrap_or_default();
@@ -692,7 +692,7 @@ fn a_steer_during_a_turn_reserves_a_turn_for_its_sender() {
     );
     assert_eq!(
         acp.say(steer("the person's", true)),
-        [Out::TurnQueued(crate::driver::QueuedTurn::Person)]
+        [Out::TurnQueued(crate::driver::QueuedTurn::DriverInput(None))]
     );
 }
 
@@ -707,7 +707,7 @@ fn interrupt_before_the_conversation_opens_keeps_the_queued_message() {
     assert!(acp.say(say("one")).is_empty());
     assert_eq!(
         acp.say(say("two")),
-        [Out::TurnQueued(crate::driver::QueuedTurn::Person)]
+        [Out::TurnQueued(crate::driver::QueuedTurn::DriverInput(None))]
     );
     let stopped = acp.say(Say::Interrupt { request: "stop".into() });
     assert!(
@@ -1898,7 +1898,7 @@ fn antigravity_composer_steer_keeps_its_queued_turn() {
             person: true,
             mcp_setup: None,
         }),
-        [Out::TurnQueued(crate::driver::QueuedTurn::Person)]
+        [Out::TurnQueued(crate::driver::QueuedTurn::DriverInput(None))]
     );
     let finished = prompt_reply(&mut acp, &first[0], "end_turn");
     assert!(finished.iter().any(|out| matches!(out, Out::Result { .. })));

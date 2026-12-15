@@ -654,10 +654,27 @@ impl Engine {
     pub async fn queue_edit(&self, thread_id: String, seq: i64, text: String) -> Result<(), String> {
         match &self.service {
             Some(remote) => {
-                let args = json!({ "threadId": thread_id, "seq": seq, "text": text });
+                let args = json!({"threadId": thread_id, "seq": seq, "text": text});
                 Self::relay::<Value>(remote, "wb_queue_edit", args).await.map(drop)
             }
             None => self.api.queue_edit(thread_id, seq, text).await,
+        }
+    }
+
+    pub async fn queue_edit_attached(
+        &self,
+        thread_id: String,
+        seq: i64,
+        text: String,
+        images: Vec<Image>,
+        files: Vec<nexus_workbench::attachments::FileInput>,
+    ) -> Result<(), String> {
+        match &self.service {
+            Some(remote) => {
+                let args = json!({"threadId": thread_id, "seq": seq, "text": text, "images": images, "files": files});
+                Self::relay::<Value>(remote, "wb_queue_edit", args).await.map(drop)
+            }
+            None => self.api.queue_edit_attached(thread_id, seq, text, images, files).await,
         }
     }
 

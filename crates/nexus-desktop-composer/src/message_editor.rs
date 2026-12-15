@@ -234,18 +234,11 @@ pub async fn upload_files(
     .await
 }
 
-/// Rewrite queued message `seq` with `text` and what the edit attached: files uploaded as a sent message's are
-/// (`upload_files`), then one `wb_queue_edit` that also lets the queue go.
+/// Rewrite a queued message and let the queue go after uploading its new attachments.
 pub async fn save_with(runs: Runs, thread: String, seq: i64, text: String, draft: Draft) -> Result<(), String> {
     let images = attachments::session_images(&draft);
     let files = upload_files(&runs, &thread, &draft).await?;
-    runs.call(
-        "wb_queue_edit",
-        json!({"threadId": thread, "seq": seq, "text": text, "images": images, "files": files}),
-    )
-    .await
-    .unwrap_or_else(|_| Err("The rewrite's answer was lost. Read the queue before you try again.".into()))
-    .map(drop)
+    runs.queue_edit_attached(thread, seq, text, images, files).await
 }
 
 /// How far the composer fades while a message is edited.

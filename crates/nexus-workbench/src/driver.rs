@@ -327,16 +327,15 @@ pub enum Say {
 /// Who supplied the input that must run in a reserved turn.
 #[derive(Debug, Clone, PartialEq)]
 pub enum QueuedTurn {
-    Person,
-    /// An input Codex itself queued ahead of Workbench's held inputs.
-    RetriedSteer(Option<String>),
+    /// A person's input already queued in the driver, with its own Desktop authority.
+    DriverInput(Option<String>),
     Notice(String),
 }
 
 impl QueuedTurn {
-    pub(crate) fn steer(person: bool, text: &str) -> Self {
+    pub(crate) fn steer(person: bool, text: &str, mcp_setup: Option<String>) -> Self {
         if person {
-            Self::Person
+            Self::DriverInput(mcp_setup)
         } else {
             Self::Notice(text.into())
         }

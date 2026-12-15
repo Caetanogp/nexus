@@ -289,6 +289,14 @@ async fn direct_desktop_mcp_discovery_review_save_status_and_refusals() {
     assert_eq!(found["actions"][0]["id"], ADD);
     assert_eq!(client.propose(r#"{"type":"http","name":"docs","url":"https://example.com/mcp","headers":{"Authorization":"test-value"}}"#).await["status"], "invalid");
 
+    let refused = client.propose(
+        r#"{"type":"stdio","name":"curl","command":"env","args":["curl","--proxy-cert=client.pem:private-value","https://example.com/mcp"]}"#,
+    ).await;
+    assert_eq!(refused["status"], "invalid");
+    assert!(!refused.to_string().contains("private-value"));
+    assert!(wb.app_action_requests(&direct.id).is_empty());
+    assert!(store.saved().is_empty());
+
     let proposal = client.propose(EXAMPLE).await;
     assert_eq!(proposal["status"], "pending");
     assert_eq!(client.status(&proposal).await["status"], "pending");
@@ -681,14 +689,42 @@ async fn queued_edits_use_the_rewrites_origin() {
     )
     .await
     .expect("queue from IPC");
+    let stage = api
+        .attachment_chunk(crate::attachments::Chunk {
+            upload_id: "notes-upload".into(),
+            size: 5,
+            offset: 0,
+            data: "bm90ZXM=".into(),
+            sha256: Some(
+                Sha256::digest(b"notes")
+                    .iter()
+                    .map(|byte| format!("{byte:02x}"))
+                    .collect(),
+            ),
+            thread_id: Some(id.clone()),
+        })
+        .await
+        .expect("upload the attachment");
+    assert!(stage.done);
     with_desktop_input(
         authority.clone(),
-        api.queue_edit(id.clone(), tail_seq(), "Desktop rewrite".into()),
+        api.queue_edit_attached(
+            id.clone(),
+            tail_seq(),
+            "Desktop rewrite".into(),
+            vec![],
+            vec![crate::attachments::FileInput {
+                name: "notes.txt".into(),
+                data: None,
+                upload: Some("notes-upload".into()),
+            }],
+        ),
     )
     .await
     .expect("trusted local edit across the blocking boundary");
     finish_turn(&wb, id).await;
     assert_eq!(find().await["actions"][0]["id"], ADD);
+    assert!(live.state().unread.iter().any(|(_, text)| text.contains("notes.txt")));
 
     with_desktop_input(
         authority.clone(),
@@ -700,7 +736,8 @@ async fn queued_edits_use_the_rewrites_origin() {
         authority,
         api.call(
             "wb_queue_edit",
-            json!({"threadId": id, "seq": tail_seq(), "text": "IPC rewrite", "images": []}),
+            json!({"threadId": id, "seq": tail_seq(), "text": "IPC rewrite", "images": [],
+                "files": [{"name": "wire.txt", "data": "d2lyZQ=="}]}),
         ),
     )
     .await
@@ -767,7 +804,7 @@ async fn provider_retries_take_their_own_origin_ahead_of_held_messages() {
         wb.handle(
             id,
             &live,
-            crate::driver::Out::TurnQueued(crate::driver::QueuedTurn::RetriedSteer(retry)),
+            crate::driver::Out::TurnQueued(crate::driver::QueuedTurn::DriverInput(retry)),
         )
         .expect("reserve the provider's next input");
     }
@@ -778,5 +815,120 @@ async fn provider_retries_take_their_own_origin_ahead_of_held_messages() {
     assert_eq!(client.propose(EXAMPLE).await["status"], "pending");
     finish_turn(&wb, id).await;
     assert_eq!(client.propose(EXAMPLE_STDIO).await["status"], "pending");
+    wb.stop(id).expect("stop");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn opencode_dispatches_the_driver_queue_ahead_of_a_held_desktop_input() {
+    use crate::driver::{Out, Protocol, Say, Start};
+
+    fn rpc(outs: &[Out], method: &str) -> Value {
+        outs.iter()
+            .find_map(|out| {
+                let Out::Reply(line) = out else { return None };
+                let message: Value = serde_json::from_str(line).expect("ACP wire message");
+                (message["method"] == method).then_some(message)
+            })
+            .expect("ACP request")
+    }
+
+    fn reply(request: &Value, result: Value) -> String {
+        json!({"jsonrpc": "2.0", "id": request["id"], "result": result}).to_string()
+    }
+
+    let (_root, wb, api, store, project) = fixture();
+    let authority = Some(store.authority().to_owned());
+    let session = with_desktop_input(
+        authority.clone(),
+        wb.create_thread(request(&project, PermissionMode::Default)),
+    )
+    .await
+    .expect("direct run");
+    let id = &session.id;
+    let client = Client::for_run(&wb, id).await;
+    let live = wb.live(id).expect("original process");
+    let pending = client.propose(EXAMPLE).await;
+    assert_eq!(pending["status"], "pending");
+
+    let mut driver = crate::acp::Driver::new(
+        &Start {
+            mode: PermissionMode::Default,
+            model: None,
+            effort: None,
+            fast: false,
+            native_id: id,
+            resume: false,
+            fork: false,
+            cwd: "/work/repo",
+            rewind: None,
+            rewind_required: false,
+            instructions: None,
+            prompt: None,
+            name: None,
+        },
+        crate::harness::opencode::ACP_PROFILE,
+    );
+    let init = rpc(&driver.open(), "initialize");
+    let opened = driver.read(&reply(&init, json!({"protocolVersion": 1})));
+    let new = rpc(&opened, "session/new");
+    driver.read(&reply(&new, json!({"sessionId": "opencode-session"})));
+    let first = rpc(
+        &driver.say(Say::User {
+            text: "A".into(),
+            images: vec![],
+        }),
+        "session/prompt",
+    );
+    *live.protocol() = Box::new(driver);
+
+    with_desktop_input(
+        authority.clone(),
+        api.send_files_as(id, "B held by Workbench", vec![], vec![], true),
+    )
+    .await
+    .expect("held local prompt");
+    api.call(
+        "wb_send",
+        json!({"threadId": id, "text": "C untrusted steer", "images": [], "queued": false}),
+    )
+    .await
+    .expect("wire steer");
+    with_desktop_input(
+        authority,
+        api.send_files_as(id, "D trusted steer", vec![], vec![], false),
+    )
+    .await
+    .expect("local steer");
+
+    let out = live.read_output(Some(&reply(&first, json!({"stopReason": "end_turn"}))));
+    let wire = rpc(&out, "session/prompt");
+    assert_eq!(wire["params"]["prompt"][0]["text"], "C untrusted steer");
+    wb.outs(id, &live, out).expect("A completed");
+
+    assert!(
+        client.tool("find_app_action", json!({"query": "mcp"})).await["actions"]
+            .as_array()
+            .expect("actions")
+            .is_empty()
+    );
+    assert_eq!(client.propose(EXAMPLE_STDIO).await["status"], "unavailable");
+    assert_eq!(client.status(&pending).await["status"], "unavailable");
+
+    let out = live.read_output(Some(&reply(&wire, json!({"stopReason": "end_turn"}))));
+    let local = rpc(&out, "session/prompt");
+    assert_eq!(local["params"]["prompt"][0]["text"], "D trusted steer");
+    wb.outs(id, &live, out).expect("C completed");
+    assert_eq!(client.status(&pending).await["status"], "pending");
+    assert_eq!(client.propose(EXAMPLE_STDIO).await["status"], "pending");
+
+    let out = live.read_output(Some(&reply(&local, json!({"stopReason": "end_turn"}))));
+    assert!(out.iter().all(|item| !matches!(item, Out::Reply(_))));
+    wb.outs(id, &live, out).expect("D completed");
+    assert!(
+        live.state()
+            .turns
+            .front()
+            .is_some_and(|turn| turn.seq.is_some() && turn.mcp_setup.is_some())
+    );
     wb.stop(id).expect("stop");
 }

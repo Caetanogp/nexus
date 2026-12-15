@@ -107,12 +107,27 @@ fn validate_proposed_command(command: &str, args: &[String]) -> Result<(), Error
     if (command.contains(['/', '\\']) || drive_prefix) && !std::path::Path::new(command).is_absolute() {
         return Err(Error::InvalidCommand);
     }
-    for word in std::iter::once(command)
-        .chain(args.iter().map(String::as_str))
-        .flat_map(str::split_whitespace)
+    let program = executable(command);
+    validate_wrappers(command, args)?;
+    let curl = if program == "curl" {
+        Some(0)
+    } else {
+        // Wrappers such as env, sudo, busybox and docker name the enclosed program in argv.
+        args.iter().position(|arg| executable(arg) == "curl").map(|at| at + 1)
+    };
+    let (wrapper, curl_args) = args.split_at(curl.unwrap_or(args.len()));
+    if curl.is_some() {
+        validate_curl_args(curl_args)?;
+    }
+    for (index, word) in std::iter::once(command)
+        .chain(wrapper.iter().map(String::as_str))
+        .enumerate()
+        .flat_map(|(index, arg)| arg.split_whitespace().map(move |word| (index, word)))
     {
         let (name, value) = word.split_once('=').unwrap_or((word, ""));
         let option = name.to_ascii_lowercase();
+        let interpreter_switch =
+            index == 1 && wrapper.first().is_some_and(|first| first == word) && interpreter_switch(&program, word);
         if matches!(
             option.as_str(),
             "--header"
@@ -138,7 +153,7 @@ fn validate_proposed_command(command: &str, args: &[String]) -> Result<(), Error
                 | "--netrc"
                 | "--netrc-file"
                 | "--netrc-optional"
-        ) || ambiguous_short_option(command, name, word.contains('='))
+        ) || (!interpreter_switch && ambiguous_short_option(name, word.contains('=')))
             || (!value.is_empty() && variable(name))
             || (word.contains("://") && word.contains('?'))
         {
@@ -148,22 +163,124 @@ fn validate_proposed_command(command: &str, args: &[String]) -> Result<(), Error
     Ok(())
 }
 
-// A sub-option can take its argument from the rest of the token or the next
-// argv entry. Only accept recognized bundles of argument-free switches.
-fn ambiguous_short_option(command: &str, name: &str, attached: bool) -> bool {
+fn executable(word: &str) -> String {
+    let name = word.rsplit(['/', '\\']).next().unwrap_or_default().to_ascii_lowercase();
+    match name.strip_suffix(".exe") {
+        Some(name) => name.into(),
+        None => name,
+    }
+}
+
+fn validate_wrappers(command: &str, args: &[String]) -> Result<(), Error> {
+    let mut programs = std::iter::once(command)
+        .chain(args.iter().map(String::as_str))
+        .map(executable)
+        .peekable();
+    let mut env = false;
+    while let Some(program) = programs.next() {
+        env |= program == "env";
+        if matches!(program.as_str(), "pwsh" | "powershell" | "cmd")
+            || (matches!(program.as_str(), "sh" | "bash" | "dash" | "zsh" | "fish")
+                && programs.peek().is_none_or(|next| next.starts_with('-')))
+        {
+            return Err(Error::PossibleSecret);
+        }
+    }
+    // Inline wrapper programs can hide options from the argv checks. A Docker
+    // entrypoint assigned with '=' also changes which executable reads argv.
+    if args.iter().any(|arg| {
+        let option = arg.split_once('=').map_or(arg.as_str(), |(option, _)| option);
+        matches!(option, "--call" | "--entrypoint") || (env && matches!(option, "-S" | "--split-string"))
+    }) {
+        return Err(Error::PossibleSecret);
+    }
+    Ok(())
+}
+
+fn interpreter_switch(program: &str, word: &str) -> bool {
+    (word == "-jar" && program == "java")
+        || (word == "-u"
+            && program
+                .strip_prefix("python")
+                .is_some_and(|version| version.bytes().all(|byte| byte.is_ascii_digit() || byte == b'.')))
+}
+
+// A short option can take the next argv entry as its value.
+fn ambiguous_short_option(name: &str, attached: bool) -> bool {
     let Some(short) = name.strip_prefix('-').filter(|name| !name.starts_with('-')) else {
         return false;
     };
-    if attached || matches!(short, "H" | "u" | "U" | "b" | "E") {
-        return true;
+    attached
+        || matches!(short, "H" | "u" | "U" | "b" | "E" | "p" | "k" | "c")
+        || (short.len() > 1 && !short.bytes().all(|byte| byte.is_ascii_digit()))
+}
+
+fn validate_curl_args(args: &[String]) -> Result<(), Error> {
+    let mut args = args.iter();
+    let mut positional = false;
+    while let Some(arg) = args.next() {
+        if positional || !arg.starts_with('-') {
+            curl_url(arg)?;
+            continue;
+        }
+        if arg == "--" {
+            positional = true;
+            continue;
+        }
+        let (option, attached) = arg
+            .split_once('=')
+            .map_or((arg.as_str(), None), |(name, value)| (name, Some(value)));
+        match option {
+            "--url" => curl_url(
+                attached
+                    .or_else(|| args.next().map(String::as_str))
+                    .ok_or(Error::PossibleSecret)?,
+            )?,
+            "--connect-timeout" | "--max-time" | "--retry-delay" | "--retry-max-time" | "--retry" => {
+                let value = attached
+                    .or_else(|| args.next().map(String::as_str))
+                    .ok_or(Error::PossibleSecret)?;
+                let (whole, fraction) = value.split_once('.').unwrap_or((value, ""));
+                if whole.is_empty() || !whole.bytes().chain(fraction.bytes()).all(|byte| byte.is_ascii_digit()) {
+                    return Err(Error::PossibleSecret);
+                }
+            }
+            "-X" | "--request" => {
+                let value = attached
+                    .or_else(|| args.next().map(String::as_str))
+                    .ok_or(Error::PossibleSecret)?;
+                if !matches!(value, "GET" | "HEAD" | "OPTIONS" | "POST" | "DELETE" | "PUT" | "PATCH") {
+                    return Err(Error::PossibleSecret);
+                }
+            }
+            "--fail"
+            | "--fail-with-body"
+            | "--silent"
+            | "--show-error"
+            | "--location"
+            | "--no-progress-meter"
+            | "--http1.1"
+            | "--http2"
+            | "--disable"
+            | "--head"
+            | "--compressed"
+                if attached.is_none() => {}
+            _ if attached.is_none()
+                && option.strip_prefix('-').is_some_and(|short| {
+                    !short.is_empty() && short.bytes().all(|switch| b"fsSLvqI".contains(&switch))
+                }) => {}
+            _ => return Err(Error::PossibleSecret),
+        }
     }
-    if short.len() <= 1 || short.bytes().all(|byte| byte.is_ascii_digit()) {
-        return false;
+    Ok(())
+}
+
+fn curl_url(value: &str) -> Result<(), Error> {
+    validate_url(value)?;
+    if value.contains('?') {
+        return Err(Error::PossibleSecret);
     }
-    let executable = std::path::Path::new(command)
-        .file_name()
-        .and_then(std::ffi::OsStr::to_str);
-    !(matches!(executable, Some("curl" | "curl.exe")) && short.bytes().all(|switch| b"fsSLvq".contains(&switch)))
+    Ok(())
 }
 
 #[cfg(test)]
@@ -212,6 +329,72 @@ mod tests {
             r#"{"type":"stdio","name":"docs","command":"npx","args":["-y","docs"]}"#,
         ] {
             assert!(parse(input).is_ok());
+        }
+    }
+
+    #[test]
+    fn checks_curl_options_through_common_wrappers() {
+        for (command, prefix) in [
+            ("curl", vec![]),
+            ("CURL.EXE", vec![]),
+            ("env", vec!["curl"]),
+            ("busybox", vec!["curl"]),
+            ("docker", vec!["run", "curlimages/curl"]),
+        ] {
+            for option in ["--cert", "--proxy-cert", "--config", "--oauth2-bearer"] {
+                let attached = format!("{option}=client.pem:private-value");
+                for options in [vec![option, "client.pem:private-value"], vec![attached.as_str()]] {
+                    let input = serde_json::json!({
+                        "type": "stdio", "name": "docs", "command": command,
+                        "args": prefix.iter().copied().chain(options).chain(["https://example.com/mcp"]).collect::<Vec<_>>(),
+                    });
+                    let Err(error) = parse(&input.to_string()) else {
+                        panic!("credential option accepted: {option}")
+                    };
+                    assert!(!error.to_string().contains("private-value"));
+                }
+            }
+            let input = serde_json::json!({
+                "type": "stdio", "name": "docs", "command": command,
+                "args": prefix.into_iter().chain(["-qfsS", "--max-time=5", "--url", "https://example.com/mcp"]).collect::<Vec<_>>(),
+            });
+            assert!(parse(&input.to_string()).is_ok(), "{command}");
+        }
+    }
+
+    #[test]
+    fn refuses_wrappers_that_hide_the_effective_arguments() {
+        for (command, args) in [
+            ("env", ["-S", "curl --cert client.pem:private-value"]),
+            ("sh", ["-c", "curl --cert client.pem:private-value"]),
+            ("npm", ["--call", "curl --cert client.pem:private-value"]),
+            ("docker", ["--entrypoint=curl", "--cert=client.pem:private-value"]),
+        ] {
+            let input = serde_json::json!({"type": "stdio", "name": "docs", "command": command, "args": args});
+            assert!(matches!(parse(&input.to_string()), Err(Error::PossibleSecret)));
+        }
+    }
+
+    #[test]
+    fn permits_interpreter_switches_with_known_meanings() {
+        for (command, args) in [
+            ("python3.12", ["-u", "server.py"]),
+            ("python.exe", ["-u", "server.py"]),
+            ("java", ["-jar", "server.jar"]),
+        ] {
+            let input = serde_json::json!({"type": "stdio", "name": "docs", "command": command, "args": args});
+            assert!(parse(&input.to_string()).is_ok(), "{command}");
+        }
+        let input = serde_json::json!({
+            "type": "stdio", "name": "docs", "command": "python",
+            "args": ["-u", "server.py", "-u", "alice:private-value"],
+        });
+        assert!(matches!(parse(&input.to_string()), Err(Error::PossibleSecret)));
+        for option in ["-p", "-k"] {
+            let input = serde_json::json!({
+                "type": "stdio", "name": "docs", "command": "docs", "args": [option, "private-value"],
+            });
+            assert!(matches!(parse(&input.to_string()), Err(Error::PossibleSecret)));
         }
     }
 

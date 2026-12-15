@@ -463,15 +463,18 @@ impl Protocol for Driver {
         match say {
             Say::LinkedSteer { seq, .. } => vec![Out::LinkedSteer { seq, taken: false }],
             Say::Steer {
-                text, images, person, ..
+                text,
+                images,
+                person,
+                mcp_setup,
             } if self.running => {
-                let queued = crate::driver::QueuedTurn::steer(person, &text);
+                let queued = crate::driver::QueuedTurn::steer(person, &text, mcp_setup);
                 self.waiting.push((text, images));
                 vec![Out::TurnQueued(queued)]
             }
             Say::User { text, images } if self.running => {
                 self.waiting.push((text, images));
-                vec![Out::TurnQueued(crate::driver::QueuedTurn::Person)]
+                vec![Out::TurnQueued(crate::driver::QueuedTurn::DriverInput(None))]
             }
             Say::User { text, images } | Say::Steer { text, images, .. } => self.prompt(text, images),
             Say::Interrupt { request } => {
@@ -770,7 +773,7 @@ mod tests {
                 text: "two".into(),
                 images: Vec::new()
             }),
-            [Out::TurnQueued(crate::driver::QueuedTurn::Person)]
+            [Out::TurnQueued(crate::driver::QueuedTurn::DriverInput(None))]
         );
         let end = nexus.read(r#"{"type":"done","turn":1,"cost_usd":0.001,"stopped":false}"#);
         assert_eq!(reply(&end)[0]["text"], "two");
@@ -796,7 +799,7 @@ mod tests {
         );
         assert_eq!(
             nexus.say(steer("the person's", true)),
-            [Out::TurnQueued(crate::driver::QueuedTurn::Person)]
+            [Out::TurnQueued(crate::driver::QueuedTurn::DriverInput(None))]
         );
     }
 

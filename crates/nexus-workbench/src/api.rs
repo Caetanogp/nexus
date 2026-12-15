@@ -2746,9 +2746,22 @@ impl Api {
 
     /// Rewrites a queued message before the agent reads it.
     pub async fn queue_edit(&self, thread_id: String, seq: i64, text: String) -> Result<()> {
-        let wb = self.wb.clone();
+        self.queue_edit_attached(thread_id, seq, text, Vec::new(), Vec::new())
+            .await
+    }
+
+    /// Local Desktop rewrite, including attachments already uploaded for this session.
+    pub async fn queue_edit_attached(
+        &self,
+        thread_id: String,
+        seq: i64,
+        text: String,
+        images: Vec<Image>,
+        files: Vec<FileInput>,
+    ) -> Result<()> {
         let authority = crate::app_actions::mcp::direct_input();
-        blocking(move || wb.queue_edit_as(&thread_id, seq, &text, "", Vec::new(), authority)).await
+        self.queue_edit_input(thread_id, seq, text, images, files, authority)
+            .await
     }
 
     /// [`Api::queue_edit`] with what the rewrite added: `images` join the message's own, and `files` are saved on this
@@ -2761,12 +2774,24 @@ impl Api {
         images: Vec<Image>,
         files: Vec<FileInput>,
     ) -> Result<()> {
+        self.queue_edit_input(thread_id, seq, text, images, files, None).await
+    }
+
+    async fn queue_edit_input(
+        &self,
+        thread_id: String,
+        seq: i64,
+        text: String,
+        images: Vec<Image>,
+        files: Vec<FileInput>,
+        authority: Option<String>,
+    ) -> Result<()> {
         if !files.is_empty() && self.wb.record(&thread_id)?.summary.provider.is_some() {
             return Err("This computer cannot save shared files for a local provider session.".into());
         }
         let (text, _) = self.prepare_files(&thread_id, &text, files).await?;
         let wb = self.wb.clone();
-        blocking(move || wb.queue_edit_adding(&thread_id, seq, &text, images)).await
+        blocking(move || wb.queue_edit_as(&thread_id, seq, &text, "", images, authority)).await
     }
 
     /// Moves a queued message just before the queued message `before`, or last when `before` is None.

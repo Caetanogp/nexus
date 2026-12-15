@@ -198,7 +198,7 @@ use crate::agents::{Take, TaskBook};
 pub use crate::branch_changes::{BranchChanges, ChangedFile, DiffStat};
 use crate::changes_source::{checkpoint_prefix, seq_of};
 pub use crate::diff_source::{Commit, DiffSource, DiffTargets};
-use crate::driver::{Background, Out, Protocol, Say};
+use crate::driver::{Background, Out, Protocol, QueuedTurn, Say};
 use crate::event::{
     AgentCapabilities, Decision, Delta, Effort, Image, LimitStop, Pending, PermissionMode, Project, Sender,
     SessionAgent, SetupStatus, StoredEvent, TaskOutput, TaskStatus, ThreadStatus, ThreadSummary, TurnStatus, Usage,
@@ -890,6 +890,14 @@ struct Turn {
     parked_for_notice: bool,
 }
 
+impl Turn {
+    fn restrict_mcp_setup(&mut self, origin: Option<&str>) {
+        if self.mcp_setup.as_deref() != origin {
+            self.mcp_setup = None;
+        }
+    }
+}
+
 impl LiveState {
     fn has_active_work(&self) -> bool {
         !self.initialized
@@ -1251,6 +1259,15 @@ impl Live {
     /// [`Live::tell`], numbering the line: `ready` sees the run's state and the number first and may call it off
     /// (None). Under the protocol lock until the lines are out, so the numbers follow the order the agent reads.
     fn tell_if(&self, say: Say, ready: impl FnOnce(&mut LiveState, u64) -> bool) -> Option<(u64, Vec<Out>)> {
+        self.tell_before_output(say, ready, |queued| Some(Out::TurnQueued(queued)))
+    }
+
+    fn tell_before_output(
+        &self,
+        say: Say,
+        ready: impl FnOnce(&mut LiveState, u64) -> bool,
+        mut reserve: impl FnMut(QueuedTurn) -> Option<Out>,
+    ) -> Option<(u64, Vec<Out>)> {
         let mut protocol = self.protocol();
         let n = {
             let mut state = self.state();
@@ -1270,6 +1287,8 @@ impl Live {
                     self.send(line);
                     None
                 }
+                // A response can release the driver's queued prompt as soon as this lock drops.
+                Out::TurnQueued(turn) => reserve(turn),
                 out => Some(out),
             })
             .collect();
@@ -5136,33 +5155,56 @@ impl Workbench {
             _ => None,
         };
         let opens_turn = matches!(say, Say::User { .. } | Say::Compact { .. });
+        let steer_origin = match &say {
+            Say::Steer {
+                person: true,
+                mcp_setup,
+                ..
+            } => Some(mcp_setup.clone()),
+            _ => None,
+        };
         let mut started = None;
-        let sent = live.tell_if(say, |state, _| {
-            if let Some(seq) = linked_seq {
-                if !state.linked_steer_current(seq) || self.message_refusal(thread_id).is_some() {
+        let mut reservation = Ok(());
+        let sent = live.tell_before_output(
+            say,
+            |state, _| {
+                if let Some(seq) = linked_seq {
+                    if !state.linked_steer_current(seq) || self.message_refusal(thread_id).is_some() {
+                        return false;
+                    }
+                    if let Some(turn) = state.turns.front_mut() {
+                        turn.mcp_setup = None;
+                    }
+                    return true;
+                }
+                if state.done || state.stop.is_some() {
                     return false;
                 }
-                if let Some(turn) = state.turns.front_mut() {
-                    turn.mcp_setup = None;
+                // The previous turn can finish after this steer lined up.
+                if let (Some(origin), Some(turn)) = (&steer_origin, state.turns.front_mut()) {
+                    turn.restrict_mcp_setup(origin.as_deref());
                 }
-                return true;
-            }
-            if state.done || state.stop.is_some() {
-                return false;
-            }
-            let armed = state.interrupt_after_release.is_some();
-            if let Some(turn) = state.turns.front_mut()
-                && turn.phase == TurnPhase::Waiting
-                && opens_turn
-                && turn.seq == seq
-            {
-                turn.phase = TurnPhase::Active;
-                if armed {
-                    started = Some(turn.id.clone());
+                let armed = state.interrupt_after_release.is_some();
+                if let Some(turn) = state.turns.front_mut()
+                    && turn.phase == TurnPhase::Waiting
+                    && opens_turn
+                    && turn.seq == seq
+                {
+                    turn.phase = TurnPhase::Active;
+                    if armed {
+                        started = Some(turn.id.clone());
+                    }
                 }
-            }
-            true
-        });
+                true
+            },
+            |queued| {
+                let result = self.reserve_turn(thread_id, live, queued);
+                if reservation.is_ok() {
+                    reservation = result;
+                }
+                None
+            },
+        );
         let outs = match (sent, linked_seq) {
             (Some((_, outs)), _) => outs,
             (None, Some(seq)) => vec![Out::LinkedSteer { seq, taken: false }],
@@ -5172,7 +5214,7 @@ impl Workbench {
         if let Some(id) = started {
             linked::child_interrupt::interrupt_released(self, thread_id, live, &id);
         }
-        Some(result)
+        Some(reservation.and(result))
     }
 
     fn outs(&self, thread_id: &str, live: &Live, outs: Vec<Out>) -> Result<()> {
@@ -5268,7 +5310,7 @@ impl Workbench {
         use steered_notices::TurnCause;
         let turn_id = format!("turn_{}", short_id());
         let mcp_setup = match cause {
-            TurnCause::RetriedSteer(authority) => authority.map(str::to_owned),
+            TurnCause::DriverInput(authority) => authority.map(str::to_owned),
             _ => (person && seq.is_some()).then(app_actions::mcp::direct_input).flatten(),
         };
         // Nexus's notice (`steer_notice`): logged as a `Notice` once a turn took it, before the agent gets it. A refused
@@ -5359,9 +5401,7 @@ impl Workbench {
                     }
                     if let Some(turn) = state.turns.front_mut() {
                         turn.person |= person;
-                        if turn.mcp_setup != mcp_setup {
-                            turn.mcp_setup = None;
-                        }
+                        turn.restrict_mcp_setup(mcp_setup.as_deref());
                         turn.watch_turn = false;
                         turn.spontaneous = false;
                     }
@@ -5426,7 +5466,7 @@ impl Workbench {
                     if first {
                         state.paused = false;
                         state.turns.push_front(turn);
-                    } else if (notice || matches!(cause, TurnCause::RetriedSteer(_)))
+                    } else if (notice || matches!(cause, TurnCause::DriverInput(_)))
                         && let Some(at) = state.turns.iter().position(|turn| turn.held.is_some())
                     {
                         state.turns.insert(at, turn);

@@ -1792,15 +1792,18 @@ impl Protocol for Driver {
                 self.steer(SteerOrigin::Notice, text)
             }
             Say::Steer {
-                text, images, person, ..
+                text,
+                images,
+                person,
+                mcp_setup,
             } if self.running => {
-                let queued = crate::driver::QueuedTurn::steer(person, &text);
+                let queued = crate::driver::QueuedTurn::steer(person, &text, mcp_setup);
                 self.waiting.push((text, images));
                 vec![Out::TurnQueued(queued)]
             }
             Say::User { text, images } if self.running => {
                 self.waiting.push((text, images));
-                vec![Out::TurnQueued(crate::driver::QueuedTurn::Person)]
+                vec![Out::TurnQueued(crate::driver::QueuedTurn::DriverInput(None))]
             }
             Say::User { text, images } | Say::Steer { text, images, .. } => self.prompt(text, images),
             Say::Interrupt { request } => {
