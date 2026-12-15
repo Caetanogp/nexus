@@ -141,36 +141,86 @@ async fn call_gateway(
     client.call(method, path, body).await
 }
 
-async fn redact(paths: &Paths, body: Value) -> Result<Value> {
-    async fn call(paths: &Paths, body: Value) -> std::result::Result<Value, String> {
-        let token = tokio::fs::read_to_string(paths.token())
-            .await
-            .map_err(|error| error.to_string())?;
-        if let Ok(port) = tokio::fs::read_to_string(paths.port()).await {
-            let port = port.trim().parse::<u16>().map_err(|error| error.to_string())?;
-            let stream = tokio::net::TcpStream::connect((std::net::Ipv4Addr::LOCALHOST, port))
-                .await
-                .map_err(|error| error.to_string())?;
-            let mut host = crate::client::connect(stream, token.trim()).await?;
-            host.call(REDACT_CALL, body).await.0
-        } else {
-            let stream = tokio::net::UnixStream::connect(paths.socket())
-                .await
-                .map_err(|error| error.to_string())?;
-            let mut host = crate::client::connect(stream, token.trim()).await?;
-            host.call(REDACT_CALL, body).await.0
+// Only the redaction RPC's explicit refusal identifies a host failure. Transport and handshake errors can
+// contain private data. Never include them in stderr or in a tool response.
+#[derive(Debug, PartialEq, Eq)]
+enum RedactionFailure {
+    Connection,
+    Timeout,
+    HostRefusal,
+}
+
+impl RedactionFailure {
+    fn category(&self) -> &'static str {
+        match self {
+            Self::Connection => "connection",
+            Self::Timeout => "timeout",
+            Self::HostRefusal => "host-refusal",
         }
     }
-    tokio::time::timeout(Duration::from_secs(5), call(paths, body))
+}
+
+async fn request_redaction(paths: &Paths, body: Value) -> std::result::Result<Value, RedactionFailure> {
+    use RedactionFailure::Connection;
+    let token = tokio::fs::read_to_string(paths.token()).await.map_err(|_| Connection)?;
+    let reply = if let Ok(port) = tokio::fs::read_to_string(paths.port()).await {
+        let port = port.trim().parse::<u16>().map_err(|_| Connection)?;
+        let stream = tokio::net::TcpStream::connect((std::net::Ipv4Addr::LOCALHOST, port))
+            .await
+            .map_err(|_| Connection)?;
+        let mut host = crate::client::connect(stream, token.trim())
+            .await
+            .map_err(|_| Connection)?;
+        host.call(REDACT_CALL, body).await.0
+    } else {
+        let stream = tokio::net::UnixStream::connect(paths.socket())
+            .await
+            .map_err(|_| Connection)?;
+        let mut host = crate::client::connect(stream, token.trim())
+            .await
+            .map_err(|_| Connection)?;
+        host.call(REDACT_CALL, body).await.0
+    };
+    reply.map_err(|error| {
+        if error == UNAVAILABLE {
+            RedactionFailure::HostRefusal
+        } else {
+            Connection
+        }
+    })
+}
+
+async fn with_deadline(
+    request: impl Future<Output = std::result::Result<Value, RedactionFailure>>,
+) -> std::result::Result<Value, RedactionFailure> {
+    tokio::time::timeout(Duration::from_secs(5), request)
         .await
-        .ok()
-        .and_then(std::result::Result::ok)
-        .ok_or_else(|| Transport::Other(UNAVAILABLE.into()).into())
+        .unwrap_or(Err(RedactionFailure::Timeout))
+}
+
+async fn redact(paths: &Paths, body: Value) -> Result<Value> {
+    use std::io::Write as _;
+    with_deadline(request_redaction(paths, body)).await.map_err(|failure| {
+        let _ = writeln!(
+            std::io::stderr(),
+            "nexus-host {SERVE_ARG}: redaction: {}",
+            failure.category()
+        );
+        Transport::Other(UNAVAILABLE.into()).into()
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test(start_paused = true)]
+    async fn a_stalled_redactor_reports_only_timeout_after_five_seconds() {
+        let start = tokio::time::Instant::now();
+        let failure = with_deadline(std::future::pending()).await.expect_err("timeout");
+        assert_eq!(start.elapsed(), Duration::from_secs(5));
+        assert_eq!(failure.category(), "timeout");
+    }
 
     #[tokio::test]
     async fn cloud_tool_writes_use_the_hosts_current_secrets() {
