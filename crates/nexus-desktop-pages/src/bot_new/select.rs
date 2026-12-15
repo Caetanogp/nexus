@@ -32,7 +32,7 @@ impl Select {
 }
 
 /// A form field's box: 32px high, with a hairline ring, as the form's selects.
-pub(super) fn field_frame(element: Div, palette: Palette) -> Div {
+pub(crate) fn field_frame(element: Div, palette: Palette) -> Div {
     element
         .h(px(tokens::ROW_HEIGHT))
         .rounded(px(tokens::ROW_RADIUS))

@@ -1,12 +1,13 @@
 //! "When it runs": the triggers added so far, the Add button with its menu under it, and the form of the trigger being
-//! added, open in the list itself.
+//! added, open in the list itself. A click on a trigger opens its form in its row, filled, to change it.
 
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::input::InputState;
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
-use nexus_desktop_models::bots_triggers::{AddKind, Every, GithubEvent};
+use nexus_desktop_models::bot_schedule::ScheduleDraft;
+use nexus_desktop_models::bots_triggers::{AddKind, GithubEvent, TriggerDraft};
 use nexus_desktop_ui::menu::{MenuTrigger as _, menu_box, menu_item_hover};
 
 use super::select::{drop_layer, field_frame};
@@ -65,11 +66,23 @@ impl NewBotForm {
         let head = h_flex()
             .child(div().flex_1().child(ui::label("When it runs", palette)))
             .child(add);
-        let rows = self.triggers.iter().enumerate().map(|(at, trigger)| {
-            field_frame(h_flex(), palette)
+        let mut sheet = match self.adding {
+            Adding::Sheet(kind) => Some(self.render_sheet(kind, palette, cx).into_any_element()),
+            _ => None,
+        };
+        let mut rows: Vec<AnyElement> = Vec::new();
+        for (at, trigger) in self.triggers.iter().enumerate() {
+            if self.editing == Some(at) {
+                rows.extend(sheet.take());
+                continue;
+            }
+            let row = field_frame(h_flex(), palette)
+                .id(("new-bot-trigger", at))
                 .h(px(44.))
                 .px(px(10.))
                 .gap(px(10.))
+                .cursor_pointer()
+                .hover(|style| style.bg(palette.hover))
                 .child(ui::icon(kind_icon(trigger.kind()), palette.icon))
                 .child(
                     ui::two_lines(trigger.title(), trigger.detail(), palette)
@@ -82,18 +95,17 @@ impl NewBotForm {
                         .cursor_pointer()
                         .child(ui::icon(Lucide::X, palette.faint))
                         .on_click(cx.listener(move |this, _, _, cx| {
+                            cx.stop_propagation();
                             if at < this.triggers.len() {
                                 this.triggers.remove(at);
+                                this.editing = None;
                             }
                             cx.notify();
                         })),
                 )
-        });
-        let rows: Vec<Div> = rows.collect();
-        let sheet = match self.adding {
-            Adding::Sheet(kind) => Some(self.render_sheet(kind, palette, cx)),
-            _ => None,
-        };
+                .on_click(cx.listener(move |this, _, window, cx| this.edit_trigger(at, window, cx)));
+            rows.push(row.into_any_element());
+        }
         v_flex()
             .gap(px(6.))
             .child(head)
@@ -148,31 +160,7 @@ impl NewBotForm {
         let fields = &self.sheet;
         let input = |input: &Entity<InputState>| field_frame(ui::input_box(input, palette), palette);
         let body = match kind {
-            AddKind::Schedule => v_flex()
-                .gap(px(10.))
-                .child(ui::field(
-                    "How often",
-                    h_flex().gap(px(6.)).children(Every::ALL.into_iter().map(|every| {
-                        ui::chip(
-                            SharedString::from(format!("new-bot-every-{}", every.label())),
-                            every.label(),
-                            every == self.every,
-                            palette,
-                        )
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.every = every;
-                            cx.notify();
-                        }))
-                    })),
-                    palette,
-                ))
-                .when(self.every != Every::Hour, |body| {
-                    body.child(ui::field(
-                        format!("At ({})", self.setup.timezone),
-                        input(&fields.at),
-                        palette,
-                    ))
-                }),
+            AddKind::Schedule => v_flex().child(self.schedule.clone()),
             AddKind::Github => v_flex()
                 .gap(px(10.))
                 .child(ui::field(
@@ -202,6 +190,7 @@ impl NewBotForm {
                 palette,
             )),
         };
+        let save = if self.editing.is_some() { "Save" } else { "Add trigger" };
         let sheet = v_flex()
             .id("new-bot-sheet")
             .p(px(12.))
@@ -234,16 +223,112 @@ impl NewBotForm {
                         ui::button("new-bot-sheet-cancel", "Cancel", palette).on_click(cx.listener(
                             |this, _, _, cx| {
                                 this.adding = Adding::None;
+                                this.editing = None;
                                 this.sheet_error = None;
                                 cx.notify();
                             },
                         )),
                     )
                     .child(
-                        ui::primary_button("new-bot-sheet-add", "Add trigger", palette)
+                        ui::primary_button("new-bot-sheet-add", save, palette)
                             .on_click(cx.listener(move |this, _, _, cx| this.add_trigger(kind, cx))),
                     ),
             );
         crate::motion::fade_in(sheet, "new-bot-sheet-in")
+    }
+
+    fn open_sheet(&mut self, kind: AddKind, window: &mut Window, cx: &mut Context<Self>) {
+        let blank = match TriggerDraft::empty(kind) {
+            TriggerDraft::Schedule { prompt, .. } => TriggerDraft::Schedule {
+                schedule: ScheduleDraft::new(&self.setup.timezone),
+                prompt,
+            },
+            blank => blank,
+        };
+        self.fill_sheet(&blank, None, window, cx);
+    }
+
+    /// Opens the form of trigger `at`, filled, in its row; saving it replaces the trigger.
+    fn edit_trigger(&mut self, at: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(trigger) = self.triggers.get(at).cloned() {
+            self.fill_sheet(&trigger, Some(at), window, cx);
+        }
+    }
+
+    fn fill_sheet(
+        &mut self,
+        draft: &TriggerDraft,
+        editing: Option<usize>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let set = |input: &Entity<InputState>, text: &str, window: &mut Window, cx: &mut Context<Self>| {
+            let text = text.to_string();
+            input.update(cx, |state, cx| state.set_value(text, window, cx));
+        };
+        match draft {
+            TriggerDraft::Schedule { schedule, .. } => {
+                let schedule = schedule.clone();
+                self.schedule.update(cx, |editor, cx| editor.set(schedule, window, cx));
+            }
+            TriggerDraft::Github {
+                event, branch, repos, ..
+            } => {
+                self.event = *event;
+                set(&self.sheet.branch, branch, window, cx);
+                set(&self.sheet.repos, repos, window, cx);
+            }
+            TriggerDraft::Slack { channel, .. } => set(&self.sheet.channel, channel, window, cx),
+            TriggerDraft::Webhook { .. } => {}
+        }
+        if !matches!(draft, TriggerDraft::Github { .. }) {
+            self.event = GithubEvent::default();
+        }
+        set(&self.sheet.prompt, draft.prompt(), window, cx);
+        self.sheet_error = None;
+        self.editing = editing;
+        self.open = None;
+        self.adding = Adding::Sheet(draft.kind());
+        self.sheet.prompt.update(cx, |state, cx| state.focus(window, cx));
+        cx.notify();
+    }
+
+    /// The trigger form as a trigger draft.
+    fn sheet_draft(&self, kind: AddKind, cx: &App) -> TriggerDraft {
+        let text = |input: &Entity<InputState>| input.read(cx).value().to_string();
+        let prompt = text(&self.sheet.prompt);
+        match kind {
+            AddKind::Schedule => TriggerDraft::Schedule {
+                schedule: self.schedule.read(cx).draft(cx),
+                prompt,
+            },
+            AddKind::Github => TriggerDraft::Github {
+                event: self.event,
+                branch: text(&self.sheet.branch),
+                repos: text(&self.sheet.repos),
+                prompt,
+            },
+            AddKind::Slack => TriggerDraft::Slack {
+                channel: text(&self.sheet.channel),
+                prompt,
+            },
+            AddKind::Webhook => TriggerDraft::Webhook { prompt },
+        }
+    }
+
+    fn add_trigger(&mut self, kind: AddKind, cx: &mut Context<Self>) {
+        let draft = self.sheet_draft(kind, cx);
+        match draft.request() {
+            Ok(_) => {
+                match self.editing.take() {
+                    Some(at) if at < self.triggers.len() => self.triggers[at] = draft,
+                    _ => self.triggers.push(draft),
+                }
+                self.adding = Adding::None;
+                self.sheet_error = None;
+            }
+            Err(error) => self.sheet_error = Some(error.line()),
+        }
+        cx.notify();
     }
 }

@@ -18,15 +18,17 @@ use gpui_kit::*;
 use nexus_client::bots::{BotAudience, BotOwnerKind};
 use nexus_desktop_models::bots::{Bots, BotsEvent, WriteState};
 use nexus_desktop_models::bots_rows::NewBot;
-use nexus_desktop_models::bots_triggers::{AddKind, Every, GithubEvent, TriggerDraft};
+use nexus_desktop_models::bots_triggers::{AddKind, GithubEvent, TriggerDraft};
 use nexus_desktop_services::model::ModelChoice;
 use nexus_desktop_ui::facet::{Look, facet};
 use nexus_desktop_ui::glass::FloatingGround;
 
 use self::choices::{keep_model, limits_line, model_label, model_options, name_taken, owner_help, works_in_label};
-use self::select::{Choice, Select, field_frame};
+pub(crate) use self::select::field_frame;
+use self::select::{Choice, Select};
 use super::{palette, ui};
 use crate::palette::Palette;
+use crate::schedule_editor::ScheduleEditor;
 
 /// The coding agents a bot's sessions can run, as Gateway names them.
 pub const AGENTS: [(&str, &str); 2] = [("claude", "Claude Code"), ("codex", "Codex")];
@@ -83,7 +85,6 @@ enum Adding {
 
 /// The trigger form's text fields, made once and cleared for each new trigger.
 struct SheetFields {
-    at: Entity<InputState>,
     branch: Entity<InputState>,
     repos: Entity<InputState>,
     channel: Entity<InputState>,
@@ -106,7 +107,10 @@ pub struct NewBotForm {
     adding: Adding,
     /// The select whose menu is open.
     open: Option<Select>,
-    every: Every,
+    /// The schedule trigger's editor.
+    schedule: Entity<ScheduleEditor>,
+    /// The trigger whose form is open in its row, when one is being changed rather than added.
+    editing: Option<usize>,
     event: GithubEvent,
     sheet: SheetFields,
     sheet_error: Option<&'static str>,
@@ -137,7 +141,6 @@ impl NewBotForm {
                 .rows(4)
         });
         let sheet = SheetFields {
-            at: input("09:00", window, cx),
             branch: input("Any branch", window, cx),
             repos: input("Every repository it works in", window, cx),
             channel: input("#channel", window, cx),
@@ -164,6 +167,7 @@ impl NewBotForm {
                 }
             }),
         ];
+        let schedule = cx.new(|cx| ScheduleEditor::new(&setup.timezone, window, cx));
         let projects = setup
             .projects
             .first()
@@ -183,7 +187,8 @@ impl NewBotForm {
             triggers: Vec::new(),
             adding: Adding::None,
             open: None,
-            every: Every::default(),
+            schedule,
+            editing: None,
             event: GithubEvent::default(),
             sheet,
             sheet_error: None,
@@ -227,6 +232,7 @@ impl NewBotForm {
             return false;
         }
         self.adding = Adding::None;
+        self.editing = None;
         cx.notify();
         true
     }
@@ -276,7 +282,7 @@ impl NewBotForm {
             triggers: self
                 .triggers
                 .iter()
-                .filter_map(|trigger| trigger.request(&self.setup.timezone).ok())
+                .filter_map(|trigger| trigger.request().ok())
                 .collect(),
             ..Default::default()
         }
@@ -304,68 +310,6 @@ impl NewBotForm {
                 self.sent = true;
             }
             Err(error) => self.error = Some(error.line()),
-        }
-        cx.notify();
-    }
-
-    fn open_sheet(&mut self, kind: AddKind, window: &mut Window, cx: &mut Context<Self>) {
-        let blank = TriggerDraft::empty(kind);
-        let fields = &self.sheet;
-        let set = |input: &Entity<InputState>, text: &str, window: &mut Window, cx: &mut Context<Self>| {
-            let text = text.to_string();
-            input.update(cx, |state, cx| state.set_value(text, window, cx));
-        };
-        match &blank {
-            TriggerDraft::Schedule { at, .. } => set(&fields.at, at, window, cx),
-            TriggerDraft::Github { branch, repos, .. } => {
-                set(&fields.branch, branch, window, cx);
-                set(&fields.repos, repos, window, cx);
-            }
-            TriggerDraft::Slack { channel, .. } => set(&fields.channel, channel, window, cx),
-            TriggerDraft::Webhook { .. } => {}
-        }
-        set(&fields.prompt, "", window, cx);
-        self.every = Every::default();
-        self.event = GithubEvent::default();
-        self.sheet_error = None;
-        self.adding = Adding::Sheet(kind);
-        self.sheet.prompt.update(cx, |state, cx| state.focus(window, cx));
-        cx.notify();
-    }
-
-    /// The trigger form as a trigger draft.
-    fn sheet_draft(&self, kind: AddKind, cx: &App) -> TriggerDraft {
-        let text = |input: &Entity<InputState>| input.read(cx).value().to_string();
-        let prompt = text(&self.sheet.prompt);
-        match kind {
-            AddKind::Schedule => TriggerDraft::Schedule {
-                every: self.every,
-                at: text(&self.sheet.at),
-                prompt,
-            },
-            AddKind::Github => TriggerDraft::Github {
-                event: self.event,
-                branch: text(&self.sheet.branch),
-                repos: text(&self.sheet.repos),
-                prompt,
-            },
-            AddKind::Slack => TriggerDraft::Slack {
-                channel: text(&self.sheet.channel),
-                prompt,
-            },
-            AddKind::Webhook => TriggerDraft::Webhook { prompt },
-        }
-    }
-
-    fn add_trigger(&mut self, kind: AddKind, cx: &mut Context<Self>) {
-        let draft = self.sheet_draft(kind, cx);
-        match draft.request(&self.setup.timezone) {
-            Ok(_) => {
-                self.triggers.push(draft);
-                self.adding = Adding::None;
-                self.sheet_error = None;
-            }
-            Err(error) => self.sheet_error = Some(error.line()),
         }
         cx.notify();
     }

@@ -2,14 +2,15 @@ use super::*;
 use serde_json::{Value, json};
 
 fn wire(draft: &TriggerDraft) -> Value {
-    serde_json::to_value(draft.request("Europe/Lisbon").expect("checks out")).expect("serializes")
+    serde_json::to_value(draft.request().expect("checks out")).expect("serializes")
 }
 
 #[test]
-fn a_schedule_saves_a_cron_on_this_computers_clock_or_every_hour() {
+fn a_schedule_saves_one_cron_line_in_its_own_time_zone() {
+    let mut schedule = ScheduleDraft::new("Europe/Lisbon");
+    schedule.at = "09:30".into();
     let weekdays = TriggerDraft::Schedule {
-        every: Every::Weekdays,
-        at: "09:30".into(),
+        schedule: schedule.clone(),
         prompt: " Summarize yesterday ".into(),
     };
     assert_eq!(
@@ -18,22 +19,26 @@ fn a_schedule_saves_a_cron_on_this_computers_clock_or_every_hour() {
                 "schedule": { "cron": "30 9 * * 1-5", "timezone": "Europe/Lisbon" } })
     );
     assert_eq!(weekdays.title(), "Weekdays at 09:30");
-    assert_eq!(weekdays.detail(), "Schedule · Summarize yesterday");
+    assert_eq!(weekdays.detail(), "Schedule · Europe/Lisbon · Summarize yesterday");
 
-    let hourly = TriggerDraft::Schedule {
-        every: Every::Hour,
-        at: "nonsense".into(),
-        prompt: "Look".into(),
-    };
-    assert_eq!(wire(&hourly)["schedule"]["everySeconds"], 3600);
-    assert_eq!(hourly.title(), "Every hour");
-
+    schedule.at = "25:00".into();
     let bad = TriggerDraft::Schedule {
-        every: Every::Day,
-        at: "25:00".into(),
+        schedule: schedule.clone(),
         prompt: "Look".into(),
     };
-    assert_eq!(bad.request("UTC"), Err(TriggerError::BadTime));
+    assert_eq!(bad.request(), Err(TriggerError::BadSchedule));
+
+    schedule.switch(crate::bot_schedule::Mode::Cron);
+    schedule.cron = "* * * * *".into();
+    let too_often = TriggerDraft::Schedule {
+        schedule,
+        prompt: "Look".into(),
+    };
+    assert_eq!(
+        too_often.request(),
+        Err(TriggerError::BadSchedule),
+        "60 an hour is over 20"
+    );
 }
 
 #[test]
@@ -75,7 +80,7 @@ fn slack_needs_a_channel_webhook_needs_nothing_and_every_kind_needs_a_prompt() {
         channel: " # ".into(),
         prompt: "Answer".into(),
     };
-    assert_eq!(no_channel.request("UTC"), Err(TriggerError::NoChannel));
+    assert_eq!(no_channel.request(), Err(TriggerError::NoChannel));
 
     let hook = TriggerDraft::Webhook {
         prompt: "Deploy".into(),
@@ -83,7 +88,7 @@ fn slack_needs_a_channel_webhook_needs_nothing_and_every_kind_needs_a_prompt() {
     assert_eq!(wire(&hook), json!({ "kind": "webhook", "prompt": "Deploy" }));
 
     for kind in AddKind::ALL {
-        assert_eq!(TriggerDraft::empty(kind).request("UTC"), Err(TriggerError::NoPrompt));
+        assert_eq!(TriggerDraft::empty(kind).request(), Err(TriggerError::NoPrompt));
         assert_eq!(TriggerDraft::empty(kind).kind(), kind);
     }
 }
