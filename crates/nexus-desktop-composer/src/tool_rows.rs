@@ -216,6 +216,8 @@ const MCP_APPS: &[(&str, &[&str])] = &[
     ("Confluence", &["confluence"]),
     ("PostHog", &["posthog"]),
     ("Chrome DevTools", &["chromedevtools", "chrome"]),
+    // Codex's computer use: its steps (`nexus_workbench::codex`) and its app access requests (`computer-use`).
+    ("Computer Use", &["computeruse"]),
 ];
 
 /// An MCP tool's call (`mcp__<server>__<tool>`), read as `mcp-apps.ts`'s `mcpTool` does.
