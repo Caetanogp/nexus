@@ -5,6 +5,7 @@
 //! `find` needs a read grant; `do` needs act, except for an action that only reads. A change shows the person an Undo
 //! notice that names the nexus CLI, and prints the token `app.undo` takes.
 
+use nexus_workbench::app_actions::mcp;
 use serde_json::{Map, Value, json};
 
 use crate::Context;
@@ -27,6 +28,19 @@ pub const APP_COMMANDS: &[(&str, &str)] = &[
 const USAGE: &str = "nexus app [find|do]";
 const DO_USAGE: &str = "nexus app do <id> [<json-args>]";
 
+const MCP_SETUP: &str = "Personal MCP setup runs in direct Desktop Code sessions through nexus_app. The Desktop card reviews a disabled save.";
+const MCP_CREDENTIALS: &str = "Pass credential names only. Enter values and enable the server in Desktop Settings.";
+const MCP_OUTSIDE: &str = "MCP setup and request status are unavailable through Outside access.";
+
+fn mcp_examples() -> [Value; 4] {
+    [
+        json!({"tool": "find_app_action", "arguments": {"query": "add personal MCP server"}}),
+        json!({"tool": "do_app_action", "arguments": {"id": mcp::ADD, "args": {"definition": mcp::EXAMPLE}}}),
+        json!({"tool": "do_app_action", "arguments": {"id": mcp::ADD, "args": {"definition": mcp::EXAMPLE_STDIO}}}),
+        json!({"tool": "do_app_action", "arguments": {"id": mcp::STATUS, "args": {"request": "r_0123456789abcdef0123456789abcdef"}}}),
+    ]
+}
+
 pub fn app_help(style: &Style) -> Vec<String> {
     let mut lines = vec![format!("{}  {USAGE}", style.bold("Usage")), String::new()];
     for (usage, text) in APP_COMMANDS {
@@ -35,6 +49,12 @@ pub fn app_help(style: &Style) -> Vec<String> {
     }
     lines.push(String::new());
     lines.push(style.dim("Turn on Outside access in Nexus for desktop first: Settings, MCP servers."));
+    lines.push(String::new());
+    lines.extend([MCP_SETUP.into(), MCP_CREDENTIALS.into(), MCP_OUTSIDE.into()]);
+    lines.push(format!("Statuses  {}", mcp::STATUSES.join(", ")));
+    for example in mcp_examples() {
+        lines.push(format!("  {example}"));
+    }
     lines
 }
 
@@ -63,7 +83,13 @@ pub fn app_command(rest: &[String], ctx: &Context, json: bool, style: &Style) ->
     match rest.first().map(String::as_str).unwrap_or("help") {
         "help" => {
             if json {
-                return print(&json!({"usage": USAGE, "commands": ["find", "do"]}));
+                return print(&json!({
+                    "usage": USAGE, "commands": ["find", "do"],
+                    "personalMcp": {
+                        "description": MCP_SETUP, "credentials": MCP_CREDENTIALS,
+                        "outsideAccess": "unavailable", "statuses": mcp::STATUSES, "examples": mcp_examples()
+                    }
+                }));
             }
             for line in app_help(style) {
                 out(&line);
@@ -106,6 +132,13 @@ pub fn app_command(rest: &[String], ctx: &Context, json: bool, style: &Style) ->
             let Some(id) = rest.get(1).filter(|id| !id.is_empty()) else {
                 return usage("Name the action: its id, from nexus app find.", Some(DO_USAGE));
             };
+            if matches!(id.as_str(), mcp::ADD | mcp::STATUS) {
+                if json {
+                    return print(&json!({"status": "unavailable", "message": MCP_OUTSIDE}));
+                }
+                out(MCP_OUTSIDE);
+                return Ok(0);
+            }
             if rest.len() > 3 {
                 return usage("Give the arguments as one JSON object, in quotes.", Some(DO_USAGE));
             }

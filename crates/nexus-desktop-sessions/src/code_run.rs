@@ -391,6 +391,7 @@ where
 }
 
 pub mod app_hooks;
+mod mcp_setup;
 mod projects;
 pub mod secret_request;
 mod service_handoff;
@@ -763,6 +764,7 @@ impl CodeRunner {
             titles: Mutex::default(),
             agents: crate::notify::AgentNames::default(),
             app: OnceLock::new(),
+            mcp_setup: Default::default(),
             sync: Arc::default(),
         });
         let home = home();
@@ -954,6 +956,7 @@ impl CodeRunner {
             titles: Mutex::default(),
             agents: crate::notify::AgentNames::default(),
             app: OnceLock::new(),
+            mcp_setup: Default::default(),
             sync: Arc::default(),
         });
         let local = local(&host)?;
@@ -1111,6 +1114,7 @@ impl CodeRunner {
     /// The person signed out: the service stops with its agents, which ran on the sign-in that is gone. The next
     /// sign-in starts it again.
     pub fn signed_out(&self) {
+        self.host.mcp_setup.clear();
         if self.host.local_providers_opt_in.enabled() {
             if self.host.launch_client().1 {
                 self.retire_service_after_sign_out();
@@ -1321,6 +1325,7 @@ impl CodeRunner {
     }
 
     fn apply_scope(&self, scope: &str) {
+        self.host.mcp_setup.leave_other_scope(scope);
         if let Ok(mut current) = self.host.scope.write()
             && current.as_str() != scope
         {
@@ -1501,6 +1506,7 @@ impl CodeRunner {
     /// Files over one piece go up in pieces first (`attachments::sendable_files`). Messages to one session leave in
     /// the order they were sent (`outbox`); one that fails comes back as [`CodeEvent::Unsent`].
     pub fn send(&self, thread_id: String, text: String, attachments: crate::attachments::Draft, queued: bool) {
+        let authority = self.host.mcp_setup.authority();
         let mut place = crate::outbox::join(&thread_id);
         let (api, events) = (self.api.clone(), self.host.events());
         self.runtime.spawn(async move {
@@ -1508,7 +1514,8 @@ impl CodeRunner {
             let sent = async {
                 let files = upload(&api, &thread_id, &attachments).await?;
                 let images = crate::attachments::session_images(&attachments);
-                api.send_files_as(&thread_id, &text, images, files, queued).await
+                let send = api.send_files_as(&thread_id, &text, images, files, queued);
+                nexus_workbench::app_actions::mcp::with_desktop_input(authority, send).await
             };
             let event = match sent.await {
                 Ok(()) => CodeEvent::Changed,
@@ -1859,6 +1866,7 @@ impl CodeRunner {
 
     /// Make a session and send its first message, for draft view `draft`: its answer names that view.
     pub fn create(&self, draft: String, mut new: NewSession) {
+        let authority = self.host.mcp_setup.authority();
         // Over the service, a new worktree's branch takes the person's prefix.
         let prefix = self.api.remote().and_then(|_| (self.settings)().branch_prefix);
         let guarded = self.host.local_providers_opt_in.enabled();
@@ -1893,33 +1901,32 @@ impl CodeRunner {
                 } else {
                     vec![]
                 };
-                let thread = api
-                    .thread_create_at_scope(
-                        CreateArgs {
-                            request_id: (!files.is_empty()).then_some(request),
-                            project_id: new.project_id,
-                            agent: new.agent.as_str().to_string(),
-                            model: new.model,
-                            permission_mode: new.permission_mode,
-                            effort: new.effort.map(|effort| effort.as_str().to_string()),
-                            via: new.via.as_str().to_string(),
-                            provider: new.provider.clone(),
-                            images: crate::attachments::session_images(&new.attachments),
-                            text: new.text,
-                            files,
-                            worktree: (new.provider.is_none() && new.worktree).then(|| WorktreeArgs {
-                                review: new.review,
-                                base: new.base,
-                                ..WorktreeArgs::default()
-                            }),
-                            orchestration: None,
-                            name: None,
-                        },
-                        prefix,
-                        guarded.then_some(&source),
-                        guarded.then_some(&current as &(dyn Fn() -> bool + Send + Sync)),
-                    )
-                    .await?;
+                let create = api.thread_create_at_scope(
+                    CreateArgs {
+                        request_id: (!files.is_empty()).then_some(request),
+                        project_id: new.project_id,
+                        agent: new.agent.as_str().to_string(),
+                        model: new.model,
+                        permission_mode: new.permission_mode,
+                        effort: new.effort.map(|effort| effort.as_str().to_string()),
+                        via: new.via.as_str().to_string(),
+                        provider: new.provider.clone(),
+                        images: crate::attachments::session_images(&new.attachments),
+                        text: new.text,
+                        files,
+                        worktree: (new.provider.is_none() && new.worktree).then(|| WorktreeArgs {
+                            review: new.review,
+                            base: new.base,
+                            ..WorktreeArgs::default()
+                        }),
+                        orchestration: None,
+                        name: None,
+                    },
+                    prefix,
+                    guarded.then_some(&source),
+                    guarded.then_some(&current as &(dyn Fn() -> bool + Send + Sync)),
+                );
+                let thread = nexus_workbench::app_actions::mcp::with_desktop_input(authority, create).await?;
                 Ok::<_, String>(thread.id)
             }
             .await;
@@ -2174,6 +2181,7 @@ pub struct GpuiHost {
     agents: crate::notify::AgentNames,
     /// The built-in server's socket: each run gets a credential for it at launch, which ends with the run.
     app: OnceLock<Arc<AppSocket>>,
+    mcp_setup: mcp_setup::Slot,
     /// Session sync's backend for the current sign-in.
     sync: Arc<session_sync::Slot>,
 }
@@ -2398,6 +2406,12 @@ fn with_saved_owner(
 }
 
 impl Host for GpuiHost {
+    fn mcp_setup(&self) -> Option<Arc<dyn nexus_workbench::app_actions::mcp::Store>> {
+        self.mcp_setup
+            .current()
+            .map(|owner| owner as Arc<dyn nexus_workbench::app_actions::mcp::Store>)
+    }
+
     /// This app's own windows (`windows/agent.rs`).
     fn window(
         &self,
@@ -2984,6 +2998,7 @@ pub fn push_thread_for_test(thread: nexus_workbench::event::ThreadSummary) {
         titles: Mutex::default(),
         agents: Default::default(),
         app: OnceLock::new(),
+        mcp_setup: Default::default(),
         sync: Arc::default(),
     };
     let payload = serde_json::to_value(&thread).expect("a summary serializes");

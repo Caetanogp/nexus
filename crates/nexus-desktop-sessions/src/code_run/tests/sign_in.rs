@@ -20,6 +20,7 @@ fn host(gateway: &str, client: crate::backend::SessionClient) -> GpuiHost {
         titles: Mutex::default(),
         agents: Default::default(),
         app: OnceLock::new(),
+        mcp_setup: Default::default(),
         sync: Arc::default(),
     }
 }

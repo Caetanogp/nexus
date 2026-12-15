@@ -7,6 +7,7 @@
 //! second toolset here later.
 
 pub mod actions;
+pub(crate) use actions::redact_arguments;
 pub mod grant;
 pub mod http;
 pub(crate) use http::{CREW_INSTRUCTIONS, REPORT_INSTRUCTIONS, TERMINAL_INSTRUCTIONS};
@@ -428,6 +429,16 @@ impl Workbench {
         mcp: &mut crate::mcp_servers::SessionMcp,
     ) {
         let summary = &record.summary;
+        let setup = crate::app_actions::mcp::direct_input().filter(|authority| {
+            summary.parent_thread_id.is_none()
+                && !summary.side_chat
+                && summary.permission_mode != crate::event::PermissionMode::Plan
+                && self
+                    .inner
+                    .host
+                    .mcp_setup()
+                    .is_some_and(|store| store.is_current(authority, &record.scope))
+        });
         let tools = harness(summary.agent).app_tools();
         if !tools.offered() {
             return;
@@ -502,6 +513,7 @@ impl Workbench {
                 return;
             };
             grant.toolsets = toolsets;
+            grant.mcp_setup = setup.filter(|_| toolsets.app);
             grant.choice_identity = self.inner.host.session_choice_identity();
             grant.clone()
         };

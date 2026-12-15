@@ -67,6 +67,7 @@ pub struct Grant {
     pub toolsets: Toolsets,
     /// Bind session choices to the sign-in that started this run. Never copied into agent arguments.
     pub(crate) choice_identity: Option<String>,
+    pub(crate) mcp_setup: Option<String>,
     pub(crate) tools_discovered: Arc<AtomicBool>,
     in_flight: Arc<AtomicUsize>,
     waits: Arc<Mutex<Waits>>,
@@ -110,6 +111,7 @@ impl Grant {
             send_token: new_token(),
             toolsets: Toolsets::default(),
             choice_identity: None,
+            mcp_setup: None,
             tools_discovered: Arc::default(),
             in_flight: Arc::default(),
             waits: Arc::default(),

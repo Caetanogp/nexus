@@ -33,7 +33,7 @@ use crate::event::Project;
 use crate::linked::{OrchCode, OrchError};
 use crate::store::ThreadRecord;
 pub(crate) use confirm::Requests;
-pub use confirm::{ActionRequest, MAX_WAITING};
+pub use confirm::{ActionRequest, MAX_WAITING, mcp};
 pub use owned::Owned;
 pub(crate) use undo::Undos;
 pub use undo::{Notice, UNDO, done_text};
@@ -76,6 +76,8 @@ pub enum Runs {
     /// Replays the undo steps an earlier change kept ([`Workbench::undo_app_action`]): it needs the calling session,
     /// so the tool runs it, not [`run_store`].
     Undo,
+    /// A disabled settings proposal or its status, scoped to a direct Desktop run.
+    Mcp(mcp::Action),
 }
 
 /// One entry in the catalog.
@@ -163,6 +165,22 @@ pub trait Targets {
 
 /// Every action, in the order `find_app_action` lists them.
 pub const CATALOG: &[Action] = &[
+    Action {
+        id: mcp::ADD,
+        summary: "Add a personal MCP server. Propose a disabled save for Desktop review.",
+        args: mcp::Action::add_args,
+        tier: Tier::Confirm,
+        runs: Runs::Mcp(mcp::Action::Add),
+        ui: None,
+    },
+    Action {
+        id: mcp::STATUS,
+        summary: "Check the status of a personal MCP server setup request.",
+        args: mcp::Action::status_args,
+        tier: Tier::Read,
+        runs: Runs::Mcp(mcp::Action::Status),
+        ui: None,
+    },
     Action {
         id: "session.list",
         summary: "List the person's sessions: id, title, project, status. Filter by project or title.",
@@ -425,9 +443,9 @@ pub fn run_store(
             OrchCode::BadInput,
             format!("{} runs in a window, through do_app_action.", action.id),
         )),
-        Runs::Undo => Err(OrchError::new(
+        Runs::Mcp(_) | Runs::Undo => Err(OrchError::new(
             OrchCode::BadInput,
-            "app.undo runs only through do_app_action.",
+            format!("{} runs only through do_app_action.", action.id),
         )),
     }
 }

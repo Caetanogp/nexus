@@ -425,6 +425,9 @@ pub trait Host: Send + Sync + 'static {
     fn window(&self, _call: app_actions::WindowCall) -> std::result::Result<serde_json::Value, linked::OrchError> {
         Err(app_actions::window::unavailable())
     }
+    fn mcp_setup(&self) -> Option<Arc<dyn app_actions::mcp::Store>> {
+        None
+    }
     fn emit(&self, emit: Emit);
 }
 
@@ -2436,7 +2439,8 @@ impl Workbench {
     fn append_from(&self, thread_id: &str, live: &Live, event: WbEvent) -> Result<StoredEvent> {
         self.append_bound(thread_id, Some(live), event)
     }
-    fn append_bound(&self, thread_id: &str, producer: Option<&Live>, event: WbEvent) -> Result<StoredEvent> {
+    fn append_bound(&self, thread_id: &str, producer: Option<&Live>, mut event: WbEvent) -> Result<StoredEvent> {
+        orchestra::redact_arguments(&mut event);
         let store = self.store();
         let lives = self.inner.live.lock().unwrap_or_else(|p| p.into_inner());
         let live = lives.get(thread_id);
