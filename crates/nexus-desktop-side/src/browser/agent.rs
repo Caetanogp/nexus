@@ -27,8 +27,8 @@ use gpui_kit::*;
 use nexus_browser::access;
 mod checkout;
 pub(crate) mod hand_over;
-pub mod purchase;
 pub(crate) use checkout::PurchaseAsk;
+pub use nexus_workbench::browser_routing::purchase;
 mod permissions;
 use nexus_desktop_mcp::browser::{moves, route};
 pub use nexus_desktop_services::browser_calls::{Call, Guard, LocalOrigin, post};
@@ -49,8 +49,6 @@ pub fn install_prune() {
 /// How long a page has to finish loading, and to answer a script.
 const LOAD_WAIT: Duration = Duration::from_secs(8);
 const SCRIPT_WAIT: Duration = Duration::from_secs(4);
-/// The largest answer a script may give.
-const ANSWER_BYTES: usize = 1024 * 1024;
 const INVALID: &str = "This browser tool credential is invalid or expired.";
 const TOOK_OVER: &str = "The person took over the browser.";
 const PAUSED: &str = "Browser access is paused. Wait for the person to resume it.";
@@ -122,29 +120,10 @@ async fn perform(
 
 /// The answer to a script the page script runs, as the Nexus app evaluates it: its value, or its error.
 pub fn script(expression: &str) -> String {
-    format!(
-        "(() => {{ if (!window.__nxPreview) {{ {} }} return JSON.stringify((() => {{ try {{ return {{ value: ({expression}) }}; }} catch (error) {{ return {{ error: String(error) }}; }} }})()); }})()",
-        nexus_browser::PAGE_SCRIPT
-    )
+    nexus_workbench::browser_routing::server::script(nexus_browser::PAGE_SCRIPT, expression)
 }
 
-/// The value of a [`script`]'s answer (`Runtime.evaluate`'s result), or its error.
-pub fn script_answer(result: &Value) -> Result<Value, String> {
-    if let Some(error) = result["exceptionDetails"]["text"].as_str() {
-        return Err(error.to_string());
-    }
-    let text = result["result"]["value"]
-        .as_str()
-        .ok_or("The preview did not answer.")?;
-    if text.len() > ANSWER_BYTES {
-        return Err("The browser response is too large.".into());
-    }
-    let mut value: Value = serde_json::from_str(text).map_err(|error| error.to_string())?;
-    if let Some(error) = value["error"].as_str() {
-        return Err(error.to_string());
-    }
-    Ok(value["value"].take())
-}
+pub use nexus_workbench::browser_routing::server::script_answer;
 
 /// The page's screenshot as the tools give it, from `Page.captureScreenshot`'s result.
 pub fn screenshot_answer(result: &Value) -> Result<Value, String> {
@@ -1213,16 +1192,9 @@ mod tests {
     }
 
     #[test]
-    fn a_scripts_answer_is_its_value_or_its_error() {
-        let ok = json!({"result":{"type":"string","value":"{\"value\":{\"title\":\"Two\"}}"}});
-        assert_eq!(script_answer(&ok), Ok(json!({"title":"Two"})));
-        let thrown = json!({"result":{"type":"string","value":"{\"error\":\"Error: Element not found\"}"}});
-        assert_eq!(script_answer(&thrown), Err("Error: Element not found".into()));
-        let broken = json!({"exceptionDetails":{"text":"Uncaught SyntaxError"}});
-        assert_eq!(script_answer(&broken), Err("Uncaught SyntaxError".into()));
-        let large = json!({"result":{"value":"x".repeat(ANSWER_BYTES + 1)}});
-        assert_eq!(script_answer(&large), Err("The browser response is too large.".into()));
-        assert!(script("window.__nxPreview.read()").contains("__nxPreview"));
+    fn a_script_carries_the_page_script() {
+        let wrapped = script("window.__nxPreview.read()");
+        assert!(wrapped.contains(nexus_browser::PAGE_SCRIPT) && wrapped.contains("window.__nxPreview.read()"));
     }
 
     #[test]

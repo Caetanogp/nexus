@@ -1,8 +1,9 @@
 //! Every purchase asks the person. Before `browser_click`, the page script describes the control
 //! (`window.__nxPreview.purchase`), and [`detect`] says whether the click would complete a purchase: its words say Buy,
 //! Pay, Place order and the like, or it submits a form on a checkout page. Such a click waits for the person's answer
-//! in a prompt that shows the price and the merchant (`checkout.rs`). The prompt has no "always": the next purchase
-//! asks again. After an approved purchase, a confirmation page ([`confirmed`]) leaves a receipt in the session's log.
+//! in a prompt that shows the price and the merchant (the app's `checkout.rs`). The prompt has no "always": the next
+//! purchase asks again. After an approved purchase, a confirmation page ([`confirmed`]) leaves a receipt in the
+//! session's log. A browser with nobody to ask, such as a cloud machine's, refuses such a click.
 
 use std::sync::LazyLock;
 
@@ -126,7 +127,7 @@ struct ControlPage {
 /// only for a control whose whole description parsed and names no purchase. It fails closed: a description that is
 /// missing, not an object, or lacks a field is a purchase whose price is not shown, so the person is asked. The
 /// merchant is the host of `tab_url`, the address the browser holds for the tab, not one the page reports.
-pub(crate) fn detect(control: &Value, tab_url: &str) -> Option<Purchase> {
+pub fn detect(control: &Value, tab_url: &str) -> Option<Purchase> {
     let merchant = host(tab_url);
     let Ok(control) = Control::deserialize(control) else {
         return Some(Purchase { merchant, price: None });
@@ -150,7 +151,7 @@ pub(crate) fn detect(control: &Value, tab_url: &str) -> Option<Purchase> {
 }
 
 /// Whether a page takes payment: its address or title says checkout, payment or billing, or it asks for a card.
-pub(crate) fn is_checkout_page(url: &str, title: &str, card: bool) -> bool {
+pub fn is_checkout_page(url: &str, title: &str, card: bool) -> bool {
     let path = url::Url::parse(url)
         .map(|url| url.path().to_string())
         .unwrap_or_default();
@@ -161,13 +162,13 @@ pub(crate) fn is_checkout_page(url: &str, title: &str, card: bool) -> bool {
 }
 
 /// The first price in `text`, as written.
-pub(crate) fn price(text: &str) -> Option<String> {
+pub fn price(text: &str) -> Option<String> {
     PRICE.find(text).map(|found| found.as_str().trim().to_string())
 }
 
 /// The price the person pays in `text`: the first after the last "Total" (or "Amount due", "To pay") that has one, else
 /// the last price in it. "Subtotal" is not "Total", and the total comes last on a summary.
-pub(crate) fn total(text: &str) -> Option<String> {
+pub fn total(text: &str) -> Option<String> {
     TOTAL
         .find_iter(text)
         .collect::<Vec<_>>()
@@ -184,7 +185,7 @@ pub(crate) fn total(text: &str) -> Option<String> {
 
 /// Whether the page `read` gave confirms a purchase: its text or title thanks for the order or shows its number, or its
 /// address is a confirmation's.
-pub(crate) fn confirmed(page: &Value) -> bool {
+pub fn confirmed(page: &Value) -> bool {
     let text = |key: &str| {
         page[key]
             .as_str()
@@ -206,7 +207,7 @@ pub(crate) fn confirmed(page: &Value) -> bool {
 }
 
 /// A page's host, or "this site".
-pub(crate) fn host(url: &str) -> String {
+pub fn host(url: &str) -> String {
     url::Url::parse(url)
         .ok()
         .and_then(|url| url.host_str().map(str::to_string))
@@ -227,11 +228,11 @@ impl Purchase {
 }
 
 /// What the agent hears when the person says no, or does not answer.
-pub(crate) const DECLINED: &str =
+pub const DECLINED: &str =
     "The person did not approve this purchase. Do not try to complete it another way. Ask them in the chat what to do.";
-pub(crate) const UNANSWERED: &str = "The person did not answer the purchase prompt in time. Nothing was bought. Ask them in the chat before trying again.";
+pub const UNANSWERED: &str = "The person did not answer the purchase prompt in time. Nothing was bought. Ask them in the chat before trying again.";
 /// The notification's text.
-pub(crate) const NOTICE: &str = "Approve or decline a purchase to continue your website task.";
+pub const NOTICE: &str = "Approve or decline a purchase to continue your website task.";
 
 /// The lowercase words of `text`, split at anything not a letter or digit. A control's text is written for people, so
 /// a brand like "PayPal" stays one word.
