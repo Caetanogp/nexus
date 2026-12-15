@@ -8,17 +8,16 @@ pub(super) use crate::ui::fold_rows::tool_icon;
 use crate::ui::format;
 pub(super) use crate::ui::glass::jump_circle;
 use crate::ui::short_links::short_links;
-use crate::workspace::glass::FloatingGround;
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::text::TextViewState;
-use gpui_kit::component::{Icon, h_flex, v_flex};
+use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use nexus_desktop_code_view::nav::NavView as _;
 pub(super) use nexus_desktop_composer::message_actions::{MessageAction, action_now, can_act_on};
 pub(super) use nexus_desktop_composer::tool_rows::{
-    ASK_TO_FIX, ask_line, ask_verb, fix_request, step_row, tool_mark, tool_row, tool_verb,
+    ASK_TO_FIX, ask_line, ask_verb, fix_request, step_row, tool_mark, tool_row,
 };
 pub(super) use nexus_desktop_composer::transcript_lines::{error_row, notice_row, output_box, with_copy, working_line};
 pub(super) use nexus_desktop_composer::user_message::{shown_text, user_bubble, user_prompt};
@@ -28,19 +27,23 @@ pub(super) use nexus_desktop_sessions::now_line::{
 
 use gpui_kit::component::input::{InputEvent, TextareaState};
 use gpui_kit::component::tooltip::Tooltip;
-use nexus_workbench::event::{Decision, PermissionMode, TurnStatus};
+#[cfg(test)]
+use nexus_workbench::event::PermissionMode;
+use nexus_workbench::event::{Decision, TurnStatus};
 use nexus_workbench::queued_delivery::Delivery;
 
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
-use super::code_dock::{PLAN_TOOL, QUESTION_TOOL, plan_of, plan_title};
+use super::code_dock::{PLAN_TOOL, QUESTION_TOOL, plan_of};
 use super::code_pages::AutoPage;
 use super::message_editor;
 use super::mic::Field;
-use super::minimap::{Minimap, PREVIEW, Row, first_line};
+use super::minimap::Minimap;
 use super::{COPIED_FOR, Place, SettingsSection, View, Workspace, glyph, transcript};
-use crate::code::{self, AgentEnd, AgentRow, Block, CodeSession, Status};
+#[cfg(test)]
+use crate::code::CodeSession;
+use crate::code::{self, AgentRow, Block, Status};
 #[cfg(test)]
 use crate::code::{MOVED_ON, Transcript};
 use crate::code_run::NewSession;
@@ -60,7 +63,15 @@ const REWOUND_OPACITY: f32 = 0.5;
 
 pub(super) use nexus_desktop_code_view::state::{Editing, Pending, RestoreStep, Restoring, Rewinding};
 
-pub(in crate::workspace) use nexus_desktop_code_view::prompt_stops::{focused_minimap_rows, minimap_rows};
+pub(in crate::workspace) use nexus_desktop_code_view::implement::implement_elsewhere;
+#[cfg(test)]
+pub(in crate::workspace) use nexus_desktop_code_view::implement::implement_title;
+pub(in crate::workspace) use nexus_desktop_code_view::prompt_stops::{
+    focused_minimap_preview, focused_minimap_rows, minimap_preview, minimap_rows,
+};
+use nexus_desktop_code_view::transcript_parts::{
+    render_agent_end, render_receipt, render_restore_confirm, render_rewind_confirm,
+};
 #[cfg(test)]
 use nexus_desktop_code_view::view::retain_texts;
 pub(in crate::workspace) use nexus_desktop_code_view::view::{CodeView, transcript_list};
@@ -1454,7 +1465,12 @@ impl Workspace {
                 },
             )
             .when_some(asking, |column, rewinding| {
-                column.child(render_rewind_confirm(rewinding, palette, cx))
+                column.child(render_rewind_confirm(
+                    rewinding,
+                    palette,
+                    cx.listener(|this, _, _, cx| this.cancel_rewind(cx)),
+                    cx.listener(|this, _, window, cx| this.confirm_rewind(window, cx)),
+                ))
             })
             .children(earlier_note.map(|note| div().w_full().pt(px(6.)).child(note)))
             .into_any_element()
@@ -2327,7 +2343,8 @@ impl Workspace {
                 column.child(h_flex().w_full().justify_end().child(render_restore_confirm(
                     &restoring.step,
                     palette,
-                    cx,
+                    cx.listener(|this, _, _, cx| this.cancel_restore(cx)),
+                    cx.listener(|this, _, window, cx| this.confirm_restore(window, cx)),
                 )))
             })
             .into_any_element()
@@ -2785,60 +2802,6 @@ fn code_minimap(this: &mut Workspace) -> Option<&mut super::minimap::MinimapStat
     }
 }
 
-/// A minimap row's label and first line: the message's, or the answer's first text, else its first tool's.
-pub(super) fn minimap_preview(blocks: &[Block], rows: &[Row], row: usize) -> (&'static str, String) {
-    let start = rows[row].item;
-    let end = rows.get(row + 1).map_or(blocks.len(), |next| next.item);
-    let preview = |text: &str| first_line(text, PREVIEW);
-    if let Some(Block::User { text, images, .. }) = blocks.get(start) {
-        let line = preview(text);
-        let line = match line.is_empty() {
-            false => line,
-            true if *images > 0 => "Attachment".into(),
-            true => "No text".into(),
-        };
-        return ("You", line);
-    }
-    let answer = &blocks[start..end.min(blocks.len())];
-    let text = answer.iter().find_map(|block| match block {
-        Block::Text(markdown) => Some(preview(markdown)).filter(|line| !line.is_empty()),
-        _ => None,
-    });
-    let tool = || {
-        answer.iter().find_map(|block| match block {
-            // A path or a command, as written: Markdown's marks are its own characters here.
-            Block::Tool { name, summary, .. } if !hidden_tool(name) => {
-                let line = format!("{} {}", tool_verb(name), summary.lines().next().unwrap_or("").trim());
-                Some(match line.chars().count() > PREVIEW {
-                    true => format!("{}…", line.chars().take(PREVIEW - 1).collect::<String>().trim_end()),
-                    false => line,
-                })
-            }
-            _ => None,
-        })
-    };
-    ("Answer", text.or_else(tool).unwrap_or_else(|| "No text".into()))
-}
-
-/// A row's label and first line in a sub-agent's view: the lead's message, or its answer's, read from what shows.
-fn focused_minimap_preview(view: &CodeView, rows: &[Row], row: usize) -> (&'static str, String) {
-    let start = rows[row].item;
-    let end = rows.get(row + 1).map_or(view.blocks.len(), |next| next.item);
-    let shown: Vec<Block> = view.blocks[start..end.min(view.blocks.len())]
-        .iter()
-        .filter(|block| view.place_in_view(block).is_some())
-        .map(|block| block.inner().clone())
-        .collect();
-    if rows[row].user {
-        let text = shown
-            .first()
-            .and_then(|block| super::code_find::focused_text(block, Some(0)))
-            .unwrap_or_default();
-        return ("Lead", first_line(text, PREVIEW));
-    }
-    minimap_preview(&shown, &[Row { item: 0, user: false }], 0)
-}
-
 /// What a turn's footer shows: how and when the turn ended, and its answer's text for Copy.
 struct TurnFooter {
     seq: i64,
@@ -2874,137 +2837,8 @@ pub(super) use nexus_desktop_composer::transcript_block::render_block;
 /// A sub-agent's state as a shape (`composer::status_marks`).
 pub(super) use nexus_desktop_composer::status_marks::agent_mark;
 
-/// The end of a sub-agent's open body (`AgentBody`): "Starting…" or "No steps recorded." when nothing went under it,
-/// the text it is still writing, and its result once it stopped running.
-fn render_agent_end(end: &AgentEnd, draft: Option<&str>, palette: Palette) -> AnyElement {
-    let draft = draft.filter(|_| end.running);
-    let quiet = (end.empty && draft.is_none()).then_some(if end.running {
-        "Starting…"
-    } else {
-        "No steps recorded."
-    });
-    let outcome = end.outcome.as_deref().filter(|_| !end.running);
-    v_flex()
-        .w_full()
-        .gap(px(6.))
-        .text_size(px(13.))
-        .line_height(px(20.))
-        .when_some(quiet, |body, quiet| {
-            body.child(div().text_color(palette.faint).child(quiet))
-        })
-        .when_some(draft, |body, draft| {
-            body.child(div().text_color(palette.muted).child(draft.to_string()))
-        })
-        .when_some(outcome, |body, outcome| {
-            body.child(
-                v_flex()
-                    .w_full()
-                    .gap(px(4.))
-                    .pt(px(4.))
-                    .child(div().text_size(px(11.)).text_color(palette.faint).child("Result"))
-                    .child(div().text_color(palette.muted).child(outcome.to_string())),
-            )
-        })
-        .into_any_element()
-}
-
 /// Tools whose calls take no row (`sessions::code_folds`).
 pub(super) use nexus_desktop_sessions::code_folds::hidden_tool;
-
-/// The receipt under a message, at its right: one check once sent, two once read, quiet. While the message is
-/// hovered the words fade in beside them ("Read 14:02", "Sent") with the rest of the footer (`frame`); hidden, they
-/// keep their place, so nothing moves.
-fn render_receipt(
-    seq: i64,
-    receipt: Receipt,
-    agent: &'static str,
-    frame: Option<super::message_actions::Frame>,
-    palette: Palette,
-) -> AnyElement {
-    let clock = |at: i64| {
-        chrono::DateTime::from_timestamp_millis(at)
-            .map(|at| at.with_timezone(&chrono::Local).format("%H:%M").to_string())
-            .unwrap_or_default()
-    };
-    let (words, tip): (String, SharedString) = match receipt {
-        Receipt::Sent => ("Sent".into(), format!("Sent, not read by {agent} yet").into()),
-        Receipt::Read(Some(at)) => (
-            format!("Read {}", clock(at)),
-            format!("Read by {agent} at {}", clock(at)).into(),
-        ),
-        Receipt::Read(None) => ("Read".into(), format!("Read by {agent}").into()),
-    };
-    let check = || Icon::new(Lucide::Check).size(px(12.)).text_color(palette.faint);
-    h_flex()
-        .id(("user-read", seq as u64))
-        .debug_selector(|| "user-read".into())
-        .flex_none()
-        .h(px(24.))
-        .pl(px(4.))
-        .gap(px(4.))
-        .text_size(px(12.))
-        .text_color(palette.faint)
-        .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
-        .child(super::message_actions::fade(
-            "user-read-words",
-            div().whitespace_nowrap().child(words),
-            frame,
-        ))
-        .child(
-            h_flex()
-                .debug_selector(|| "user-read-checks".into())
-                .child(check())
-                .when(matches!(receipt, Receipt::Read(_)), |checks| {
-                    checks.child(div().ml(px(-7.)).child(check()))
-                }),
-        )
-        .into_any_element()
-}
-
-/// Rewind's confirmation under a message (`user-message.tsx`'s popover): what it does and what it leaves, then
-/// Cancel and Rewind.
-fn render_rewind_confirm(rewinding: &Rewinding, palette: Palette, cx: &mut Context<Workspace>) -> impl IntoElement {
-    let busy = rewinding.busy;
-    v_flex()
-        .w(px(320.))
-        .gap(px(8.))
-        .p(px(12.))
-        .rounded(px(12.))
-        .floating_ground(12., palette.pop, false, &palette)
-        .shadow_md()
-        .child(
-            div()
-                .text_size(px(13.5))
-                .font_weight(FontWeight::MEDIUM)
-                .child("Rewind to before this message?"),
-        )
-        .child(div().text_size(px(12.5)).line_height(px(18.)).text_color(palette.muted).child(
-            "The prompt returns to the composer. Later messages stay visible, dimmed. Files, past commands, connector \
-             changes, and pushes stay unchanged.",
-        ))
-        .when_some(rewinding.error.clone(), |card, error| {
-            card.child(div().text_size(px(12.5)).text_color(palette.destructive).child(error))
-        })
-        .child(
-            h_flex()
-                .justify_end()
-                .gap(px(8.))
-                .child(
-                    super::code_dock::answer_button("rewind-cancel", "Cancel", false, !busy, palette)
-                        .on_click(cx.listener(|this, _, _, cx| this.cancel_rewind(cx))),
-                )
-                .child(
-                    super::code_dock::answer_button(
-                        "rewind-confirm",
-                        if busy { "Rewinding…" } else { "Rewind" },
-                        true,
-                        !busy,
-                        palette,
-                    )
-                    .on_click(cx.listener(|this, _, window, cx| this.confirm_rewind(window, cx))),
-                ),
-        )
-}
 
 /// A person's message, as `Workspace::render_user` draws it.
 struct UserMessage<'a> {
@@ -3072,97 +2906,6 @@ fn render_editor(
     }))
 }
 
-/// "Restore to here"'s confirmation (`revert-turn.tsx`'s popover): how many files would change, then Cancel and
-/// Restore. A failure says why, with Close.
-fn render_restore_confirm(step: &RestoreStep, palette: Palette, cx: &mut Context<Workspace>) -> impl IntoElement {
-    let (said, failed): (SharedString, bool) = match step {
-        RestoreStep::Counting => ("Checking what would change…".into(), false),
-        RestoreStep::Ready(files) | RestoreStep::Restoring(files) => (restore_question(*files).into(), false),
-        RestoreStep::Failed(error) => (error.clone(), true),
-    };
-    let restoring = matches!(step, RestoreStep::Restoring(_));
-    v_flex()
-        .w(px(320.))
-        .gap(px(8.))
-        .p(px(12.))
-        .rounded(px(12.))
-        .floating_ground(12., palette.pop, false, &palette)
-        .shadow_md()
-        .child(
-            div()
-                .text_size(px(13.5))
-                .font_weight(FontWeight::MEDIUM)
-                .child("Restore to this turn?"),
-        )
-        .child(
-            div()
-                .text_size(px(12.5))
-                .line_height(px(18.))
-                .text_color(if failed { palette.destructive } else { palette.muted })
-                .child(said),
-        )
-        .child(
-            h_flex()
-                .justify_end()
-                .gap(px(8.))
-                .child(
-                    super::code_dock::answer_button(
-                        "restore-cancel",
-                        if failed { "Close" } else { "Cancel" },
-                        false,
-                        !restoring,
-                        palette,
-                    )
-                    .on_click(cx.listener(|this, _, _, cx| this.cancel_restore(cx))),
-                )
-                .when(!failed, |row| {
-                    row.child(
-                        super::code_dock::answer_button(
-                            "restore-confirm",
-                            if restoring { "Restoring…" } else { "Restore" },
-                            true,
-                            matches!(step, RestoreStep::Ready(_)),
-                            palette,
-                        )
-                        .on_click(cx.listener(|this, _, window, cx| this.confirm_restore(window, cx))),
-                    )
-                }),
-        )
-}
-
-/// The new session's title (`implementTitle`).
-pub(super) fn implement_title(plan: &str) -> String {
-    match plan_title(plan) {
-        Some(title) => format!("Implement {title}"),
-        None => "Implement the plan".into(),
-    }
-}
-
-/// "Implement in a new session" for `session`'s plan: the session to make (same project, agent, model, effort and
-/// payer, in Auto-accept edits, in a worktree when this one has one), and what to do once it is made.
-pub(super) fn implement_elsewhere(session: &CodeSession, request: &str, plan: &str) -> (NewSession, MovedFrom) {
-    let new = NewSession {
-        project_id: session.project_id.clone(),
-        agent: session.agent,
-        model: session.model.clone(),
-        permission_mode: PermissionMode::AcceptEdits.as_str().to_string(),
-        effort: session.effort,
-        via: session.via,
-        provider: None,
-        worktree: session.branch.is_some(),
-        review: None,
-        base: None,
-        text: implement_prompt(plan),
-        attachments: Default::default(),
-    };
-    let moved = MovedFrom {
-        thread: session.id.clone(),
-        request: request.to_string(),
-        title: implement_title(plan),
-    };
-    (new, moved)
-}
-
 impl Workspace {
     /// The transcript's view, cached, where the transcript's area was.
     pub(in crate::workspace) fn render_code_transcript(&self) -> AnyElement {
@@ -3213,10 +2956,11 @@ mod tests;
 mod jump_tests;
 
 #[cfg(test)]
-pub(super) use nexus_desktop_sessions::transcript_reading::{AgentAt, older_blocks, place_in_focus};
 pub(super) use nexus_desktop_sessions::transcript_reading::{
-    MovedFrom, MovedOnCall, Receipt, implement_prompt, missing_session, moved_on, prompt_after, receipt_of,
-    restore_question, run_offered,
+    AgentAt, MovedFrom, Receipt, older_blocks, place_in_focus, restore_question,
+};
+pub(super) use nexus_desktop_sessions::transcript_reading::{
+    MovedOnCall, missing_session, moved_on, prompt_after, receipt_of, run_offered,
 };
 
 /// What a sleeping cloud session shows when Gateway holds none of its messages (cloud history off for the

@@ -2,9 +2,10 @@
 //! which are the minimap's dots: the keys and the rail agree. The view answers the session keys' [`NavView`] here.
 
 use gpui_kit::ListState;
+use nexus_desktop_composer::tool_rows::tool_verb;
 use nexus_desktop_sessions::code::Block;
 use nexus_desktop_sessions::code_folds::hidden_tool;
-use nexus_desktop_ui::minimap::Row;
+use nexus_desktop_ui::minimap::{PREVIEW, Row, first_line};
 
 use crate::nav::{CodeNav, NavView};
 use crate::view::CodeView;
@@ -106,4 +107,58 @@ impl NavView for CodeView {
     fn caught_up(&mut self) {
         self.scrollback.caught_up();
     }
+}
+
+/// A minimap row's label and first line: the message's, or the answer's first text, else its first tool's.
+pub fn minimap_preview(blocks: &[Block], rows: &[Row], row: usize) -> (&'static str, String) {
+    let start = rows[row].item;
+    let end = rows.get(row + 1).map_or(blocks.len(), |next| next.item);
+    let preview = |text: &str| first_line(text, PREVIEW);
+    if let Some(Block::User { text, images, .. }) = blocks.get(start) {
+        let line = preview(text);
+        let line = match line.is_empty() {
+            false => line,
+            true if *images > 0 => "Attachment".into(),
+            true => "No text".into(),
+        };
+        return ("You", line);
+    }
+    let answer = &blocks[start..end.min(blocks.len())];
+    let text = answer.iter().find_map(|block| match block {
+        Block::Text(markdown) => Some(preview(markdown)).filter(|line| !line.is_empty()),
+        _ => None,
+    });
+    let tool = || {
+        answer.iter().find_map(|block| match block {
+            // A path or a command, as written: Markdown's marks are its own characters here.
+            Block::Tool { name, summary, .. } if !hidden_tool(name) => {
+                let line = format!("{} {}", tool_verb(name), summary.lines().next().unwrap_or("").trim());
+                Some(match line.chars().count() > PREVIEW {
+                    true => format!("{}…", line.chars().take(PREVIEW - 1).collect::<String>().trim_end()),
+                    false => line,
+                })
+            }
+            _ => None,
+        })
+    };
+    ("Answer", text.or_else(tool).unwrap_or_else(|| "No text".into()))
+}
+
+/// A row's label and first line in a sub-agent's view: the lead's message, or its answer's, read from what shows.
+pub fn focused_minimap_preview(view: &CodeView, rows: &[Row], row: usize) -> (&'static str, String) {
+    let start = rows[row].item;
+    let end = rows.get(row + 1).map_or(view.blocks.len(), |next| next.item);
+    let shown: Vec<Block> = view.blocks[start..end.min(view.blocks.len())]
+        .iter()
+        .filter(|block| view.place_in_view(block).is_some())
+        .map(|block| block.inner().clone())
+        .collect();
+    if rows[row].user {
+        let text = shown
+            .first()
+            .and_then(|block| crate::find::focused_text(block, Some(0)))
+            .unwrap_or_default();
+        return ("Lead", first_line(text, PREVIEW));
+    }
+    minimap_preview(&shown, &[Row { item: 0, user: false }], 0)
 }

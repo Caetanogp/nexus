@@ -35,12 +35,11 @@ use super::{View, Workspace, glyph};
 use crate::code::Block;
 use crate::palette::Palette;
 
-#[cfg(test)]
-pub(super) use nexus_desktop_code_view::find::focused_parts;
 pub(super) use nexus_desktop_code_view::find::{
-    BACKGROUND_BYTES, CacheKey, FieldKey, Kept, Part, Scope, breakdown, count_label, field_key, focused_text,
-    other_scopes, place_of,
+    BACKGROUND_BYTES, CacheKey, FieldKey, Kept, Part, Scope, breakdown, count_label, field_key, other_scopes, place_of,
 };
+#[cfg(test)]
+pub(super) use nexus_desktop_code_view::find::{focused_parts, focused_text};
 pub(super) use nexus_desktop_code_view::find_count::{Counted, count_matches};
 
 impl Workspace {
