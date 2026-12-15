@@ -2,6 +2,7 @@
 //! whether it can go. The numbers come from [`crate::disk_rules`]; what a confirmation does from [`crate::free_plan`].
 
 use std::collections::BTreeSet;
+use std::rc::Rc;
 use std::time::Instant;
 
 use gpui_kit::assets::IconName as Lucide;
@@ -29,7 +30,11 @@ pub struct DiskUi {
     /// Worktrees picked to remove, by path.
     pub picked: BTreeSet<String>,
     /// Worktrees that left the list, drawn where they were while they fade and fold (board D3).
-    pub leaving: Leaving<WorktreeRow>,
+    pub leaving: Leaving<Rc<WorktreeRow>>,
+    /// The scan's revision and the view `leaving` last took, so an unchanged list is not copied each frame.
+    pub drawn: Option<(u64, String)>,
+    /// A row is leaving until then: `leaving` updates each frame until it is gone.
+    pub settle_until: Option<Instant>,
 }
 
 /// The five grey steps of the bar and legend: data, not decoration.
@@ -48,8 +53,7 @@ impl ResourcesPage {
     /// The Disk tab's count in the tab row: a ring while it measures, the total once it stops growing.
     pub(crate) fn disk_count(&self, cx: &App) -> TabCount {
         let disk = self.disk.read(cx);
-        let total = disk_rules::breakdown(disk.rows(), disk.folders()).total();
-        disk_rules::tab_count(&disk.progress(), total)
+        disk_rules::tab_count(&disk.progress(), disk.breakdown().total())
     }
 
     /// The Disk tab's status at the tab row's right end.
@@ -66,16 +70,17 @@ impl ResourcesPage {
 
     /// What is safe to free now, from the rows measured so far.
     pub(crate) fn safe_to_free(&self, cx: &App) -> SafeToFree {
-        disk_rules::safe_to_free(self.disk.read(cx).rows(), now_ms())
+        self.disk.read(cx).safe().clone()
     }
 
     /// "Free disk…" for sessions: remove the worktree of each that can go, stopping those in `stop` first.
     pub(crate) fn free_plan_for(&self, ids: &[&str], stop: &[String], cx: &App) -> Plan {
         let disk = self.disk.read(cx);
-        let rows: Vec<&WorktreeRow> = disk
-            .rows()
+        let mut seen = BTreeSet::new();
+        let rows: Vec<&WorktreeRow> = ids
             .iter()
-            .filter(|row| row.listed.thread_id.as_deref().is_some_and(|id| ids.contains(&id)))
+            .filter(|id| seen.insert(**id))
+            .filter_map(|id| disk.row_for_session(id))
             .collect();
         free_plan::remove(&rows, stop)
     }
@@ -83,8 +88,7 @@ impl ResourcesPage {
     /// The plan for "Free 33.8 GB…" or one suggestion.
     fn suggestion_plan(&self, which: Option<Which>, cx: &App) -> Plan {
         let disk = self.disk.read(cx);
-        let safe = disk_rules::safe_to_free(disk.rows(), now_ms());
-        free_plan::suggestions(disk.rows(), &safe, which)
+        free_plan::suggestions(disk.rows(), disk.safe(), which)
     }
 
     pub(crate) fn render_disk(&mut self, palette: Palette, _: &mut Window, cx: &mut Context<Self>) -> AnyElement {
@@ -108,14 +112,19 @@ impl ResourcesPage {
             .into_any_element();
         }
         // A removed worktree fades and folds; a new sort redraws the list at once. While measuring, the order holds.
-        let keyed = disk
-            .sorted()
-            .map(|row| (row.listed.path.clone(), row.clone()))
-            .collect();
+        // The list is handed over only when it changed, or while a row is still leaving.
         let view = format!("{:?}", disk.sort());
+        let key = (disk.revision(), view);
         let now = cx.background_executor().now();
-        if self.disk_ui.leaving.update(&view, keyed, now, !cx.reduce_motion()) {
-            page_motion::after_leave(cx);
+        if self.disk_ui.drawn.as_ref() != Some(&key) || self.disk_ui.settle_until.is_some() {
+            let keyed = disk.sorted().to_vec();
+            if self.disk_ui.leaving.update(&key.1, keyed, now, !cx.reduce_motion()) {
+                self.disk_ui.settle_until = Some(now + crate::leaving::leave_time());
+                page_motion::after_leave(cx);
+            } else if self.disk_ui.settle_until.is_some_and(|until| now >= until) {
+                self.disk_ui.settle_until = None;
+            }
+            self.disk_ui.drawn = Some(key);
         }
         let worktrees = self.render_worktrees(palette, cx).into_any_element();
         v_flex()
@@ -146,7 +155,7 @@ impl ResourcesPage {
 
     fn render_breakdown(&self, palette: Palette, cx: &mut Context<Self>) -> impl IntoElement {
         let disk = self.disk.read(cx);
-        let breakdown = disk_rules::breakdown(disk.rows(), disk.folders());
+        let breakdown = disk.breakdown();
         let total = breakdown.total();
         // Rows with no size yet: the total is "so far", and the bar ends in a faint segment for them (board DL1).
         let progress = disk.progress();

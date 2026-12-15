@@ -131,7 +131,7 @@ impl ResourcesPage {
     pub(crate) fn render_worktrees(&self, palette: Palette, cx: &mut Context<Self>) -> impl IntoElement {
         let disk = self.disk.read(cx);
         let rows = disk.rows();
-        let breakdown = disk_rules::breakdown(rows, disk.folders());
+        let breakdown = disk.breakdown();
         let detail = format!(
             "{} · {}, plus {} of build output",
             rows.len(),

@@ -34,6 +34,11 @@ fn a_worktree_splits_into_build_output_dependencies_and_source() {
         [dir.join("target"), dir.join("web/dist"), dir.join("web/node_modules")]
     );
     assert!(output_changed(&dir).is_some());
+    assert_eq!(
+        output_changed_in(&dir, &size),
+        output_changed(&dir),
+        "the folders the walk found tell the same time"
+    );
     assert!(dir_size(&dir) >= size.total() - 64 * 1024);
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -44,6 +49,7 @@ fn a_folder_with_no_output_has_none_and_a_missing_one_is_empty() {
     write(&dir.join("README.md"), 10);
     assert!(output_dirs(&dir).is_empty());
     assert_eq!(output_changed(&dir), None);
+    assert_eq!(output_changed_in(&dir, &worktree_size(&dir)), None);
     assert_eq!(worktree_size(&dir.join("gone")), WorktreeSize::default());
     assert_eq!(dir_size(&dir.join("gone")), 0);
     if cfg!(unix) {

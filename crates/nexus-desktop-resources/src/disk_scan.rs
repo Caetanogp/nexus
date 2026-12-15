@@ -3,37 +3,30 @@
 //! again shows them at once, and a folder is walked again only after [`MAX_AGE`].
 //!
 //! The list keeps the order it had when the scan started, and sorts once when the scan ends ([`disk_rules::order`]).
+//! What the tab draws from the rows (their order, the bar, "Safe to free now") is worked out when a row changes, not
+//! each frame.
 
-use std::collections::{HashSet, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, LazyLock, Mutex};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::rc::Rc;
+use std::sync::{Arc, Mutex};
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use futures::StreamExt as _;
 use gpui_kit::{Context, EventEmitter, Task};
-use nexus_resources::disk::{self, SizeCache, WorktreeSize};
+use nexus_resources::disk;
 use nexus_workbench::cleanup::{self, CanGo, Listed};
 
-use crate::disk_rules::{self, DiskSort, Folders, ScanPhase, ScanProgress, WorktreeRow};
+use crate::disk_rules::{self, Breakdown, DiskSort, Folders, SafeToFree, ScanPhase, ScanProgress, WorktreeRow};
 
-/// A size measured this recently is shown without measuring again.
-pub const MAX_AGE: Duration = Duration::from_secs(10 * 60);
+#[path = "disk_cache.rs"]
+mod cache;
+
+pub use cache::MAX_AGE;
+use cache::{FOLDERS_BUSY, Measured, SIZES_BUSY, cached_or, folders, sizes};
+
 /// How many worktrees are measured at once: enough to keep the disk busy, few enough to leave the app's threads free.
 pub const PARALLEL: usize = 3;
-
-/// A worktree's size and when its build output last changed (ms since the epoch).
-type Measured = (WorktreeSize, Option<i64>);
-
-static SIZES: LazyLock<Mutex<SizeCache<Measured>>> = LazyLock::new(|| Mutex::new(SizeCache::new(MAX_AGE)));
-static FOLDERS: LazyLock<Mutex<SizeCache<u64>>> = LazyLock::new(|| Mutex::new(SizeCache::new(MAX_AGE)));
-
-fn sizes() -> std::sync::MutexGuard<'static, SizeCache<Measured>> {
-    SIZES.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
-}
-
-fn folders() -> std::sync::MutexGuard<'static, SizeCache<u64>> {
-    FOLDERS.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
-}
 
 /// Forget a worktree's size: its output was cleared, or it was removed.
 pub fn forget(path: &str) {
@@ -75,7 +68,24 @@ pub struct DiskScan {
     sort: DiskSort,
     /// The rows' indexes in the order drawn. Held while measuring.
     order: Vec<usize>,
+    /// What the tab draws, worked out in [`DiskScan::refresh`] when the rows change.
+    drawn: Drawn,
     _task: Option<Task<()>>,
+}
+
+/// The rows as the tab draws them, and the numbers read from them.
+#[derive(Default)]
+struct Drawn {
+    /// Bumped on each change, so the view knows when its copy is old.
+    revision: u64,
+    /// The rows in [`DiskScan::order`], keyed by path.
+    sorted: Vec<(String, Rc<WorktreeRow>)>,
+    breakdown: Breakdown,
+    safe: SafeToFree,
+    /// Each row's index by its session.
+    by_session: HashMap<String, usize>,
+    checked: usize,
+    sized: usize,
 }
 
 impl EventEmitter<DiskScanEvent> for DiskScan {}
@@ -102,6 +112,7 @@ impl DiskScan {
             fresh: false,
             sort: DiskSort::default(),
             order: Vec::new(),
+            drawn: Drawn::default(),
             _task: None,
         }
     }
@@ -110,9 +121,57 @@ impl DiskScan {
         &self.rows
     }
 
-    /// The rows in the order drawn: the sort's, held while measuring.
-    pub fn sorted(&self) -> impl Iterator<Item = &WorktreeRow> {
-        self.order.iter().filter_map(|ix| self.rows.get(*ix))
+    /// The rows in the order drawn, keyed by path: the sort's, held while measuring.
+    pub fn sorted(&self) -> &[(String, Rc<WorktreeRow>)] {
+        &self.drawn.sorted
+    }
+
+    /// Changes on each change to the rows, the folders or the order.
+    pub fn revision(&self) -> u64 {
+        self.drawn.revision
+    }
+
+    /// The breakdown bar from what is measured so far.
+    pub fn breakdown(&self) -> &Breakdown {
+        &self.drawn.breakdown
+    }
+
+    /// "Safe to free now" from what is measured and checked so far.
+    pub fn safe(&self) -> &SafeToFree {
+        &self.drawn.safe
+    }
+
+    /// The worktree of session `id`, if it has one.
+    pub fn row_for_session(&self, id: &str) -> Option<&WorktreeRow> {
+        self.drawn.by_session.get(id).and_then(|ix| self.rows.get(*ix))
+    }
+
+    /// Work out what the tab draws from the rows again. Call it after any change to the rows, folders or order.
+    fn refresh(&mut self) {
+        let drawn = &mut self.drawn;
+        drawn.revision += 1;
+        drawn.sorted = self
+            .order
+            .iter()
+            .filter_map(|ix| self.rows.get(*ix))
+            .map(|row| (row.listed.path.clone(), Rc::new(row.clone())))
+            .collect();
+        drawn.breakdown = disk_rules::breakdown(&self.rows, &self.folders);
+        drawn.safe = disk_rules::safe_to_free(&self.rows, crate::disk_tab::now_ms());
+        drawn.by_session = self
+            .rows
+            .iter()
+            .enumerate()
+            .filter_map(|(ix, row)| Some((row.listed.thread_id.clone()?, ix)))
+            .collect();
+        drawn.checked = self.rows.iter().filter(|row| row.can_go.is_some()).count();
+        drawn.sized = self.rows.iter().filter(|row| row.size.is_some()).count();
+    }
+
+    /// Sort again, then refresh.
+    fn reorder(&mut self) {
+        self.order = disk_rules::order(&self.rows, self.sort);
+        self.refresh();
     }
 
     pub fn folders(&self) -> &Folders {
@@ -131,7 +190,7 @@ impl DiskScan {
     /// Sort the list now, even while measuring: the person asked for it.
     pub fn set_sort(&mut self, sort: DiskSort) {
         self.sort = sort;
-        self.order = disk_rules::order(&self.rows, sort);
+        self.reorder();
     }
 
     pub fn progress(&self) -> ScanProgress {
@@ -140,8 +199,8 @@ impl DiskScan {
             phase: self.phase,
             listed: self.rows.len(),
             measured: self.rows.len() - self.unmeasured.len(),
-            checked: self.rows.iter().filter(|row| row.can_go.is_some()).count(),
-            sized: self.rows.iter().filter(|row| row.size.is_some()).count(),
+            checked: self.drawn.checked,
+            sized: self.drawn.sized,
             fresh: self.fresh,
         }
     }
@@ -198,7 +257,7 @@ impl DiskScan {
         self.unmeasured = unmeasured;
         self.listed = true;
         self.phase = ScanPhase::Measuring;
-        self.order = disk_rules::order(&self.rows, self.sort);
+        self.reorder();
         cx.notify();
         let jobs: VecDeque<Listed> = self.rows.iter().map(|row| row.listed.clone()).collect();
         self._task = Some(cx.spawn(async move |this, cx| {
@@ -257,13 +316,14 @@ impl DiskScan {
             row.can_go = Some(can_go);
         }
         self.unmeasured.remove(path);
+        self.refresh();
     }
 
     /// Every row and folder is measured: sort once.
     pub(crate) fn finish(&mut self, at: Instant) {
         self.unmeasured.clear();
         self.phase = ScanPhase::Finished(at);
-        self.order = disk_rules::order(&self.rows, self.sort);
+        self.reorder();
     }
 
     /// Rows that left the disk go from the list at once; the next scan confirms. The others keep their places.
@@ -286,6 +346,7 @@ impl DiskScan {
             self.unmeasured.remove(path);
             forget(path);
         }
+        self.refresh();
         cx.notify();
     }
 
@@ -302,12 +363,12 @@ impl DiskScan {
         self.folders = folders;
         self.listed = true;
         self.fresh = false;
-        self.order = disk_rules::order(&self.rows, self.sort);
         self.phase = if done {
             ScanPhase::Finished(Instant::now())
         } else {
             ScanPhase::Measuring
         };
+        self.reorder();
     }
 
     /// Mark rows that show an old size as measured again (opened over a stale cache): for tests.
@@ -318,33 +379,16 @@ impl DiskScan {
     }
 }
 
-/// One worktree's size, from the cache while fresh, and whether it can go.
+/// One worktree's size, from the cache while fresh, and whether it can go. The worktree is walked once: the walk
+/// finds its output folders, and only those are looked at again for when they last changed.
 fn measure_row(listed: &Listed) -> (Measured, CanGo) {
     let dir = PathBuf::from(&listed.path);
-    let measured = cached_or(&sizes, &dir, Instant::now(), || {
-        (disk::worktree_size(&dir), disk::output_changed(&dir).map(ms))
+    let measured = cached_or(&sizes, &SIZES_BUSY, &dir, Instant::now(), || {
+        let size = disk::worktree_size(&dir);
+        let changed = disk::output_changed_in(&dir, &size).map(ms);
+        (size, changed)
     });
     (measured, cleanup::can_go(listed))
-}
-
-/// The cached size of `dir` while fresh, else `measure` it and cache that. The lock is never held while measuring:
-/// a walk takes seconds, and taking the lock again inside one statement would deadlock.
-fn cached_or<T: Clone + 'static>(
-    cache: &impl Fn() -> std::sync::MutexGuard<'static, SizeCache<T>>,
-    dir: &Path,
-    now: Instant,
-    measure: impl FnOnce() -> T,
-) -> T {
-    let known = {
-        let cache = cache();
-        (!cache.stale(dir, now)).then(|| cache.get(dir)).flatten()
-    };
-    if let Some(known) = known {
-        return known;
-    }
-    let size = measure();
-    cache().put(dir.to_path_buf(), now, size.clone());
-    size
 }
 
 fn measure_folders(roots: &Roots) -> Folders {
@@ -352,7 +396,7 @@ fn measure_folders(roots: &Roots) -> Folders {
     let measure = |dirs: &[PathBuf]| -> Option<u64> {
         let mut total = 0;
         for dir in dirs {
-            total += cached_or(&folders, dir, now, || disk::dir_size(dir));
+            total += cached_or(&folders, &FOLDERS_BUSY, dir, now, || disk::dir_size(dir));
         }
         Some(total)
     };

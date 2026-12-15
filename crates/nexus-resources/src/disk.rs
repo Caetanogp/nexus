@@ -166,11 +166,21 @@ fn find_output(dir: &Path, found: &mut Vec<PathBuf>) {
 /// When a folder's build output was last written: the newest change time among its build folders' own entries and
 /// their direct children. None with no build output. A build writes there, so this tells output that sits idle.
 pub fn output_changed(dir: &Path) -> Option<std::time::SystemTime> {
-    output_dirs(dir)
-        .iter()
+    newest_change(output_dirs(dir))
+}
+
+/// As [`output_changed`], for the output folders a [`worktree_size`] walk of `dir` already found: it stats only those
+/// folders and does not walk the worktree again.
+pub fn output_changed_in(dir: &Path, size: &WorktreeSize) -> Option<std::time::SystemTime> {
+    newest_change(size.output.iter().map(|(relative, _)| dir.join(relative)))
+}
+
+fn newest_change(outputs: impl IntoIterator<Item = PathBuf>) -> Option<std::time::SystemTime> {
+    outputs
+        .into_iter()
         .flat_map(|output| {
-            let own = std::fs::metadata(output).and_then(|meta| meta.modified()).ok();
-            let children = std::fs::read_dir(output)
+            let own = std::fs::metadata(&output).and_then(|meta| meta.modified()).ok();
+            let children = std::fs::read_dir(&output)
                 .into_iter()
                 .flatten()
                 .flatten()

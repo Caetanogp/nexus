@@ -2,7 +2,10 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use super::*;
+use std::time::Duration;
+
 use gpui_kit::{AppContext as _, Entity, TestAppContext};
+use nexus_resources::disk::WorktreeSize;
 
 fn listed(dir: &Path) -> Listed {
     Listed {
@@ -75,6 +78,65 @@ async fn measures_each_worktree_in_the_background_and_caches_it(cx: &mut TestApp
     again.update(cx, |scan, cx| scan.drop_rows(std::slice::from_ref(&listed.path), cx));
     again.read_with(cx, |scan, _| assert!(scan.rows().is_empty()));
     let _ = std::fs::remove_dir_all(&root);
+}
+
+fn row(path: &str, thread: Option<&str>, source: Option<u64>) -> WorktreeRow {
+    WorktreeRow {
+        listed: Listed {
+            thread_id: thread.map(str::to_string),
+            archived: true,
+            live: false,
+            ..listed(Path::new(path))
+        },
+        size: source.map(|source| WorktreeSize {
+            source,
+            ..WorktreeSize::default()
+        }),
+        can_go: source.map(|_| CanGo::Pushed),
+        output_changed: None,
+        review: false,
+    }
+}
+
+#[test]
+fn the_drawn_numbers_follow_each_change_and_rows_are_found_by_session() {
+    let mut scan = DiskScan::new();
+    scan.set(
+        vec![row("/w/a", Some("t_a"), Some(2)), row("/w/b", Some("t_b"), None)],
+        Folders::default(),
+    );
+    let first = scan.revision();
+    assert_eq!(scan.breakdown().total(), 2);
+    assert_eq!(scan.safe().archived.paths, ["/w/a"]);
+    assert_eq!(scan.safe().pending, 1);
+    assert_eq!(
+        scan.row_for_session("t_b").map(|row| row.listed.path.as_str()),
+        Some("/w/b")
+    );
+    assert!(scan.row_for_session("t_none").is_none());
+    let order: Vec<&str> = scan.sorted().iter().map(|(path, _)| path.as_str()).collect();
+    assert_eq!(order, ["/w/a", "/w/b"]);
+    scan.land(
+        "/w/b",
+        (
+            WorktreeSize {
+                source: 5,
+                ..WorktreeSize::default()
+            },
+            None,
+        ),
+        CanGo::Pushed,
+    );
+    assert_ne!(scan.revision(), first, "a landed row is a new revision");
+    assert_eq!(scan.breakdown().total(), 7);
+    assert_eq!(scan.safe().archived.paths, ["/w/a", "/w/b"]);
+    assert_eq!(scan.safe().pending, 0);
+    let order: Vec<&str> = scan.sorted().iter().map(|(path, _)| path.as_str()).collect();
+    assert_eq!(order, ["/w/a", "/w/b"], "held while measuring");
+    assert!(scan.sorted()[1].1.size.is_some(), "the drawn copy has the new size");
+    scan.finish(Instant::now());
+    let order: Vec<&str> = scan.sorted().iter().map(|(path, _)| path.as_str()).collect();
+    assert_eq!(order, ["/w/b", "/w/a"]);
 }
 
 #[gpui_kit::test]
