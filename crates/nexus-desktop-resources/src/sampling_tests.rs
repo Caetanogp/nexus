@@ -55,7 +55,7 @@ fn a_landed_sample_is_the_latest_and_in_the_history(cx: &mut TestAppContext) {
             HashMap::from([("t_a".to_string(), usage)]),
         );
         assert_eq!(sampling.latest().map(|latest| latest.sessions["t_a"].rss_mb), Some(300));
-        assert_eq!(sampling.history().cpu_last_minute(), Some(40.0));
+        assert_eq!(sampling.history().recent_cpu().map(|cpu| cpu.computer), Some(40.0));
         assert!(!sampling.running());
     });
 }

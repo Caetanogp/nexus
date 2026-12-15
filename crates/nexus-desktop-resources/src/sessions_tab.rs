@@ -150,7 +150,14 @@ impl ResourcesPage {
         let measuring = self.measuring(cx);
         let sampling = self.sampling.read(cx);
         let latest = sampling.latest();
-        let usage = latest.map(|latest| latest.sessions.clone()).unwrap_or_default();
+        let mut usage = latest
+            .map(|latest| latest.sessions.as_ref().clone())
+            .unwrap_or_default();
+        // The rows and the computer's figure average the same samples, so they compare; memory is the latest.
+        let cpu = sampling.history().recent_cpu();
+        for (session, cpu) in cpu.iter().flat_map(|cpu| &cpu.sessions) {
+            usage.entry(session.clone()).or_default().cpu = *cpu;
+        }
         let disk = self.disk.read(cx);
         let worktrees: HashMap<String, Option<u64>> = disk
             .rows()
@@ -175,7 +182,7 @@ impl ResourcesPage {
             &self.sessions,
             &lines,
             u64::from(system.mem_total_mb),
-            sampling.history().cpu_last_minute(),
+            cpu.map(|cpu| cpu.computer),
             system.cpus,
         );
         (lines, figures)
@@ -960,7 +967,6 @@ fn render_figures(figures: Figures, looks: Looks, palette: Palette) -> impl Into
         }
     };
     let idle = figures.loaded.saturating_sub(figures.working);
-    let cpu = figures.cpu.unwrap_or(0.);
     // "Agents working" needs no sample: it shows once the list is read.
     let working = if looks.read {
         figures.working.to_string().into_any_element()
@@ -1027,14 +1033,10 @@ fn render_figures(figures: Figures, looks: Looks, palette: Palette) -> impl Into
         ))
         .child(fig(
             false,
-            "CPU, last minute",
+            "CPU used by sessions",
             cpu_value,
-            if live && figures.cores > 0 {
-                format!("of {} cores", figures.cores)
-            } else {
-                String::new()
-            },
-            if live { vec![cpu / 100.] } else { Vec::new() },
+            if live { figures.cpu_caption() } else { String::new() },
+            if live { figures.cpu_meter().to_vec() } else { Vec::new() },
             note,
         ))
 }

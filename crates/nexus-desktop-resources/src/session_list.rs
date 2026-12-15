@@ -325,8 +325,10 @@ pub struct Figures {
     /// Memory the listed sessions use, with their subsessions (MB).
     pub memory_mb: u64,
     pub memory_total_mb: u64,
-    /// Percent of all CPUs busy over the last minute.
+    /// Percent of all CPUs the listed sessions use, with their subsessions: the sum of the rows. None before a sample.
     pub cpu: Option<f32>,
+    /// Percent of all CPUs busy on the whole computer, over the same samples.
+    pub cpu_computer: f32,
     pub cores: u32,
 }
 
@@ -337,16 +339,39 @@ impl Figures {
         }
         (self.memory_mb as f32 / self.memory_total_mb as f32 * 100.).min(100.)
     }
+
+    /// The CPU meter's parts, 0 to 1: the sessions' share, then what else keeps the computer busy.
+    pub fn cpu_meter(&self) -> [f32; 2] {
+        let sessions = self.cpu.unwrap_or(0.).clamp(0., 100.);
+        let rest = (self.cpu_computer.min(100.) - sessions).max(0.);
+        [sessions / 100., rest / 100.]
+    }
+
+    /// The words beside the sessions' CPU: "of 16 cores · computer 54%".
+    pub fn cpu_caption(&self) -> String {
+        if self.cpu.is_none() || self.cores == 0 {
+            return String::new();
+        }
+        format!("of {} cores · computer {}", self.cores, percent(self.cpu_computer))
+    }
 }
 
-/// The figures from the session list and the lines' numbers.
-pub fn figures(rows: &[SessionRow], lines: &[Line], memory_total_mb: u64, cpu: Option<f32>, cores: u32) -> Figures {
+/// The figures from the session list and the lines' numbers. `computer` is the whole computer's CPU, None before a
+/// sample.
+pub fn figures(
+    rows: &[SessionRow],
+    lines: &[Line],
+    memory_total_mb: u64,
+    computer: Option<f32>,
+    cores: u32,
+) -> Figures {
     Figures {
         working: rows.iter().filter(|row| row.working).count(),
         loaded: rows.iter().filter(|row| row.working || row.live).count(),
         memory_mb: lines.iter().map(|line| u64::from(line.usage.rss_mb)).sum(),
         memory_total_mb,
-        cpu,
+        cpu: computer.map(|_| lines.iter().map(|line| line.usage.cpu).sum::<f32>() / cores.max(1) as f32),
+        cpu_computer: computer.unwrap_or(0.),
         cores,
     }
 }
