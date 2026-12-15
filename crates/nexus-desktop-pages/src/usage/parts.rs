@@ -10,13 +10,10 @@ pub(super) fn live() -> Hsla {
 }
 
 /// The page's frame: it scrolls inside Settings' gutters and holds a left-aligned column.
-/// The head goes in the column, so the range and Export sit beside the title.
-pub(super) fn frame(palette: Palette) -> (Stateful<Div>, Div) {
-    let outer = div()
-        .id("usage-page")
-        .size_full()
-        .overflow_y_scroll()
-        .bg(palette.background);
+/// The head goes in the column, so the range and Export sit beside the title. It draws no fill of its own: the pane's
+/// ground shows through, as on every other page, so a translucent window has no darker block behind it.
+pub(super) fn frame() -> (Stateful<Div>, Div) {
+    let outer = div().id("usage-page").size_full().overflow_y_scroll();
     let column = v_flex()
         .debug_selector(|| "usage-column".into())
         .w_full()

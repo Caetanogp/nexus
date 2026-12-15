@@ -875,7 +875,7 @@ impl Render for UsagePage {
         {
             self.set_tab(Tab::Limits, cx);
         }
-        let (outer, column) = parts::frame(palette);
+        let (outer, column) = parts::frame();
         let head = self.render_head(palette, cx);
         let tabs = parts::tab_row(palette).children(
             TABS.iter()
