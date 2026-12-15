@@ -59,6 +59,22 @@ pub struct SessionsUi {
 }
 
 impl ResourcesPage {
+    /// The Sessions tab's count in the tab row.
+    pub(crate) fn sessions_count(&self, _: &gpui_kit::App) -> crate::status::TabCount {
+        crate::status::TabCount::Text(self.session_count().to_string().into())
+    }
+
+    /// The Sessions tab's status at the tab row's right end. None draws nothing.
+    pub(crate) fn sessions_status(&self, _: &gpui_kit::App) -> Option<crate::status::LoadStatus> {
+        None
+    }
+
+    /// "Try again" in the Sessions tab's status: read the session list again.
+    pub(crate) fn retry_sessions(&mut self, cx: &mut Context<Self>) {
+        self.refresh_sessions(cx);
+        cx.notify();
+    }
+
     fn ensure_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.sessions_ui.find.is_some() {
             return;

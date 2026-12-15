@@ -9,8 +9,8 @@ use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    App, Context, Entity, FocusHandle, Focusable, FontWeight, IntoElement, Render, SharedString, Subscription, Task,
-    Window, div, px, transparent_black,
+    AnyElement, App, Context, Entity, FocusHandle, Focusable, FontWeight, IntoElement, Render, SharedString,
+    Subscription, Task, Window, div, px, transparent_black,
 };
 use nexus_desktop_ui::buttons::glyph;
 use nexus_desktop_ui::palette::Palette;
@@ -19,7 +19,7 @@ use nexus_workbench::idle_hold::Hold;
 use crate::disk_scan::DiskScan;
 use crate::host::{ResourcesHost, SessionRow};
 use crate::sampling::{Sampling, SamplingEvent};
-use nexus_desktop_ui::format::disk_size;
+use crate::status::{LoadStatus, StatusAction, count_element, status_body};
 
 /// The page's side padding.
 pub const GUTTER: f32 = 28.;
@@ -223,10 +223,47 @@ impl ResourcesPage {
             )
     }
 
+    /// The open tab's status, at the tab row's right end.
+    pub fn load_status(&self, cx: &App) -> Option<LoadStatus> {
+        match self.tab {
+            Tab::Sessions => self.sessions_status(cx),
+            Tab::Disk => self.disk_status(cx),
+        }
+    }
+
+    /// A status link's click.
+    pub fn run_status_action(&mut self, action: StatusAction, cx: &mut Context<Self>) {
+        match action {
+            StatusAction::RetrySessions => self.retry_sessions(cx),
+            StatusAction::MeasureDiskAgain => self.measure_disk_again(cx),
+        }
+    }
+
+    fn render_status(&self, palette: Palette, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let status = self.load_status(cx)?;
+        let (body, action) = status_body(&status, palette);
+        Some(
+            body.when_some(action, |row, (label, action)| {
+                row.child(
+                    div()
+                        .id("resources-status-action")
+                        .debug_selector(|| "resources-status-action".into())
+                        .text_color(palette.muted)
+                        .cursor_pointer()
+                        .hover(|style| style.text_color(palette.foreground))
+                        .child(label)
+                        .on_click(cx.listener(move |this, _, _, cx| this.run_status_action(action, cx))),
+                )
+            })
+            .into_any_element(),
+        )
+    }
+
     fn render_tabs(&self, palette: Palette, cx: &mut Context<Self>) -> impl IntoElement {
-        let sessions = self.session_count().to_string();
-        let disk = self.disk_total(cx).map(disk_size).unwrap_or_default();
-        let tab = |id: &'static str, icon: Lucide, label: &'static str, count: String, which: Tab| {
+        let sessions = count_element(&self.sessions_count(cx), palette);
+        let disk = count_element(&self.disk_count(cx), palette);
+        let status = self.render_status(palette, cx);
+        let tab = |id: &'static str, icon: Lucide, label: &'static str, count: Option<AnyElement>, which: Tab| {
             let on = self.tab == which;
             h_flex()
                 .id(id)
@@ -246,14 +283,8 @@ impl ResourcesPage {
                 .on_click(cx.listener(move |this, _, _, cx| this.open_tab(which, cx)))
                 .child(glyph(icon, if on { palette.foreground } else { palette.icon }).size(px(14.)))
                 .child(label)
-                .when(!count.is_empty(), |tab| {
-                    tab.child(
-                        div()
-                            .text_size(px(12.))
-                            .font_weight(FontWeight::NORMAL)
-                            .text_color(palette.faint)
-                            .child(count),
-                    )
+                .when_some(count, |tab, count| {
+                    tab.child(div().font_weight(FontWeight::NORMAL).child(count))
                 })
         };
         h_flex()
@@ -270,6 +301,8 @@ impl ResourcesPage {
                 Tab::Sessions,
             ))
             .child(tab("resources-tab-disk", Lucide::HardDrive, "Disk", disk, Tab::Disk))
+            .child(div().flex_1())
+            .children(status.map(|status| div().pb(px(2.)).child(status)))
     }
 }
 

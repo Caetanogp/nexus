@@ -44,6 +44,24 @@ pub(crate) fn now_ms() -> i64 {
 }
 
 impl ResourcesPage {
+    /// The Disk tab's count in the tab row.
+    pub(crate) fn disk_count(&self, cx: &App) -> crate::status::TabCount {
+        match self.disk_total(cx) {
+            Some(total) => crate::status::TabCount::Text(disk_size(total).into()),
+            None => crate::status::TabCount::Hidden,
+        }
+    }
+
+    /// The Disk tab's status at the tab row's right end. None draws nothing.
+    pub(crate) fn disk_status(&self, _: &App) -> Option<crate::status::LoadStatus> {
+        None
+    }
+
+    /// "Measure again" in the Disk tab's status: list the worktrees again and measure them.
+    pub(crate) fn measure_disk_again(&mut self, cx: &mut Context<Self>) {
+        self.rescan(cx);
+    }
+
     /// What is safe to free now, from the rows measured so far.
     pub(crate) fn safe_to_free(&self, cx: &App) -> SafeToFree {
         disk_rules::safe_to_free(self.disk.read(cx).rows(), now_ms())
