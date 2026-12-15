@@ -633,16 +633,19 @@ impl HeadlessHost {
 }
 
 impl Host for HeadlessHost {
-    /// The app's service hands it to the connected app's windows ([`crate::app_relay::AppRelay::window`]). A server
-    /// reaches no window: its app is a client of another computer.
+    /// Hands it to the connected app's windows ([`crate::app_relay::AppRelay::window`]). On a server or a cloud
+    /// machine, the app runs it for the sessions and projects it knows there (`machines/window_ids.rs` in the
+    /// desktop), and refuses any other. A server with no app connected says so.
     fn window(
         &self,
         call: nexus_workbench::app_actions::WindowCall,
     ) -> Result<Value, nexus_workbench::linked::OrchError> {
+        use nexus_workbench::app_actions::window;
         let relay = self.app_tools().and_then(|tools| tools.relay.clone());
         match relay {
-            Some(relay) if !self.on_server => relay.window(call, &self.scope()),
-            _ => Err(nexus_workbench::app_actions::window::unavailable()),
+            Some(relay) if !self.on_server || relay.app_connected() => relay.window(call, &self.scope()),
+            _ if self.on_server => Err(window::app_away()),
+            _ => Err(window::unavailable()),
         }
     }
 

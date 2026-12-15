@@ -13,8 +13,11 @@
 //! connects and after each save. A cloud machine's go through Gateway's relay, which lets only the machine's owner in.
 //! Several apps connected to one machine: the first answer wins, as on the background service.
 //!
-//! A window command (`do_app_action`) of a server's or a cloud machine's agent is refused: the window's commands name
-//! this computer's projects and sessions, not the machine's.
+//! A window command (`do_app_action`) of a server's or a cloud machine's agent runs in this build's window for the
+//! sessions and projects it knows on that machine, and is refused for any other (`window_ids.rs`).
+
+#[path = "window_ids.rs"]
+mod window_ids;
 
 use std::collections::HashSet;
 use std::path::PathBuf;
@@ -90,6 +93,27 @@ impl Machines {
             .unwrap_or_default()
     }
 
+    /// What this build knows of machine `machine` for its agents' window commands: the sessions and projects read of
+    /// it, and a cloud session's Gateway id. None: no such machine.
+    fn window_ids(&self, machine: &str) -> Option<window_ids::MachineIds> {
+        let state = self.state.lock().ok()?;
+        let server = state.servers.iter().find(|server| server.setting.id == machine)?;
+        let mut ids = window_ids::MachineIds {
+            sessions: server.threads.keys().cloned().collect(),
+            projects: server.projects.iter().map(|project| project.id.clone()).collect(),
+            ..Default::default()
+        };
+        if let Some(cloud) = &server.setting.cloud
+            && let Some(thread) = &cloud.thread_id
+        {
+            ids.sessions.insert(thread.clone());
+            if let Some(session) = &cloud.session_id {
+                ids.aliases.insert(session.clone(), thread.clone());
+            }
+        }
+        Some(ids)
+    }
+
     /// Session `thread` as machine `machine` (a server or a cloud machine) last said: a browser call of its agent
     /// opens that session's browser.
     pub fn server_session(&self, machine: &str, thread: &str) -> Option<ThreadSummary> {
@@ -162,16 +186,15 @@ impl Machines {
                     send_reply(&me, &tools, &machine, args, "tool call");
                 });
             }
-            // A machine's sessions reach no window here: the window's commands name this computer's projects and
-            // sessions. Refuse what comes.
+            // A window runs it for the machine's sessions and projects this build knows (`window_ids.rs`).
             Pushed::Window(relayed) => {
                 let Some(tools) = self.server_tools.lock().ok().and_then(|held| held.tools.clone()) else {
                     return true;
                 };
                 let (me, machine) = (self.me.clone(), machine.to_string());
                 std::thread::spawn(move || {
-                    let args = relayed.reply(&Err(nexus_workbench::app_actions::window::unavailable()));
-                    send_reply(&me, &tools, &machine, args, "window command");
+                    let answer = run_window(&me, &machine, &relayed, &(tools.scope)());
+                    send_reply(&me, &tools, &machine, relayed.reply(&answer), "window command");
                 });
             }
             Pushed::RunEnded(run) => {
@@ -267,6 +290,28 @@ fn answer(
     }
 }
 
+/// Machine `machine`'s window command, run in this build's window while it is signed in to the command's organization.
+/// Runs on a thread of its own: the window may take its whole wait.
+fn run_window(
+    me: &std::sync::Weak<Machines>,
+    machine: &str,
+    relayed: &nexus_desktop_mcp::app_socket::WindowRelayed,
+    scope: &str,
+) -> Result<Value, nexus_workbench::linked::OrchError> {
+    use nexus_workbench::linked::{OrchCode, OrchError};
+    if relayed.scope != scope {
+        return Err(OrchError::new(
+            OrchCode::OrgMismatch,
+            "The Nexus app is signed in to another organization than this machine's.",
+        ));
+    }
+    let Some(ids) = me.upgrade().and_then(|machines| machines.window_ids(machine)) else {
+        return Err(nexus_workbench::app_actions::window::unavailable());
+    };
+    let call = window_ids::to_app(&ids, relayed.call.clone())?;
+    crate::code_run::app_hooks::run_window(call).map(|answer| window_ids::to_machine(&ids, answer))
+}
+
 /// Sends `args` (`host_app_reply`'s) back to machine `machine` on its connection: a server's SSH relay, or a cloud
 /// machine's relay through Gateway. Runs on the answer's own thread.
 fn send_reply(me: &std::sync::Weak<Machines>, tools: &ServerTools, machine: &str, args: Value, what: &str) {
@@ -299,5 +344,22 @@ mod tests {
         assert!(!call_holds("gw|acme", "ns_1", "gw|other", &ended));
         ended.insert("ns_1".to_string());
         assert!(!call_holds("gw|acme", "ns_1", "gw|acme", &ended));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_machines_window_ids_are_the_sessions_read_of_it_only() {
+        let machines =
+            crate::machines::tests::machines(&crate::machines::tests::Fake::new(nexus_workbench::api::PROTOCOL));
+        let summary: ThreadSummary = serde_json::from_value(serde_json::json!({
+            "id": "t_1", "projectId": "p_1", "title": "Fix", "agent": "claude", "model": null,
+            "permissionMode": "default", "via": "nexus", "status": "idle", "costUsd": 0.0, "nexusSessions": [],
+            "contextTokens": null, "contextWindow": null, "createdAt": 1, "updatedAt": 1, "archived": false
+        }))
+        .expect("a summary");
+        machines.fixture_server_session("m1", summary);
+        let ids = machines.window_ids("m1").expect("the machine");
+        assert!(ids.sessions.contains("t_1"));
+        assert!(ids.aliases.is_empty());
+        assert!(machines.window_ids("m2").is_none(), "no such machine");
     }
 }

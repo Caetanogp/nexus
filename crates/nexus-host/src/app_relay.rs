@@ -264,6 +264,11 @@ impl AppRelay {
         }
     }
 
+    /// Whether an app is connected now to take a window command.
+    pub fn app_connected(&self) -> bool {
+        self.hub.clients() > 0
+    }
+
     /// Passes an agent's window command to the app ([`WINDOW_EVENT`]) and waits for the window's answer. The service's
     /// `do_app_action` asks it after its checks; nothing on the socket reaches it. With no app connected, or no answer
     /// in time, no window took it: `ui_unavailable`.
@@ -646,6 +651,7 @@ mod tests {
     fn a_window_command_with_no_app_connected_is_ui_unavailable_at_once() {
         let relay = AppRelay::bind(Hub::new(), signed_in("gw|acme", "me")).expect("bind");
         let started = std::time::Instant::now();
+        assert!(!relay.app_connected());
         let refused = relay.window(read_call("t1"), "gw|acme").expect_err("no app");
         assert_eq!(refused.code, nexus_workbench::linked::OrchCode::UiUnavailable);
         assert!(started.elapsed() < Duration::from_secs(1), "it does not wait");
@@ -656,6 +662,7 @@ mod tests {
         let hub = Hub::new();
         let mut pushes = hub.subscribe();
         let relay = AppRelay::bind(hub, signed_in("gw|acme", "me")).expect("bind");
+        assert!(relay.app_connected());
         let asking = relay.clone();
         let caller = std::thread::spawn(move || asking.window(read_call("t1"), "gw|acme"));
         let push: Value = serde_json::from_str(&pushes.blocking_recv().expect("the push")).expect("json");

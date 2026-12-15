@@ -93,6 +93,15 @@ pub fn unavailable() -> OrchError {
     )
 }
 
+/// The refusal on a server or a cloud machine when no Nexus app is connected to it: no window can take the command.
+pub fn app_away() -> OrchError {
+    OrchError::new(
+        OrchCode::UiUnavailable,
+        "The Nexus app is not connected to this machine. Ask the person to open Nexus on their computer, or do it \
+         without the window.",
+    )
+}
+
 /// A window's answer as it travels back over the app's connection: `{"ok": result}` or `{"error": {code, message}}`.
 pub fn to_reply(answer: &Result<Value, OrchError>) -> Value {
     match answer {
