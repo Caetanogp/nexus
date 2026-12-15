@@ -15,11 +15,10 @@ use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use nexus_desktop_code_view::nav::NavView as _;
+use nexus_desktop_code_view::rows;
 pub(super) use nexus_desktop_composer::message_actions::{MessageAction, action_now, can_act_on};
-pub(super) use nexus_desktop_composer::tool_rows::{
-    ASK_TO_FIX, ask_line, ask_verb, fix_request, step_row, tool_mark, tool_row,
-};
-pub(super) use nexus_desktop_composer::transcript_lines::{error_row, notice_row, output_box, with_copy, working_line};
+pub(super) use nexus_desktop_composer::tool_rows::{ask_line, ask_verb, fix_request, step_row, tool_mark, tool_row};
+pub(super) use nexus_desktop_composer::transcript_lines::{error_row, notice_row, with_copy, working_line};
 pub(super) use nexus_desktop_composer::user_message::{shown_text, user_bubble, user_prompt};
 pub(super) use nexus_desktop_sessions::now_line::{
     Now, now_doing, now_line, setup_running, start_words, thought_summary, turn_seed,
@@ -50,7 +49,6 @@ use crate::code_run::NewSession;
 use crate::motion;
 use crate::pages::PageId;
 use crate::palette::Palette;
-use nexus_workbench::crew_fold::AgentStatus;
 
 /// How often the working line's elapsed time moves.
 pub(super) const WORKING_TICK: Duration = Duration::from_secs(1);
@@ -1968,139 +1966,28 @@ impl Workspace {
         cx.notify();
     }
 
-    /// A sub-agent's row (`tool-view.tsx`'s `AgentRow`): how it stands, what it does, its type or what it does now,
-    /// and its steps. A click opens it to what it did, or folds it to this one line.
-    fn render_agent(
-        &self,
-        row: &AgentRow,
-        open: bool,
-        palette: Palette,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement + use<> {
-        let call = row.call_id.clone();
-        let inspect = call.clone();
-        let tip: SharedString = [Some(row.title.as_str()), row.role.as_deref(), row.prompt.as_deref()]
-            .into_iter()
-            .flatten()
-            .filter(|line| !line.is_empty())
-            .collect::<Vec<_>>()
-            .join("\n")
-            .into();
-        let title = row
-            .title
-            .lines()
-            .map(str::trim)
-            .find(|line| !line.is_empty())
-            .unwrap_or("Sub-agent")
-            .to_string();
-        let row_id: SharedString = format!("agent-{}", row.call_id).into();
-        let inspect_id: SharedString = format!("inspect-agent-{}", row.call_id).into();
-        h_flex()
-            .id(row_id)
-            .w_full()
-            .min_h(px(28.))
-            .px(px(8.))
-            .mx(px(-8.))
-            .gap(px(8.))
-            .rounded(px(8.))
-            .text_size(px(13.))
-            .cursor_pointer()
-            .hover(|style| style.bg(palette.hover))
-            .child(if row.policy.is_some() {
-                glyph(Lucide::ShieldOff, palette.faint).into_any_element()
-            } else {
-                super::crew_line::mark_view(row.mark(), palette)
-            })
-            .when(row.policy.is_some(), |line| {
-                line.child(
-                    div()
-                        .flex_none()
-                        .whitespace_nowrap()
-                        .text_color(palette.faint)
-                        .child("Blocked"),
-                )
-            })
-            .child(
-                div()
-                    .min_w(px(0.))
-                    .truncate()
-                    .text_color(palette.foreground)
-                    .child(title),
-            )
-            .when(row.status == AgentStatus::Needs, |line| {
-                line.child(
-                    div()
-                        .flex_none()
-                        .whitespace_nowrap()
-                        .text_color(palette.foreground)
-                        .child(row.state_word()),
-                )
-            })
-            .when(row.status == AgentStatus::Stopped, |line| {
-                line.child(
-                    div()
-                        .flex_none()
-                        .whitespace_nowrap()
-                        .text_color(palette.faint)
-                        .child(row.state_word()),
-                )
-            })
-            .child(
-                div()
-                    .flex_1()
-                    .min_w(px(0.))
-                    .truncate()
-                    .text_color(palette.faint)
-                    .child(row.aside().unwrap_or_default().to_string()),
-            )
-            .when_some(row.meta(), |line, meta| {
-                line.child(
-                    div()
-                        .flex_none()
-                        .whitespace_nowrap()
-                        .text_color(palette.faint)
-                        .child(meta),
-                )
-            })
-            .when(row.status == AgentStatus::Failed && row.policy.is_none(), |line| {
-                line.child(
-                    div()
-                        .flex_none()
-                        .whitespace_nowrap()
-                        .text_color(palette.status_failed)
-                        .child(row.state_word()),
-                )
-            })
-            .child(
-                div()
-                    .id(inspect_id)
-                    .flex_none()
-                    .whitespace_nowrap()
-                    .px(px(8.))
-                    .py(px(4.))
-                    .rounded(px(8.))
-                    .text_color(palette.muted)
-                    .cursor_pointer()
-                    .hover(|s| s.bg(palette.selected))
-                    .child("Open")
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        cx.stop_propagation();
-                        this.inspect_subagent(inspect.clone(), window, cx);
-                    })),
-            )
-            .child(super::disclosure("disclosure", open, palette.faint))
-            .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
-            .on_click(cx.listener(move |this, _, _, cx| {
+    /// A sub-agent's row ([`rows::agent_row`]): Open inspects it, a click folds or opens it.
+    fn render_agent(&self, row: &AgentRow, open: bool, palette: Palette, cx: &mut Context<Self>) -> Stateful<Div> {
+        let (call, inspect) = (row.call_id.clone(), row.call_id.clone());
+        rows::agent_row(
+            row,
+            open,
+            super::crew_line::mark_view(row.mark(), palette),
+            palette,
+            cx.listener(move |this, _, window, cx| {
+                cx.stop_propagation();
+                this.inspect_subagent(inspect.clone(), window, cx);
+            }),
+            cx.listener(move |this, _, _, cx| {
                 if let View::Code(view) = &mut this.view {
                     view.toggle_agent(&call);
                     cx.notify();
                 }
-            }))
+            }),
+        )
     }
 
-    /// A tool call that failed: a red ✕ in place of its icon, its words as any call's, and "Failed" after them in the
-    /// row's tone (red is only the ✕, TR-W8). A click opens the error under the row (`tool-row.tsx` expands a call to
-    /// its output), with the canon's ways on: Ask the agent to fix it, and Copy error (TR-M4).
+    /// A failed tool call ([`rows::failed_tool`]): a click opens its error, and Ask to fix messages the agent.
     #[allow(clippy::too_many_arguments)]
     fn render_failed_tool(
         &self,
@@ -2112,79 +1999,35 @@ impl Workspace {
         open: bool,
         palette: Palette,
         cx: &mut Context<Self>,
-    ) -> impl IntoElement + use<> {
-        let row = tool_row(
-            ("tool", ix),
-            glyph(Lucide::CircleX, palette.status_failed),
-            name,
-            summary,
-            false,
-            palette,
-        )
-        .child(
-            div()
-                .flex_none()
-                .text_size(px(13.))
-                .text_color(palette.muted)
-                .child("Failed"),
-        );
-        let fix = fix_request(name, summary, error);
-        let area = SharedString::from(format!("tool-error-{call_id}"));
-        // With no error text there is nothing to open: no chevron, no pointer.
-        let call_id = call_id.to_string();
-        let row = if error.is_empty() {
-            row.into_any_element()
-        } else {
-            row.cursor_pointer()
-                .child(super::disclosure("disclosure", open, palette.faint))
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    if let View::Code(view) = &mut this.view {
-                        if !view.open_errors.remove(&call_id) {
-                            view.open_errors.insert(call_id.clone());
-                        }
-                        cx.notify();
-                    }
-                }))
-                .into_any_element()
+    ) -> AnyElement {
+        let marks = match (&self.view, open) {
+            (View::Code(view), true) => view.find_marks_in(ix, super::code_find::Part::ToolOutput, error),
+            _ => Vec::new(),
         };
-        let shown = open && !error.is_empty();
-        let body = shown.then(|| {
-            let copy = error.to_string();
-            v_flex()
-                .w_full()
-                .pt(px(4.))
-                .gap(px(4.))
-                .child(
-                    output_box(palette).child(StyledText::new(error.to_string()).with_highlights(match &self.view {
-                        View::Code(view) => view.find_marks_in(ix, super::code_find::Part::ToolOutput, error),
-                        _ => Vec::new(),
-                    })),
-                )
-                .child(
-                    h_flex()
-                        .gap(px(6.))
-                        .when(crate::canon_preview::transcript_actions(), |row| {
-                            row.child(
-                                super::code_dock::action_button(("fix-step", ix), None, ASK_TO_FIX, false, palette)
-                                    .border_1()
-                                    .border_color(palette.border)
-                                    .on_click(cx.listener(move |this, _, _, cx| this.ask_to_fix(fix.clone(), cx))),
-                            )
-                        })
-                        .child(
-                            super::code_dock::action_button(("copy-error", ix), None, "Copy error", false, palette)
-                                .on_click(move |_, _, cx| {
-                                    cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()))
-                                }),
-                        ),
-                )
-                .into_any_element()
-        });
-        // The error unfolds and folds over `COLLAPSE`, as the chevron turns (`motion/reveal.rs`).
-        v_flex()
-            .w_full()
-            .child(row)
-            .child(crate::motion::reveal(area, shown, body))
+        let fix = fix_request(name, summary, error);
+        let call = call_id.to_string();
+        rows::failed_tool(
+            rows::FailedTool {
+                ix,
+                call_id,
+                name,
+                summary,
+                error,
+                open,
+                marks,
+            },
+            palette,
+            cx.listener(move |this, _, _, cx| {
+                if let View::Code(view) = &mut this.view {
+                    if !view.open_errors.remove(&call) {
+                        view.open_errors.insert(call.clone());
+                    }
+                    cx.notify();
+                }
+            }),
+            crate::canon_preview::transcript_actions()
+                .then(|| cx.listener(move |this, _, _, cx| this.ask_to_fix(fix.clone(), cx))),
+        )
     }
 
     /// Ask the agent to fix a failed step: a message to the session, which waits behind a running turn.
@@ -2509,7 +2352,13 @@ impl Workspace {
                 // An agent that is missing or signed out is setup: its line installs or signs it in, then starts again.
                 tail.push(match crate::setup::agent::gap(&error) {
                     Some(gap) => self.render_start_setup(&view.id, pending.new.agent, gap, palette, cx),
-                    None => self.render_start_failed(error, palette, cx).into_any_element(),
+                    None => rows::start_failed(
+                        error,
+                        palette,
+                        cx.listener(|this, _, window, cx| this.retry_pending(window, cx)),
+                        cx.listener(|this, _, window, cx| this.edit_pending(window, cx)),
+                    )
+                    .into_any_element(),
                 });
             }
         }
@@ -2610,52 +2459,6 @@ impl Workspace {
                 ),
             )
             .into_any_element()
-    }
-
-    /// A session that could not start: why, with Copy, then Try again and Edit.
-    fn render_start_failed(&self, error: SharedString, palette: Palette, cx: &mut Context<Self>) -> impl IntoElement {
-        let action = |id: &'static str, label: &'static str| {
-            div()
-                .id(id)
-                .px(px(10.))
-                .py(px(4.))
-                .rounded(px(6.))
-                .border_1()
-                .border_color(palette.border)
-                .text_size(px(13.))
-                .text_color(palette.foreground)
-                .cursor_pointer()
-                .hover(|style| style.bg(palette.hover))
-                .child(label)
-        };
-        v_flex()
-            .gap(px(10.))
-            .px(px(14.))
-            .py(px(12.))
-            .rounded(px(12.))
-            .border_1()
-            .border_color(palette.border)
-            .child(
-                h_flex()
-                    .gap(px(8.))
-                    .text_sm()
-                    .text_color(palette.destructive)
-                    .child(glyph(Lucide::CircleAlert, palette.destructive))
-                    .child(div().flex_1().min_w(px(0.)).child(error.clone()))
-                    .child(super::code_block::copy_button(error, palette)),
-            )
-            .child(
-                h_flex()
-                    .gap(px(8.))
-                    .child(
-                        action("start-retry", "Try again")
-                            .on_click(cx.listener(|this, _, window, cx| this.retry_pending(window, cx))),
-                    )
-                    .child(
-                        action("start-edit", "Edit")
-                            .on_click(cx.listener(|this, _, window, cx| this.edit_pending(window, cx))),
-                    ),
-            )
     }
 
     /// Under the session: its cloud machine's line while it comes up, then the dock.
