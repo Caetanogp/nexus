@@ -24,6 +24,7 @@ fn login(agent: SessionAgent, account: Option<&str>, email: &str, signed_in: boo
         limits: vec![],
         resets: None,
         error: None,
+        no_reading: None,
         google_cloud: false,
         unavailable: false,
         source: nexus_workbench::plans::PlanSource::Live,

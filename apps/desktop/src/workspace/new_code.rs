@@ -3379,6 +3379,7 @@ mod tests {
             ],
             resets: None,
             error: None,
+            no_reading: None,
             google_cloud: false,
             unavailable: false,
             source: nexus_workbench::plans::PlanSource::Live,

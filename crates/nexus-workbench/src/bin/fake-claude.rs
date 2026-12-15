@@ -276,7 +276,11 @@ fn main() {
     }
     let args: Vec<String> = std::env::args().collect();
     if args.get(1).map(String::as_str) == Some("auth") && args.get(2).map(String::as_str) == Some("status") {
-        out(json!({"loggedIn": true, "authMethod": "claude.ai", "subscriptionType": "max"}));
+        let status = std::env::var("FAKE_CLAUDE_AUTH_STATUS")
+            .ok()
+            .map(|status| serde_json::from_str(&status).expect("Claude auth status fixture"))
+            .unwrap_or_else(|| json!({"loggedIn": true, "authMethod": "claude.ai", "subscriptionType": "max"}));
+        out(status);
         return;
     }
     record_launch(&args);
