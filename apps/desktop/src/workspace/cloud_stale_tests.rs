@@ -32,6 +32,7 @@ fn account(claude: bool, github: bool) -> CloudAccount {
             connected: github,
             user: None,
             saved_at: None,
+            via: github.then(|| "connector".into()),
         },
     }
 }
@@ -142,6 +143,7 @@ fn the_saved_account_is_the_one_the_card_shows(cx: &mut TestAppContext) {
             connected: true,
             user: Some("octocat".into()),
             saved_at: Some(1),
+            via: Some("local".into()),
         },
         ..account(true, true)
     };

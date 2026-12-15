@@ -1,6 +1,7 @@
 //! Settings › Cloud, as the Nexus app's `cloud-settings.tsx`: the two sign-ins every new cloud session's machine gets
-//! from this computer, as a checklist (Claude: a setup token pasted; GitHub: this computer's own `gh` sign-in, or
-//! GitHub's device code on a running machine), and one line counting the person's cloud sessions, running and asleep.
+//! from this computer, as a checklist (Claude: a setup token pasted; GitHub: the person's GitHub connector, this
+//! computer's own `gh` sign-in, or GitHub's device code on a running machine), and one line counting the person's cloud
+//! sessions, running and asleep.
 //! Nexus holds the provider account, so there is no provider key and no machine to make here: a machine starts with
 //! its session. Once both steps are done, a line says so with a way to start a session. When this Nexus offers no
 //! cloud machines to the person, one line says why instead.
@@ -613,8 +614,10 @@ impl CloudPage {
     fn render_github(&self, account: &CloudAccount, palette: Palette, cx: &mut Context<Self>) -> Div {
         let github = &account.github;
         if github.connected {
-            let mut summary = format!("Signed in as @{}", github.user.clone().unwrap_or_else(|| "you".into()));
-            if let Some(at) = github.saved_at {
+            // A person who connected the GitHub connector keeps no sign-in here: Remove has nothing to forget.
+            let connector = github.via.as_deref() == Some("connector");
+            let mut summary = words::github_step_line(github.user.as_deref(), github.via.as_deref());
+            if let Some(at) = github.saved_at.filter(|_| !connector) {
                 summary.push_str(&format!(" · saved {}", short_date(at, now_ms())));
             }
             summary.push_str(". Pushes and pull requests are yours.");
@@ -629,7 +632,9 @@ impl CloudPage {
                     self.button("cloud-github-local", local, false, palette)
                         .on_click(cx.listener(|this, _, _, cx| this.use_local_github(cx))),
                 )
-                .child(self.remove_button(Secret::Github, palette, cx));
+                .when(!connector, |actions| {
+                    actions.child(self.remove_button(Secret::Github, palette, cx))
+                });
             return v_flex()
                 .child(Self::step(
                     2,

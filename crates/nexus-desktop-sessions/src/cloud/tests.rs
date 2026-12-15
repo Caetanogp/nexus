@@ -1177,6 +1177,43 @@ fn the_setup_the_repositories_and_the_endings_read_as_in_the_nexus_app() {
     );
 }
 
+/// The GitHub step is done once the person connected the `github` connector: no token is kept on this computer, and
+/// Settings › Cloud says where the sign-in lives.
+#[tokio::test]
+async fn a_person_who_connected_the_github_connector_has_the_github_step_done() {
+    let dir = Scratch::new("github-step");
+    let (_boat, gateway) = rig().await;
+    gateway.set_connections(vec![serde_json::json!({
+        "connector": "github", "scope": "user", "account": "a1", "name": "ada", "status": "active"
+    })]);
+    let (_machines, _env, cloud, _host) = device(dir.path(), &gateway, LAPTOP);
+    let account = cloud.account().await.github;
+    assert!(account.connected, "the connection alone connects it");
+    assert_eq!(
+        words::github_step_line(account.user.as_deref(), account.via.as_deref()),
+        "Connected through the GitHub connector as @ada"
+    );
+    let start = words::Start {
+        via: Via::Nexus,
+        repository: true,
+    };
+    assert_eq!(
+        words::missing(SessionAgent::Codex, start, false, account.connected),
+        vec![],
+        "a start with a repository needs no GitHub step"
+    );
+    // A sign-in this computer saved reads as it always did.
+    assert_eq!(
+        words::github_step_line(Some("octo"), Some("local")),
+        "Signed in as @octo"
+    );
+    assert_eq!(
+        words::github_step_line(None, Some("connector")),
+        "Connected through the GitHub connector"
+    );
+    assert_eq!(words::github_step_line(None, None), "Signed in");
+}
+
 /// The setup card asks only for the sign-ins this start needs: Claude when the person's own plan sends its token to the
 /// machine, GitHub when the start has a repository.
 #[test]

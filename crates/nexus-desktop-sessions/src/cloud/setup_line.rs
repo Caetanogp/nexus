@@ -130,6 +130,7 @@ mod tests {
                 connected: false,
                 user: None,
                 saved_at: None,
+                via: None,
             },
         }
     }

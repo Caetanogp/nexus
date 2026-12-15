@@ -31,6 +31,7 @@ fn cloud_account(reason: Option<&str>) -> CloudAccount {
             connected: false,
             user: None,
             saved_at: None,
+            via: None,
         },
     }
 }
