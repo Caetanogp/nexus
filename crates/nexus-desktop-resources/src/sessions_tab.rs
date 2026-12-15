@@ -3,6 +3,7 @@
 
 use std::collections::HashMap;
 
+use gpui_kit::AnimationExt as _;
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::{h_flex, v_flex};
@@ -14,6 +15,7 @@ use gpui_kit::{
 use nexus_desktop_ui::buttons::glyph;
 use nexus_desktop_ui::format::{ago_compact, disk_size};
 use nexus_desktop_ui::menu::{MenuTrigger as _, menu_box, menu_divider, menu_item_hover, menu_row};
+use nexus_desktop_ui::motion;
 use nexus_desktop_ui::palette::Palette;
 use nexus_desktop_ui::tokens::radius;
 
@@ -412,7 +414,7 @@ impl ResourcesPage {
                             .child(line.detail.clone()),
                     ),
             )
-            .child(state_cell(line.state, palette))
+            .child(state_cell(&id, line.state, cx.reduce_motion(), palette))
             .child(num(percent(cpu), cpu.round() <= 0., CPU_W))
             .child(num(
                 memory(u64::from(line.usage.rss_mb)),
@@ -708,7 +710,7 @@ fn render_figures(figures: Figures, palette: Palette) -> impl IntoElement {
 }
 
 /// The State column: the live mark and the words.
-fn state_cell(state: State, palette: Palette) -> impl IntoElement {
+fn state_cell(id: &str, state: State, still: bool, palette: Palette) -> impl IntoElement {
     h_flex()
         .w(px(STATE_W))
         .flex_none()
@@ -720,17 +722,29 @@ fn state_cell(state: State, palette: Palette) -> impl IntoElement {
         } else {
             palette.muted
         })
-        .child(state_dot(state, palette))
+        .child(state_dot(format!("resources-dot-{id}"), state, still, palette))
         .child(div().truncate().child(state.label()))
 }
 
-/// The live mark: filled while working, a ring while loaded, a faint ring after.
-pub(crate) fn state_dot(state: State, palette: Palette) -> gpui_kit::Div {
+/// The live mark: filled while working, a ring while loaded, a faint ring after. A working dot breathes over `PULSE`
+/// (board X1); `still` (less motion) holds it.
+pub(crate) fn state_dot(id: impl Into<SharedString>, state: State, still: bool, palette: Palette) -> AnyElement {
     let dot = div().size(px(7.)).flex_none().rounded(px(4.));
     match state {
-        State::Working => dot.bg(palette.strong),
-        State::Loaded(_) => dot.border_1().border_color(palette.icon),
-        State::Stopped | State::Archived => dot.border_1().border_color(palette.border),
+        State::Working if !still => dot
+            .bg(palette.strong)
+            .with_animation(
+                gpui_kit::ElementId::Name(id.into()),
+                gpui_kit::Animation::new(motion::PULSE)
+                    .repeat()
+                    .with_max_fps(motion::LOOP_FPS)
+                    .with_easing(gpui_kit::pulsating_between(0.62, 1.)),
+                |dot, delta| dot.opacity(delta),
+            )
+            .into_any_element(),
+        State::Working => dot.bg(palette.strong).into_any_element(),
+        State::Loaded(_) => dot.border_1().border_color(palette.icon).into_any_element(),
+        State::Stopped | State::Archived => dot.border_1().border_color(palette.border).into_any_element(),
     }
 }
 

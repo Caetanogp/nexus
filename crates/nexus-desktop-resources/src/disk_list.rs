@@ -185,6 +185,7 @@ impl ResourcesPage {
             .as_ref()
             .and_then(|id| self.sessions.iter().find(|each| &each.id == id));
         let state = session.map(|session| State::of(session, &self.holds));
+        let still = cx.reduce_motion();
         let title = session
             .map(|session| session.title.clone())
             .or_else(|| row.listed.title.clone());
@@ -270,7 +271,9 @@ impl ResourcesPage {
                     .gap(px(8.))
                     .text_size(px(12.5))
                     .text_color(palette.muted)
-                    .when_some(state, |cell, state| cell.child(state_dot(state, palette)))
+                    .when_some(state, |cell, state| {
+                        cell.child(state_dot(format!("resources-wt-dot-{path}"), state, still, palette))
+                    })
                     .child(div().truncate().child(title.unwrap_or_else(|| "No session".into()))),
             )
             .child(size)

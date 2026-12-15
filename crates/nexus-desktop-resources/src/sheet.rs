@@ -7,9 +7,13 @@ use std::collections::HashSet;
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::*;
-use gpui_kit::{AnyElement, App, Context, FontWeight, Hsla, SharedString, div, px, relative};
+use gpui_kit::{
+    Animation, AnimationExt as _, AnyElement, App, Context, ElementId, FontWeight, Hsla, SharedString, div, px,
+    relative,
+};
 use nexus_desktop_ui::buttons::{disclosure, glyph};
 use nexus_desktop_ui::format::disk_size;
+use nexus_desktop_ui::motion;
 use nexus_desktop_ui::palette::Palette;
 use nexus_desktop_ui::tokens::radius;
 use nexus_resources::breakdown::{Breakdown, Group, Item, Metric, Part};
@@ -51,6 +55,7 @@ fn part_index(part: Part) -> usize {
 impl ResourcesPage {
     pub(crate) fn open_sheet(&mut self, id: &str, cx: &mut Context<Self>) {
         let metric = self.sheet.as_ref().map(|sheet| sheet.metric).unwrap_or_default();
+        self.sheet_leaving = None;
         self.sheet = Some(Sheet {
             id: id.to_string(),
             metric,
@@ -60,10 +65,22 @@ impl ResourcesPage {
         cx.notify();
     }
 
+    /// Esc or ✕: the sheet fades out over `UI_EXIT`, with no slide (board X2). Less motion takes it away at once.
     pub(crate) fn close_sheet(&mut self, cx: &mut Context<Self>) {
-        if self.sheet.take().is_some() {
-            cx.notify();
+        let Some(sheet) = self.sheet.take() else { return };
+        if !cx.reduce_motion() {
+            self.sheet_leaving = Some(sheet);
+            cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(motion::UI_EXIT).await;
+                this.update(cx, |this, cx| {
+                    this.sheet_leaving = None;
+                    cx.notify();
+                })
+                .ok();
+            })
+            .detach();
         }
+        cx.notify();
     }
 
     /// ↑ ↓: the sheet moves to the session before or after in the list.
@@ -123,9 +140,40 @@ impl ResourcesPage {
         .detach();
     }
 
-    /// The sheet, when one is open and its session is still listed.
+    /// The sheet, when one is open and its session is still listed, or the one fading out.
     pub(crate) fn render_sheet(&self, palette: Palette, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let sheet = self.sheet.clone()?;
+        let still = cx.reduce_motion();
+        if let Some(sheet) = self.sheet.clone() {
+            let id = sheet.id.clone();
+            let content = self.render_sheet_content(sheet, palette, cx)?;
+            // ↑ ↓ change the session: its content fades in over `HOVER`, the sheet stays.
+            let content = content.with_animation(
+                ElementId::Name(format!("resources-sheet-body-{id}").into()),
+                Animation::new(motion::HOVER).with_easing(motion::standard),
+                |content, delta| content.opacity(delta),
+            );
+            // It slides 16 px in from the right as it fades in, over `PANEL`.
+            let panel = if still {
+                sheet_panel(palette).child(content).into_any_element()
+            } else {
+                motion::slide_in(sheet_panel(palette).child(content), "resources-sheet-in").into_any_element()
+            };
+            return Some(sheet_frame("resources-sheet").child(panel).into_any_element());
+        }
+        let leaving = self.sheet_leaving.clone()?;
+        let content = self.render_sheet_content(leaving, palette, cx)?;
+        Some(
+            sheet_frame("resources-sheet-leaving")
+                .child(sheet_panel(palette).child(content).with_animation(
+                    "resources-sheet-out",
+                    Animation::new(motion::UI_EXIT).with_easing(motion::ease_out),
+                    |panel, delta| panel.opacity(1. - delta),
+                ))
+                .into_any_element(),
+        )
+    }
+
+    fn render_sheet_content(&self, sheet: Sheet, palette: Palette, cx: &mut Context<Self>) -> Option<gpui_kit::Div> {
         let row = self.sessions.iter().find(|row| row.id == sheet.id)?.clone();
         let state = State::of(&row, &self.holds);
         let sampling = self.sampling.read(cx);
@@ -153,19 +201,6 @@ impl ResourcesPage {
         };
         Some(
             v_flex()
-                .id("resources-sheet")
-                .debug_selector(|| "resources-sheet".into())
-                .occlude()
-                .absolute()
-                .top_0()
-                .right_0()
-                .bottom_0()
-                .w(px(SHEET_W))
-                .bg(palette.pop)
-                .border_l_1()
-                .border_color(palette.border)
-                .overflow_y_scroll()
-                .p(px(20.))
                 .gap(px(16.))
                 .child(self.render_sheet_top(&row, palette, cx))
                 .child(self.render_sheet_actions(&row, state, palette, cx))
@@ -180,8 +215,7 @@ impl ResourcesPage {
                         .line_height(px(17.))
                         .text_color(palette.faint)
                         .child(sheet_rules::foot(sheet.metric, cpus)),
-                )
-                .into_any_element(),
+                ),
         )
     }
 
@@ -284,7 +318,12 @@ impl ResourcesPage {
                     } else {
                         palette.muted
                     })
-                    .child(crate::sessions_tab::state_dot(state, palette))
+                    .child(crate::sessions_tab::state_dot(
+                        format!("resources-sheet-dot-{}", row.id),
+                        state,
+                        cx.reduce_motion(),
+                        palette,
+                    ))
                     .child(div().truncate().child(words)),
             )
             .child(
@@ -683,6 +722,32 @@ impl ResourcesPage {
                     }),
             )
     }
+}
+
+/// The sheet's place over the right side of the page. It holds the panel, which moves inside it.
+fn sheet_frame(id: &'static str) -> gpui_kit::Stateful<gpui_kit::Div> {
+    div()
+        .id(id)
+        .debug_selector(move || id.to_string())
+        .occlude()
+        .absolute()
+        .top_0()
+        .right_0()
+        .bottom_0()
+        .w(px(SHEET_W))
+        .overflow_hidden()
+}
+
+/// The sheet's surface: it scrolls.
+fn sheet_panel(palette: Palette) -> gpui_kit::Stateful<gpui_kit::Div> {
+    div()
+        .id("resources-sheet-panel")
+        .size_full()
+        .bg(palette.pop)
+        .border_l_1()
+        .border_color(palette.border)
+        .overflow_y_scroll()
+        .p(px(20.))
 }
 
 /// The metric switch across the sheet's width.

@@ -34,6 +34,8 @@ mod bulk_tests;
 #[cfg(test)]
 mod disk_tab_tests;
 #[cfg(test)]
+mod motion_tests;
+#[cfg(test)]
 mod page_tests;
 #[cfg(test)]
 mod sessions_tab_tests;

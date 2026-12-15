@@ -46,6 +46,10 @@ pub struct ResourcesPage {
     pub(crate) sessions_ui: crate::sessions_tab::SessionsUi,
     /// The session sheet, when one is open.
     pub(crate) sheet: Option<crate::sheet::Sheet>,
+    /// The sheet that just closed, while it fades out.
+    pub(crate) sheet_leaving: Option<crate::sheet::Sheet>,
+    /// The bulk bar's last selection, while the bar fades out.
+    pub(crate) bar_leaving: Option<crate::selection::Selection>,
     /// The Disk tab's sort, menus and picked worktrees.
     pub(crate) disk_ui: crate::disk_tab::DiskUi,
     /// The "Free disk" confirmation, open or running.
@@ -92,6 +96,8 @@ impl ResourcesPage {
             sessions: Vec::new(),
             sessions_ui: Default::default(),
             sheet: None,
+            sheet_leaving: None,
+            bar_leaving: None,
             disk_ui: Default::default(),
             freeing: None,
             freed: None,
