@@ -280,11 +280,21 @@ impl Render for ResourcesPage {
             Tab::Sessions => self.render_sessions(palette, window, cx),
             Tab::Disk => self.render_disk(palette, window, cx),
         };
+        let bulk = (self.tab == Tab::Sessions)
+            .then(|| self.render_bulk_bar(palette, cx))
+            .flatten();
         v_flex()
             .id("resources-page")
             .debug_selector(|| "resources-page".into())
             .key_context("ResourcesPage")
             .track_focus(&self.focus)
+            // Esc clears the picked rows, as the bulk bar's ✕.
+            .on_key_down(cx.listener(|this, event: &gpui_kit::KeyDownEvent, _, cx| {
+                if event.keystroke.key == "escape" && !this.sessions_ui.selection.is_empty() {
+                    cx.stop_propagation();
+                    this.clear_selection(cx);
+                }
+            }))
             .size_full()
             .min_w(px(0.))
             .text_color(palette.foreground)
@@ -298,5 +308,6 @@ impl Render for ResourcesPage {
                     .overflow_y_scroll()
                     .child(div().px(px(GUTTER)).pt(px(24.)).pb(px(40.)).child(body)),
             )
+            .children(bulk)
     }
 }

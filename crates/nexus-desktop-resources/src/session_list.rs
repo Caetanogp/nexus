@@ -288,6 +288,15 @@ pub fn figures(rows: &[SessionRow], lines: &[Line], memory_total_mb: u64, cpu: O
     }
 }
 
+/// A number of megabytes as the page shows it: "2.1 GB", "940 MB", "0".
+pub fn memory_words(mb: u64) -> String {
+    if mb == 0 {
+        "0".into()
+    } else {
+        nexus_desktop_ui::format::disk_size(mb * 1024 * 1024)
+    }
+}
+
 /// A whole percent: "38%", and "0%" for nothing.
 pub fn percent(value: f32) -> String {
     format!("{}%", value.max(0.).round() as u64)

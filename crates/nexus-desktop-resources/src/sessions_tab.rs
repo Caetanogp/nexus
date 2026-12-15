@@ -18,7 +18,8 @@ use nexus_desktop_ui::palette::Palette;
 use nexus_desktop_ui::tokens::radius;
 
 use crate::page::ResourcesPage;
-use crate::session_list::{self, Figures, Filter, Inputs, Line, Sort, State, percent};
+use crate::selection::Selection;
+use crate::session_list::{self, Figures, Filter, Inputs, Line, Sort, State, memory_words as memory, percent};
 use crate::widgets::empty_state;
 
 /// The footer under the list.
@@ -44,16 +45,11 @@ pub struct SessionsUi {
     pub sort_open: bool,
     /// The session whose ⋯ menu is open.
     pub menu: Option<String>,
+    /// The rows picked for a bulk action (board S3).
+    pub selection: Selection,
+    /// The shown rows' ids, in order, as last drawn: a Shift-click ranges over them.
+    pub shown: Vec<String>,
     _find_changed: Option<Subscription>,
-}
-
-/// A number of megabytes as the list shows it: "2.1 GB", "940 MB", "0".
-pub fn memory(mb: u64) -> String {
-    if mb == 0 {
-        "0".into()
-    } else {
-        disk_size(mb * 1024 * 1024)
-    }
 }
 
 impl ResourcesPage {
@@ -131,6 +127,12 @@ impl ResourcesPage {
         let counts = session_list::counts(&lines);
         let ui = &self.sessions_ui;
         let shown = session_list::shown(lines, ui.filter, &ui.find_text, ui.sort);
+        self.sessions_ui.shown = shown.iter().map(|line| line.row.id.clone()).collect();
+        // Prune against the shown rows, not every listed one: a row the filter or find hides drops out of the pick,
+        // so the bar's count and its Stop and Archive cover only rows the person sees.
+        let ui = &mut self.sessions_ui;
+        let visible: Vec<&str> = ui.shown.iter().map(String::as_str).collect();
+        ui.selection.keep_only(&visible);
         let cores = figures.cores.max(1);
         v_flex()
             .child(render_figures(figures, palette))
@@ -291,6 +293,7 @@ impl ResourcesPage {
             .text_size(px(12.))
             .border_b_1()
             .border_color(palette.border)
+            .child(self.render_header_box(shown, palette, cx))
             .child(head("Session", Some(Sort::Name), None))
             .child(
                 div()
@@ -352,6 +355,8 @@ impl ResourcesPage {
                 .text_color(if zero { palette.faint } else { palette.foreground })
                 .child(text)
         };
+        let picked = self.sessions_ui.selection.has(&id);
+        let picking = !self.sessions_ui.selection.is_empty();
         let cpu = line.usage.cpu / cores as f32;
         let when = if line.state == State::Working {
             "now".to_string()
@@ -369,7 +374,18 @@ impl ResourcesPage {
             .px(px(12.))
             .gap(px(8.))
             .when(ix > 0, |row| row.border_t_1().border_color(palette.border))
+            .group(SharedString::from(format!("resources-row-{id}")))
+            .when(picked, |row| row.bg(palette.hover))
             .hover(|style| style.bg(palette.hover))
+            // With rows picked, a click on a row picks it too, as the sidebar's select mode.
+            .when(picking, |row| {
+                let id = id.clone();
+                row.cursor_pointer()
+                    .on_click(cx.listener(move |this, event: &gpui_kit::ClickEvent, _, cx| {
+                        this.pick(&id, event.modifiers().shift, cx);
+                    }))
+            })
+            .child(self.render_row_box(&id, picked, palette, cx))
             .child(
                 v_flex()
                     .flex_1()
@@ -425,6 +441,7 @@ impl ResourcesPage {
                 acts.child(
                     pill(SharedString::from(format!("resources-stop-{id}")), "Stop", palette).on_click(cx.listener(
                         move |this, _, _, cx| {
+                            cx.stop_propagation();
                             this.host.stop(&id, cx);
                         },
                     )),

@@ -9,17 +9,21 @@
 //! - [`session_rules`]: which sessions the Sessions tab lists; [`session_list`]: each row's state, words, filter and
 //!   sort.
 
+mod bulk;
 pub mod disk_rules;
 pub mod disk_scan;
 mod disk_tab;
 pub mod host;
 pub mod page;
 pub mod sampling;
+pub mod selection;
 pub mod session_list;
 pub mod session_rules;
 mod sessions_tab;
 mod widgets;
 
+#[cfg(test)]
+mod bulk_tests;
 #[cfg(test)]
 mod page_tests;
 #[cfg(test)]
