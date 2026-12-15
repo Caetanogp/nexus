@@ -20,7 +20,10 @@
 //! - macOS: `sandbox-exec` with a Seatbelt profile ([`seatbelt_profile`]): everything allowed, then the closed folders
 //!   denied, then the open ones allowed again.
 //! - Linux: bubblewrap ([`bwrap_args`]): the whole file system bound as it is, an empty tmpfs over each closed folder,
-//!   the open ones bound back. Without a working `bwrap` (not installed, or user namespaces off) the agent runs
+//!   the open ones bound back. The agent gets its own process namespace, so it cannot reach other processes' files
+//!   through `/proc`. Where bwrap cannot make its own process namespace and `/proc`, the agent shares the host's
+//!   ([`Processes::Shared`]): it can then still reach closed folders through other processes, and the app logs it
+//!   once. Without a working `bwrap` (not installed, or user namespaces off) the agent runs
 //!   unsandboxed, and the app logs it once. Landlock is not used: it only grants access below chosen folders, so
 //!   closing `~/.nexus` would mean listing every other entry of the home folder, and closing everything the agent
 //!   creates there later.
@@ -159,12 +162,40 @@ pub fn seatbelt_profile(plan: &Plan) -> String {
     profile
 }
 
-/// bubblewrap's arguments for `plan`, before `--` and the command: the whole file system as it is, an empty tmpfs
-/// over each closed folder, `/dev/null` over each closed file, and each open folder bound back. Only paths that exist
-/// are listed: bubblewrap would make a missing one on the real file system.
-pub fn bwrap_args(plan: &Plan, exists: &dyn Fn(&Path) -> bool) -> Vec<String> {
+/// Which processes a bubblewrap sandbox sees.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Processes {
+    /// Its own process namespace and `/proc`: other processes and their files under `/proc` are out of reach.
+    Own,
+    /// The host's processes and `/proc`, where bwrap could not make its own (some containers). The folder sandbox
+    /// applies, but `/proc` is shared, so the agent can still reach closed folders through other processes.
+    Shared,
+}
+
+/// Which processes a sandbox gets, from the probes: [`Processes::Own`] when `own_works`, else [`Processes::Shared`]
+/// when `shared_works()`, else `None` (no sandbox). `shared_works` runs only when `own_works` is false.
+pub fn choose(own_works: bool, shared_works: impl FnOnce() -> bool) -> Option<Processes> {
+    if own_works {
+        Some(Processes::Own)
+    } else if shared_works() {
+        Some(Processes::Shared)
+    } else {
+        None
+    }
+}
+
+/// bubblewrap's arguments for `plan`, before `--` and the command: the whole file system as it is, the sandbox's own
+/// processes when `processes` is [`Processes::Own`], an empty tmpfs over each closed folder, `/dev/null` over each
+/// closed file, and each open folder bound back. Only paths that exist are listed: bubblewrap would make a missing one
+/// on the real file system.
+pub fn bwrap_args(plan: &Plan, processes: Processes, exists: &dyn Fn(&Path) -> bool) -> Vec<String> {
     let text = |path: &Path| path.to_string_lossy().into_owned();
-    let mut args: Vec<String> = ["--dev-bind", "/", "/", "--die-with-parent"].map(String::from).to_vec();
+    let mut args: Vec<String> = ["--dev-bind", "/", "/"].map(String::from).to_vec();
+    if processes == Processes::Own {
+        // Mount the sandbox's procfs after the root bind so it covers the host's /proc.
+        args.extend(["--unshare-pid", "--proc", "/proc"].map(String::from));
+    }
+    args.push("--die-with-parent".into());
     for dir in plan.closed.iter().filter(|dir| exists(dir)) {
         args.extend(["--tmpfs".into(), text(dir)]);
     }
