@@ -12,6 +12,8 @@ use nexus_client::bots::{Bot, BotOwnerKind, BotRunStatus};
 use nexus_desktop_models::bots::chat::live;
 use nexus_desktop_models::bots::{Bots, BotsEvent, Load, WriteState};
 use nexus_desktop_models::bots_rows::Status;
+use nexus_desktop_models::bots_run_state::{Said, said};
+use nexus_desktop_services::clock::now_ms;
 use nexus_desktop_ui::facet::{Look, facet};
 
 use super::{palette, ui};
@@ -256,7 +258,10 @@ impl BotPage {
                 .py(px(16.))
                 .gap(px(18.))
                 // Oldest at the top, as a conversation reads.
-                .children(chat.cards.iter().rev().map(|card| render_card(bot, card, palette)))
+                .children(chat.cards.iter().rev().map(|card| {
+                    let said = said(bot, card, &chat.cards, now_ms());
+                    render_card(bot, card, said, palette)
+                }))
                 .into_any_element(),
         };
         let ready = chat.ready().is_some();
@@ -292,29 +297,15 @@ impl BotPage {
     }
 }
 
-/// A run's state as its card says it.
-fn run_word(status: BotRunStatus) -> &'static str {
-    match status {
-        BotRunStatus::Queued => "Queued",
-        BotRunStatus::Running => "Working…",
-        BotRunStatus::Done => "Done",
-        BotRunStatus::Failed => "Failed",
-        BotRunStatus::NeedsDecision => "Needs your decision",
-        BotRunStatus::Cancelled => "Cancelled",
-        BotRunStatus::Expired => "Expired",
-        BotRunStatus::Unknown => "Unknown state",
-    }
-}
-
 /// One run: the message that woke it, then the bot's answer line.
-fn render_card(bot: &Bot, card: &RunCard, palette: Palette) -> Div {
+fn render_card(bot: &Bot, card: &RunCard, said: Said, palette: Palette) -> Div {
     let run = &card.run;
     let workers = card
         .sessions
         .iter()
         .filter(|session| session.role == CardRole::Worker)
         .count();
-    let mut facts: Vec<String> = vec![run_word(run.status).into()];
+    let mut facts: Vec<String> = vec![said.word.into()];
     if run.attempt > 1 {
         facts.push(format!("attempt {}", run.attempt));
     }
@@ -326,11 +317,6 @@ fn render_card(bot: &Bot, card: &RunCard, palette: Palette) -> Div {
     if run.trigger_id.is_some() && card.message.is_none() {
         facts.push("from a trigger".into());
     }
-    let answer = run.outcome_line.clone().or_else(|| match run.status {
-        BotRunStatus::Queued => Some("It starts soon.".into()),
-        BotRunStatus::Running => Some("It is working on it.".into()),
-        _ => None,
-    });
     v_flex()
         .gap(px(10.))
         .children(card.message.clone().map(|text| {
@@ -375,7 +361,7 @@ fn render_card(bot: &Bot, card: &RunCard, palette: Palette) -> Div {
                                     row.child(ui::scope_tag(Lucide::Lock, "Read-only", palette))
                                 }),
                         )
-                        .children(answer.map(|line| {
+                        .children(said.line.map(|line| {
                             div()
                                 .text_size(px(13.5))
                                 .text_color(if live(run.status) {

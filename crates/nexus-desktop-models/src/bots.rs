@@ -168,7 +168,7 @@ impl Bots {
     /// Bot `id`'s status, from its newest run once its runs were read.
     pub fn status(&self, id: &str) -> Option<Status> {
         let runs = self.runs.get(id).and_then(Load::ready).map(Vec::as_slice);
-        Some(status(self.bot(id)?, runs))
+        Some(status(self.bot(id)?, runs, nexus_desktop_services::clock::now_ms()))
     }
 
     /// Bot `id`'s runs, newest first ([`Bots::load_runs`]).

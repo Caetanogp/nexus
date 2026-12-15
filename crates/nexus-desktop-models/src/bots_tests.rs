@@ -384,11 +384,26 @@ fn a_failed_newest_run_shows_until_a_later_run_and_a_pause_wins() {
             &json!({ "runs": [{ "id": "r", "botId": "a", "status": status, "queuedAt": "t" }] }),
         )
     };
-    assert_eq!(status(&list[0], Some(&runs("failed"))), Status::Failed);
-    assert_eq!(status(&list[0], Some(&runs("done"))), Status::Idle);
+    assert_eq!(status(&list[0], Some(&runs("failed")), 0), Status::Failed);
+    assert_eq!(status(&list[0], Some(&runs("done")), 0), Status::Idle);
     let mut paused = list[0].clone();
     paused.paused = true;
-    assert!(matches!(status(&paused, Some(&runs("failed"))), Status::Paused(_)));
+    assert!(matches!(status(&paused, Some(&runs("failed")), 0), Status::Paused(_)));
+}
+
+/// A queued run is work about to start only for a while. After that nothing is under way, so nothing spins.
+#[test]
+fn a_queued_run_nothing_starts_is_not_work_under_way() {
+    let list = nexus_client::bots::read_list(&json!({ "bots": [bot("a", "custom", "A")] }));
+    let queued = json!({ "id": "r2", "botId": "a", "status": "queued", "queuedAt": "2026-12-15T10:00:00Z" });
+    let running = json!({ "id": "r1", "botId": "a", "status": "running", "queuedAt": "2026-12-15T09:00:00Z" });
+    let queued_ms = nexus_desktop_services::model::epoch_ms("2026-12-15T10:00:00Z").expect("a time");
+    let late = queued_ms + crate::bots_run_state::SLOW_START_MS;
+    let alone = nexus_client::bots::read_runs(&json!({ "runs": [queued] }));
+    assert_eq!(status(&list[0], Some(&alone), late - 1), Status::Running);
+    assert_eq!(status(&list[0], Some(&alone), late), Status::Idle);
+    let behind = nexus_client::bots::read_runs(&json!({ "runs": [queued, running] }));
+    assert_eq!(status(&list[0], Some(&behind), late), Status::Running);
 }
 
 #[test]

@@ -1,6 +1,7 @@
 //! The plain rules the bots screens draw with: the sidebar's order, a bot's status line, and the New bot form's checks.
 //! No state and no Gateway: the [`Bots`](super::bots::Bots) model and the views call these.
 
+use crate::bots_run_state::overdue;
 use nexus_client::bot_triggers::BotTriggerRequest;
 use nexus_client::bots::{
     Bot, BotAudience, BotOwnerKind, BotPauseReason, BotPays, BotRun, BotRunStatus, BotRunsOn, CreateBotRequest,
@@ -52,7 +53,7 @@ impl Sidebar<'_> {
 pub enum Status {
     /// On, with no run under way.
     Idle,
-    /// Its newest run is queued or running.
+    /// A run is going, or its newest one is about to start.
     Running,
     /// Its newest run waits for the owner's decision.
     NeedsDecision,
@@ -63,12 +64,16 @@ pub enum Status {
 }
 
 /// The status of `bot`, from its newest run when its runs were read (`runs` is newest first, as Gateway sends it).
-/// A pause wins over any run.
-pub fn status(bot: &Bot, runs: Option<&[BotRun]>) -> Status {
+/// A pause wins over any run. A queued run that nothing has started for a while is not work under way ([`overdue`]).
+pub fn status(bot: &Bot, runs: Option<&[BotRun]>, now_ms: i64) -> Status {
     if bot.paused {
         return Status::Paused(bot.paused_reason.unwrap_or(BotPauseReason::Unknown));
     }
-    match runs.and_then(|runs| runs.first()).map(|run| run.status) {
+    let runs = runs.unwrap_or_default();
+    if runs.iter().any(|run| run.status == BotRunStatus::Running) {
+        return Status::Running;
+    }
+    match runs.first().filter(|run| !overdue(run, now_ms)).map(|run| run.status) {
         Some(BotRunStatus::Queued | BotRunStatus::Running) => Status::Running,
         Some(BotRunStatus::NeedsDecision) => Status::NeedsDecision,
         Some(BotRunStatus::Failed) => Status::Failed,
