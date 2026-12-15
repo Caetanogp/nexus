@@ -38,6 +38,9 @@ pub struct ComposerState {
     /// A line over the text: a failed send, a budget, a bad attachment, or what this build lacks.
     pub note: Option<SharedString>,
     pub layout: ComposerLayout,
+    /// The one-line composer has stacked: its text wrapped, so the text takes the whole box and the buttons a row
+    /// under it, until the text is empty again (`composer_parts::line_stacks`).
+    pub stacked: bool,
     /// Which conversation the composer serves, by the times it changed hands (`reset_chat`): the id of the rows over
     /// its text, so each conversation's rows draw at rest when it opens and animate only for its own changes.
     pub owner: u64,
@@ -75,6 +78,9 @@ impl ComposerState {
                     } => cx.emit(ComposerEvent::Send { now: *secondary }),
                     InputEvent::Change => {
                         this.empty = state.read(cx).value().trim().is_empty();
+                        if this.empty {
+                            this.stacked = false;
+                        }
                         cx.notify();
                         cx.emit(ComposerEvent::Edited);
                     }
@@ -87,6 +93,7 @@ impl ComposerState {
             focused: false,
             note: None,
             layout: ComposerLayout::default(),
+            stacked: false,
             owner: 0,
             placeholder: crate::PLACEHOLDER.into(),
             attaching: 0,

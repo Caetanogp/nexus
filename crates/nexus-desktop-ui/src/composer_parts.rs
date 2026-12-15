@@ -174,6 +174,50 @@ pub fn composer_line_tools() -> Div {
     h_flex().flex_none().gap(px(4.)).pb(px(LINE_TOOL_LIFT))
 }
 
+/// The tallest the line's text is while it holds one line: the text area's 8px above and under a 21.75px line, with
+/// room for rounding. Taller, the text has wrapped.
+pub const ONE_LINE_TEXT: f32 = 44.;
+
+/// Whether the one-line composer stacks: the text across the whole box, its buttons on a row under it. It stacks once
+/// the text wraps past one line (`text_height` over [`ONE_LINE_TEXT`]), and stays stacked until the text is empty: the
+/// stacked text is wider, so it may fit one line again, and the box must not flip back and forth as the person types.
+pub fn line_stacks(stacked: bool, empty: bool, text_height: f32) -> bool {
+    !empty && (stacked || text_height > ONE_LINE_TEXT)
+}
+
+/// The stacked composer (`line_stacks`): the text across the whole box, then [`composer_stack_row`].
+pub fn composer_stack() -> Div {
+    v_flex()
+        .debug_selector(|| "composer-stacked".into())
+        .w_full()
+        .pt(px(3.))
+        .pb(px(8.))
+        .px(px(8.))
+}
+
+/// The stacked composer's text, the whole box wide, as tall as its lines.
+pub fn composer_stack_input(textarea: Textarea) -> Div {
+    div()
+        .debug_selector(|| "composer-input".into())
+        .flex()
+        .flex_col()
+        .w_full()
+        .min_w_0()
+        .text_size(px(14.5))
+        .line_height(relative(1.5))
+        // The entire visible writing area must receive the textarea's mouse events.
+        .child(textarea.flex_grow_1())
+}
+
+/// The stacked composer's row under its text: attach on the left, the line's buttons on the right.
+pub fn composer_stack_row() -> Div {
+    h_flex()
+        .debug_selector(|| "composer-stacked-row".into())
+        .w_full()
+        .items_center()
+        .gap(px(4.))
+}
+
 /// The classic composer's text (Settings › Appearance › Minimal composer off): 16px in and 14px down, as the Nexus
 /// app's, and 62px tall at least, so the toolbar under it sits where the Nexus app's does.
 pub fn classic_input(textarea: Textarea) -> Div {
@@ -440,5 +484,31 @@ pub fn queue_keys() -> &'static str {
         "⌘↩"
     } else {
         "Ctrl+Enter"
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{ONE_LINE_TEXT, line_stacks};
+
+    #[test]
+    fn one_line_of_text_keeps_the_line() {
+        assert!(!line_stacks(false, false, 38.));
+    }
+
+    #[test]
+    fn wrapped_text_stacks() {
+        assert!(line_stacks(false, false, 60.));
+    }
+
+    #[test]
+    fn stacked_text_stays_stacked_when_it_fits_one_line_again() {
+        assert!(line_stacks(true, false, ONE_LINE_TEXT - 6.));
+    }
+
+    #[test]
+    fn empty_text_goes_back_to_one_line() {
+        assert!(!line_stacks(true, true, 38.));
+        assert!(!line_stacks(true, true, 60.));
     }
 }
