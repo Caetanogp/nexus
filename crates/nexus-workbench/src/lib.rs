@@ -1351,6 +1351,7 @@ struct Inner {
     lost: Mutex<Vec<(String, i64)>>,
     /// The limits and active account of each agent that supports extra subscription accounts.
     accounts: HashMap<SessionAgent, Mutex<Accounts>>,
+    usage: usage::Usage,
     /// Sessions a revert is putting back, and messages on their way to an agent: the two exclude each other.
     reverting: Mutex<RevertGate>,
     /// Each session's last turn checkpoint while `checkpoint_after` writes it: what a revert, an archive, a delete or
@@ -2206,6 +2207,7 @@ impl Workbench {
                     .filter(|agent| harness::harness(*agent).accounts().is_some())
                     .map(|agent| (agent, Mutex::new(Accounts::new(agent))))
                     .collect(),
+                usage: usage::Usage::default(),
                 reverting: Mutex::new(RevertGate::default()),
                 checkpoints: Mutex::new(HashMap::new()),
                 creations: Mutex::new(HashMap::new()),
@@ -3066,7 +3068,7 @@ impl Workbench {
             rotation.stale() && (folders.moves_running_session || !rotation.manual)
         };
         if wants_probe {
-            let plans = self.inner.host.plans().await;
+            let plans = self.read_plans_for_rotation().await;
             if !plans.is_empty() {
                 rotation().checked(&plans);
             }
@@ -3107,7 +3109,7 @@ impl Workbench {
             rotation.stale() && rotation.near_limit_for(&summary.account, summary.model.as_deref())
         });
         if wanted {
-            let plans = self.inner.host.plans().await;
+            let plans = self.read_plans_for_rotation().await;
             if !plans.is_empty()
                 && let Some(mut rotation) = self.live_plan_rotation(summary)
             {
@@ -6667,7 +6669,7 @@ impl Workbench {
                         }
                         let line = String::from_utf8_lossy(&buffer);
                         let mut outs = live.read_output(Some(line.trim_end_matches(['\n', '\r'])));
-                        if billing.consume(&this.inner.host, &mut outs) {
+                        if billing.consume(&this, &mut outs) {
                             last_line = tokio::time::Instant::now();
                         }
                         for out in outs {
@@ -7561,6 +7563,7 @@ impl Workbench {
                 resets_at,
             } => {
                 let summary = self.record(thread_id)?.summary;
+                let at = now_ms();
                 if summary.provider.is_none()
                     && summary.via == Via::Subscription
                     && let Some(mut rotation) = self.rotation_of(summary.agent)
@@ -7580,16 +7583,20 @@ impl Workbench {
                             })
                             .collect();
                     if !limits.is_empty() {
-                        self.inner.host.emit(Emit::Plan(plan_book::PlanReport {
+                        self.report_plan(plan_book::PlanReport {
                             agent: summary.agent,
                             account: summary.account.clone(),
                             limits,
-                            at: now_ms(),
+                            at,
                             snapshot: None,
-                        }));
+                        });
                     }
                 }
                 if summary.provider.is_none() && summary.via == Via::Subscription {
+                    if refused {
+                        let model = live.state().connection.model.clone().or_else(|| summary.model.clone());
+                        self.record_plan_refusal(&summary, model, at, resets_at);
+                    }
                     live.state().refused = refused.then_some(resets_at);
                 }
             }

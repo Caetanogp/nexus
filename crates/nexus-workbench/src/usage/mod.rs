@@ -1,4 +1,15 @@
 //! Read subscription usage for local agent logins.
+//!
+//! Report callers share one host read. Rotation and report reads can overlap.
+//! Callers wait up to 30 seconds. An outstanding host read still completes after that deadline.
+//! Every nonempty completion feeds the book. The last one supplies the login list.
+//! A report read can refresh the host's Auto route plans cache for its existing 120-second lifetime.
+//!
+//! A refusal with no reset expires after five hours. An undated Codex probe cannot clear it.
+//! A newer session report that shows room can clear it. A banked reset also clears older refusals.
+//!
+//! The usage report orders Grok snapshots by their fetch or check time.
+//! Desktop still orders session snapshots by receipt. A delayed reply can replace a newer billing snapshot there.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -10,11 +21,15 @@ use crate::event::SessionAgent;
 use crate::harness::{PlanDepth, PlanFuture, PlanProbe, harness};
 use crate::plans::PlanUsage;
 
+pub mod report;
+mod stops;
+mod workbench;
+pub(crate) use workbench::Usage;
+
 #[cfg(test)]
 mod tests;
 
-/// An agent and its extra account ID, if it uses one.
-pub type PlanLogin = (SessionAgent, Option<String>);
+pub use crate::plan_book::PlanLogin;
 
 /// A batch of plan reads, with each agent's own login before its extra accounts.
 pub struct PlanReads {

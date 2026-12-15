@@ -131,6 +131,13 @@ pub struct PlanUsage {
 }
 
 impl PlanUsage {
+    /// Clear the allowances and banked resets from a superseded probe.
+    pub fn clear_limit_reading(&mut self) {
+        self.limits.clear();
+        self.resets = None;
+        self.fetched_at = None;
+    }
+
     /// When this reading can supersede an earlier report.
     pub fn checked_at(&self) -> Option<i64> {
         match self.source {

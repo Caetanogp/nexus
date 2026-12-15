@@ -3,7 +3,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
+use std::sync::{LazyLock, Mutex, MutexGuard};
 use std::time::{Duration, SystemTime};
 
 use serde_json::{Value, json};
@@ -130,7 +130,7 @@ impl Session {
         out
     }
 
-    pub(crate) fn answered(&self, host: &Arc<dyn crate::Host>, reply: BillingReply) {
+    pub(crate) fn answered(&self, workbench: &crate::Workbench, reply: BillingReply) {
         match reply {
             BillingReply::Usage(plan) => {
                 crate::plan_tier::after_read(self.profile.as_deref(), &plan);
@@ -142,16 +142,16 @@ impl Session {
                     .last
                     .insert((self.profile.clone(), self.binary.clone()), plan.clone());
                 drop(cache);
-                emit(host.as_ref(), plan);
+                emit(workbench, plan);
             }
             BillingReply::Missing(version) => {
                 cache().mark_unsupported(&self.binary, version);
                 if let Some(path) = self.profile.clone() {
-                    let host = host.clone();
+                    let workbench = workbench.clone();
                     tokio::spawn(async move {
                         if let Some(mut plan) = fallback(path, Instant::now() + LOG_BUDGET).await {
                             explain_empty_reading(&mut plan, NoReading::Unsupported);
-                            emit(host.as_ref(), plan);
+                            emit(&workbench, plan);
                         }
                     });
                 }
@@ -160,14 +160,14 @@ impl Session {
     }
 }
 
-fn emit(host: &dyn crate::Host, plan: PlanUsage) {
-    host.emit(crate::Emit::Plan(crate::plan_book::PlanReport {
+fn emit(workbench: &crate::Workbench, plan: PlanUsage) {
+    workbench.report_plan(crate::plan_book::PlanReport {
         agent: SessionAgent::Grok,
         account: None,
         limits: plan.limits.clone(),
         at: crate::now_ms(),
         snapshot: Some(Box::new(plan)),
-    }));
+    });
 }
 
 impl Drop for Session {

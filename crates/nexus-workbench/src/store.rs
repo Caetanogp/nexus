@@ -2296,6 +2296,9 @@ fn open_approvals(db: &Connection, thread_id: &str) -> Result<Vec<String>> {
 }
 
 #[cfg(test)]
+pub(crate) use tests::record as test_record;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::event::Worktree;
@@ -2456,7 +2459,7 @@ mod tests {
         assert_eq!(store.linked_threads().unwrap_or_else(|e| panic!("{e}")).len(), 1);
     }
 
-    pub(super) fn record(id: &str, scope: &str) -> ThreadRecord {
+    pub(crate) fn record(id: &str, scope: &str) -> ThreadRecord {
         ThreadRecord {
             summary: ThreadSummary {
                 name: None,
