@@ -146,6 +146,8 @@ fn validate_proposed_command(command: &str, args: &[String]) -> Result<(), Error
             option.as_str(),
             "--header"
                 | "--http-header"
+                | "--eval"
+                | "--print"
                 | "--user"
                 | "--username"
                 | "--login"
@@ -169,7 +171,7 @@ fn validate_proposed_command(command: &str, args: &[String]) -> Result<(), Error
                 | "--netrc"
                 | "--netrc-file"
                 | "--netrc-optional"
-        ) || (docker.is_run() && matches!(option.as_str(), "-e" | "--env" | "--eval" | "--print"))
+        ) || (docker.is_docker() && option == "--env")
             || (!interpreter_switch && ambiguous_short_option(name, word.contains('=')))
             || (!value.is_empty() && variable(name))
             || (word.contains("://") && word.contains('?'))
@@ -237,7 +239,7 @@ impl DockerLaunch {
         }
     }
 
-    fn is_run(&self) -> bool {
+    fn is_docker(&self) -> bool {
         !matches!(self, Self::Other)
     }
 
@@ -304,13 +306,6 @@ fn validate_wrappers(command: &str, args: &[String], docker: &DockerLaunch) -> R
         if matches!(program.as_str(), "pwsh" | "powershell" | "cmd")
             || (matches!(program.as_str(), "sh" | "bash" | "dash" | "zsh" | "fish")
                 && tail.first().is_none_or(|next| next.starts_with('-')))
-            || (matches!(program.as_str(), "node" | "nodejs" | "perl" | "ruby" | "bun" | "tsx")
-                && tail.iter().any(|arg| {
-                    arg.starts_with("-e")
-                        || arg.starts_with("-E")
-                        || matches!(arg.split('=').next(), Some("--eval" | "--print"))
-                        || (matches!(program.as_str(), "node" | "nodejs" | "bun" | "tsx") && arg.starts_with("-p"))
-                }))
             || (program == "deno" && tail.iter().any(|arg| arg == "eval"))
             || (python(&program) && tail.iter().any(|arg| arg.starts_with("-c")))
         {
@@ -347,7 +342,7 @@ fn ambiguous_short_option(name: &str, attached: bool) -> bool {
         return false;
     };
     attached
-        || matches!(short, "H" | "u" | "U" | "b" | "E" | "p" | "k" | "c")
+        || matches!(short, "H" | "u" | "U" | "b" | "e" | "E" | "p" | "k" | "c")
         || (short.len() > 1 && !short.bytes().all(|byte| byte.is_ascii_digit()))
 }
 
@@ -597,6 +592,36 @@ mod tests {
             "args": ["run", "-e", "DOCS_TOKEN=inline_literal", "node:22"],
         });
         assert!(matches!(parse(&assigned.to_string()), Err(Error::PossibleSecret)));
+    }
+
+    #[test]
+    fn rejects_inline_switches_when_the_launcher_is_unresolved() {
+        for (command, prefix) in [
+            ("env", ["-i", "/usr/bin/docker", "run", "node:22"].as_slice()),
+            (
+                "env",
+                ["-i", "/usr/bin/docker", "run", "example.org/node@sha256:abcd"].as_slice(),
+            ),
+            ("launcher", ["run", "node:22"].as_slice()),
+        ] {
+            for options in [
+                ["-e", "inline_literal"].as_slice(),
+                ["-einline_literal"].as_slice(),
+                ["-e=inline_literal"].as_slice(),
+                ["-E", "inline_literal"].as_slice(),
+                ["-p", "inline_literal"].as_slice(),
+                ["--eval=inline_literal"].as_slice(),
+                ["--print", "inline_literal"].as_slice(),
+            ] {
+                let args = prefix.iter().chain(options).collect::<Vec<_>>();
+                let input = serde_json::json!({"type": "stdio", "name": "docs", "command": command, "args": args});
+                let Err(error) = parse(&input.to_string()) else {
+                    panic!("inline switch must be rejected");
+                };
+                assert!(matches!(error, Error::PossibleSecret));
+                assert!(!error.to_string().contains("inline_literal"));
+            }
+        }
     }
 
     #[test]
