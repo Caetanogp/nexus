@@ -43,6 +43,8 @@ impl NewBotOpen {
             admin: false,
             projects: Vec::new(),
             timezone: "UTC".into(),
+            models: Vec::new(),
+            first_name: None,
         };
         Self {
             entity: cx.new(|cx| NewBotForm::new(bots, setup, window, cx)),
@@ -333,6 +335,9 @@ impl Workspace {
             .map(|account| account.org_name.clone().into())
             .unwrap_or_default();
         let admin = account.is_some_and(|account| matches!(account.role.as_str(), "owner" | "admin"));
+        let first_name = account
+            .and_then(|account| account.name.split_whitespace().next())
+            .map(str::to_string);
         let projects = self
             .org_scope
             .projects_mode
@@ -354,6 +359,8 @@ impl Workspace {
             admin,
             projects,
             timezone: crate::pages::bot_new::local_timezone(),
+            models: self.models.clone(),
+            first_name,
         };
         let entity = cx.new(|cx| crate::pages::bot_new::NewBotForm::new(bots, setup, window, cx));
         let events = cx.subscribe_in(&entity, window, |this, _, event: &NewBotEvent, _, cx| {
