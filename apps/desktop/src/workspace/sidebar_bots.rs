@@ -1,8 +1,9 @@
 //! The sidebar's Bots group (canvas 01 "Sidebar and identity"), with `NEXUS_UI_BOTS` on and bots on for the sign-in.
 //! Bots is the first group under the places, above the projects: the person's own bots, then company bots, one flat
 //! list, each with its Facets mark and the shared state marks. Company bots carry a small building glyph. Six rows,
-//! then "All bots" with the count. With no bots, one quiet "Make a bot" row, so the group never vanishes. Nexus keeps
-//! the Assistant's row at the top and is not listed again here.
+//! then "All bots" with the count. With no bots, one quiet "Make a bot" row, so the group never vanishes. Nexus is
+//! not listed: while this group shows, the Assistant has no row in the sidebar, and its shortcut and the palette
+//! open it.
 
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::h_flex;

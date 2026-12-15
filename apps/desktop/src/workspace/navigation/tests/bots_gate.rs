@@ -292,3 +292,39 @@ fn new_bot_checks_the_form_makes_the_bot_and_opens_it(cx: &mut TestAppContext) {
         assert!(matches!(&workspace.view, View::Bot(page) if page.read(cx).id() == "bot_n"));
     });
 }
+
+#[gpui_kit::test]
+fn the_nexus_row_hides_while_bots_show(cx: &mut TestAppContext) {
+    let backend = BackendProbe::new();
+    let (workspace, cx) = fixture(cx, &backend);
+    let serve = |served: bool, cx: &mut VisualTestContext| {
+        workspace.update(cx, |workspace, cx| {
+            workspace.org_scope.put_account(Some(account_with_bots(served)), cx);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+    };
+    workspace.update(cx, |workspace, cx| {
+        workspace.agent = true;
+        workspace.org_scope.bots = Some(cx.new(|_| Bots::default()));
+    });
+
+    // The flag on, and bots not served to the sign-in: the window shows no bots, so Nexus keeps its row.
+    serve(false, cx);
+    assert!(cx.debug_bounds("sidebar-bots").is_none());
+    assert!(cx.debug_bounds("your-agent").is_some());
+
+    serve(true, cx);
+    assert!(cx.debug_bounds("sidebar-bots").is_some());
+    assert!(cx.debug_bounds("your-agent").is_none(), "Nexus has no row");
+    workspace.read_with(cx, |workspace, _| {
+        assert!(
+            workspace.assistant_available(),
+            "its shortcut and the palette still open it"
+        );
+    });
+
+    serve(false, cx);
+    assert!(cx.debug_bounds("your-agent").is_some(), "its row is back with bots off");
+}
