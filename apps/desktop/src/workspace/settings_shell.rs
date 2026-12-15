@@ -741,7 +741,9 @@ impl Workspace {
     ) -> AnyElement {
         self.schedule_navigation_scroll(window, cx);
         if self.settings.shell.searching && !self.settings.shell.query.read(cx).value().trim().is_empty() {
-            return self.render_settings_results(palette, window, cx).into_any_element();
+            return self
+                .render_settings_results(section.content_width(), palette, window, cx)
+                .into_any_element();
         }
         // An Assistant view has its own frame: it fills the pane under its breadcrumb.
         if let SettingsSection::AssistantView(part) = section {
@@ -780,8 +782,8 @@ impl Workspace {
             (true, false) => row.title(),
             (false, _) => section.label(),
         };
-        // Header and page share one column, as wide as the open section, at the pane's left gutter: next to the nav,
-        // as in Amp and Claude desktop.
+        // Header and page share one column, as wide as the open section, centred in the pane as a session's
+        // conversation is. A narrow pane leaves only the gutters.
         let width_cap = px(section.content_width());
         let locked = self.settings_account_status(section).is_some();
         let account_loading = !locked && section.needs_account() && shell.account_ctx.is_none();
@@ -957,6 +959,8 @@ impl Workspace {
                         v_flex()
                             .w_full()
                             .max_w(width_cap)
+                            .mx_auto()
+                            .debug_selector(|| "settings-column".into())
                             .child(header)
                             .when(page.is_none() && account_loading, |body| {
                                 body.child(ui::skeleton(3, palette).pt(px(24.)))
