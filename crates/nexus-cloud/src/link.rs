@@ -700,6 +700,8 @@ pub async fn provision(target: &Target, provision: &Provision) -> Result<HashMap
 }
 
 /// How long the app holds the person's secrets back while the machine's own setup runs ([`prepare`] says `wait`).
+/// Meanwhile a desktop app hands them to the machine's running host through Gateway, when that host is online
+/// (`desktop::Inner::hand_over`), so a session Gateway starts at the end of the setup is signed in.
 const SETUP_HOLD: Duration = Duration::from_secs(20 * 60);
 
 /// Runs [`prepare`] again every few seconds until it writes (the setup is ready, failed or withdrawn), or [`SETUP_HOLD`]

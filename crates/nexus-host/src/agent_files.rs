@@ -25,6 +25,8 @@
 //!
 //! [`plan_credential`] reads the variable from `nexus_credentials` for the kind returned by `CloudAgent::plan_sign_in`.
 //! On a cloud machine Codex runs through Nexus. The host refuses a ChatGPT plan ([`AgentFiles::launch_refusal`]).
+//! A Claude plan launch with no sign-in yet waits a bounded time for `agent.env`, then is refused
+//! ([`AgentFiles::lacks_plan_sign_in`]). It never starts signed out.
 //!
 //! The file must be readable by its owner only. A file anyone else can read (any group or other permission bit) is
 //! refused whole: a warning is printed once, and nothing in it is used, because a secret that was already exposed is
@@ -278,6 +280,49 @@ impl AgentFiles {
     /// Cloud machines require a configured sign-in for personal plans, so Codex uses Team API there.
     pub fn launch_refusal(&self, agent: SessionAgent, via: Via) -> Option<String> {
         self.refusal(agent, via, false)
+    }
+
+    /// Whether a plan launch on a cloud machine still lacks the person's sign-in. Gateway starts a session as soon as
+    /// the machine's setup is ready, and the app may write `agent.env` seconds later, so the host waits for it.
+    ///
+    /// False off a cloud machine, for a run paid by Nexus, for an extra account (`own_login` false), and for an agent
+    /// with no plan sign-in variable. False too when the machine has its own sign-in: the variable in `env`, or Claude
+    /// Code's `.credentials.json` in `CLAUDE_CONFIG_DIR` or `~/.claude`.
+    pub fn lacks_plan_sign_in(
+        &self,
+        agent: SessionAgent,
+        via: Via,
+        own_login: bool,
+        env: &HashMap<String, String>,
+    ) -> bool {
+        if via != Via::Subscription || !own_login {
+            return false;
+        }
+        let Some(key) = plan_credential(agent) else {
+            return false;
+        };
+        if crate::cloud::CloudFile::load(&self.root.join(CLOUD_FILE)).is_none()
+            || env.get(key).is_some_and(|value| !value.is_empty())
+        {
+            return false;
+        }
+        let config = match env.get("CLAUDE_CONFIG_DIR").filter(|dir| !dir.is_empty()) {
+            Some(dir) => Some(PathBuf::from(dir)),
+            None => env.get("HOME").map(|home| PathBuf::from(home).join(".claude")),
+        };
+        if agent == SessionAgent::Claude && config.is_some_and(|dir| dir.join(".credentials.json").is_file()) {
+            return false;
+        }
+        !self.agent_env().iter().any(|(name, _)| name == key)
+    }
+
+    /// What a plan launch says when the person's sign-in did not reach the cloud machine in time.
+    pub fn no_plan_sign_in(agent: SessionAgent) -> String {
+        format!(
+            "{} has no plan sign-in on this cloud machine yet. Open Nexus Desktop with your Claude token saved in \
+             Settings › Cloud, then send the message again. Or select Team API.",
+            nexus_workbench::driver::label(agent)
+        )
     }
 
     /// Check the default plan sign-in before stopping a process. Extra accounts use their own profiles,

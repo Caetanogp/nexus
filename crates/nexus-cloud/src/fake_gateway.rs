@@ -24,6 +24,9 @@
 //!   answers the session as Gateway does; `GET /v1/sessions/{id}` names the thread on its machine at the first read
 //!   ([`FakeGateway::thread`]), and `POST /v1/sessions/{id}/stop` stops it. A start with no `prompt`, or with a
 //!   project (the fake has none), is refused as Gateway refuses it.
+//! - [`FakeGateway::host_online`] brings a machine's host online: the machine says `hostOnline`, and `GET …/{id}/connect`
+//!   upgrades to a host that takes every call ([`FakeGateway::host_calls`]). Before it, the machine has no
+//!   `hostOnline`, as a Gateway without the relay.
 //! - The connector routes: `GET /v1/connections` lists the person's connected accounts
 //!   ([`FakeGateway::set_connections`]), and `GET /v1/connections/github/repositories` pages their own repositories
 //!   ([`FakeGateway::set_own_repositories`]). Without a connection the route is 409 `github_connection_required`, as
@@ -37,14 +40,20 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use bytes::Bytes;
+use futures::{SinkExt as _, StreamExt as _};
 use http_body_util::{BodyExt, Full, Limited};
 use hyper::body::Incoming;
 use hyper::server::conn::http1;
 use hyper::service::service_fn;
 use hyper::{Request, Response, StatusCode};
 use hyper_util::rt::TokioIo;
+use nexus_workbench::api::{HostInfo, PROTOCOL};
 use serde_json::{Value, json};
 use tokio::net::TcpListener;
+use tokio_tungstenite::WebSocketStream;
+use tokio_tungstenite::tungstenite::Message;
+use tokio_tungstenite::tungstenite::handshake::derive_accept_key;
+use tokio_tungstenite::tungstenite::protocol::Role;
 
 use crate::boat::Boat;
 use crate::{Error, Provider, Size, Spec, State};
@@ -116,6 +125,10 @@ struct Shared {
     connections: Mutex<Vec<Value>>,
     /// What `GET /v1/connections/github/repositories` answers.
     own_repos: Mutex<Vec<Vec<Value>>>,
+    /// The machines whose host is online here.
+    hosts_online: Mutex<HashSet<String>>,
+    /// Each call a host took through `/connect`: the machine, the call and its arguments.
+    host_calls: Mutex<Vec<(String, String, Value)>>,
 }
 
 /// One session the fake started: its machine, what it was started from, and its thread.
@@ -194,6 +207,8 @@ impl FakeGateway {
             session_keys: Mutex::new(HashMap::new()),
             connections: Mutex::new(Vec::new()),
             own_repos: Mutex::new(Vec::new()),
+            hosts_online: Mutex::new(HashSet::new()),
+            host_calls: Mutex::new(Vec::new()),
         });
         let serving = shared.clone();
         let task = tokio::spawn(async move {
@@ -205,10 +220,17 @@ impl FakeGateway {
                 tokio::spawn(async move {
                     let service = service_fn(move |request| {
                         let shared = shared.clone();
-                        async move { Ok::<_, Infallible>(handle(&shared, request).await) }
+                        async move {
+                            let connects = request.uri().path().ends_with("/connect");
+                            Ok::<_, Infallible>(match connects {
+                                true => connect(&shared, request),
+                                false => handle(&shared, request).await,
+                            })
+                        }
                     });
                     let _ = http1::Builder::new()
                         .serve_connection(TokioIo::new(stream), service)
+                        .with_upgrades()
                         .await;
                 });
             }
@@ -319,6 +341,21 @@ impl FakeGateway {
             .and_then(|record| record.thread.clone())
     }
 
+    /// Machine `id`'s host is online: the machine says so, and `/connect` reaches it.
+    pub fn host_online(&self, id: &str) {
+        if let Ok(mut online) = self.shared.hosts_online.lock() {
+            online.insert(id.to_string());
+        }
+    }
+
+    /// The calls machine `id`'s host took through `/connect`, in order.
+    pub fn host_calls(&self, id: &str) -> Vec<(String, Value)> {
+        let calls = self.shared.host_calls.lock();
+        let calls = calls.unwrap_or_else(std::sync::PoisonError::into_inner);
+        let of = calls.iter().filter(|(machine, ..)| machine == id);
+        of.map(|(_, call, args)| (call.clone(), args.clone())).collect()
+    }
+
     /// The person's connected accounts, as `GET /v1/connections` lists them (`{connector, scope, status, name, …}`).
     pub fn set_connections(&self, rows: Vec<Value>) {
         if let Ok(mut connections) = self.shared.connections.lock() {
@@ -340,6 +377,68 @@ fn reply(status: u16, body: Value) -> Response<Full<Bytes>> {
     *response.status_mut() = StatusCode::from_u16(status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
     if let Ok(value) = "application/json".parse() {
         response.headers_mut().insert(hyper::header::CONTENT_TYPE, value);
+    }
+    response
+}
+
+/// `GET /v1/cloud/machines/{id}/connect`: a WebSocket to the machine's host, which answers the hello and takes every
+/// call. 409 `host_offline` while the host is not online.
+fn connect(shared: &Arc<Shared>, mut request: Request<Incoming>) -> Response<Full<Bytes>> {
+    let header = |name: &str| request.headers().get(name).and_then(|value| value.to_str().ok());
+    let token = header("authorization").and_then(|value| value.strip_prefix("Bearer "));
+    if !token.is_some_and(|token| shared.config.tokens.iter().any(|known| known == token)) {
+        return reply(401, refusal(401, "unauthorized", "Sign in again.").1);
+    }
+    let path = request.uri().path();
+    let id = path
+        .strip_prefix("/v1/cloud/machines/")
+        .and_then(|rest| rest.strip_suffix("/connect"))
+        .unwrap_or_default()
+        .to_string();
+    if !shared.hosts_online.lock().is_ok_and(|online| online.contains(&id)) {
+        return reply(409, refusal(409, "host_offline", "The host is offline.").1);
+    }
+    let accept = derive_accept_key(header("sec-websocket-key").unwrap_or_default().as_bytes());
+    let upgrade = hyper::upgrade::on(&mut request);
+    let shared = shared.clone();
+    tokio::spawn(async move {
+        let Ok(upgraded) = upgrade.await else { return };
+        let mut ws = WebSocketStream::from_raw_socket(TokioIo::new(upgraded), Role::Server, None).await;
+        let mut greeted = false;
+        while let Some(Ok(message)) = ws.next().await {
+            let Message::Text(text) = message else { continue };
+            let asked: Value = serde_json::from_str(text.as_str()).unwrap_or_default();
+            let answer = if greeted {
+                let call = asked["call"].as_str().unwrap_or_default().to_string();
+                if let Ok(mut calls) = shared.host_calls.lock() {
+                    calls.push((id.clone(), call, asked["args"].clone()));
+                }
+                json!({ "id": asked["id"], "ok": {} })
+            } else {
+                greeted = true;
+                json!({ "hello": HostInfo {
+                    version: "0.0.1".into(),
+                    protocol: PROTOCOL,
+                    machine: "box".into(),
+                    org: None,
+                    features: Vec::new(),
+                } })
+            };
+            if ws.send(Message::text(answer.to_string())).await.is_err() {
+                return;
+            }
+        }
+    });
+    let mut response = Response::new(Full::new(Bytes::new()));
+    *response.status_mut() = StatusCode::SWITCHING_PROTOCOLS;
+    for (name, value) in [
+        ("connection", "upgrade"),
+        ("upgrade", "websocket"),
+        ("sec-websocket-accept", &accept),
+    ] {
+        if let Ok(value) = value.parse() {
+            response.headers_mut().insert(name, value);
+        }
     }
     response
 }
@@ -536,12 +635,13 @@ async fn machine_json(shared: &Shared, id: &str) -> (u16, Value) {
         _ => None,
     };
     let stop_reason = stop_reason.filter(|_| matches!(machine.state, State::Sleeping | State::Stopping));
-    (
-        200,
-        json!({ "id": id, "name": name, "sessionId": session_id, "title": title, "provider": "boat", "size": size,
-            "state": state, "error": error, "createdAt": created_at, "sleepingSince": sleeping_since,
-            "queuedUntil": null, "stopReason": stop_reason }),
-    )
+    let mut answer = json!({ "id": id, "name": name, "sessionId": session_id, "title": title, "provider": "boat",
+        "size": size, "state": state, "error": error, "createdAt": created_at, "sleepingSince": sleeping_since,
+        "queuedUntil": null, "stopReason": stop_reason });
+    if shared.hosts_online.lock().is_ok_and(|online| online.contains(id)) {
+        answer["hostOnline"] = json!(true);
+    }
+    (200, answer)
 }
 
 /// Makes the queued machines boat has room for now, oldest first.

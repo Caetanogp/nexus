@@ -44,6 +44,14 @@ pub fn client_options(gateway: &str, token: Option<String>) -> ClientOptions {
     }
 }
 
+/// How long a plan launch on a cloud machine waits for the person's sign-in before it is refused. Over SSH the app
+/// asks every 5 seconds whether the machine's setup is over, then writes `agent.env`. It is under the minute
+/// `nexus-host stop` waits for a host to end.
+const PLAN_SIGN_IN_WAIT: Duration = Duration::from_secs(45);
+
+/// How often a waiting plan launch reads `agent.env` again.
+const PLAN_SIGN_IN_POLL: Duration = Duration::from_millis(250);
+
 /// How long a local plan probe stays fresh for Auto routing before re-probing.
 const PLANS_CACHE_TTL: Duration = Duration::from_secs(120);
 
@@ -314,6 +322,11 @@ pub struct HeadlessHost {
     /// service with the app's [`agent_cli_config::FLAG`]. Never on a cloud machine, whose agents' `NEXUS_CONFIG`
     /// already names a config of the session's own ([`AgentFiles::nexus_cli`]).
     empty_cli_config: bool,
+    /// How long a plan launch on a cloud machine waits for the person's sign-in ([`PLAN_SIGN_IN_WAIT`]); shorter in
+    /// tests.
+    plan_sign_in_wait: Duration,
+    /// Where a plan launch looks for the machine's own sign-in: the agents' environment, or a test's.
+    plan_sign_in_env: Option<HashMap<String, String>>,
 }
 
 /// One Gateway sign-in.
@@ -434,6 +447,8 @@ impl HeadlessHost {
             } else {
                 agent_cli_config::enabled()
             },
+            plan_sign_in_wait: PLAN_SIGN_IN_WAIT,
+            plan_sign_in_env: None,
         }
     }
 
@@ -830,6 +845,8 @@ impl Host for HeadlessHost {
         let cloud_machine = cloud_tools.is_some() || runners.as_ref().is_some_and(|runners| runners.is_cloud_machine());
         let empty_cli_config = (self.empty_cli_config && !cloud_machine).then(|| self.data.join(agent_cli_config::DIR));
         let agent_kind = request.agent;
+        let plan_sign_in_wait = self.plan_sign_in_wait;
+        let plan_sign_in_env = self.plan_sign_in_env.clone();
         let launched = async move {
             let local = sign_in.local_launch(&request, on_server, &local_providers_opt_in);
             let SignIn {
@@ -920,6 +937,19 @@ impl Host for HeadlessHost {
             }
             if let Some(refused) = files.launch_refusal(request.agent, request.via) {
                 return Err(refused);
+            }
+            // A plan launch on a cloud machine never starts signed out: it waits for the app's `agent.env`, then is
+            // refused with what to do. Runs paid by Nexus do not wait.
+            if request.via == Via::Subscription && request.account_dir.is_none() {
+                let own = plan_sign_in_env.unwrap_or_else(|| agent_env(&shell));
+                let lacks = || files.lacks_plan_sign_in(request.agent, request.via, true, &own);
+                let started = Instant::now();
+                while lacks() {
+                    if started.elapsed() >= plan_sign_in_wait {
+                        return Err(AgentFiles::no_plan_sign_in(request.agent));
+                    }
+                    tokio::time::sleep(PLAN_SIGN_IN_POLL).await;
+                }
             }
             // Inside a native session, the agent starts only while this machine holds the session, with its fence in the
             // environment for the Nexus MCP server's connector changes.
@@ -1402,6 +1432,10 @@ fn host_binary() -> String {
 #[cfg(test)]
 #[path = "gateway_tools_key_tests.rs"]
 mod tools_key_tests;
+
+#[cfg(test)]
+#[path = "gateway_plan_sign_in_tests.rs"]
+mod plan_sign_in_tests;
 
 #[cfg(test)]
 #[path = "gateway_cli_config_tests.rs"]
