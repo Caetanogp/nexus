@@ -149,6 +149,9 @@ _version: 2
 "New section":
   es: "Nueva sección"
   pt-BR: "Nova seção"
+"Resources":
+  es: "Recursos"
+  pt-BR: "Recursos"
 "Move to section":
   es: "Mover a sección"
   pt-BR: "Mover para seção"

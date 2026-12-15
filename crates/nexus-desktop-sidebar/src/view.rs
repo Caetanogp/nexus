@@ -52,6 +52,8 @@ pub enum SidebarEvent {
     ProjectHeadClicked,
     /// More's New section: a section under all the others, its name to type (`more.rs`).
     NewSection,
+    /// More's Resources: the page of what sessions hold on this computer.
+    OpenResources,
 }
 
 impl EventEmitter<SidebarEvent> for Sidebar {}

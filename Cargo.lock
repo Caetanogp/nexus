@@ -5903,6 +5903,7 @@ dependencies = [
  "nexus-desktop-new-session",
  "nexus-desktop-pages",
  "nexus-desktop-record",
+ "nexus-desktop-resources",
  "nexus-desktop-rich-text",
  "nexus-desktop-services",
  "nexus-desktop-sessions",
@@ -6085,10 +6086,12 @@ dependencies = [
 name = "nexus-desktop-resources"
 version = "0.1.0"
 dependencies = [
+ "futures",
  "gpui-kit",
  "gpui-pre",
  "log",
  "nexus-desktop-services",
+ "nexus-desktop-ui",
  "nexus-resources",
  "nexus-workbench",
 ]

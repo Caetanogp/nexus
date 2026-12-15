@@ -18,6 +18,10 @@ nexus-desktop-services = { path = "../nexus-desktop-services" }
 # The worktrees as listed, and whether each can go (`cleanup::can_go`): the cleanup rules, not a second set.
 nexus-workbench = { path = "../nexus-workbench", features = ["opencode"] }
 log = { version = "=0.4.35", features = ["std"] }
+# The host's answers come later (`oneshot`), as the app's `code_run::Answer` does.
+futures = "=0.3.34"
+# The palette, tokens, glyphs and formatters the page draws with.
+nexus-desktop-ui = { path = "../nexus-desktop-ui" }
 
 [dev-dependencies]
 gpui-pre = { version = "=0.3.11", features = ["test-support"] }

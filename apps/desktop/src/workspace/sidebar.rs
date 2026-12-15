@@ -172,6 +172,7 @@ impl Workspace {
                 cx.notify();
             }
             SidebarEvent::NewSection => self.new_section(None, window, cx),
+            SidebarEvent::OpenResources => self.open_resources(window, cx),
         }
     }
 
@@ -395,7 +396,7 @@ impl Workspace {
                         .on_click(sb.ask(SidebarEvent::OpenLibrary))
                     }))
                     // More, last: Find a session and the sidebar's other less used tools (sidebar crate, `more.rs`).
-                    .child(sb.render_more_row(palette))
+                    .child(sb.render_more_row(palette, self.working_here()))
                     // In select mode the places can't be picked: they step back (`sidebar_select.rs`).
                     .when(selecting, |places| places.opacity(0.4)),
             )

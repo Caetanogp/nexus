@@ -1,0 +1,299 @@
+//! The Resources page (boards M1, S1 and D1's frame): its head ("Resources", This computer, ✕), its two tabs with
+//! their counts, and the tab's body. It owns the sampler and the disk scan, so closing the page stops both.
+
+use std::collections::HashMap;
+use std::rc::Rc;
+use std::time::Duration;
+
+use gpui_kit::assets::IconName as Lucide;
+use gpui_kit::component::{h_flex, v_flex};
+use gpui_kit::prelude::*;
+use gpui_kit::{
+    App, Context, Entity, FocusHandle, Focusable, FontWeight, IntoElement, Render, SharedString, Subscription, Task,
+    Window, div, px, transparent_black,
+};
+use nexus_desktop_ui::buttons::glyph;
+use nexus_desktop_ui::palette::Palette;
+use nexus_workbench::idle_hold::Hold;
+
+use crate::disk_scan::DiskScan;
+use crate::host::{ResourcesHost, SessionRow};
+use crate::sampling::{Sampling, SamplingEvent};
+use nexus_desktop_ui::format::disk_size;
+
+/// The page's side padding.
+pub const GUTTER: f32 = 28.;
+/// How often the page asks why loaded sessions stay loaded.
+const HOLDS_EVERY: Duration = Duration::from_secs(10);
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Tab {
+    #[default]
+    Sessions,
+    Disk,
+}
+
+pub struct ResourcesPage {
+    pub(crate) host: Rc<dyn ResourcesHost>,
+    pub(crate) tab: Tab,
+    pub(crate) sampling: Entity<Sampling>,
+    pub(crate) disk: Entity<DiskScan>,
+    /// Why each live session stays loaded, by id.
+    pub(crate) holds: HashMap<String, Hold>,
+    /// The sessions as last read from the host.
+    pub(crate) sessions: Vec<SessionRow>,
+    focus: FocusHandle,
+    _subscriptions: Vec<Subscription>,
+    _holds: Option<Task<()>>,
+    _list: Option<Task<()>>,
+}
+
+impl ResourcesPage {
+    /// The page, sampling from now on.
+    pub fn new(host: Rc<dyn ResourcesHost>, tab: Tab, cx: &mut Context<Self>) -> Self {
+        let sampling = cx.new(Sampling::new);
+        let disk = cx.new(|_| DiskScan::new());
+        Self::with(host, tab, sampling, disk, cx)
+    }
+
+    /// The page over a given sampler and disk scan: tests give idle ones with known numbers.
+    pub fn with(
+        host: Rc<dyn ResourcesHost>,
+        tab: Tab,
+        sampling: Entity<Sampling>,
+        disk: Entity<DiskScan>,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let subscriptions = vec![
+            cx.subscribe(&sampling, |this, _, event, cx| {
+                if *event == SamplingEvent::Sampled {
+                    this.refresh_sessions(cx);
+                }
+                cx.notify();
+            }),
+            cx.observe(&disk, |_, _, cx| cx.notify()),
+        ];
+        let mut this = Self {
+            host,
+            tab,
+            sampling,
+            disk,
+            holds: HashMap::new(),
+            sessions: Vec::new(),
+            focus: cx.focus_handle(),
+            _subscriptions: subscriptions,
+            _holds: None,
+            _list: None,
+        };
+        // The first reads wait until whoever builds the page is done: a host behind an entity (the window's
+        // `Workspace`) is mid-update while it opens the page, and reading it then panics.
+        let page = cx.weak_entity();
+        cx.defer(move |cx| {
+            page.update(cx, |this, cx| {
+                this.refresh_sessions(cx);
+                this.rescan(cx);
+            })
+            .ok();
+        });
+        this._holds = Some(cx.spawn(async move |this, cx| {
+            loop {
+                let Ok(reply) = this.update(cx, |this, cx| this.host.idle_holds(cx)) else {
+                    return;
+                };
+                if let Ok(Ok(holds)) = reply.await
+                    && this
+                        .update(cx, |this, cx| {
+                            this.holds = holds;
+                            cx.notify();
+                        })
+                        .is_err()
+                {
+                    return;
+                }
+                cx.background_executor()
+                    .timer(nexus_desktop_services::wakeups::pace(HOLDS_EVERY, cx))
+                    .await;
+            }
+        }));
+        this
+    }
+
+    /// Read the sessions again, and tell the sampler each subsession's parent.
+    pub fn refresh_sessions(&mut self, cx: &mut Context<Self>) {
+        self.sessions = self.host.sessions(cx);
+        let parents: HashMap<String, String> = self
+            .sessions
+            .iter()
+            .filter_map(|row| Some((row.id.clone(), row.parent.clone()?)))
+            .collect();
+        if *self.sampling.read(cx).parents() != parents {
+            self.sampling.update(cx, |sampling, _| sampling.set_parents(parents));
+        }
+    }
+
+    /// List the worktrees again and measure them.
+    pub fn rescan(&mut self, cx: &mut Context<Self>) {
+        let reply = self.host.worktrees(cx);
+        let roots = self.host.roots(cx);
+        self._list = Some(cx.spawn(async move |this, cx| {
+            let Ok(Ok(listed)) = reply.await else { return };
+            this.update(cx, |this, cx| {
+                this.disk.update(cx, |disk, cx| disk.scan(listed, roots, cx));
+            })
+            .ok();
+        }));
+    }
+
+    pub fn tab(&self) -> Tab {
+        self.tab
+    }
+
+    pub fn open_tab(&mut self, tab: Tab, cx: &mut Context<Self>) {
+        if self.tab != tab {
+            self.tab = tab;
+            cx.notify();
+        }
+    }
+
+    /// The Sessions tab's count: every session that holds something on this computer.
+    pub fn session_count(&self) -> usize {
+        crate::session_rules::held(&self.sessions).count()
+    }
+
+    /// The Disk tab's count: what Nexus uses on this disk, once anything is measured.
+    pub fn disk_total(&self, cx: &App) -> Option<u64> {
+        let disk = self.disk.read(cx);
+        let total = crate::disk_rules::breakdown(disk.rows(), disk.folders()).total();
+        (total > 0).then_some(total)
+    }
+
+    fn render_head(&self, palette: Palette, cx: &mut Context<Self>) -> impl IntoElement {
+        h_flex()
+            .px(px(GUTTER))
+            .pt(px(20.))
+            .gap(px(12.))
+            .child(
+                div()
+                    .flex_none()
+                    .text_size(px(20.))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(palette.strong)
+                    .child("Resources"),
+            )
+            .child(head_chip(Lucide::Laptop, "This computer".into(), palette))
+            .child(div().flex_1())
+            .child(
+                div()
+                    .id("resources-close")
+                    .debug_selector(|| "resources-close".into())
+                    .flex_none()
+                    .size(px(28.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded(px(nexus_desktop_ui::tokens::radius::CONTROL))
+                    .cursor_pointer()
+                    .hover(|style| style.bg(palette.hover))
+                    .on_click(cx.listener(|this, _, window, cx| this.host.close(window, cx)))
+                    .child(glyph(Lucide::X, palette.icon)),
+            )
+    }
+
+    fn render_tabs(&self, palette: Palette, cx: &mut Context<Self>) -> impl IntoElement {
+        let sessions = self.session_count().to_string();
+        let disk = self.disk_total(cx).map(disk_size).unwrap_or_default();
+        let tab = |id: &'static str, icon: Lucide, label: &'static str, count: String, which: Tab| {
+            let on = self.tab == which;
+            h_flex()
+                .id(id)
+                .debug_selector(move || id.into())
+                .h(px(34.))
+                .px(px(10.))
+                .gap(px(6.))
+                .mb(px(-1.))
+                .border_b_2()
+                .border_color(if on { palette.strong } else { transparent_black() })
+                .text_size(px(13.5))
+                .text_color(if on { palette.strong } else { palette.muted })
+                .when(on, |tab| tab.font_weight(FontWeight::MEDIUM))
+                .when(!on, |tab| {
+                    tab.cursor_pointer().hover(|style| style.text_color(palette.foreground))
+                })
+                .on_click(cx.listener(move |this, _, _, cx| this.open_tab(which, cx)))
+                .child(glyph(icon, if on { palette.foreground } else { palette.icon }).size(px(14.)))
+                .child(label)
+                .when(!count.is_empty(), |tab| {
+                    tab.child(
+                        div()
+                            .text_size(px(12.))
+                            .font_weight(FontWeight::NORMAL)
+                            .text_color(palette.faint)
+                            .child(count),
+                    )
+                })
+        };
+        h_flex()
+            .px(px(GUTTER))
+            .pt(px(16.))
+            .gap(px(4.))
+            .border_b_1()
+            .border_color(palette.border)
+            .child(tab(
+                "resources-tab-sessions",
+                Lucide::Cpu,
+                "Sessions",
+                sessions,
+                Tab::Sessions,
+            ))
+            .child(tab("resources-tab-disk", Lucide::HardDrive, "Disk", disk, Tab::Disk))
+    }
+}
+
+/// A quiet chip in the head: "This computer".
+fn head_chip(icon: Lucide, text: SharedString, palette: Palette) -> gpui_kit::Div {
+    h_flex()
+        .flex_none()
+        .h(px(24.))
+        .px(px(8.))
+        .gap(px(6.))
+        .rounded(px(nexus_desktop_ui::tokens::radius::CONTROL))
+        .bg(palette.hover)
+        .text_size(px(12.))
+        .text_color(palette.muted)
+        .child(glyph(icon, palette.icon).size(px(12.)))
+        .child(text)
+}
+
+impl Focusable for ResourcesPage {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus.clone()
+    }
+}
+
+impl Render for ResourcesPage {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let palette = nexus_desktop_ui::palette::current(cx);
+        let body = match self.tab {
+            Tab::Sessions => self.render_sessions(palette, window, cx),
+            Tab::Disk => self.render_disk(palette, window, cx),
+        };
+        v_flex()
+            .id("resources-page")
+            .debug_selector(|| "resources-page".into())
+            .key_context("ResourcesPage")
+            .track_focus(&self.focus)
+            .size_full()
+            .min_w(px(0.))
+            .text_color(palette.foreground)
+            .child(self.render_head(palette, cx))
+            .child(self.render_tabs(palette, cx))
+            .child(
+                div()
+                    .id("resources-scroll")
+                    .flex_1()
+                    .min_h(px(0.))
+                    .overflow_y_scroll()
+                    .child(div().px(px(GUTTER)).pt(px(24.)).pb(px(40.)).child(body)),
+            )
+    }
+}

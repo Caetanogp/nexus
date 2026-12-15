@@ -2127,6 +2127,11 @@ fn apply_accounts(workbench: &Workbench, settings: &nexus_desktop_core::settings
     workbench.apply_account_choices(&account_choices(settings));
 }
 
+/// The worktrees and reviews folders that `settings` choose, as the sessions use them.
+pub fn worktree_roots_of(settings: &nexus_desktop_core::settings::Settings) -> (PathBuf, PathBuf) {
+    worktree_roots(&home(), settings)
+}
+
 fn worktree_roots(home: &Path, settings: &nexus_desktop_core::settings::Settings) -> (PathBuf, PathBuf) {
     let chosen = |dir: &Option<String>, default: &str| {
         dir.as_deref()

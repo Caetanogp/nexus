@@ -53,8 +53,12 @@ pub(super) fn page_of(place: &Place) -> String {
             .into(),
         Place::Models => "/models".into(),
         Place::Pull(id) => format!("/code/{id}/pull"),
+        Place::Resources => RESOURCES.into(),
     }
 }
+
+/// The Resources page's path: the desktop's own, as Nexus UI has none.
+const RESOURCES: &str = "/resources";
 
 /// The place at `page` ([`page_of`]'s), with the chat's `title`. None for a page this build does not know.
 pub(super) fn place_of(page: &str, title: Option<&str>) -> Option<Place> {
@@ -76,6 +80,7 @@ pub(super) fn place_of(page: &str, title: Option<&str>) -> Option<Place> {
         "/notifications" => Place::Inbox,
         "/models" => Place::Models,
         "/issues" => Place::Issues,
+        RESOURCES => Place::Resources,
         // The docs' home: the trailing `/` goes when the path is read (`split_org_path`).
         "/docs" => Place::Docs(String::new()),
         _ => {

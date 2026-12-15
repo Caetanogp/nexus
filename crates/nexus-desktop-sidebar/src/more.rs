@@ -1,7 +1,8 @@
 //! The sidebar's More place, last under Artifacts: a menu of the sidebar's less used tools, so they need no row of
 //! their own. Today it holds Find a session, the filter that narrows the list (`filter.rs`, also `/`), and New section,
 //! a section under all the others with its name to type (the app's `sidebar_sections.rs`). Find only narrows: picking
-//! sessions starts from a session's ⋯ menu (Select) or Ctrl-click (the app's `sidebar_select.rs`).
+//! sessions starts from a session's ⋯ menu (Select) or Ctrl-click (the app's `sidebar_select.rs`). Under a divider,
+//! Resources opens the page of what sessions hold on this computer (`nexus-desktop-resources`).
 
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::h_flex;
@@ -9,8 +10,8 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 use nexus_desktop_ui::buttons::glyph;
 use nexus_desktop_ui::i18n::tr;
-use nexus_desktop_ui::menu::menu_box;
 use nexus_desktop_ui::menu::menu_item_hover;
+use nexus_desktop_ui::menu::{menu_box, menu_divider};
 use nexus_desktop_ui::palette::Palette;
 
 use crate::filter::Scope;
@@ -45,6 +46,11 @@ impl MoreMenu {
     }
 }
 
+/// Resources' hint: "4 running" while agents work on this computer, nothing when none do, so the menu stays quiet.
+pub fn running_hint(working: usize) -> Option<String> {
+    (working > 0).then(|| format!("{working} running"))
+}
+
 /// A row of the More menu: its icon and label.
 pub fn more_item(id: &'static str, icon: Lucide, label: SharedString, palette: Palette) -> Stateful<Div> {
     h_flex()
@@ -61,8 +67,9 @@ pub fn more_item(id: &'static str, icon: Lucide, label: SharedString, palette: P
 }
 
 impl Sidebar {
-    /// The More place and, while open, its menu under it.
-    pub fn render_more_row(&self, palette: Palette) -> AnyElement {
+    /// The More place and, while open, its menu under it. `working`: the agents at work on this computer now, which
+    /// Resources' hint counts.
+    pub fn render_more_row(&self, palette: Palette, working: usize) -> AnyElement {
         let open = self.more.is_open();
         let menu = open.then(|| {
             let body = menu_box("sidebar-more-menu", nexus_desktop_ui::tokens::menu::MIN_WIDTH, palette)
@@ -85,6 +92,25 @@ impl Sidebar {
                             cx.emit(SidebarEvent::NewSection);
                         }),
                     ),
+                )
+                // Under a divider: it opens a page instead of acting on the list (board M1).
+                .child(menu_divider(palette))
+                .child(
+                    more_item("sidebar-more-resources", Lucide::Gauge, tr("Resources"), palette)
+                        .children(running_hint(working).map(|hint| {
+                            div()
+                                .flex_none()
+                                .debug_selector(|| "sidebar-more-resources-hint".into())
+                                .text_size(px(12.))
+                                .text_color(palette.faint)
+                                .child(hint)
+                        }))
+                        .on_click(self.on(|sb, _: &ClickEvent, _, cx| {
+                            cx.stop_propagation();
+                            sb.more.close();
+                            cx.notify();
+                            cx.emit(SidebarEvent::OpenResources);
+                        })),
                 )
                 .on_mouse_down_out(self.on(|sb, _: &MouseDownEvent, _, cx| {
                     sb.more.close();
@@ -131,7 +157,13 @@ impl Sidebar {
 
 #[cfg(test)]
 mod tests {
-    use super::MoreMenu;
+    use super::{MoreMenu, running_hint};
+
+    #[test]
+    fn the_resources_hint_counts_working_agents_and_is_quiet_at_none() {
+        assert_eq!(running_hint(0), None);
+        assert_eq!(running_hint(4).as_deref(), Some("4 running"));
+    }
 
     #[test]
     fn a_press_opens_and_closes_only_while_the_menu_is_as_drawn() {
