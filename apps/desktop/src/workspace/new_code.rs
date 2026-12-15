@@ -375,7 +375,7 @@ impl Workspace {
         }
     }
 
-    /// Reads the selected execution host's plans at most once a minute (the Nexus app's 60s refetch).
+    /// Reads plans on this computer for local and cloud sessions, or on the selected SSH server.
     pub(super) fn probe_plans(&mut self, cx: &mut Context<Self>) {
         if self.connection_open() {
             return;
@@ -394,6 +394,7 @@ impl Workspace {
                     None
                 }
             });
+        let host = super::plan_host::remote(host, |id| self.machine_source.is_cloud(id));
         self.plan_probe.follow(&host);
         self.plan_probe
             .see_book(crate::plan_book::changes(), crate::plan_book::shown);
@@ -507,6 +508,13 @@ impl Workspace {
                 match allowance::plan_for(plans, agent, login, email) {
                     // Its agent has not answered yet; the other agents' plans are already read.
                     None if self.plan_probe.waiting().contains(&agent) => PlanRead::Checking,
+                    plan if session
+                        .and_then(|session| session.machine.as_deref())
+                        .is_some_and(|id| self.machine_source.is_cloud(id))
+                        && !super::plan_host::cloud_account_matches(email, plan.and_then(|p| p.email.as_deref())) =>
+                    {
+                        PlanRead::NotReported(agent)
+                    }
                     plan => PlanRead::Read(plan),
                 }
             }

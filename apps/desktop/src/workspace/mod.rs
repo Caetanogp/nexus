@@ -88,6 +88,7 @@ mod new_project_people_view;
 mod new_project_tests;
 mod new_project_view;
 mod permission_queue;
+mod plan_host;
 mod plan_probe;
 #[cfg(test)]
 mod plan_probe_tests;
