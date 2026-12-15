@@ -5,7 +5,7 @@ use nexus_client::bots::BotRunStatus;
 use serde_json::{Value, json};
 
 use super::*;
-use crate::bots::chat::{FOLLOW_EVERY, message};
+use crate::bots::chat::{FOLLOW_EVERY, RETRY_EVERY, message};
 
 const SESSIONS: &str = "/v1/bots/bot_a/sessions";
 const SESSION: &str = "/v1/bots/bot_a/sessions/bss_1";
@@ -173,4 +173,29 @@ fn a_failed_send_says_so_and_keeps_the_cards(cx: &mut TestAppContext) {
         assert!(matches!(bots.sending("bot_a"), WriteState::Failed(_)));
         assert_eq!(bots.chat("bot_a").ready().map(|chat| chat.cards.len()), Some(1));
     });
+}
+
+/// One read that fails must not end the follow: the card would show its last state for good.
+#[gpui_kit::test]
+fn a_failed_read_is_tried_again_while_a_card_is_live(cx: &mut TestAppContext) {
+    let f = opened(cx, vec![card("brun_1", "queued", "hi")]);
+    let reads = |f: &Fixture| f.gateway.paths().iter().filter(|path| *path == SESSION).count();
+    cx.executor().advance_clock(FOLLOW_EVERY);
+    cx.run_until_parked();
+    let before = reads(&f);
+    f.gateway.answer(SESSION, offline());
+    cx.run_until_parked();
+    assert_eq!(statuses(&f, cx), [("brun_1".into(), BotRunStatus::Queued)]);
+
+    // Slower than a read that worked, so a Gateway in trouble gets fewer calls.
+    cx.executor().advance_clock(FOLLOW_EVERY);
+    cx.run_until_parked();
+    assert_eq!(reads(&f), before);
+    cx.executor().advance_clock(RETRY_EVERY - FOLLOW_EVERY);
+    cx.run_until_parked();
+    assert_eq!(reads(&f), before + 1);
+    f.gateway
+        .answer(SESSION, Ok(json!({ "runs": [card("brun_1", "done", "hi")] })));
+    cx.run_until_parked();
+    assert_eq!(statuses(&f, cx), [("brun_1".into(), BotRunStatus::Done)]);
 }

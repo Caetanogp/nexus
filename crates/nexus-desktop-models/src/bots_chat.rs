@@ -4,7 +4,8 @@
 //!
 //! Opening asks Gateway for the bot's session (`POST .../sessions` answers the one there is, or makes it), then reads
 //! it with its cards. A message answers its run's card at once; while a card is queued or running the chat reads the
-//! session again every few seconds, and reads the bot's runs when one ends, so the sidebar's dot follows.
+//! session again every few seconds, and reads the bot's runs when one ends, so the sidebar's dot follows. A read that
+//! fails keeps the cards on screen and is tried again a little later.
 
 use std::time::Duration;
 
@@ -17,6 +18,9 @@ use super::{Bots, BotsEvent, Call, Load, WriteState};
 
 /// How long the chat waits before it reads a live session again.
 pub const FOLLOW_EVERY: Duration = Duration::from_secs(3);
+
+/// How long the chat waits after a read of a live session that failed.
+pub const RETRY_EVERY: Duration = Duration::from_secs(15);
 
 /// The longest message Gateway takes, in characters (its `MAX_PROMPT`). The box refuses more before anything is sent.
 pub const MESSAGE_MAX: usize = 4_000;
@@ -121,7 +125,7 @@ impl Bots {
                 }
                 this.chats.entry(key.clone()).or_default().finish(answer);
                 cx.emit(BotsEvent::Chat(key.clone()));
-                this.follow(&key, cx);
+                this.follow(&key, FOLLOW_EVERY, cx);
                 cx.notify();
             });
         });
@@ -161,7 +165,7 @@ impl Bots {
                         chat.put(card);
                     }
                     this.load_runs(&key, cx);
-                    this.follow(&key, cx);
+                    this.follow(&key, FOLLOW_EVERY, cx);
                     WriteState::Idle
                 }
                 Ok(None) => WriteState::Failed("Nexus answered with no run. Try again.".into()),
@@ -174,7 +178,8 @@ impl Bots {
         Ok(())
     }
 
-    /// Read bot `id`'s session `session` with its cards. A failure keeps the cards on screen.
+    /// Read bot `id`'s session `session` with its cards. A failure keeps the cards on screen, and a live one
+    /// is read again after [`RETRY_EVERY`].
     fn read_chat(&mut self, id: &str, session: &str, cx: &mut Context<Self>) {
         let Some(request) = self
             .gateway
@@ -186,6 +191,8 @@ impl Bots {
         let key = id.to_string();
         self.call(Call::Chat(key.clone()), request, cx, move |this, answer, cx| {
             let Ok(value) = answer else {
+                // One failed read must not freeze a live card on its last state.
+                this.follow(&key, RETRY_EVERY, cx);
                 return;
             };
             let cards = bot_sessions::read_detail(&value).runs;
@@ -199,12 +206,12 @@ impl Bots {
                 this.load_runs(&key, cx);
             }
             cx.emit(BotsEvent::Chat(key.clone()));
-            this.follow(&key, cx);
+            this.follow(&key, FOLLOW_EVERY, cx);
         });
     }
 
-    /// While bot `id`'s chat has a live card, read it again after [`FOLLOW_EVERY`]. One wait at a time per bot.
-    fn follow(&mut self, id: &str, cx: &mut Context<Self>) {
+    /// While bot `id`'s chat has a live card, read it again after `wait`. One wait at a time per bot.
+    fn follow(&mut self, id: &str, wait: Duration, cx: &mut Context<Self>) {
         let Some(session) = self
             .chat(id)
             .ready()
@@ -221,7 +228,7 @@ impl Bots {
         let key = id.to_string();
         let org = self.org.clone();
         let task = cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(FOLLOW_EVERY).await;
+            cx.background_executor().timer(wait).await;
             let _ = this.update(cx, |this, cx| {
                 this.calls.remove(&Call::Follow(key.clone()));
                 if this.org == org {
