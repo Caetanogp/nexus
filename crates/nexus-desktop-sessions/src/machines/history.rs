@@ -87,6 +87,15 @@ impl Followed {
 }
 
 impl Followed {
+    /// A late relay failure must not replace a loaded page or block Try again, even before the next transcript read.
+    pub(super) fn relay_failed(&mut self, attempt: Option<u64>, error: String) {
+        if self.loaded || attempt.is_some_and(|attempt| attempt != self.history_attempt) {
+            return;
+        }
+        self.loading = false;
+        self.error = Some(error);
+    }
+
     /// Whether the machine's latest page, starting at `first`, leaves events between Gateway's last and it unread.
     pub(super) fn hole_before(&self, first: i64) -> bool {
         self.history == Some(HistoryRead::Kept)
@@ -149,6 +158,7 @@ impl Machines {
                 if !matches!(followed.history, Some(HistoryRead::Failed(_))) || followed.loaded {
                     return None;
                 }
+                followed.history_attempt += 1;
                 followed.history = None;
                 followed.error = None;
                 followed.loading = false;
@@ -209,7 +219,7 @@ async fn latest(machines: Arc<Machines>, cloud: nexus_cloud::desktop::Cloud, mac
     let relay = machines
         .with_server(&machine, |server| {
             let followed = server.followed.entry(thread.clone()).or_default();
-            match page {
+            let relay = match page {
                 Ok(page) if page.enabled && !page.events.is_empty() => {
                     followed.history = Some(HistoryRead::Kept);
                     followed.gateway_last = last.unwrap_or(0);
@@ -228,12 +238,14 @@ async fn latest(machines: Arc<Machines>, cloud: nexus_cloud::desktop::Cloud, mac
                     followed.history = Some(HistoryRead::Failed(error));
                     true
                 }
-            }
+            };
+            // Capture the attempt under the same lock that makes the failure visible to Try again.
+            relay.then_some(followed.history_attempt)
         })
-        .unwrap_or(false);
+        .flatten();
     machines.changed(&machine);
-    if relay {
-        machines.relay_page(&machine, &thread, None);
+    if let Some(attempt) = relay {
+        machines.relay_page_for(&machine, &thread, None, Some(attempt));
     }
 }
 
@@ -345,6 +357,31 @@ mod tests {
         assert!(!followed.loading_older && !followed.more);
         assert_eq!(followed.events.len(), 14);
         assert_eq!(followed.events.keys().next(), Some(&1));
+    }
+
+    #[test]
+    fn a_late_relay_error_cannot_block_a_gateway_history_retry() {
+        // Try again cleared the failed read. Its machine fallback can still answer before the next transcript read.
+        let mut followed = Followed {
+            history_attempt: 1,
+            ..Default::default()
+        };
+        followed.relay_failed(Some(0), "asleep".into());
+        assert_eq!(followed.error, None, "the next transcript read must start");
+
+        // It can also answer while Gateway handles the retry.
+        followed.loading = true;
+        followed.history = Some(HistoryRead::Reading);
+        followed.relay_failed(Some(0), "asleep".into());
+        assert!(followed.loading && followed.error.is_none());
+
+        // After Gateway fails again, only this attempt's fallback can report its error.
+        followed.history = Some(HistoryRead::Failed("unavailable".into()));
+        followed.relay_failed(Some(0), "previous fallback".into());
+        followed.relay_failed(Some(1), "asleep".into());
+        followed.relay_failed(Some(0), "late fallback".into());
+        assert!(!followed.loading);
+        assert_eq!(followed.error.as_deref(), Some("asleep"));
     }
 
     #[test]

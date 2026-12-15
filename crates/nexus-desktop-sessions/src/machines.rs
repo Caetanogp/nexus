@@ -210,6 +210,8 @@ struct Followed {
     events: BTreeMap<i64, (i64, WbEvent)>,
     /// What Gateway's history held for it (a cloud machine's session, `history.rs`); None until asked, and on a server.
     history: Option<HistoryRead>,
+    /// Try again invalidates failures from the previous Gateway read's machine fallback.
+    history_attempt: u64,
     /// The first page arrived.
     loaded: bool,
     /// Reading it failed; read again once the server is connected again.
@@ -768,6 +770,10 @@ impl Machines {
 
     /// [`Machines::read_page`] from the machine itself, over its relay.
     fn relay_page(&self, machine: &str, thread: &str, before: Option<i64>) {
+        self.relay_page_for(machine, thread, before, None);
+    }
+
+    fn relay_page_for(&self, machine: &str, thread: &str, before: Option<i64>, history_attempt: Option<u64>) {
         let (Ok(remote), Some(machines)) = (self.caller(machine), self.me.upgrade()) else {
             return;
         };
@@ -800,12 +806,7 @@ impl Machines {
                     }
                     // An older page that failed leaves what is shown alone; the session asks again when it opens again.
                     Err(_) if before.is_some() => followed.loading_older = false,
-                    // A catch-up after Gateway's history was shown leaves it shown.
-                    Err(_) if followed.loaded => {}
-                    Err(error) => {
-                        followed.loading = false;
-                        followed.error = Some(error);
-                    }
+                    Err(error) => followed.relay_failed(history_attempt, error),
                 }
             });
             machines.changed(&machine);
