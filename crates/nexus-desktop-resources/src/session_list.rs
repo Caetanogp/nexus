@@ -6,7 +6,7 @@ use nexus_resources::breakdown::Usage;
 use nexus_workbench::idle_hold::Hold;
 
 use crate::host::SessionRow;
-use crate::session_rules::{below, held};
+use crate::session_rules::{below_in, children, held};
 
 /// What a person can act on, from what the workbench knows.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -86,9 +86,13 @@ pub fn count(n: usize, noun: &str) -> String {
 
 /// The row's second line: "Nexus · nexus/k3f9 · 2 subsessions".
 pub fn detail(row: &SessionRow, rows: &[SessionRow]) -> String {
+    detail_with(row, crate::session_rules::below(&row.id, rows).len())
+}
+
+/// [`detail`] with its subsessions already counted.
+pub fn detail_with(row: &SessionRow, subsessions: usize) -> String {
     let mut parts = vec![row.project.clone()];
     parts.extend(row.branch.clone());
-    let subsessions = below(&row.id, rows).len();
     if subsessions > 0 {
         parts.push(count(subsessions, "subsession"));
     } else if row.background > 0 {
@@ -213,6 +217,8 @@ pub struct Line {
     pub row: SessionRow,
     pub state: State,
     pub detail: String,
+    /// The sessions below it, at any depth.
+    pub subsessions: usize,
     /// Its use with its subsessions; zero when no process runs.
     pub usage: Usage,
     /// Whether `usage` is known yet.
@@ -237,8 +243,10 @@ pub struct Inputs<'a> {
 
 /// Every listed session, before the filter and find.
 pub fn lines(inputs: &Inputs) -> Vec<Line> {
+    let children = children(inputs.rows);
     held(inputs.rows)
         .map(|row| {
+            let subsessions = below_in(&row.id, &children).len();
             let state = State::of(row, inputs.holds);
             let reading = match inputs.measuring {
                 _ if !state.live() => Reading::Known,
@@ -253,7 +261,8 @@ pub fn lines(inputs: &Inputs) -> Vec<Line> {
             Line {
                 row: row.clone(),
                 state,
-                detail: detail(row, inputs.rows),
+                detail: detail_with(row, subsessions),
+                subsessions,
                 usage: if state.live() {
                     inputs.usage.get(&row.id).copied().unwrap_or_default()
                 } else {
@@ -289,14 +298,32 @@ fn state_rank(state: State) -> u8 {
 
 /// How many lines each filter keeps.
 pub fn counts(lines: &[Line]) -> [usize; 4] {
-    Filter::ALL.map(|filter| lines.iter().filter(|line| filter.keeps(line.state)).count())
+    counts_of(lines.iter().map(|line| line.state))
+}
+
+/// How many of `states` each filter keeps, in one pass.
+pub fn counts_of(states: impl Iterator<Item = State>) -> [usize; 4] {
+    let mut counts = [0; 4];
+    for state in states {
+        for (ix, filter) in Filter::ALL.into_iter().enumerate() {
+            counts[ix] += usize::from(filter.keeps(state));
+        }
+    }
+    counts
+}
+
+impl AsRef<Line> for Line {
+    fn as_ref(&self) -> &Line {
+        self
+    }
 }
 
 /// The lines `filter` keeps whose title, project or branch holds `find` (any case), in `sort` order. No sort orders
-/// them by state, then by Last active.
-pub fn shown(mut lines: Vec<Line>, filter: Filter, find: &str, sort: Option<Sort>) -> Vec<Line> {
+/// them by state, then by Last active. The lines may be shared (`Rc<Line>`), so sorting moves no line.
+pub fn shown<L: AsRef<Line>>(mut lines: Vec<L>, filter: Filter, find: &str, sort: Option<Sort>) -> Vec<L> {
     let find = find.trim().to_lowercase();
     lines.retain(|line| {
+        let line = line.as_ref();
         filter.keeps(line.state)
             && (find.is_empty()
                 || [Some(&line.row.title), Some(&line.row.project), line.row.branch.as_ref()]
@@ -305,12 +332,15 @@ pub fn shown(mut lines: Vec<Line>, filter: Filter, find: &str, sort: Option<Sort
                     .any(|text| text.to_lowercase().contains(&find)))
     });
     match sort {
-        None => lines.sort_by_key(|line| (state_rank(line.state), std::cmp::Reverse(line.row.updated_at))),
-        Some(Sort::Memory) => lines.sort_by_key(|line| std::cmp::Reverse(line.usage.rss_mb)),
-        Some(Sort::Cpu) => lines.sort_by(|a, b| b.usage.cpu.total_cmp(&a.usage.cpu)),
-        Some(Sort::Worktree) => lines.sort_by_key(|line| std::cmp::Reverse(line.worktree.unwrap_or(0))),
-        Some(Sort::LastActive) => lines.sort_by_key(|line| std::cmp::Reverse(line.row.updated_at)),
-        Some(Sort::Name) => lines.sort_by_cached_key(|line| line.row.title.to_lowercase()),
+        None => lines.sort_by_key(|line| {
+            let line = line.as_ref();
+            (state_rank(line.state), std::cmp::Reverse(line.row.updated_at))
+        }),
+        Some(Sort::Memory) => lines.sort_by_key(|line| std::cmp::Reverse(line.as_ref().usage.rss_mb)),
+        Some(Sort::Cpu) => lines.sort_by(|a, b| b.as_ref().usage.cpu.total_cmp(&a.as_ref().usage.cpu)),
+        Some(Sort::Worktree) => lines.sort_by_key(|line| std::cmp::Reverse(line.as_ref().worktree.unwrap_or(0))),
+        Some(Sort::LastActive) => lines.sort_by_key(|line| std::cmp::Reverse(line.as_ref().row.updated_at)),
+        Some(Sort::Name) => lines.sort_by_cached_key(|line| line.as_ref().row.title.to_lowercase()),
     }
     lines
 }

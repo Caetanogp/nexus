@@ -86,7 +86,9 @@ fn find_text_drops_hidden_rows_from_the_pick(cx: &mut TestAppContext) {
     let (page, mut cx) = open(host.clone(), Tab::Sessions, cx);
     click(&mut cx, "resources-check-all", Modifiers::none());
     page.update(&mut cx, |page, cx| {
+        // What the find input's change handler does.
         page.sessions_ui.find_text = "Session b".into();
+        page.recompute_sessions(cx);
         cx.notify();
     });
     cx.run_until_parked();

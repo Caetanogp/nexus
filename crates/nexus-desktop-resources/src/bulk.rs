@@ -54,11 +54,11 @@ impl ResourcesPage {
 
     pub(crate) fn render_header_box(
         &self,
-        shown: &[Line],
+        shown: &[String],
         palette: Palette,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let ids: Vec<&str> = shown.iter().map(|line| line.row.id.as_str()).collect();
+        let ids: Vec<&str> = shown.iter().map(String::as_str).collect();
         let state = self.sessions_ui.selection.header(&ids);
         div().w(px(CHECK_W)).flex_none().child(
             check_box("resources-check-all", state, palette)
@@ -133,8 +133,13 @@ impl ResourcesPage {
         palette: Palette,
         cx: &mut Context<Self>,
     ) -> Option<gpui_kit::Div> {
-        let (lines, _) = self.session_lines(cx);
-        let picked: Vec<&Line> = lines.iter().filter(|line| selection.has(&line.row.id)).collect();
+        let derived = &self.sessions_ui.derived;
+        let picked: Vec<&Line> = derived
+            .lines
+            .iter()
+            .filter(|line| selection.has(&line.row.id))
+            .map(|line| &**line)
+            .collect();
         if picked.is_empty() {
             return None;
         }
@@ -149,9 +154,11 @@ impl ResourcesPage {
             .filter(|line| !line.row.archived)
             .map(|line| line.row.id.clone())
             .collect();
-        // "Stop and free disk…": stop the live ones, then remove each worktree that can go (board S3).
-        let ids: Vec<&str> = picked.iter().map(|line| line.row.id.as_str()).collect();
-        let free = self.free_plan_for(&ids, &live, cx);
+        // "Stop and free disk…": stop the live ones, then remove each worktree that can go (board S3). The plan is
+        // built on click; drawing only asks whether any picked worktree can go.
+        let ids: Vec<String> = picked.iter().map(|line| line.row.id.clone()).collect();
+        let can_free = ids.iter().any(|id| derived.freeable.contains(id));
+        let stop_first = live.clone();
         let free_label = if live.is_empty() {
             "Free disk…"
         } else {
@@ -194,11 +201,14 @@ impl ResourcesPage {
                     )),
                 )
             })
-            .when(!free.is_empty(), |bar| {
+            .when(can_free, |bar| {
+                let live = stop_first;
                 bar.child(
                     bulk_button("resources-bulk-free", Lucide::BrushCleaning, free_label, palette).on_click(
                         cx.listener(move |this, _, _, cx| {
-                            this.ask_to_free(free.clone(), cx);
+                            let ids: Vec<&str> = ids.iter().map(String::as_str).collect();
+                            let free = this.free_plan_for(&ids, &live, cx);
+                            this.ask_to_free(free, cx);
                             this.clear_selection(cx);
                         }),
                     ),

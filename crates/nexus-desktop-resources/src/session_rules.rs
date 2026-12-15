@@ -1,32 +1,49 @@
 //! The Sessions tab's rules, as plain functions: which sessions it lists, their state, the filters and the sort.
 
+use std::collections::{HashMap, HashSet};
+
 use crate::host::SessionRow;
 
 /// The sessions the page lists: each that holds something on this computer (its agent runs, or it has a worktree),
-/// apart from subsessions, which their parent's row rolls up.
+/// apart from subsessions, which their parent's row rolls up. One pass over `rows`, with a set of their ids.
 pub fn held(rows: &[SessionRow]) -> impl Iterator<Item = &SessionRow> {
+    let ids: HashSet<&str> = rows.iter().map(|row| row.id.as_str()).collect();
     rows.iter().filter(move |row| {
-        let top = row
-            .parent
-            .as_ref()
-            .is_none_or(|parent| !rows.iter().any(|other| &other.id == parent));
+        let top = row.parent.as_deref().is_none_or(|parent| !ids.contains(parent));
         top && (row.live || row.branch.is_some())
     })
 }
 
-/// The sessions below `id`, each once, at any depth.
-pub fn below<'a>(id: &str, rows: &'a [SessionRow]) -> Vec<&'a SessionRow> {
+/// Each session's children, by parent id.
+pub fn children(rows: &[SessionRow]) -> HashMap<&str, Vec<&SessionRow>> {
+    let mut children: HashMap<&str, Vec<&SessionRow>> = HashMap::new();
+    for row in rows {
+        if let Some(parent) = row.parent.as_deref() {
+            children.entry(parent).or_default().push(row);
+        }
+    }
+    children
+}
+
+/// The sessions below `id` in `children`, each once, at any depth.
+pub fn below_in<'a>(id: &str, children: &HashMap<&str, Vec<&'a SessionRow>>) -> Vec<&'a SessionRow> {
     let mut found: Vec<&SessionRow> = Vec::new();
-    let mut frontier = vec![id.to_string()];
+    let mut seen: HashSet<&str> = HashSet::from([id]);
+    let mut frontier = vec![id];
     while let Some(at) = frontier.pop() {
-        for row in rows {
-            if row.parent.as_deref() == Some(&at) && row.id != id && !found.iter().any(|seen| seen.id == row.id) {
+        for row in children.get(at).into_iter().flatten() {
+            if seen.insert(row.id.as_str()) {
                 found.push(row);
-                frontier.push(row.id.clone());
+                frontier.push(row.id.as_str());
             }
         }
     }
     found
+}
+
+/// The sessions below `id`, each once, at any depth.
+pub fn below<'a>(id: &str, rows: &'a [SessionRow]) -> Vec<&'a SessionRow> {
+    below_in(id, &children(rows))
 }
 
 #[cfg(test)]

@@ -42,6 +42,35 @@ pub(super) fn row(project: &str, session: &CodeSession) -> SessionRow {
     }
 }
 
+/// The worktrees and reviews folders the settings choose, as last read. Reading the settings is a file read, so it
+/// runs on the background executor ([`refresh_folders`]), never in `roots`.
+static FOLDERS: std::sync::Mutex<Option<(std::path::PathBuf, std::path::PathBuf)>> = std::sync::Mutex::new(None);
+
+fn read_folders() -> std::sync::MutexGuard<'static, Option<(std::path::PathBuf, std::path::PathBuf)>> {
+    FOLDERS.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// Read the folders from the settings off the UI thread as the page opens. When they differ from what the page
+/// measured with (or it measured before the first read), measure again.
+fn refresh_folders(cx: &mut Context<ResourcesPage>) {
+    cx.spawn(async move |page, cx| {
+        let read = cx
+            .background_executor()
+            .spawn(async { nexus_desktop_sessions::code_run::worktree_roots_of(&crate::desktop_settings::load()) })
+            .await;
+        let changed = {
+            let mut folders = read_folders();
+            let changed = folders.as_ref() != Some(&read);
+            *folders = Some(read);
+            changed
+        };
+        if changed {
+            page.update(cx, |page, cx| page.rescan(cx)).ok();
+        }
+    })
+    .detach();
+}
+
 /// What the page's rows read from the window, hashed: the same hash means the same rows. It reads each field once and
 /// allocates nothing, so it can run on every notify of the window.
 fn fingerprint(workspace: &Workspace) -> u64 {
@@ -128,6 +157,7 @@ impl ResourcesHost for WindowResources {
         let Some(workspace) = self.0.upgrade() else {
             return Subscription::new(|| {});
         };
+        refresh_folders(cx);
         // The window notifies often: the page reads the list again only when what it lists changed.
         let mut last = None;
         cx.observe(&workspace, move |page, workspace, cx| {
@@ -138,13 +168,14 @@ impl ResourcesHost for WindowResources {
         })
     }
 
+    /// The folders from the settings as last read off the UI thread ([`refresh_folders`]). Before the first read lands,
+    /// the worktree folders are unknown; the read then measures again.
     fn roots(&self, _: &App) -> Roots {
-        let (worktrees, reviews) =
-            nexus_desktop_sessions::code_run::worktree_roots_of(&crate::desktop_settings::load());
+        let folders = read_folders().clone();
         let paths = nexus_desktop_services::paths::data_dir().into_iter();
         Roots {
-            worktrees: Some(worktrees),
-            reviews: Some(reviews),
+            worktrees: folders.as_ref().map(|(worktrees, _)| worktrees.clone()),
+            reviews: folders.map(|(_, reviews)| reviews),
             data: paths.collect(),
             cache: vec![nexus_desktop_services::paths::cache_dir()],
         }

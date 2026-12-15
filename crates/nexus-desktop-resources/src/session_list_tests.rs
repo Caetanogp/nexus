@@ -84,6 +84,7 @@ fn the_detail_names_project_branch_and_what_runs_below() {
     assert_eq!(detail(&rows[0], &rows), "Nexus · nexus/a · 1 subsession");
     assert_eq!(detail(&background, &rows), "Nexus · nexus/b · 1 background command");
     assert_eq!(detail(&archived, &rows), "Nexus · nexus/c · archived");
+    assert_eq!(detail_with(&rows[0], 1), detail(&rows[0], &rows));
 }
 
 #[test]

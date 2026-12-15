@@ -1,7 +1,13 @@
 //! The Sessions tab (boards S1 and S2): the figures, the filter, find and sort, and every session that holds something
 //! on this computer, with Stop and the ⋯ menu. The rules live in [`crate::session_list`].
 
+mod derived;
+mod pulse;
+
 use std::collections::HashMap;
+use std::rc::Rc;
+
+pub use derived::Derived;
 
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
@@ -58,10 +64,12 @@ pub struct SessionsUi {
     pub menu: Option<String>,
     /// The rows picked for a bulk action (board S3).
     pub selection: Selection,
-    /// The shown rows' ids, in order, as last drawn: a Shift-click ranges over them.
+    /// The shown rows' ids, in order, as last computed: a Shift-click ranges over them.
     pub shown: Vec<String>,
     /// Rows that left the list, drawn where they were while they fade and fold (board X1).
-    pub leaving: Leaving<Line>,
+    pub leaving: Leaving<Rc<Line>>,
+    /// What `render` draws from, computed when an input changes.
+    pub derived: Derived,
     _find_changed: Option<Subscription>,
 }
 
@@ -138,6 +146,7 @@ impl ResourcesPage {
         let changed = cx.subscribe(&find, |this, find, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) {
                 this.sessions_ui.find_text = find.read(cx).value().to_string();
+                this.recompute_sessions(cx);
                 cx.notify();
             }
         });
@@ -215,7 +224,9 @@ impl ResourcesPage {
             .into_any_element();
         }
         self.ensure_find(window, cx);
-        let measuring = self.measuring(cx);
+        // Everything below reads `derived`: a working dot draws the page again on each of its frames.
+        let derived = &self.sessions_ui.derived;
+        let measuring = derived.measuring;
         let looks = Looks {
             measuring,
             read: self.sessions_read,
@@ -230,28 +241,9 @@ impl ResourcesPage {
                 .child(list)
                 .into_any_element();
         }
-        let (lines, figures) = self.session_lines(cx);
-        let counts = session_list::counts(&lines);
-        let ui = &self.sessions_ui;
-        let sort = session_list::sort_in_use(ui.sort, measuring);
-        let shown = session_list::shown(lines, ui.filter, &ui.find_text, sort);
-        self.sessions_ui.shown = shown.iter().map(|line| line.row.id.clone()).collect();
-        // Prune against the shown rows, not every listed one: a row the filter or find hides drops out of the pick,
-        // so the bar's count and its Stop and Archive cover only rows the person sees.
-        let ui = &mut self.sessions_ui;
-        let visible: Vec<&str> = ui.shown.iter().map(String::as_str).collect();
-        ui.selection.keep_only(&visible);
-        // A row that leaves while the view stays (it stopped holding anything, it was archived) fades and folds. A
-        // new filter, find or sort redraws the list at once, as does the switch to the picked sort once numbers exist.
-        let view = format!("{:?}|{:?}|{}", ui.filter, sort, ui.find_text);
-        let keyed = shown.iter().map(|line| (line.row.id.clone(), line.clone())).collect();
-        let now = cx.background_executor().now();
-        if ui.leaving.update(&view, keyed, now, !cx.reduce_motion()) {
-            page_motion::after_leave(cx);
-        }
-        let entries = self.sessions_ui.leaving.entries();
-        let cores = figures.cores.max(1);
-        let list = self.render_list(&entries, cores, sort, palette, cx).into_any_element();
+        let figures = derived.figures;
+        let counts = derived.counts;
+        let list = self.render_list(figures.cores.max(1), palette, cx).into_any_element();
         let toolbar = self
             .render_toolbar(Some(counts), measuring, palette, cx)
             .into_any_element();
@@ -309,6 +301,7 @@ impl ResourcesPage {
                 })
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.sessions_ui.filter = filter;
+                    this.recompute_sessions(cx);
                     cx.notify();
                 }))
         });
@@ -389,6 +382,7 @@ impl ResourcesPage {
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.sessions_ui.sort = sort;
                         this.sessions_ui.sort_open = false;
+                        this.recompute_sessions(cx);
                         cx.notify();
                     }))
                 });
@@ -449,7 +443,7 @@ impl ResourcesPage {
     /// The column heads. `sorted` marks the sort in use; none marks nothing.
     fn render_list_header(
         &self,
-        here: &[Line],
+        here: &[String],
         sorted: Option<Sort>,
         palette: Palette,
         cx: &mut Context<Self>,
@@ -489,22 +483,13 @@ impl ResourcesPage {
             .child(div().w(px(ACTIONS_W)).flex_none())
     }
 
-    fn render_list(
-        &self,
-        shown: &[Entry<Line>],
-        cores: u32,
-        sorted: Option<Sort>,
-        palette: Palette,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement {
-        let here: Vec<Line> = shown
-            .iter()
-            .filter_map(|entry| match entry {
-                Entry::Here(line) => Some(line.clone()),
-                Entry::Going(..) => None,
-            })
-            .collect();
-        let header = self.render_list_header(&here, sorted, palette, cx).into_any_element();
+    fn render_list(&self, cores: u32, palette: Palette, cx: &mut Context<Self>) -> impl IntoElement {
+        let derived = &self.sessions_ui.derived;
+        let shown = &derived.entries;
+        // The shown rows' ids are the entries still here, in order.
+        let header = self
+            .render_list_header(&self.sessions_ui.shown, derived.sort, palette, cx)
+            .into_any_element();
         let rows: Vec<AnyElement> = if shown.is_empty() {
             vec![
                 div()
@@ -602,6 +587,12 @@ impl ResourcesPage {
             (None, true) => wait("worktree", WORKTREE_BAR).into_any_element(),
             (None, false) => "–".into_any_element(),
         };
+        // A working dot breathes in a view of its own (`pulse.rs`); less motion holds it still.
+        let still = cx.reduce_motion();
+        let dot = match self.sessions_ui.derived.dots.get(&id) {
+            Some(pulse) if line.state == State::Working && !still => pulse.clone().into_any_element(),
+            _ => state_dot(format!("resources-dot-{id}"), line.state, still, palette),
+        };
         let picked = self.sessions_ui.selection.has(&id);
         let picking = !self.sessions_ui.selection.is_empty();
         let when = if line.state == State::Working {
@@ -660,13 +651,7 @@ impl ResourcesPage {
                             .child(line.detail.clone()),
                     ),
             )
-            .child(state_cell(
-                &id,
-                line.state,
-                self.holds_read,
-                cx.reduce_motion(),
-                palette,
-            ))
+            .child(state_cell(&id, line.state, self.holds_read, dot, palette))
             .child(num(cpu_cell, !known || cpu.round() <= 0., CPU_W))
             .child(num(memory_cell, !known || rss == 0, MEMORY_W))
             .child(num(worktree_cell, line.worktree.is_none(), WORKTREE_W))
@@ -702,21 +687,22 @@ impl ResourcesPage {
                     )),
                 )
             })
-            // A stopped row whose worktree can go offers "Free disk" (S1). It asks first.
-            .when(!line.state.live(), |acts| {
-                let free = self.free_plan_for(&[id.as_str()], &[], cx);
-                if free.is_empty() {
-                    return acts;
-                }
-                acts.child(
-                    pill(SharedString::from(format!("resources-free-{id}")), "Free disk", palette).on_click(
-                        cx.listener(move |this, _, _, cx| {
-                            cx.stop_propagation();
-                            this.ask_to_free(free.clone(), cx);
-                        }),
-                    ),
-                )
-            })
+            // A stopped row whose worktree can go offers "Free disk" (S1). It asks first, with the plan built on click.
+            .when(
+                !line.state.live() && self.sessions_ui.derived.freeable.contains(&id),
+                |acts| {
+                    let id = id.clone();
+                    acts.child(
+                        pill(SharedString::from(format!("resources-free-{id}")), "Free disk", palette).on_click(
+                            cx.listener(move |this, _, _, cx| {
+                                cx.stop_propagation();
+                                let free = this.free_plan_for(&[id.as_str()], &[], cx);
+                                this.ask_to_free(free, cx);
+                            }),
+                        ),
+                    )
+                },
+            )
             .child(
                 div()
                     .id(SharedString::from(format!("resources-more-anchor-{id}")))
@@ -796,7 +782,7 @@ impl ResourcesPage {
                 )
         };
         let close = |this: &mut Self| this.sessions_ui.menu = None;
-        let subsessions = crate::session_rules::below(&id, &self.sessions).len();
+        let subsessions = line.subsessions;
         let stop: Vec<String> = line.state.live().then(|| id.clone()).into_iter().collect();
         let free = self.free_plan_for(&[id.as_str()], &stop, cx);
         menu_box("resources-row-menu", 300., palette)
@@ -1043,7 +1029,7 @@ fn render_figures(figures: Figures, looks: Looks, palette: Palette) -> impl Into
 
 /// The State column: the live mark and the words. Until the first idle-holds answer, "Loaded" is followed by a
 /// placeholder where its reason will land (board L1).
-fn state_cell(id: &str, state: State, holds_read: bool, still: bool, palette: Palette) -> impl IntoElement {
+fn state_cell(id: &str, state: State, holds_read: bool, dot: AnyElement, palette: Palette) -> impl IntoElement {
     let waits_for_hold = !holds_read && state == State::Loaded(None);
     h_flex()
         .w(px(STATE_W))
@@ -1056,7 +1042,7 @@ fn state_cell(id: &str, state: State, holds_read: bool, still: bool, palette: Pa
         } else {
             palette.muted
         })
-        .child(state_dot(format!("resources-dot-{id}"), state, still, palette))
+        .child(dot)
         // New words fade in over `HOVER` (Working, then Loaded · idle 2m).
         .child(page_motion::swap(
             format!("resources-state-{id}"),

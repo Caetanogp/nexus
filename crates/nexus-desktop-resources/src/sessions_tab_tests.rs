@@ -255,9 +255,10 @@ fn a_worktree_waits_for_its_size_and_none_reads_a_dash(cx: &mut TestAppContext) 
             output_changed: None,
             review: false,
         };
-        page.disk
-            .update(cx, |disk, _| disk.set(vec![row], crate::disk_rules::Folders::default()));
-        cx.notify();
+        page.disk.update(cx, |disk, cx| {
+            disk.set(vec![row], crate::disk_rules::Folders::default());
+            cx.notify();
+        });
     });
     cx.run_until_parked();
     assert!(drawn(&mut cx, "resources-wait-worktree-work"), "measuring its size");
@@ -293,6 +294,32 @@ fn the_list_goes_by_state_until_the_first_sample_then_by_the_sort(cx: &mut TestA
     assert_eq!(shown(&page, &mut cx), vec!["work", "loaded", "old"]);
     land(&page, &[("work", 100), ("loaded", 900)], &mut cx);
     assert_eq!(shown(&page, &mut cx), vec!["loaded", "work", "old"], "by memory");
+}
+
+/// A working dot asks for a frame about 30 times a second, and GPUI draws the page on each. Those frames must only
+/// read the cached list: none computes it again.
+#[gpui_kit::test]
+fn a_working_dot_draws_frames_without_computing_the_list_again(cx: &mut TestAppContext) {
+    let (page, mut cx) = open(rows(), Tab::Sessions, cx);
+    page.read_with(&cx, |page, _| {
+        assert!(
+            page.sessions_ui.derived.dots.contains_key("work"),
+            "the working row has its dot view"
+        );
+        assert!(!page.sessions_ui.derived.dots.contains_key("loaded"));
+    });
+    let counts = |page: &Entity<ResourcesPage>, cx: &mut VisualTestContext| {
+        page.read_with(cx, |page, _| (page.renders, page.sessions_ui.derived.computed))
+    };
+    let (renders, computed) = counts(&page, &mut cx);
+    // The dot's frames come from a timer (`with_max_fps`): moving the clock draws them.
+    for _ in 0..6 {
+        cx.executor().advance_clock(std::time::Duration::from_millis(40));
+        cx.run_until_parked();
+    }
+    let (renders_after, computed_after) = counts(&page, &mut cx);
+    assert!(renders_after > renders, "the dot's frames draw the page");
+    assert_eq!(computed_after, computed, "no frame computes the list again");
 }
 
 #[gpui_kit::test]
