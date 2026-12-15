@@ -41,6 +41,7 @@ fn shows_what_adding_brings_only_for_a_setup() {
         item: Load::Ready(item(kind)),
         adding: Adding::Idle,
         values: Vec::new(),
+        from_browse: false,
     };
     let contents = install("setup").contents(&Existing::default()).expect("test value");
     assert_eq!(contents.rows.len(), 1);
@@ -68,6 +69,7 @@ fn an_mcp_item_installs_here_as_one_server() {
         item: Load::Ready(item),
         adding: Adding::Idle,
         values: Vec::new(),
+        from_browse: false,
     };
     assert!(install.contents(&Existing::default()).is_none(), "not a setup");
     let offer = install.mcp(&Existing::default()).expect("test value");
@@ -86,6 +88,7 @@ fn catalog_fixture(kind: &str, manifest: serde_json::Value) -> Install {
         item: Load::Ready(Item::of(&json!({"title":"Example","kind":kind,"manifest":manifest})).unwrap()),
         adding: Adding::Idle,
         values: Vec::new(),
+        from_browse: false,
     }
 }
 

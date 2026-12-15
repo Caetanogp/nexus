@@ -15,3 +15,10 @@ pub fn catalog_item(handle: &str, item: &str) -> String {
 pub fn catalog_install(handle: &str, item: &str) -> String {
     format!("{}/install", catalog_item(handle, item))
 }
+
+/// `GET`: a page of public catalog items (`?sort=installs|recent&kind&q&limit&cursor`), `{ "items", "nextCursor" }`.
+/// Anyone may read it. A Gateway without the catalog answers 404.
+pub const CATALOG: &str = "/v1/catalog";
+
+/// `GET`: the week's staff picks, `{ "week", "items" }`. Anyone may read it. A Gateway with the showcase off answers 404.
+pub const SHOWCASE: &str = "/v1/showcase";

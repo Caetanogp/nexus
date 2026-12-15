@@ -248,6 +248,7 @@ const INTEGRATIONS_SECTIONS: &[SettingsSection] = &[S::Page(PageId::Connectors),
 /// setup imports both, and MCP servers, from Claude Code, Cursor and Codex.
 const SKILLS_SECTIONS: &[SettingsSection] = &[
     S::Page(PageId::Skills),
+    S::Page(PageId::Browse),
     S::Page(PageId::Instructions),
     S::Page(PageId::ImportSetup),
 ];
@@ -1077,6 +1078,21 @@ impl Dest {
             ],
             Dest::Skills => vec![
                 field(
+                    "Browse",
+                    "Find setups, MCP servers, themes and bots that people publish on Nexus, and add them.",
+                    "browse",
+                    &[
+                        "catalog",
+                        "explore",
+                        "marketplace",
+                        "plugins",
+                        "install",
+                        "discover",
+                        "staff picks",
+                    ],
+                    S::Page(PageId::Browse),
+                ),
+                field(
                     "Instructions",
                     "What every cloud agent session Nexus starts for you reads first.",
                     "instructions",
@@ -1668,6 +1684,7 @@ mod tests {
         "watch-notice-limit",
         "minimal-composer",
         "import-setup",
+        "browse",
     ];
 
     #[test]

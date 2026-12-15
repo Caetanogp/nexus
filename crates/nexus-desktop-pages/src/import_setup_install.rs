@@ -18,15 +18,30 @@ use serde_json::{Value, json};
 use super::import_setup::{ImportSetupPage, Outcome};
 use super::{Load, Verb, fetch};
 
-/// The install link the shell opened last, waiting for Bring your setup to take it.
+/// The install link the shell or Browse opened last, waiting for Bring your setup to take it.
 #[derive(Default)]
-pub struct PendingInstall(pub Option<String>);
+pub struct PendingInstall {
+    pub url: Option<String>,
+    /// Browse opened it, not a link from outside the app: the section says so and offers the way back.
+    pub from_browse: bool,
+}
 
 impl Global for PendingInstall {}
 
 /// Keep `url` for the page, which takes it when it opens or, already open, at once.
 pub fn hand_over(url: &str, cx: &mut App) {
-    cx.set_global(PendingInstall(Some(url.to_string())));
+    cx.set_global(PendingInstall {
+        url: Some(url.to_string()),
+        from_browse: false,
+    });
+}
+
+/// [`hand_over`] for an item opened in Settings › Browse.
+pub(crate) fn hand_over_from_browse(url: &str, cx: &mut App) {
+    cx.set_global(PendingInstall {
+        url: Some(url.to_string()),
+        from_browse: true,
+    });
 }
 
 /// What the item's page on the web says about it, from `GET /v1/catalog/<handle>/<item>`.
@@ -90,6 +105,8 @@ pub(crate) struct Install {
     pub adding: Adding,
     /// An MCP item's value fields, one per variable or header it names, made when the page first draws the item.
     pub values: Vec<(String, Entity<InputState>)>,
+    /// Opened from Settings › Browse.
+    pub from_browse: bool,
 }
 
 impl Install {
@@ -155,10 +172,13 @@ impl Install {
 impl ImportSetupPage {
     /// Take the link the shell left, if any, and read its item.
     pub(crate) fn take_install(&mut self, cx: &mut Context<Self>) {
-        let Some(url) = cx.try_global::<PendingInstall>().and_then(|p| p.0.clone()) else {
+        let Some((url, from_browse)) = cx
+            .try_global::<PendingInstall>()
+            .and_then(|p| p.url.clone().map(|url| (url, p.from_browse)))
+        else {
             return;
         };
-        cx.set_global(PendingInstall(None));
+        cx.set_global(PendingInstall::default());
         if self.install.as_ref().is_some_and(|i| i.adding == Adding::Busy) {
             return;
         }
@@ -173,6 +193,7 @@ impl ImportSetupPage {
             item,
             adding: Adding::Idle,
             values: Vec::new(),
+            from_browse,
         });
         if let Ok(link) = link {
             let request = self.ctx.gateway.request_typed(

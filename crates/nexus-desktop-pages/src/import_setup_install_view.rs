@@ -46,7 +46,7 @@ fn alternate_name_note(original: &str, proposed: &str) -> String {
 
 impl ImportSetupPage {
     pub(crate) fn render_install(&self, install: &Install, palette: Palette, cx: &mut Context<Self>) -> Div {
-        let block = v_flex().gap(px(8.)).child(ui::section_head("Add from a link", palette));
+        let block = v_flex().gap(px(8.)).child(heading(install, palette, cx));
         let link = match &install.link {
             Ok(link) => link,
             Err(why) => return block.child(ui::error_line(why.clone(), palette)),
@@ -230,6 +230,22 @@ impl ImportSetupPage {
 }
 
 /// Title, kind and version, who published it, and its summary.
+/// "Add from a link", or "From Browse" with the way back when Browse opened the item.
+fn heading(install: &Install, palette: Palette, cx: &mut Context<ImportSetupPage>) -> Div {
+    if !install.from_browse {
+        return h_flex().child(ui::section_head("Add from a link", palette));
+    }
+    h_flex()
+        .gap(px(8.))
+        .items_center()
+        .justify_between()
+        .child(ui::section_head("From Browse", palette))
+        .child(
+            ui::ghost_button("install-back-browse", "Back to Browse", palette)
+                .on_click(cx.listener(|this, _, window, cx| (this.ctx.navigate)(PageId::Browse, window, cx))),
+        )
+}
+
 fn head(item: &Item, palette: Palette) -> Div {
     let mut lines = v_flex().gap(px(2.)).w_full().child(
         h_flex()
@@ -241,8 +257,8 @@ fn head(item: &Item, palette: Palette) -> Div {
                     .child(item.title.clone()),
             )
             .child(ui::pill(kind_label(&item.kind), palette))
-            .when(item.trust == "verified", |line| {
-                line.child(ui::pill("Verified", palette))
+            .when_some(super::catalog_browse::trust_mark(&item.trust), |line, mark| {
+                line.child(ui::pill(mark, palette))
             }),
     );
     let by = if item.by.is_empty() {
@@ -299,7 +315,7 @@ fn item_version(install: &Install) -> String {
     }
 }
 
-fn kind_label(kind: &str) -> &'static str {
+pub(crate) fn kind_label(kind: &str) -> &'static str {
     match kind {
         "setup" => "Setup",
         "theme" => "Theme",
