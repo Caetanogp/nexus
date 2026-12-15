@@ -30,7 +30,7 @@ env:
     -p nexus-desktop-agents -p nexus-desktop-voice -p nexus-desktop-chat-bar -p nexus-desktop-command-tray
     -p nexus-desktop-rich-text -p nexus-desktop-keep-awake -p nexus-desktop-setup -p nexus-desktop-gateway
     -p nexus-desktop-sessions -p nexus-desktop-pages -p nexus-desktop-side -p nexus-desktop-composer
-    -p nexus-desktop-side-chat -p nexus-desktop-sidebar
+    -p nexus-desktop-side-chat -p nexus-desktop-sidebar -p nexus-desktop-new-session -p nexus-desktop-code-view
   # No debuginfo: with it, the test binaries filled the runner's disk and the linker died with SIGBUS (signal 7).
   CARGO_PROFILE_DEV_DEBUG: 0
 
