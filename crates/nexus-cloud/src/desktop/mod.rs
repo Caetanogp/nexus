@@ -52,7 +52,10 @@
 pub mod files;
 pub mod gateway;
 pub mod history;
+mod repos;
 pub mod sessions;
+
+pub use repos::RepositoryList;
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -1591,43 +1594,6 @@ impl Cloud {
             return Err(CHANGED.into());
         }
         Ok(())
-    }
-
-    /// The repositories the person's GitHub sees, newest push first: with the token the sign-in saved, from GitHub's
-    /// API (no machine needed, for a new session); else through `gh` on machine `id`. Signed out, none.
-    pub async fn repos(&self, id: Option<&str>) -> Result<Vec<CloudRepo>, String> {
-        let owner = self.inner.owner()?;
-        if let Some(token) = self.inner.secrets(owner)?.github {
-            let mut repos = Vec::new();
-            for page in 1..=2 {
-                let path = format!(
-                    "/user/repos?affiliation=owner,collaborator,organization_member&sort=pushed&per_page=100&page={page}"
-                );
-                let answer = github_api(&self.inner.options.github_api, token.trim(), &path).await?;
-                let items = answer.as_array().cloned().unwrap_or_default();
-                repos.extend(items.iter().filter_map(github_repo));
-                if items.len() < 100 {
-                    break;
-                }
-            }
-            // A list that arrives after the sign-in changed goes nowhere.
-            self.inner.still(owner)?;
-            return Ok(repos);
-        }
-        let Some(id) = id else {
-            return Err(GITHUB_NOT_CONNECTED.into());
-        };
-        let target = self.awake_as(owner, id).await?;
-        let output = target.run(GH_REPOS, &[], None, Duration::from_secs(60)).await?;
-        self.inner.still(owner)?;
-        if !output.ok {
-            return Err(ssh_error(&output.stderr)
-                .map(|e| format!("Could not list your GitHub repositories: {e}"))
-                .unwrap_or_else(|| {
-                    "Could not list your GitHub repositories. Is GitHub connected on the machine?".into()
-                }));
-        }
-        Ok(parse_repos(&output.stdout))
     }
 
     /// The ports something listens on, on the machine.

@@ -195,7 +195,7 @@ fn device(dir: &Path, gateway: &FakeGateway, token: &str) -> (Arc<Machines>, Arc
     });
     env.sign_in(gateway, Some(token));
     let options = Options {
-        local_gh: PathBuf::from("gh"),
+        local_gh: dir.join("no-local-gh"),
         backoff: Backoff {
             first: Duration::from_millis(50),
             max: Duration::from_millis(200),
@@ -1579,4 +1579,5 @@ async fn a_refused_notes_copy_does_not_stop_the_start() {
     assert!(host.memory.is_empty(), "the host took no copy");
 }
 
+mod github_repos;
 mod tool_calls;
