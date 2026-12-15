@@ -1,0 +1,757 @@
+//! The session sheet (boards R1–R4): a click on a row opens it over the list's numbers. It splits the session's use by
+//! what holds it, on Memory, CPU, Disk I/O or Disk space, with a sparkline of the last ten minutes. A command can stop
+//! on its own; a subsession opens its own sheet, with a way back. ↑ ↓ move to the next session, Esc or ✕ closes.
+
+use std::collections::HashSet;
+
+use gpui_kit::assets::IconName as Lucide;
+use gpui_kit::component::{h_flex, v_flex};
+use gpui_kit::prelude::*;
+use gpui_kit::{AnyElement, App, Context, FontWeight, Hsla, SharedString, div, px, relative};
+use nexus_desktop_ui::buttons::{disclosure, glyph};
+use nexus_desktop_ui::format::disk_size;
+use nexus_desktop_ui::palette::Palette;
+use nexus_desktop_ui::tokens::radius;
+use nexus_resources::breakdown::{Breakdown, Group, Item, Metric, Part};
+
+use crate::disk_rules::WorktreeRow;
+use crate::host::SessionRow;
+use crate::page::ResourcesPage;
+use crate::session_list::{self, State};
+use crate::sheet_rules::{self, SheetMetric};
+
+/// The sheet's width: it covers the list's number columns, so the names stay readable.
+pub const SHEET_W: f32 = 480.;
+/// Columns in the sparkline.
+const SPARK_BUCKETS: usize = 72;
+
+/// The open sheet's state.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Sheet {
+    pub id: String,
+    pub metric: SheetMetric,
+    /// Groups the person opened or closed, against the default (the largest open).
+    pub toggled: HashSet<Part>,
+    /// Clearing build output is under way.
+    pub clearing: bool,
+    /// What the last action said, when it failed.
+    pub error: Option<String>,
+}
+
+/// The five grey steps of the stack and the swatches: data, not decoration.
+fn step_color(part: usize, palette: Palette) -> Hsla {
+    let steps = [0.9, 0.62, 0.42, 0.28, 0.16];
+    palette.foreground.opacity(steps[part.min(steps.len() - 1)])
+}
+
+fn part_index(part: Part) -> usize {
+    Part::ALL.iter().position(|each| *each == part).unwrap_or(0)
+}
+
+impl ResourcesPage {
+    pub(crate) fn open_sheet(&mut self, id: &str, cx: &mut Context<Self>) {
+        let metric = self.sheet.as_ref().map(|sheet| sheet.metric).unwrap_or_default();
+        self.sheet = Some(Sheet {
+            id: id.to_string(),
+            metric,
+            ..Sheet::default()
+        });
+        self.sessions_ui.menu = None;
+        cx.notify();
+    }
+
+    pub(crate) fn close_sheet(&mut self, cx: &mut Context<Self>) {
+        if self.sheet.take().is_some() {
+            cx.notify();
+        }
+    }
+
+    /// ↑ ↓: the sheet moves to the session before or after in the list.
+    pub(crate) fn step_sheet(&mut self, step: isize, cx: &mut Context<Self>) {
+        let Some(sheet) = &self.sheet else { return };
+        if let Some(next) = sheet_rules::step(&self.sessions_ui.shown, &sheet.id, step) {
+            self.open_sheet(&next, cx);
+        }
+    }
+
+    fn worktree_row(&self, id: &str, cx: &App) -> Option<WorktreeRow> {
+        self.disk
+            .read(cx)
+            .rows()
+            .iter()
+            .find(|row| row.listed.thread_id.as_deref() == Some(id))
+            .cloned()
+    }
+
+    fn clear_output(&mut self, path: String, cx: &mut Context<Self>) {
+        if let Some(sheet) = &mut self.sheet {
+            sheet.clearing = true;
+            sheet.error = None;
+        }
+        let reply = self.host.clear_output(path.clone(), cx);
+        cx.spawn(async move |this, cx| {
+            let result = reply
+                .await
+                .unwrap_or_else(|_| Err("The app closed the request.".into()));
+            this.update(cx, |this, cx| {
+                if let Some(sheet) = &mut this.sheet {
+                    sheet.clearing = false;
+                    sheet.error = result.err();
+                }
+                crate::disk_scan::forget(&path);
+                this.rescan(cx);
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn stop_command(&mut self, id: String, pid: u32, cx: &mut Context<Self>) {
+        let reply = self.host.stop_process(id, pid, cx);
+        cx.spawn(async move |this, cx| {
+            if let Ok(Err(error)) = reply.await {
+                this.update(cx, |this, cx| {
+                    if let Some(sheet) = &mut this.sheet {
+                        sheet.error = Some(error);
+                    }
+                    cx.notify();
+                })
+                .ok();
+            }
+        })
+        .detach();
+    }
+
+    /// The sheet, when one is open and its session is still listed.
+    pub(crate) fn render_sheet(&self, palette: Palette, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let sheet = self.sheet.clone()?;
+        let row = self.sessions.iter().find(|row| row.id == sheet.id)?.clone();
+        let state = State::of(&row, &self.holds);
+        let sampling = self.sampling.read(cx);
+        let latest = sampling.latest();
+        let cpus = latest.map_or(0, |latest| latest.system.cpus);
+        let breakdown = latest.map(|latest| Breakdown::of(&row.id, &latest.procs, sampling.parents()));
+        let history = sampling
+            .history()
+            .series(&row.id, sheet.metric.process().unwrap_or(Metric::Memory));
+        let worktree = self.worktree_row(&row.id, cx);
+        let body = match sheet.metric.process() {
+            Some(metric) => self
+                .render_process_split(
+                    &sheet,
+                    &row,
+                    breakdown.unwrap_or_default(),
+                    metric,
+                    cpus,
+                    &history,
+                    palette,
+                    cx,
+                )
+                .into_any_element(),
+            None => self.render_disk_split(&sheet, worktree, palette, cx).into_any_element(),
+        };
+        Some(
+            v_flex()
+                .id("resources-sheet")
+                .debug_selector(|| "resources-sheet".into())
+                .occlude()
+                .absolute()
+                .top_0()
+                .right_0()
+                .bottom_0()
+                .w(px(SHEET_W))
+                .bg(palette.pop)
+                .border_l_1()
+                .border_color(palette.border)
+                .overflow_y_scroll()
+                .p(px(20.))
+                .gap(px(16.))
+                .child(self.render_sheet_top(&row, palette, cx))
+                .child(self.render_sheet_actions(&row, state, palette, cx))
+                .child(render_metric_switch(sheet.metric, palette, cx))
+                .when_some(sheet.error.clone(), |sheet, error| {
+                    sheet.child(div().text_size(px(12.5)).text_color(palette.destructive).child(error))
+                })
+                .child(body)
+                .child(
+                    div()
+                        .text_size(px(12.))
+                        .line_height(px(17.))
+                        .text_color(palette.faint)
+                        .child(sheet_rules::foot(sheet.metric, cpus)),
+                )
+                .into_any_element(),
+        )
+    }
+
+    fn render_sheet_top(&self, row: &SessionRow, palette: Palette, cx: &mut Context<Self>) -> impl IntoElement {
+        let parent = row
+            .parent
+            .as_ref()
+            .and_then(|parent| self.sessions.iter().find(|each| &each.id == parent))
+            .cloned();
+        let detail = if parent.is_some() {
+            ["Subsession".to_string()]
+                .into_iter()
+                .chain(row.branch.clone())
+                .collect::<Vec<_>>()
+                .join(" · ")
+        } else {
+            session_list::detail(row, &self.sessions)
+        };
+        h_flex()
+            .items_start()
+            .gap(px(12.))
+            .child(
+                v_flex()
+                    .flex_1()
+                    .min_w(px(0.))
+                    .when_some(parent, |top, parent| {
+                        let id = parent.id.clone();
+                        top.child(
+                            h_flex()
+                                .id("resources-sheet-parent")
+                                .debug_selector(|| "resources-sheet-parent".into())
+                                .gap(px(4.))
+                                .text_size(px(12.))
+                                .text_color(palette.muted)
+                                .cursor_pointer()
+                                .hover(|style| style.text_color(palette.foreground))
+                                .child(glyph(Lucide::ChevronLeft, palette.icon).size(px(12.)))
+                                .child(parent.title.clone())
+                                .on_click(cx.listener(move |this, _, _, cx| this.open_sheet(&id, cx))),
+                        )
+                    })
+                    .child(
+                        div()
+                            .text_size(px(16.))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(palette.strong)
+                            .truncate()
+                            .child(row.title.clone()),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(12.))
+                            .text_color(palette.faint)
+                            .truncate()
+                            .child(detail),
+                    ),
+            )
+            .child(
+                div()
+                    .id("resources-sheet-close")
+                    .debug_selector(|| "resources-sheet-close".into())
+                    .size(px(28.))
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .justify_center()
+                    .rounded(px(8.))
+                    .cursor_pointer()
+                    .hover(|style| style.bg(palette.hover))
+                    .child(glyph(Lucide::X, palette.icon))
+                    .on_click(cx.listener(|this, _, _, cx| this.close_sheet(cx))),
+            )
+    }
+
+    fn render_sheet_actions(
+        &self,
+        row: &SessionRow,
+        state: State,
+        palette: Palette,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let subsessions = crate::session_rules::below(&row.id, &self.sessions).len();
+        let words = if subsessions > 0 && state.live() {
+            format!("{} · {}", state.label(), session_list::count(subsessions, "subsession"))
+        } else {
+            state.label()
+        };
+        let is_subsession = row.parent.is_some();
+        let id = row.id.clone();
+        h_flex()
+            .gap(px(6.))
+            .child(
+                h_flex()
+                    .flex_1()
+                    .min_w(px(0.))
+                    .gap(px(8.))
+                    .text_size(px(12.5))
+                    .text_color(if state == State::Working {
+                        palette.foreground
+                    } else {
+                        palette.muted
+                    })
+                    .child(crate::sessions_tab::state_dot(state, palette))
+                    .child(div().truncate().child(words)),
+            )
+            .child(
+                sheet_button(
+                    "resources-sheet-open",
+                    Lucide::ExternalLink,
+                    "Open session",
+                    true,
+                    palette,
+                )
+                .on_click(cx.listener({
+                    let id = id.clone();
+                    move |this, _, window, cx| this.host.open_session(&id, window, cx)
+                })),
+            )
+            .when(state.live(), |acts| {
+                let label = if is_subsession { "Stop" } else { "Stop all" };
+                acts.child(
+                    sheet_button("resources-sheet-stop", Lucide::Square, label, false, palette)
+                        .on_click(cx.listener(move |this, _, _, cx| this.host.stop(&id, cx))),
+                )
+            })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn render_process_split(
+        &self,
+        sheet: &Sheet,
+        row: &SessionRow,
+        breakdown: Breakdown,
+        metric: Metric,
+        cpus: u32,
+        history: &[f64],
+        palette: Palette,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let groups = breakdown.ordered(metric);
+        let open = sheet_rules::open_parts(&breakdown, metric, &sheet.toggled);
+        let total = breakdown.total.value(metric);
+        let stack = groups
+            .iter()
+            .filter(|group| group.usage.value(metric) > 0.)
+            .map(|group| {
+                (
+                    part_index(group.part),
+                    (group.usage.value(metric) / total.max(f64::MIN_POSITIVE)) as f32,
+                )
+            })
+            .collect::<Vec<_>>();
+        let id = row.id.clone();
+        v_flex()
+            .gap(px(12.))
+            .child(
+                h_flex()
+                    .items_baseline()
+                    .gap(px(6.))
+                    .child(
+                        div()
+                            .text_size(px(20.))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(palette.strong)
+                            .child(sheet_rules::value_words(&breakdown.total, metric)),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(12.5))
+                            .text_color(palette.muted)
+                            .child(sheet_rules::total_caption(sheet.metric, cpus)),
+                    )
+                    .child(div().flex_1())
+                    .child(
+                        div()
+                            .text_size(px(12.))
+                            .text_color(palette.faint)
+                            .child("Last 10 minutes"),
+                    ),
+            )
+            .child(render_spark(&sheet_rules::spark(history, SPARK_BUCKETS), palette))
+            .child(render_stack(&stack, palette))
+            .child(
+                v_flex()
+                    .debug_selector(|| "resources-sheet-tree".into())
+                    .children(groups.into_iter().map(|group| {
+                        let opened = open.contains(&group.part);
+                        self.render_group(&id, &breakdown, group, opened, metric, total, palette, cx)
+                            .into_any_element()
+                    })),
+            )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn render_group(
+        &self,
+        session: &str,
+        breakdown: &Breakdown,
+        group: Group,
+        open: bool,
+        metric: Metric,
+        total: f64,
+        palette: Palette,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let part = group.part;
+        let share = if total > 0. {
+            group.usage.value(metric) / total
+        } else {
+            0.
+        };
+        let key = part.label().replace(' ', "-").to_lowercase();
+        let head = h_flex()
+            .id(SharedString::from(format!("resources-group-{key}")))
+            .debug_selector({
+                let key = key.clone();
+                move || format!("resources-group-{key}")
+            })
+            .h(px(32.))
+            .gap(px(8.))
+            .rounded(px(8.))
+            .cursor_pointer()
+            .hover(|style| style.bg(palette.hover))
+            .child(disclosure(
+                SharedString::from(format!("resources-fold-{key}")),
+                open,
+                palette.icon,
+            ))
+            .child(
+                div()
+                    .size(px(10.))
+                    .rounded(px(3.))
+                    .bg(step_color(part_index(part), palette)),
+            )
+            .child(
+                h_flex()
+                    .flex_1()
+                    .min_w(px(0.))
+                    .gap(px(6.))
+                    .child(div().text_size(px(13.)).child(part.label()))
+                    .child(
+                        div()
+                            .truncate()
+                            .text_size(px(12.))
+                            .text_color(palette.faint)
+                            .child(sheet_rules::group_note(part, &group.items)),
+                    ),
+            )
+            .child(
+                div()
+                    .text_size(px(12.5))
+                    .child(sheet_rules::value_words(&group.usage, metric)),
+            )
+            .child(
+                div()
+                    .w(px(40.))
+                    .text_right()
+                    .text_size(px(12.))
+                    .text_color(palette.faint)
+                    .child(session_list::percent((share * 100.) as f32)),
+            )
+            .on_click(cx.listener(move |this, _, _, cx| {
+                if let Some(sheet) = &mut this.sheet
+                    && !sheet.toggled.remove(&part)
+                {
+                    sheet.toggled.insert(part);
+                }
+                cx.notify();
+            }));
+        v_flex().child(head).when(open, |group_box| {
+            group_box.children(group.items.into_iter().map(|item| {
+                self.render_item(session, breakdown, item, metric, palette, cx)
+                    .into_any_element()
+            }))
+        })
+    }
+
+    fn render_item(
+        &self,
+        session: &str,
+        breakdown: &Breakdown,
+        item: Item,
+        metric: Metric,
+        palette: Palette,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let pid = item.pid;
+        let stoppable = breakdown.stoppable(pid);
+        let group = SharedString::from(format!("resources-item-{pid}"));
+        let session = session.to_string();
+        let child = item.session.clone();
+        h_flex()
+            .id(SharedString::from(format!("resources-item-{pid}")))
+            .debug_selector(move || format!("resources-item-{pid}"))
+            .group(group.clone())
+            .min_h(px(40.))
+            .pl(px(36.))
+            .pr(px(4.))
+            .gap(px(8.))
+            .rounded(px(8.))
+            .hover(|style| style.bg(palette.hover))
+            // A subsession's row opens its own sheet (board R4).
+            .when_some(child, |row, child| {
+                row.cursor_pointer()
+                    .on_click(cx.listener(move |this, _, _, cx| this.open_sheet(&child, cx)))
+            })
+            .child(
+                v_flex()
+                    .flex_1()
+                    .min_w(px(0.))
+                    .child(
+                        div()
+                            .truncate()
+                            .text_size(px(12.5))
+                            .font_family("monospace")
+                            .child(item.label.clone()),
+                    )
+                    .child(
+                        div()
+                            .truncate()
+                            .text_size(px(12.))
+                            .text_color(palette.faint)
+                            .child(sheet_rules::item_note(&item)),
+                    ),
+            )
+            .when(item.nexus, |row| {
+                row.child(
+                    div()
+                        .px(px(6.))
+                        .rounded(px(radius::CONTROL))
+                        .border_1()
+                        .border_color(palette.border)
+                        .text_size(px(11.))
+                        .text_color(palette.muted)
+                        .child("Nexus"),
+                )
+            })
+            .when(stoppable, |row| {
+                row.child(
+                    div().opacity(0.).group_hover(group, |style| style.opacity(1.)).child(
+                        crate::sessions_tab::pill(
+                            SharedString::from(format!("resources-item-stop-{pid}")),
+                            "Stop",
+                            palette,
+                        )
+                        .on_click(cx.listener(move |this, _, _, cx| this.stop_command(session.clone(), pid, cx))),
+                    ),
+                )
+            })
+            .child(
+                div()
+                    .w(px(64.))
+                    .text_right()
+                    .text_size(px(12.5))
+                    .child(sheet_rules::value_words(&item.usage, metric)),
+            )
+    }
+
+    fn render_disk_split(
+        &self,
+        sheet: &Sheet,
+        worktree: Option<WorktreeRow>,
+        palette: Palette,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let Some(worktree) = worktree else {
+            return v_flex()
+                .debug_selector(|| "resources-sheet-no-worktree".into())
+                .text_size(px(12.5))
+                .text_color(palette.muted)
+                .child("This session has no worktree on this computer.");
+        };
+        let Some(size) = worktree.size else {
+            return v_flex()
+                .text_size(px(12.5))
+                .text_color(palette.muted)
+                .child("Measuring…");
+        };
+        let parts = sheet_rules::disk_parts(&size);
+        let total = size.total();
+        let stack: Vec<(usize, f32)> = parts
+            .iter()
+            .enumerate()
+            .map(|(ix, part)| (ix, part.bytes as f32 / total.max(1) as f32))
+            .collect();
+        let output = size.output_total();
+        let path = worktree.listed.path.clone();
+        let live = worktree.listed.live;
+        v_flex()
+            .gap(px(12.))
+            .child(
+                h_flex()
+                    .items_baseline()
+                    .gap(px(6.))
+                    .child(
+                        div()
+                            .text_size(px(20.))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(palette.strong)
+                            .child(disk_size(total)),
+                    )
+                    .child(div().text_size(px(12.5)).text_color(palette.muted).child("on disk")),
+            )
+            .child(render_stack(&stack, palette))
+            .child(v_flex().children(parts.iter().enumerate().map(|(ix, part)| {
+                let share = part.bytes as f32 / total.max(1) as f32 * 100.;
+                h_flex()
+                    .h(px(32.))
+                    .gap(px(8.))
+                    .child(div().size(px(10.)).rounded(px(3.)).bg(step_color(ix, palette)))
+                    .child(
+                        h_flex()
+                            .flex_1()
+                            .min_w(px(0.))
+                            .gap(px(6.))
+                            .child(div().text_size(px(13.)).child(part.label))
+                            .child(
+                                div()
+                                    .truncate()
+                                    .text_size(px(12.))
+                                    .text_color(palette.faint)
+                                    .child(part.note),
+                            ),
+                    )
+                    .child(div().text_size(px(12.5)).child(disk_size(part.bytes)))
+                    .child(
+                        div()
+                            .w(px(40.))
+                            .text_right()
+                            .text_size(px(12.))
+                            .text_color(palette.faint)
+                            .child(session_list::percent(share)),
+                    )
+            })))
+            .when_some(worktree.can_go, |split, can_go| {
+                split.child(
+                    h_flex()
+                        .gap(px(8.))
+                        .text_size(px(12.5))
+                        .text_color(palette.muted)
+                        .when(can_go.can_go(), |line| line.child(glyph(Lucide::Check, palette.icon)))
+                        .child(can_go.reason()),
+                )
+            })
+            .when(output > 0, |split| {
+                let label = if sheet.clearing {
+                    "Clearing…".to_string()
+                } else {
+                    format!("Clear build output · {}", disk_size(output))
+                };
+                split.child(
+                    h_flex().child(
+                        h_flex()
+                            .id("resources-sheet-clear")
+                            .debug_selector(|| "resources-sheet-clear".into())
+                            .h(px(26.))
+                            .px(px(10.))
+                            .gap(px(6.))
+                            .rounded_full()
+                            .border_1()
+                            .border_color(palette.border)
+                            .text_size(px(12.))
+                            .font_weight(FontWeight::MEDIUM)
+                            .when(live || sheet.clearing, |button| button.opacity(0.5))
+                            .when(!live && !sheet.clearing, |button| {
+                                button
+                                    .cursor_pointer()
+                                    .hover(|style| style.bg(palette.hover))
+                                    .on_click(cx.listener(move |this, _, _, cx| this.clear_output(path.clone(), cx)))
+                            })
+                            .child(glyph(Lucide::Eraser, palette.icon))
+                            .child(label),
+                    ),
+                )
+            })
+    }
+}
+
+/// The metric switch across the sheet's width.
+fn render_metric_switch(metric: SheetMetric, palette: Palette, cx: &mut Context<ResourcesPage>) -> impl IntoElement {
+    h_flex()
+        .p(px(2.))
+        .gap(px(2.))
+        .border_1()
+        .border_color(palette.border)
+        .rounded_full()
+        .children(SheetMetric::ALL.into_iter().map(|each| {
+            let on = each == metric;
+            let key = each.label().replace([' ', '/'], "").to_lowercase();
+            h_flex()
+                .id(SharedString::from(format!("resources-metric-{key}")))
+                .debug_selector(move || format!("resources-metric-{key}"))
+                .flex_1()
+                .h(px(26.))
+                .justify_center()
+                .rounded_full()
+                .text_size(px(12.5))
+                .cursor_pointer()
+                .text_color(if on { palette.foreground } else { palette.muted })
+                .when(on, |segment| {
+                    segment.bg(palette.selected).font_weight(FontWeight::MEDIUM)
+                })
+                .child(each.label())
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    if let Some(sheet) = &mut this.sheet {
+                        sheet.metric = each;
+                        sheet.toggled.clear();
+                    }
+                    cx.notify();
+                }))
+        }))
+}
+
+/// The last ten minutes as columns, newest on the right, over a baseline.
+fn render_spark(columns: &[f32], palette: Palette) -> impl IntoElement {
+    h_flex()
+        .debug_selector(|| "resources-sheet-spark".into())
+        .h(px(36.))
+        .items_end()
+        .justify_end()
+        .gap(px(1.))
+        .border_b_1()
+        .border_color(palette.border)
+        .children(columns.iter().map(|value| {
+            div()
+                .w(px(5.))
+                .h(relative(value.clamp(0.03, 1.)))
+                .rounded_t(px(1.))
+                .bg(palette.muted)
+        }))
+}
+
+/// The stacked bar: each part's share, in its grey step.
+fn render_stack(parts: &[(usize, f32)], palette: Palette) -> impl IntoElement {
+    h_flex()
+        .h(px(8.))
+        .rounded(px(4.))
+        .overflow_hidden()
+        .gap(px(2.))
+        .bg(palette.selected)
+        .children(parts.iter().map(|(step, share)| {
+            div()
+                .h_full()
+                .w(relative(share.clamp(0., 1.)))
+                .bg(step_color(*step, palette))
+        }))
+}
+
+/// A sheet's small pill: quiet (no fill) or filled.
+fn sheet_button(
+    id: &'static str,
+    icon: Lucide,
+    label: &'static str,
+    quiet: bool,
+    palette: Palette,
+) -> gpui_kit::Stateful<gpui_kit::Div> {
+    h_flex()
+        .id(id)
+        .debug_selector(move || id.to_string())
+        .h(px(26.))
+        .px(px(10.))
+        .gap(px(6.))
+        .flex_none()
+        .rounded_full()
+        .when(!quiet, |button| button.bg(palette.selected))
+        .text_size(px(12.))
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(if quiet { palette.muted } else { palette.foreground })
+        .cursor_pointer()
+        .hover(|style| style.bg(palette.hover))
+        .child(glyph(icon, palette.icon))
+        .child(label)
+}

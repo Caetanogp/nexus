@@ -377,13 +377,21 @@ impl ResourcesPage {
             .group(SharedString::from(format!("resources-row-{id}")))
             .when(picked, |row| row.bg(palette.hover))
             .hover(|style| style.bg(palette.hover))
-            // With rows picked, a click on a row picks it too, as the sidebar's select mode.
-            .when(picking, |row| {
+            .when(self.sheet.as_ref().is_some_and(|sheet| sheet.id == id), |row| {
+                row.bg(palette.selected)
+            })
+            // With rows picked, a click on a row picks it too, as the sidebar's select mode. Otherwise it opens the
+            // session's sheet.
+            .cursor_pointer()
+            .on_click({
                 let id = id.clone();
-                row.cursor_pointer()
-                    .on_click(cx.listener(move |this, event: &gpui_kit::ClickEvent, _, cx| {
+                cx.listener(move |this, event: &gpui_kit::ClickEvent, _, cx| {
+                    if picking {
                         this.pick(&id, event.modifiers().shift, cx);
-                    }))
+                    } else {
+                        this.open_sheet(&id, cx);
+                    }
+                })
             })
             .child(self.render_row_box(&id, picked, palette, cx))
             .child(
@@ -449,7 +457,10 @@ impl ResourcesPage {
             })
             .child(
                 div()
+                    .id(SharedString::from(format!("resources-more-anchor-{id}")))
                     .relative()
+                    // The ⋯ and its menu act on their own: a click there does not open the sheet.
+                    .on_click(|_, _, cx| cx.stop_propagation())
                     .child(
                         div()
                             .id(SharedString::from(format!("resources-more-{id}")))
@@ -664,12 +675,6 @@ fn render_figures(figures: Figures, palette: Palette) -> impl IntoElement {
 
 /// The State column: the live mark and the words.
 fn state_cell(state: State, palette: Palette) -> impl IntoElement {
-    let dot = div().size(px(7.)).flex_none().rounded(px(4.));
-    let dot = match state {
-        State::Working => dot.bg(palette.strong),
-        State::Loaded(_) => dot.border_1().border_color(palette.icon),
-        State::Stopped | State::Archived => dot.border_1().border_color(palette.border),
-    };
     h_flex()
         .w(px(STATE_W))
         .flex_none()
@@ -681,8 +686,18 @@ fn state_cell(state: State, palette: Palette) -> impl IntoElement {
         } else {
             palette.muted
         })
-        .child(dot)
+        .child(state_dot(state, palette))
         .child(div().truncate().child(state.label()))
+}
+
+/// The live mark: filled while working, a ring while loaded, a faint ring after.
+pub(crate) fn state_dot(state: State, palette: Palette) -> gpui_kit::Div {
+    let dot = div().size(px(7.)).flex_none().rounded(px(4.));
+    match state {
+        State::Working => dot.bg(palette.strong),
+        State::Loaded(_) => dot.border_1().border_color(palette.icon),
+        State::Stopped | State::Archived => dot.border_1().border_color(palette.border),
+    }
 }
 
 /// A small pill button (`.pill.sm`).
