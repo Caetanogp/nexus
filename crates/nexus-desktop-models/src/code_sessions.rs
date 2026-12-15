@@ -133,6 +133,12 @@ impl SideChatActivity {
 }
 
 impl CodeSession {
+    /// Whether it runs on the person's plan subscription, so the app shows the plan's usage, not a dollar cost
+    /// ([`nexus_workbench::event::plan_billed`]).
+    pub fn plan_billed(&self) -> bool {
+        nexus_workbench::event::plan_billed(self.agent, self.via, self.saved_provider)
+    }
+
     /// Its side chat `id`, as the last overview read it.
     pub fn side_chat_activity(&self, id: &str) -> Option<&SideChatActivity> {
         self.side_chats.iter().find(|side| side.id == id)

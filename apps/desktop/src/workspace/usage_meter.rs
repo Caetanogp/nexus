@@ -262,11 +262,14 @@ impl Workspace {
     /// The open session's cost and how full its context is.
     fn session_facts(&self, source: Source, palette: Palette) -> Option<AnyElement> {
         let session = self.code_session()?;
-        let cost = if source == Source::Nexus {
-            usd_rounded_cents(session.cost_usd)
-        } else {
-            format!("{} est.", usd_rounded_cents(session.cost_usd))
-        };
+        // On the person's plan the bars above are the usage: the agent's dollar estimate is left out.
+        let cost = (!session.plan_billed()).then(|| {
+            if source == Source::Nexus {
+                usd_rounded_cents(session.cost_usd)
+            } else {
+                format!("{} est.", usd_rounded_cents(session.cost_usd))
+            }
+        });
         let context = match (session.context, share(session.context)) {
             (Some((tokens, size)), Some((_, percent))) => Some(format!(
                 "{} of {} ({percent}%)",
@@ -282,7 +285,7 @@ impl Workspace {
                 .border_t_1()
                 .border_color(palette.border)
                 .text_size(px(12.))
-                .child(fact("This session", cost, palette))
+                .children(cost.map(|cost| fact("This session", cost, palette)))
                 .children(context.map(|context| fact("Context", context, palette)))
                 .into_any_element(),
         )

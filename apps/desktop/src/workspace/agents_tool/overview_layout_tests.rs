@@ -189,11 +189,19 @@ fn context_facts_show_the_reported_autocompact_limit(cx: &mut TestAppContext) {
     );
 }
 
+/// [`summary`] paid through Nexus Gateway, in dollars, not by the person's plan.
+fn nexus_summary() -> ThreadSummary {
+    ThreadSummary {
+        via: nexus_workbench::event::Via::Nexus,
+        ..summary()
+    }
+}
+
 #[gpui_kit::test]
 fn the_open_session_leads_with_its_cost_and_offers_the_connection(cx: &mut TestAppContext) {
     let (workspace, cx) = overview(Vec::new(), cx);
     workspace.update(cx, |workspace, cx| {
-        workspace.side.agents.as_mut().unwrap().summary = Some(summary());
+        workspace.side.agents.as_mut().unwrap().summary = Some(nexus_summary());
         cx.notify();
     });
     cx.run_until_parked();
@@ -319,4 +327,22 @@ fn the_keys_skip_folded_commands(cx: &mut TestAppContext) {
             "Down stops at the last command on screen"
         );
     });
+}
+
+/// A session on the person's plan shows no dollars: the Session fact names the plan, and its fold has no cost split.
+#[gpui_kit::test]
+fn a_plan_session_shows_no_cost(cx: &mut TestAppContext) {
+    let (workspace, cx) = overview(Vec::new(), cx);
+    workspace.update(cx, |workspace, cx| {
+        workspace.side.agents.as_mut().unwrap().summary = Some(summary());
+        cx.notify();
+    });
+    cx.run_until_parked();
+    let head = cx.debug_bounds("agent-fact-Session").expect("the Session head");
+    cx.simulate_click(head.center(), Modifiers::none());
+    cx.run_until_parked();
+    assert!(
+        cx.debug_bounds("crew-cost-bar").is_none(),
+        "no cost split on the person's plan"
+    );
 }

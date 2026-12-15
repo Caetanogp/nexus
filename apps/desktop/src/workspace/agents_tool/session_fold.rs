@@ -20,14 +20,20 @@ pub(super) fn session_details(
     cx: &mut Context<Workspace>,
 ) -> Vec<AnyElement> {
     let total = summary.cost_usd;
-    let reporter = if summary.via == Via::Subscription && summary.agent.configured_provider().is_none() {
-        "estimated by the agent"
+    // On the person's plan the dollar figures are only the agent's API-price estimate, which the plan does not charge:
+    // the fold says the plan pays and leaves out the cost and who spent it.
+    let plan = summary.plan_billed();
+    let mut lines = vec![if plan {
+        fact_parts::headline("Your plan".into(), "pays for this session".into(), None, p).into_any_element()
     } else {
-        "reported by the agent"
-    };
-    let mut lines = vec![fact_parts::headline(usd_rounded_cents(total), reporter.into(), None, p).into_any_element()];
+        fact_parts::headline(usd_rounded_cents(total), "reported by the agent".into(), None, p).into_any_element()
+    }];
     // Who spent it: the lead and each priced sub-agent in its route hue, the rest grey (`model::cost_shares`).
-    let shares = crew.map(|crew| model::cost_shares(crew, total)).unwrap_or_default();
+    let shares = if plan {
+        Vec::new()
+    } else {
+        crew.map(|crew| model::cost_shares(crew, total)).unwrap_or_default()
+    };
     if total > 0. && !shares.is_empty() {
         let color = |route: Option<usize>| route.map_or(p.faint, Palette::route);
         let bar: Vec<_> = shares

@@ -320,7 +320,7 @@ impl Workspace {
                                 .text_color(p.muted)
                                 .child(
                                     [
-                                        Some(view_model::facts(node, status(node), now)),
+                                        Some(view_model::facts(node, status(node), now, self.shows_usd())),
                                         self.crew_project_note(node),
                                     ]
                                     .into_iter()

@@ -260,7 +260,12 @@ impl Workspace {
                     .child(format!(
                         "{} · {}",
                         crew_fold::agent_name(summary.agent),
-                        usd_rounded_cents(summary.cost_usd)
+                        // On the person's plan no dollar figure applies.
+                        if summary.plan_billed() {
+                            "Your plan".to_string()
+                        } else {
+                            usd_rounded_cents(summary.cost_usd)
+                        }
                     ))
                     .into_any_element(),
                 lines,

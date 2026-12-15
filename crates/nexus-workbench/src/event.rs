@@ -400,7 +400,19 @@ impl Worktree {
     }
 }
 
+/// Whether a session runs on the person's plan subscription: through the agent's own sign-in, with no API key of a
+/// provider and no billing provider of the agent's own. Its dollar cost is then only the agent's estimate at API prices,
+/// which the person does not pay, so the app shows the plan's usage instead.
+pub fn plan_billed(agent: SessionAgent, via: Via, provider: bool) -> bool {
+    via == Via::Subscription && !provider && agent.configured_provider().is_none()
+}
+
 impl ThreadSummary {
+    /// [`plan_billed`] for this session.
+    pub fn plan_billed(&self) -> bool {
+        plan_billed(self.agent, self.via, self.provider.is_some())
+    }
+
     /// When the person last acted on it, as [`ThreadSummary::acted_at`]; its creation when an older host sent none.
     pub fn acted(&self) -> i64 {
         self.acted_at.unwrap_or(self.created_at)
@@ -1394,6 +1406,20 @@ pub struct CacheWrites {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_plan_sign_in_with_no_key_is_plan_billed() {
+        use super::plan_billed;
+        assert!(plan_billed(SessionAgent::Claude, Via::Subscription, false));
+        assert!(
+            !plan_billed(SessionAgent::Claude, Via::Nexus, false),
+            "Nexus credits are paid in dollars"
+        );
+        assert!(
+            !plan_billed(SessionAgent::Claude, Via::Subscription, true),
+            "a provider's key is paid in dollars"
+        );
+    }
     use serde_json::json;
 
     fn stored_summary() -> ThreadSummary {
