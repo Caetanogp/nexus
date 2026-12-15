@@ -54,7 +54,6 @@ use nexus_desktop_pages as pages;
 use nexus_desktop_services as services;
 #[allow(unused_imports)]
 use nexus_desktop_services::{attachments, model, paths, stream};
-use nexus_desktop_side as side;
 use nexus_desktop_ui as ui;
 
 pub enum SideEvent {
@@ -157,6 +156,8 @@ pub struct SideChat {
     note: Option<String>,
     brought_back: bool,
     scroll: history::HistoryList,
+    /// The row of the message being edited: the rows after it are what Send replaces, and dim (`edit.rs`).
+    edited_row: Option<usize>,
     poll: Option<Task<()>>,
     partial_poll: Option<Task<()>>,
     partial_epoch: u64,
@@ -270,7 +271,8 @@ impl SideChat {
             problem: None,
             note: None,
             brought_back: false,
-            scroll: history::HistoryList::new(),
+            scroll: Default::default(),
+            edited_row: None,
             poll: None,
             partial_poll: None,
             partial_epoch: 0,

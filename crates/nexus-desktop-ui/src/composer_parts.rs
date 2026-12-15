@@ -202,6 +202,44 @@ pub fn classic_toolbar() -> Div {
         .gap(px(8.))
 }
 
+/// What a composer lays out around its text, outside the session page.
+pub struct ComposerBody {
+    pub textarea: Textarea,
+    pub attach: Option<AnyElement>,
+    /// The classic toolbar's chips, after attach. A minimal composer has them in the strip under its box.
+    pub chips: Option<AnyElement>,
+    /// The buttons that act on the text, left to right, each with its own gap or slot.
+    pub tools: Vec<AnyElement>,
+}
+
+/// The rows of a composer's box that hold its text: one line with attach, the text and the tools (`minimal`), or the
+/// text over a toolbar (Settings › Appearance › Minimal composer off).
+pub fn composer_body(minimal: bool, body: ComposerBody) -> Vec<AnyElement> {
+    if minimal {
+        return vec![
+            composer_line()
+                .children(
+                    body.attach
+                        .map(|attach| div().flex_none().pb(px(LINE_TOOL_LIFT)).child(attach)),
+                )
+                .child(composer_line_input(body.textarea))
+                .child(composer_line_tools().children(body.tools))
+                .into_any_element(),
+        ];
+    }
+    vec![
+        classic_input(body.textarea).into_any_element(),
+        classic_toolbar()
+            .w_full()
+            .gap(px(3.))
+            .children(body.attach)
+            .children(body.chips)
+            .child(div().flex_1())
+            .children(body.tools)
+            .into_any_element(),
+    ]
+}
+
 /// Attach (`.composer-attach`): a 28px ring with a plus; filled while its menu is open.
 pub fn attach_ring(id: impl Into<ElementId>, open: bool, palette: Palette) -> Stateful<Div> {
     div()

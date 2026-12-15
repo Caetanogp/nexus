@@ -1,8 +1,9 @@
 //! The side composer's keys, as the session composer's (`composer.rs`): Up and Down in an empty composer walk back
-//! through what was sent in the side chat (`prompt_history.rs`), and Shift+Enter continues a Markdown list or quote.
+//! through what was sent in the side chat, and Shift+Enter continues a Markdown list or quote (`text_keys`).
 use super::*;
-use crate::models::prompt_history::{self, Caret};
+use crate::models::prompt_history;
 use gpui_kit::component::input::{Enter, MoveDown, MoveUp};
+use nexus_desktop_composer::text_keys;
 
 impl SideChat {
     /// Up (`down` false) or Down in the composer: the next sent message, when the walk applies.
@@ -10,46 +11,21 @@ impl SideChat {
         if !self.can_compose() {
             return false;
         }
-        let input = self.input.read(cx);
-        let (text, selected) = (input.value().to_string(), input.selected_range());
         let entries = prompt_history::sent_prompts(&self.blocks, nexus_workbench::CONTINUE);
-        let Some(step) = prompt_history::recall(down, &text, selected, &entries, self.recall.as_ref()) else {
-            return false;
-        };
-        self.recall = step.walk;
-        let at = match step.caret {
-            Caret::Start => 0,
-            Caret::End => step.text.len(),
-        };
-        self.input.update(cx, |input, cx| {
-            if input.value().as_ref() != step.text {
-                input.set_value(step.text, window, cx);
-            }
-            input.set_selected_range(at..at, cx);
-        });
-        cx.notify();
-        true
+        let stepped = text_keys::recall(&self.input, down, &entries, &mut self.recall, window, cx);
+        if stepped {
+            cx.notify();
+        }
+        stepped
     }
 
     /// Shift+Enter: the next line of a Markdown list or quote, as the session's. False when a plain newline goes.
     fn markdown_newline(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let input = self.input.read(cx);
-        let range = input.selected_range();
-        let at = if range.is_empty() {
-            input.cursor()..input.cursor()
-        } else {
-            range
-        };
-        let Some(edit) = nexus_workbench::markdown_newline::markdown_newline(&input.value(), at.start, at.end) else {
-            return false;
-        };
-        self.input.update(cx, |input, cx| {
-            input.set_selected_range(edit.range, cx);
-            input.replace(edit.insert, window, cx);
-            input.set_selected_range(edit.caret..edit.caret, cx);
-        });
-        cx.notify();
-        true
+        let continued = text_keys::markdown_newline(&self.input, window, cx);
+        if continued {
+            cx.notify();
+        }
+        continued
     }
 
     /// Files dragged over the window will attach here, or not: the composer shows the drop outline.
