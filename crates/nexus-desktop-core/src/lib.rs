@@ -70,6 +70,7 @@ pub mod sealed_vault;
 pub mod secrets;
 pub mod servers;
 pub mod service;
+pub mod session_echo;
 pub mod session_history;
 pub mod session_readiness;
 pub mod session_sync;
