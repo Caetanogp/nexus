@@ -9,6 +9,11 @@
 //! names): `<root>/<agent>/<id>.link` holds its path, as written. Nexus hands the agent that path unchanged, since
 //! Claude Code on macOS names its keychain item after it, and never writes into the folder. [`discover`] finds them,
 //! so a computer with a work and a personal login lists both.
+//!
+//! A token account is an extra plan on a cloud machine: the app's setup call writes its sign-in to
+//! `<root>/<agent>/<id>/agent.env` ([`crate::provision::PlanAccount`]). The folder is not a config folder. The agent
+//! keeps its own one, with the person's instructions and skills, and gets the account's token in its environment.
+//! Its id starts with `c_`. [`list`] leaves it out, and no session moves to or from it on its own ([`crate::rotate`]).
 
 use std::path::{Path, PathBuf};
 
@@ -116,6 +121,28 @@ pub fn memory_profiles(
 pub fn valid_id(id: &str) -> bool {
     id.strip_prefix("a_")
         .is_some_and(|ms| !ms.is_empty() && ms.len() <= 20 && ms.bytes().all(|b| b.is_ascii_digit()))
+}
+
+/// The id of a token account (the module's notes): `c_` and the time the app made it, in milliseconds.
+pub fn token_id(id: &str) -> bool {
+    id.strip_prefix("c_")
+        .is_some_and(|ms| !ms.is_empty() && ms.len() <= 20 && ms.bytes().all(|b| b.is_ascii_digit()))
+}
+
+/// Whether `dir` is a token account's folder (`<root>/<agent>/c_…`), as [`dir`] answers it.
+pub fn is_token_dir(dir: &Path) -> bool {
+    let name = |path: &Path| path.file_name().and_then(|name| name.to_str()).map(String::from);
+    name(dir).is_some_and(|id| token_id(&id))
+        && dir
+            .parent()
+            .and_then(name)
+            .is_some_and(|agent| SessionAgent::parse(&agent).is_some())
+}
+
+/// The folder to hand the agent as its config folder ([`account_variable`]) for an account in `dir`: none for a token
+/// account.
+pub fn config_dir(dir: Option<&Path>) -> Option<&Path> {
+    dir.filter(|dir| !is_token_dir(dir))
 }
 
 /// The agent's accounts in `root`, its own folders and its linked profiles, oldest first.
@@ -299,9 +326,20 @@ pub fn add(root: &Path, agent: SessionAgent, home: &Path) -> Result<String> {
     Ok(id)
 }
 
-/// The account's folder, while it is there: its own, or the profile it links to.
+/// The account's folder, while it is there: its own, the profile it links to, or a token account's.
 pub fn dir(root: &Path, agent: SessionAgent, id: &str) -> Result<PathBuf> {
     let dir = root.join(agent.as_str()).join(id);
+    if token_id(id) {
+        return if dir.join(nexus_credentials::AGENT_ENV_FILE).is_file() {
+            Ok(dir)
+        } else {
+            Err(format!(
+                "That {} account's sign-in is not on this cloud machine. Pick an account for this session in Nexus \
+                 Desktop, then send the message again.",
+                plan(agent)
+            ))
+        };
+    }
     if valid_id(id) && dir.is_dir() {
         Ok(dir)
     } else if let Some(profile) = linked(root, agent, id).filter(|profile| profile.is_dir()) {
@@ -373,6 +411,28 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("nexus-accounts-{name}-{}", crate::now_ms()));
         std::fs::create_dir_all(&dir).unwrap_or_else(|e| panic!("{e}"));
         dir
+    }
+
+    #[test]
+    fn a_token_account_resolves_with_its_sign_in_and_is_no_config_folder() {
+        let root = temp("token");
+        let agent = SessionAgent::Claude;
+        let folder = root.join("claude/c_7");
+        assert!(dir(&root, agent, "c_7").is_err_and(|error| error.contains("not on this cloud machine")));
+        std::fs::create_dir_all(&folder).expect("the account's folder");
+        assert!(dir(&root, agent, "c_7").is_err(), "a folder with no sign-in");
+        std::fs::write(folder.join(nexus_credentials::AGENT_ENV_FILE), "").expect("its sign-in");
+        assert_eq!(dir(&root, agent, "c_7"), Ok(folder.clone()));
+        assert_eq!(config_dir(Some(&folder)), None);
+        assert!(list(&root, agent).is_empty());
+        // A local account, and a folder of the person's that is only named like one, are config folders.
+        for other in [root.join("claude/a_7"), root.join("c_7")] {
+            assert_eq!(config_dir(Some(&other)), Some(other.as_path()));
+        }
+        for id in ["c_", "c_x", "c_../a", "a_7", "c_123456789012345678901"] {
+            assert!(!token_id(id), "{id}");
+        }
+        std::fs::remove_dir_all(&root).expect("clean up");
     }
 
     #[test]

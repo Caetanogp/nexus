@@ -114,6 +114,7 @@ impl Provision {
             instructions: self.claude_md.clone(),
             git_credential: self.git_credential,
             personal: self.personal.clone(),
+            plan_accounts: Vec::new(),
         }
     }
 }

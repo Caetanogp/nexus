@@ -15,6 +15,8 @@
 //!   has a push grant ([`crate::git_push`]), none of that: the token stays off the disk, a sign-in with the same token
 //!   is signed out, and git's helper for github.com is this host, which asks Gateway for a short-lived token per push.
 //!   Without a Desktop token, install the helper and keep the machine's own `gh` sign-in.
+//! - The extra plan accounts the person picked for a session here, each in its own private file
+//!   ([`crate::plan_accounts`]).
 //! - Each agent's first-run marks (nexus-workbench's `cloud_agent`: Claude Code's `hasCompletedOnboarding` and
 //!   `autoUpdates: false` in `~/.claude.json`), so the agent starts without its welcome.
 //!
@@ -77,7 +79,7 @@ impl Places {
 }
 
 /// Applies `provision` at `places`: `{ "agentEnv", "mcp", "claudeMd", "codexMd", "gitName", "gitEmail", "github",
-/// "claude" }`, each step's outcome as PREPARE reported it (`written`, `kept`, `none`, `removed`, `set`, `already`,
+/// "claude", "planAccounts" }`, each step's outcome as PREPARE reported it (`written`, `kept`, `none`, `removed`, `set`, `already`,
 /// `failed`…). Blocks on files and commands: run it off the async threads.
 pub fn apply(places: &Places, provision: &HostProvision) -> Result<Value, String> {
     let mut report = Map::new();
@@ -161,6 +163,12 @@ pub fn apply(places: &Places, provision: &HostProvision) -> Result<Value, String
     }
     if let Some(personal) = personal {
         report.insert("personal".into(), personal);
+    }
+    if !provision.plan_accounts.is_empty() {
+        report.insert(
+            nexus_workbench::provision::PLAN_ACCOUNTS_REPORT.into(),
+            crate::plan_accounts::apply(&places.root, &provision.plan_accounts),
+        );
     }
     Ok(Value::Object(report))
 }
@@ -597,6 +605,7 @@ mod tests {
             instructions: Some("# Nexus\nUse the tools.\n".into()),
             git_credential: false,
             personal: None,
+            plan_accounts: Vec::new(),
         };
         let first = apply(&places, &provision).unwrap_or_else(|e| panic!("{e}"));
         assert_eq!(first["agentEnv"], "written");

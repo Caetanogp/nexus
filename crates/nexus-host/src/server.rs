@@ -533,6 +533,8 @@ impl Server {
         if let Some(secrets) = self.tools_host.as_ref().and_then(|host| host.history_secrets()) {
             let github = provision.github.as_ref().and_then(|github| github.token.as_deref());
             secrets.remember(github.map(str::trim));
+            let accounts = provision.plan_accounts.iter();
+            secrets.remember(accounts.filter_map(|account| account.token.as_deref()).map(str::trim));
         }
         let report = tokio::task::spawn_blocking(move || crate::provision::apply(&places, &provision))
             .await

@@ -191,7 +191,14 @@ impl Accounts {
 
     /// [`Accounts::choose`] for a session on `model`: a model family's limit (`Weekly · Fable`) counts as one of the
     /// account's limits, so a Fable session leaves an account whose Fable week is used up for one where Fable has room.
+    ///
+    /// A token account ([`crate::accounts::token_id`]) is the person's pick for one session: the session stays on it,
+    /// even when its sign-in is gone (the start then says so), and no other session moves to it.
     pub fn choose_for(&self, preferred: &Option<String>, gone: bool, model: Option<&str>) -> Option<String> {
+        let token = |account: &Option<String>| account.as_deref().is_some_and(crate::accounts::token_id);
+        if token(preferred) {
+            return preferred.clone();
+        }
         let used = |seen: &Seen| seen.used_for(model);
         let current = self.seen.get(preferred);
         // The account the person chose takes a session that has to leave its own, while it has room.
@@ -218,7 +225,7 @@ impl Accounts {
             .seen
             .iter()
             .filter(|(account, seen)| {
-                seen.signed_in && !(gone && *account == preferred) && !self.skip.contains(account)
+                seen.signed_in && !(gone && *account == preferred) && !self.skip.contains(account) && !token(account)
             })
             .max_by(|a, b| room(a.1).total_cmp(&room(b.1)));
         let Some((account, seen)) = best else {
@@ -418,6 +425,22 @@ mod tests {
         assert!(known.near_limit(&None));
         assert!(!known.near_limit(&Some("a_1".into())));
         assert!(!known.near_limit(&Some("a_9".into())));
+    }
+
+    #[test]
+    fn no_session_moves_to_or_from_a_token_account() {
+        let picked = Some("c_1".to_string());
+        let full = accounts(&[
+            plan(None, "a@x.com", 0.0, 0.0),
+            plan(Some("c_1"), "b@x.com", 100.0, 100.0),
+        ]);
+        assert_eq!(full.choose(&picked, false), picked);
+        assert_eq!(full.choose(&picked, true), picked, "never quietly on another plan");
+        let room = accounts(&[
+            plan(None, "a@x.com", 100.0, 0.0),
+            plan(Some("c_1"), "b@x.com", 0.0, 0.0),
+        ]);
+        assert_eq!(room.choose(&None, false), None);
     }
 
     #[test]

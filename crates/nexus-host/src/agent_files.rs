@@ -16,7 +16,9 @@
 //!   session on the person's Claude plan ([`Via::Subscription`]) and only on the agent's own login: not on the
 //!   Gateway route (where Claude Code signs in with `ANTHROPIC_AUTH_TOKEN`, and a second credential would compete
 //!   with it and bill the wrong place), not to Codex, and not for an extra Claude account (its own `CLAUDE_CONFIG_DIR`
-//!   login would lose to the token, and the session would run on the wrong account).
+//!   login would lose to the token, and the session would run on the wrong account). A session on one of a cloud
+//!   machine's extra plan accounts gets that account's token instead, from the account's own `agent.env`
+//!   ([`AgentFiles::plan_account_token`]), under the same private-file rule.
 //! - `GH_TOKEN` and `GITHUB_TOKEN`: a person can set these by hand for any agent on any route.
 //!   Desktop provisions its GitHub token through the GitHub CLI login.
 //!
@@ -69,7 +71,7 @@
 use std::collections::{HashMap, HashSet};
 use std::io::Read as _;
 use std::os::unix::fs::PermissionsExt as _;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use nexus_credentials::machine_key::{CLI_CONFIG_ENV as NEXUS_CONFIG, CLI_CONFIG_PATH, CLI_REDACTION_FIELD};
@@ -425,6 +427,11 @@ impl AgentFiles {
         if let Some(text) = self.read(AGENT_ENV_FILE, false) {
             secrets.remember(parse_env(&text).iter().map(|(_, value)| value.as_str()));
         }
+        for file in crate::plan_accounts::files(&self.root) {
+            if let Ok(Some(text)) = read_private(&file) {
+                secrets.remember(parse_env(&text).iter().map(|(_, value)| value.as_str()));
+            }
+        }
         if let Some(text) = self.read("mcp.json", false)
             && let Ok(servers) = parse_mcp(&text)
         {
@@ -447,6 +454,18 @@ impl AgentFiles {
                 .filter(|(key, _)| GITHUB_KEYS.contains(&key.as_str())),
         );
         Some(env.into_iter().collect())
+    }
+
+    /// The plan sign-in of the token account in `dir` (`nexus_workbench::accounts`): the variable and its value. None
+    /// when its file is missing or not private, or the agent has no plan sign-in on a cloud machine.
+    pub(crate) fn plan_account_token(&self, agent: SessionAgent, dir: &Path) -> Option<(&'static str, String)> {
+        let key = plan_credential(agent)?;
+        let text = read_private(&dir.join(AGENT_ENV_FILE)).ok().flatten()?;
+        let (_, token) = parse_env(&text).into_iter().find(|(name, _)| name == key)?;
+        if let Some(secrets) = &self.history_secrets {
+            secrets.remember([token.as_str()]);
+        }
+        Some((key, token))
     }
 
     /// The `mcpServers` of `mcp.json`, None when there are none or the file is unusable.
@@ -472,56 +491,20 @@ impl AgentFiles {
 
     /// The file's text, when it is there, small, and private; a warning (once) when it is there and not usable.
     fn read(&self, name: &'static str, report: bool) -> Option<String> {
-        let warn = |why: &str| {
-            if report {
-                self.warn(name, why);
+        match read_private(&self.root.join(name)) {
+            Ok(text) => {
+                if report {
+                    self.clear(name);
+                }
+                text
             }
-        };
-        let clear = || {
-            if report {
-                self.clear(name);
+            Err(why) => {
+                if report {
+                    self.warn(name, &why);
+                }
+                None
             }
-        };
-        let path = self.root.join(name);
-        let mut file = match std::fs::File::open(&path) {
-            Ok(file) => file,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                clear();
-                return None;
-            }
-            Err(error) => {
-                warn(&format!("it cannot be opened ({})", error.kind()));
-                return None;
-            }
-        };
-        // The opened file's own mode, so it cannot change between the check and the read.
-        let Ok(meta) = file.metadata() else {
-            warn("it cannot be inspected");
-            return None;
-        };
-        if !meta.is_file() {
-            warn("it is not a regular file");
-            return None;
         }
-        if meta.permissions().mode() & 0o077 != 0 {
-            warn(&format!(
-                "other users can read it (mode {:o}); run `chmod 600 {}`",
-                meta.permissions().mode() & 0o777,
-                path.display()
-            ));
-            return None;
-        }
-        if meta.len() > MAX_BYTES {
-            warn("it is too big");
-            return None;
-        }
-        let mut text = String::new();
-        if file.by_ref().take(MAX_BYTES).read_to_string(&mut text).is_err() {
-            warn("it is not text");
-            return None;
-        }
-        clear();
-        Some(text)
     }
 
     fn warn(&self, name: &'static str, why: &str) {
@@ -539,6 +522,36 @@ impl AgentFiles {
             warned.remove(name);
         }
     }
+}
+
+/// A private file's text: None when it is not there, and why when it is there and not usable.
+fn read_private(path: &Path) -> Result<Option<String>, String> {
+    let mut file = match std::fs::File::open(path) {
+        Ok(file) => file,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(format!("it cannot be opened ({})", error.kind())),
+    };
+    // The opened file's own mode, so it cannot change between the check and the read.
+    let meta = file.metadata().map_err(|_| "it cannot be inspected")?;
+    if !meta.is_file() {
+        return Err("it is not a regular file".into());
+    }
+    if meta.permissions().mode() & 0o077 != 0 {
+        return Err(format!(
+            "other users can read it (mode {:o}); run `chmod 600 {}`",
+            meta.permissions().mode() & 0o777,
+            path.display()
+        ));
+    }
+    if meta.len() > MAX_BYTES {
+        return Err("it is too big".into());
+    }
+    let mut text = String::new();
+    file.by_ref()
+        .take(MAX_BYTES)
+        .read_to_string(&mut text)
+        .map_err(|_| "it is not text")?;
+    Ok(Some(text))
 }
 
 /// The allowed `KEY=VALUE` lines of an `agent.env`; the last of a repeated key wins, as in a shell.
@@ -637,7 +650,6 @@ fn parse_mcp(text: &str) -> Result<Map<String, Value>, String> {
 #[cfg(test)]
 mod tests {
     use std::collections::HashMap;
-    use std::path::Path;
 
     use super::*;
 
