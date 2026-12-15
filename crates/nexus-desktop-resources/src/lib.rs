@@ -10,6 +10,7 @@
 //!   sort.
 //! - [`free_plan`]: what a "Free disk" confirmation does and says.
 //! - [`sheet_rules`]: the session sheet's metrics, words, open groups and sparkline.
+//! - [`leaving`]: rows that leave a list fade, then fold (board X1).
 
 mod bulk;
 mod disk_list;
@@ -19,7 +20,9 @@ mod disk_tab;
 mod free_dialog;
 pub mod free_plan;
 pub mod host;
+pub mod leaving;
 pub mod page;
+mod page_motion;
 pub mod sampling;
 pub mod selection;
 pub mod session_list;
@@ -35,6 +38,8 @@ mod bulk_tests;
 mod disk_tab_tests;
 #[cfg(test)]
 mod motion_tests;
+#[cfg(test)]
+mod page_motion_tests;
 #[cfg(test)]
 mod page_tests;
 #[cfg(test)]

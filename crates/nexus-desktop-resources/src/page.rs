@@ -50,6 +50,8 @@ pub struct ResourcesPage {
     pub(crate) sheet_leaving: Option<crate::sheet::Sheet>,
     /// The bulk bar's last selection, while the bar fades out.
     pub(crate) bar_leaving: Option<crate::selection::Selection>,
+    /// The sheet's commands that stopped, by group, while they fade and fold. The sheet draws from `&self`.
+    pub(crate) sheet_items: crate::sheet::SheetItems,
     /// The Disk tab's sort, menus and picked worktrees.
     pub(crate) disk_ui: crate::disk_tab::DiskUi,
     /// The "Free disk" confirmation, open or running.
@@ -98,6 +100,7 @@ impl ResourcesPage {
             sheet: None,
             sheet_leaving: None,
             bar_leaving: None,
+            sheet_items: Default::default(),
             disk_ui: Default::default(),
             freeing: None,
             freed: None,

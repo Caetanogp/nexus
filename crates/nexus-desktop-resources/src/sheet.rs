@@ -2,7 +2,8 @@
 //! what holds it, on Memory, CPU, Disk I/O or Disk space, with a sparkline of the last ten minutes. A command can stop
 //! on its own; a subsession opens its own sheet, with a way back. ↑ ↓ move to the next session, Esc or ✕ closes.
 
-use std::collections::HashSet;
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
 
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::{h_flex, v_flex};
@@ -20,12 +21,16 @@ use nexus_resources::breakdown::{Breakdown, Group, Item, Metric, Part};
 
 use crate::disk_rules::WorktreeRow;
 use crate::host::SessionRow;
+use crate::leaving::{Entry, Leaving};
 use crate::page::ResourcesPage;
+use crate::page_motion;
 use crate::session_list::{self, State};
 use crate::sheet_rules::{self, SheetMetric};
 
 /// The sheet's width: it covers the list's number columns, so the names stay readable.
 pub const SHEET_W: f32 = 480.;
+/// A command's row in a group.
+const ITEM_H: f32 = 40.;
 /// Columns in the sparkline.
 const SPARK_BUCKETS: usize = 72;
 
@@ -41,6 +46,9 @@ pub struct Sheet {
     /// What the last action said, when it failed.
     pub error: Option<String>,
 }
+
+/// Each group's commands as last drawn, and those that stopped, while they fade and fold (board X1).
+pub type SheetItems = RefCell<HashMap<Part, Leaving<Item>>>;
 
 /// The five grey steps of the stack and the swatches: data, not decoration.
 fn step_color(part: usize, palette: Palette) -> Hsla {
@@ -363,17 +371,33 @@ impl ResourcesPage {
         let groups = breakdown.ordered(metric);
         let open = sheet_rules::open_parts(&breakdown, metric, &sheet.toggled);
         let total = breakdown.total.value(metric);
-        let stack = groups
+        // The stack keeps the parts' order on every metric, so a switch resizes each segment in place (board X1).
+        let stack = Part::ALL
             .iter()
-            .filter(|group| group.usage.value(metric) > 0.)
-            .map(|group| {
+            .map(|part| {
+                let value = groups
+                    .iter()
+                    .find(|group| group.part == *part)
+                    .map_or(0., |group| group.usage.value(metric));
                 (
-                    part_index(group.part),
-                    (group.usage.value(metric) / total.max(f64::MIN_POSITIVE)) as f32,
+                    part.label().to_string(),
+                    part_index(*part),
+                    (value / total.max(f64::MIN_POSITIVE)) as f32,
                 )
             })
             .collect::<Vec<_>>();
         let id = row.id.clone();
+        let metric_key = format!("{metric:?}");
+        // The total ticks over `UI_LONG` as samples land. A new metric fades its words in over `HOVER`.
+        let total_words = page_motion::swap(
+            "resources-sheet-total",
+            &metric_key,
+            page_motion::tick(
+                ElementId::Name(format!("resources-sheet-total-{metric_key}").into()),
+                total,
+                move |value| sheet_rules::number_words(value, metric),
+            ),
+        );
         v_flex()
             .gap(px(12.))
             .child(
@@ -382,10 +406,11 @@ impl ResourcesPage {
                     .gap(px(6.))
                     .child(
                         div()
+                            .debug_selector(|| "resources-sheet-total".into())
                             .text_size(px(20.))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(palette.strong)
-                            .child(sheet_rules::value_words(&breakdown.total, metric)),
+                            .child(total_words),
                     )
                     .child(
                         div()
@@ -402,7 +427,7 @@ impl ResourcesPage {
                     ),
             )
             .child(render_spark(&sheet_rules::spark(history, SPARK_BUCKETS), palette))
-            .child(render_stack(&stack, palette))
+            .child(render_stack("process", &stack, palette))
             .child(
                 v_flex()
                     .debug_selector(|| "resources-sheet-tree".into())
@@ -490,33 +515,71 @@ impl ResourcesPage {
                 }
                 cx.notify();
             }));
-        v_flex().child(head).when(open, |group_box| {
-            group_box.children(group.items.into_iter().map(|item| {
-                self.render_item(session, breakdown, item, metric, palette, cx)
-                    .into_any_element()
+        // A command that stops fades, then folds. The group's items fold open and shut over `COLLAPSE`, as its chevron
+        // turns (board X1).
+        let entries = {
+            let mut lists = self.sheet_items.borrow_mut();
+            let list = lists.entry(part).or_default();
+            let view = format!("{session}|{metric:?}");
+            let keyed = group
+                .items
+                .into_iter()
+                .map(|item| (item.pid.to_string(), item))
+                .collect();
+            let now = cx.background_executor().now();
+            if list.update(&view, keyed, now, !cx.reduce_motion()) {
+                page_motion::after_leave(cx);
+            }
+            list.entries()
+        };
+        let items = v_flex()
+            .children(entries.into_iter().map(|entry| {
+                match entry {
+                    Entry::Here(item) => self
+                        .render_item(session, breakdown, item, metric, false, palette, cx)
+                        .into_any_element(),
+                    Entry::Going(key, item) => page_motion::leave(
+                        self.render_item(session, breakdown, item, metric, true, palette, cx),
+                        ElementId::Name(format!("resources-item-leaving-{key}").into()),
+                        ITEM_H,
+                    )
+                    .into_any_element(),
+                }
             }))
-        })
+            .into_any_element();
+        v_flex().child(head).child(motion::reveal(
+            ElementId::Name(format!("resources-group-items-{key}").into()),
+            open,
+            Some(items),
+        ))
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn render_item(
         &self,
         session: &str,
         breakdown: &Breakdown,
         item: Item,
         metric: Metric,
+        going: bool,
         palette: Palette,
         cx: &mut Context<Self>,
-    ) -> impl IntoElement {
+    ) -> gpui_kit::Stateful<gpui_kit::Div> {
         let pid = item.pid;
-        let stoppable = breakdown.stoppable(pid);
+        let stoppable = breakdown.stoppable(pid) && !going;
         let group = SharedString::from(format!("resources-item-{pid}"));
         let session = session.to_string();
-        let child = item.session.clone();
+        let child = item.session.clone().filter(|_| !going);
+        let selector = if going {
+            format!("resources-item-leaving-{pid}")
+        } else {
+            format!("resources-item-{pid}")
+        };
         h_flex()
-            .id(SharedString::from(format!("resources-item-{pid}")))
-            .debug_selector(move || format!("resources-item-{pid}"))
+            .id(SharedString::from(selector.clone()))
+            .debug_selector(move || selector.clone())
             .group(group.clone())
-            .min_h(px(40.))
+            .min_h(px(ITEM_H))
             .pl(px(36.))
             .pr(px(4.))
             .gap(px(8.))
@@ -601,10 +664,10 @@ impl ResourcesPage {
         };
         let parts = sheet_rules::disk_parts(&size);
         let total = size.total();
-        let stack: Vec<(usize, f32)> = parts
+        let stack: Vec<(String, usize, f32)> = parts
             .iter()
             .enumerate()
-            .map(|(ix, part)| (ix, part.bytes as f32 / total.max(1) as f32))
+            .map(|(ix, part)| (part.label.to_string(), ix, part.bytes as f32 / total.max(1) as f32))
             .collect();
         let output = size.output_total();
         let path = worktree.listed.path.clone();
@@ -617,16 +680,23 @@ impl ResourcesPage {
                 h_flex()
                     .items_baseline()
                     .gap(px(6.))
+                    // Clearing build output ticks the total down over `UI_LONG` (board X1).
                     .child(
                         div()
                             .text_size(px(20.))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(palette.strong)
-                            .child(disk_size(total)),
+                            .child(page_motion::swap(
+                                "resources-sheet-total",
+                                "disk",
+                                page_motion::tick("resources-sheet-total-disk", total as f64, |bytes| {
+                                    disk_size(bytes.max(0.) as u64)
+                                }),
+                            )),
                     )
                     .child(div().text_size(px(12.5)).text_color(palette.muted).child("on disk")),
             )
-            .child(render_stack(&stack, palette))
+            .child(render_stack("disk", &stack, palette))
             .child(v_flex().children(parts.iter().enumerate().map(|(ix, part)| {
                 let share = part.bytes as f32 / total.max(1) as f32 * 100.;
                 h_flex()
@@ -804,19 +874,21 @@ fn render_spark(columns: &[f32], palette: Palette) -> impl IntoElement {
         }))
 }
 
-/// The stacked bar: each part's share, in its grey step.
-fn render_stack(parts: &[(usize, f32)], palette: Palette) -> impl IntoElement {
+/// The stacked bar: each part's share, in its grey step. Each segment is keyed by its part, so it resizes in place
+/// over `UI_LONG` when the numbers or the metric change.
+fn render_stack(kind: &'static str, parts: &[(String, usize, f32)], palette: Palette) -> impl IntoElement {
     h_flex()
+        .debug_selector(move || format!("resources-sheet-stack-{kind}"))
         .h(px(8.))
         .rounded(px(4.))
         .overflow_hidden()
-        .gap(px(2.))
         .bg(palette.selected)
-        .children(parts.iter().map(|(step, share)| {
-            div()
-                .h_full()
-                .w(relative(share.clamp(0., 1.)))
-                .bg(step_color(*step, palette))
+        .children(parts.iter().map(|(key, step, share)| {
+            page_motion::segment(
+                format!("resources-sheet-seg-{kind}-{key}"),
+                *share,
+                step_color(*step, palette),
+            )
         }))
 }
 

@@ -3,15 +3,15 @@
 
 use std::collections::HashMap;
 
-use gpui_kit::AnimationExt as _;
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{
     Anchor, AnyElement, Context, Entity, FontWeight, SharedString, Subscription, Window, anchored, deferred, div,
-    point, px, relative,
+    point, px,
 };
+use gpui_kit::{AnimationExt as _, ElementId};
 use nexus_desktop_ui::buttons::glyph;
 use nexus_desktop_ui::format::{ago_compact, disk_size};
 use nexus_desktop_ui::menu::{MenuTrigger as _, menu_box, menu_divider, menu_item_hover, menu_row};
@@ -19,7 +19,9 @@ use nexus_desktop_ui::motion;
 use nexus_desktop_ui::palette::Palette;
 use nexus_desktop_ui::tokens::radius;
 
+use crate::leaving::{Entry, Leaving};
 use crate::page::ResourcesPage;
+use crate::page_motion;
 use crate::selection::Selection;
 use crate::session_list::{self, Figures, Filter, Inputs, Line, Sort, State, memory_words as memory, percent};
 use crate::widgets::empty_state;
@@ -51,6 +53,8 @@ pub struct SessionsUi {
     pub selection: Selection,
     /// The shown rows' ids, in order, as last drawn: a Shift-click ranges over them.
     pub shown: Vec<String>,
+    /// Rows that left the list, drawn where they were while they fade and fold (board X1).
+    pub leaving: Leaving<Line>,
     _find_changed: Option<Subscription>,
 }
 
@@ -135,11 +139,22 @@ impl ResourcesPage {
         let ui = &mut self.sessions_ui;
         let visible: Vec<&str> = ui.shown.iter().map(String::as_str).collect();
         ui.selection.keep_only(&visible);
+        // A row that leaves while the view stays (it stopped holding anything, it was archived) fades and folds. A
+        // new filter, find or sort redraws the list at once.
+        let view = format!("{:?}|{:?}|{}", ui.filter, ui.sort, ui.find_text);
+        let keyed = shown.iter().map(|line| (line.row.id.clone(), line.clone())).collect();
+        let now = cx.background_executor().now();
+        if ui.leaving.update(&view, keyed, now, !cx.reduce_motion()) {
+            page_motion::after_leave(cx);
+        }
+        let entries = self.sessions_ui.leaving.entries();
         let cores = figures.cores.max(1);
+        let list = self.render_list(&entries, cores, palette, cx).into_any_element();
+        let toolbar = self.render_toolbar(counts, palette, cx).into_any_element();
         v_flex()
             .child(render_figures(figures, palette))
-            .child(self.render_toolbar(counts, palette, cx))
-            .child(self.render_list(&shown, cores, palette, cx))
+            .child(toolbar)
+            .child(list)
             .child(
                 div()
                     .debug_selector(|| "resources-sessions-footer".into())
@@ -274,8 +289,21 @@ impl ResourcesPage {
             })
     }
 
-    fn render_list(&self, shown: &[Line], cores: u32, palette: Palette, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_list(
+        &self,
+        shown: &[Entry<Line>],
+        cores: u32,
+        palette: Palette,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let sorted = self.sessions_ui.sort;
+        let here: Vec<Line> = shown
+            .iter()
+            .filter_map(|entry| match entry {
+                Entry::Here(line) => Some(line.clone()),
+                Entry::Going(..) => None,
+            })
+            .collect();
         let head = |label: &'static str, sort: Option<Sort>, width: Option<f32>| {
             let on = sort == Some(sorted);
             h_flex()
@@ -295,7 +323,7 @@ impl ResourcesPage {
             .text_size(px(12.))
             .border_b_1()
             .border_color(palette.border)
-            .child(self.render_header_box(shown, palette, cx))
+            .child(self.render_header_box(&here, palette, cx))
             .child(head("Session", Some(Sort::Name), None))
             .child(
                 div()
@@ -326,7 +354,15 @@ impl ResourcesPage {
             shown
                 .iter()
                 .enumerate()
-                .map(|(ix, line)| self.render_row(ix, line, cores, palette, cx).into_any_element())
+                .map(|(ix, entry)| match entry {
+                    Entry::Here(line) => self.render_row(ix, line, cores, false, palette, cx).into_any_element(),
+                    Entry::Going(key, line) => page_motion::leave(
+                        self.render_row(ix, line, cores, true, palette, cx),
+                        ElementId::Name(format!("resources-session-leaving-{key}").into()),
+                        ROW_H,
+                    )
+                    .into_any_element(),
+                })
                 .collect()
         };
         v_flex()
@@ -344,11 +380,12 @@ impl ResourcesPage {
         ix: usize,
         line: &Line,
         cores: u32,
+        going: bool,
         palette: Palette,
         cx: &mut Context<Self>,
-    ) -> impl IntoElement {
+    ) -> gpui_kit::Stateful<gpui_kit::Div> {
         let id = line.row.id.clone();
-        let num = |text: String, zero: bool, width: f32| {
+        let num = |text: AnyElement, zero: bool, width: f32| {
             div()
                 .w(px(width))
                 .flex_none()
@@ -357,6 +394,14 @@ impl ResourcesPage {
                 .text_color(if zero { palette.faint } else { palette.foreground })
                 .child(text)
         };
+        // Memory ticks over `UI_LONG`: a session that stops drains to nothing (board X1).
+        let rss = line.usage.rss_mb;
+        let memory_cell = page_motion::tick(
+            ElementId::Name(format!("resources-memory-{id}").into()),
+            f64::from(rss),
+            |mb| memory(mb.round() as u64),
+        )
+        .into_any_element();
         let picked = self.sessions_ui.selection.has(&id);
         let picking = !self.sessions_ui.selection.is_empty();
         let cpu = line.usage.cpu / cores as f32;
@@ -366,12 +411,14 @@ impl ResourcesPage {
             let ms = (now_ms() - line.row.updated_at).max(0) as u64;
             ago_compact(std::time::Duration::from_millis(ms))
         };
+        let selector = if going {
+            format!("resources-session-leaving-{id}")
+        } else {
+            format!("resources-session-{id}")
+        };
         h_flex()
             .id(("resources-session", ix))
-            .debug_selector({
-                let id = id.clone();
-                move || format!("resources-session-{id}")
-            })
+            .debug_selector(move || selector.clone())
             .h(px(ROW_H))
             .px(px(12.))
             .gap(px(8.))
@@ -384,16 +431,16 @@ impl ResourcesPage {
             })
             // With rows picked, a click on a row picks it too, as the sidebar's select mode. Otherwise it opens the
             // session's sheet.
-            .cursor_pointer()
-            .on_click({
+            .when(!going, |row| {
                 let id = id.clone();
-                cx.listener(move |this, event: &gpui_kit::ClickEvent, _, cx| {
-                    if picking {
-                        this.pick(&id, event.modifiers().shift, cx);
-                    } else {
-                        this.open_sheet(&id, cx);
-                    }
-                })
+                row.cursor_pointer()
+                    .on_click(cx.listener(move |this, event: &gpui_kit::ClickEvent, _, cx| {
+                        if picking {
+                            this.pick(&id, event.modifiers().shift, cx);
+                        } else {
+                            this.open_sheet(&id, cx);
+                        }
+                    }))
             })
             .child(self.render_row_box(&id, picked, palette, cx))
             .child(
@@ -415,14 +462,13 @@ impl ResourcesPage {
                     ),
             )
             .child(state_cell(&id, line.state, cx.reduce_motion(), palette))
-            .child(num(percent(cpu), cpu.round() <= 0., CPU_W))
+            .child(num(percent(cpu).into_any_element(), cpu.round() <= 0., CPU_W))
+            .child(num(memory_cell, rss == 0, MEMORY_W))
             .child(num(
-                memory(u64::from(line.usage.rss_mb)),
-                line.usage.rss_mb == 0,
-                MEMORY_W,
-            ))
-            .child(num(
-                line.worktree.map(disk_size).unwrap_or_else(|| "–".into()),
+                line.worktree
+                    .map(disk_size)
+                    .unwrap_or_else(|| "–".into())
+                    .into_any_element(),
                 line.worktree.is_none(),
                 WORKTREE_W,
             ))
@@ -435,7 +481,8 @@ impl ResourcesPage {
                     .text_color(palette.faint)
                     .child(when),
             )
-            .child(self.render_actions(line, palette, cx))
+            .when(!going, |row| row.child(self.render_actions(line, palette, cx)))
+            .when(going, |row| row.child(div().w(px(ACTIONS_W)).flex_none()))
     }
 
     fn render_actions(&self, line: &Line, palette: Palette, cx: &mut Context<Self>) -> impl IntoElement {
@@ -625,7 +672,7 @@ impl ResourcesPage {
 
 /// The three figures over the list, divided by hairlines (board S1).
 fn render_figures(figures: Figures, palette: Palette) -> impl IntoElement {
-    let fig = |first: bool, label: &'static str, value: String, small: String, meter: Vec<f32>| {
+    let fig = |first: bool, label: &'static str, value: AnyElement, small: String, meter: Vec<f32>| {
         v_flex()
             .flex_1()
             .min_w(px(0.))
@@ -653,12 +700,17 @@ fn render_figures(figures: Figures, palette: Palette) -> impl IntoElement {
                     .rounded(px(2.))
                     .overflow_hidden()
                     .bg(palette.selected)
+                    // Each fill eases to its share over `UI_LONG` (board X1).
                     .children(meter.into_iter().enumerate().map(|(ix, share)| {
-                        div().h_full().w(relative(share.clamp(0., 1.))).bg(if ix == 0 {
-                            palette.muted
-                        } else {
-                            palette.icon.opacity(0.55)
-                        })
+                        page_motion::share_width(
+                            ElementId::Name(format!("resources-meter-{label}-{ix}").into()),
+                            share,
+                            div().flex_none().bg(if ix == 0 {
+                                palette.muted
+                            } else {
+                                palette.icon.opacity(0.55)
+                            }),
+                        )
                     })),
             )
     };
@@ -677,14 +729,17 @@ fn render_figures(figures: Figures, palette: Palette) -> impl IntoElement {
         .child(fig(
             true,
             "Agents working",
-            figures.working.to_string(),
+            figures.working.to_string().into_any_element(),
             format!("of {} loaded", figures.loaded),
             vec![loaded_share(figures.working), loaded_share(idle)],
         ))
         .child(fig(
             false,
             "Memory used by sessions",
-            memory(figures.memory_mb),
+            page_motion::tick("resources-figure-memory", figures.memory_mb as f64, |mb| {
+                memory(mb.round() as u64)
+            })
+            .into_any_element(),
             if figures.memory_total_mb > 0 {
                 format!(
                     "{} of {}",
@@ -699,7 +754,11 @@ fn render_figures(figures: Figures, palette: Palette) -> impl IntoElement {
         .child(fig(
             false,
             "CPU, last minute",
-            figures.cpu.map(percent).unwrap_or_else(|| "–".into()),
+            match figures.cpu {
+                Some(cpu) => page_motion::tick("resources-figure-cpu", f64::from(cpu), |cpu| percent(cpu as f32))
+                    .into_any_element(),
+                None => "–".into_any_element(),
+            },
             if figures.cores > 0 {
                 format!("of {} cores", figures.cores)
             } else {
@@ -723,7 +782,12 @@ fn state_cell(id: &str, state: State, still: bool, palette: Palette) -> impl Int
             palette.muted
         })
         .child(state_dot(format!("resources-dot-{id}"), state, still, palette))
-        .child(div().truncate().child(state.label()))
+        // New words fade in over `HOVER` (Working, then Loaded · idle 2m).
+        .child(page_motion::swap(
+            format!("resources-state-{id}"),
+            &state.label(),
+            div().truncate().child(state.label()),
+        ))
 }
 
 /// The live mark: filled while working, a ring while loaded, a faint ring after. A working dot breathes over `PULSE`

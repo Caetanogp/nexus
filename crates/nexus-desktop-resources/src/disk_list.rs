@@ -5,7 +5,7 @@
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::*;
-use gpui_kit::{AnyElement, Context, SharedString, div, px};
+use gpui_kit::{AnyElement, Context, ElementId, SharedString, div, px};
 use nexus_desktop_ui::buttons::glyph;
 use nexus_desktop_ui::format::disk_size;
 use nexus_desktop_ui::menu::{MenuTrigger as _, menu_box, menu_row};
@@ -17,7 +17,9 @@ use crate::bulk::check_box;
 use crate::disk_rules::{self, DiskSort, WorktreeRow};
 use crate::disk_tab::{pill, section_head};
 use crate::free_plan;
+use crate::leaving::Entry;
 use crate::page::ResourcesPage;
+use crate::page_motion;
 use crate::selection::HeaderBox;
 use crate::session_list::State;
 use crate::sessions_tab::{drop_down, state_dot};
@@ -103,9 +105,20 @@ impl ResourcesPage {
             .rounded(px(radius::CONTROL))
             .child(header)
             .children(
-                rows.iter()
+                self.disk_ui
+                    .leaving
+                    .entries()
+                    .into_iter()
                     .enumerate()
-                    .map(|(ix, row)| self.render_worktree(ix, row, palette, cx).into_any_element()),
+                    .map(|(ix, entry)| match entry {
+                        Entry::Here(row) => self.render_worktree(ix, &row, false, palette, cx).into_any_element(),
+                        Entry::Going(key, row) => page_motion::leave(
+                            self.render_worktree(ix, &row, true, palette, cx),
+                            ElementId::Name(format!("resources-wt-leaving-{key}").into()),
+                            ROW_H,
+                        )
+                        .into_any_element(),
+                    }),
             );
         v_flex().gap(px(12.)).child(head).child(list)
     }
@@ -174,9 +187,10 @@ impl ResourcesPage {
         &self,
         ix: usize,
         row: &WorktreeRow,
+        going: bool,
         palette: Palette,
         cx: &mut Context<Self>,
-    ) -> impl IntoElement {
+    ) -> gpui_kit::Div {
         let path = row.listed.path.clone();
         let picked = self.disk_ui.picked.contains(&path);
         let session = row
@@ -189,7 +203,9 @@ impl ResourcesPage {
         let title = session
             .map(|session| session.title.clone())
             .or_else(|| row.listed.title.clone());
-        let box_cell = if row.removable() {
+        let box_cell = if going {
+            div().size(px(16.)).into_any_element()
+        } else if row.removable() {
             let path = path.clone();
             check_box(
                 SharedString::from(format!("resources-wt-check-{path}")),
@@ -233,11 +249,13 @@ impl ResourcesPage {
                 num(String::new(), OUTPUT_W, true),
             ),
         };
+        let selector = if going {
+            format!("resources-wt-leaving-{path}")
+        } else {
+            format!("resources-wt-{path}")
+        };
         h_flex()
-            .debug_selector({
-                let path = path.clone();
-                move || format!("resources-wt-{path}")
-            })
+            .debug_selector(move || selector.clone())
             .min_h(px(ROW_H))
             .px(px(12.))
             .gap(px(8.))
@@ -295,7 +313,8 @@ impl ResourcesPage {
                         cell.text_color(palette.faint).child("Checking…")
                     }),
             )
-            .child(self.render_worktree_more(row, palette, cx))
+            .when(!going, |line| line.child(self.render_worktree_more(row, palette, cx)))
+            .when(going, |line| line.child(div().w(px(MORE_W)).flex_none()))
     }
 
     fn render_worktree_more(&self, row: &WorktreeRow, palette: Palette, cx: &mut Context<Self>) -> AnyElement {

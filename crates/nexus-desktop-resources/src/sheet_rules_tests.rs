@@ -14,6 +14,23 @@ fn usage(rss_mb: u32, cpu: f32) -> Usage {
     }
 }
 
+#[test]
+fn a_ticking_number_reads_as_its_usage_would() {
+    for metric in [Metric::Memory, Metric::Cpu, Metric::DiskIo] {
+        let usage = Usage {
+            read_mb_s: 0.7,
+            write_mb_s: 0.5,
+            ..usage(620, 340.)
+        };
+        assert_eq!(
+            number_words(usage.value(metric), metric),
+            value_words(&usage, metric),
+            "{metric:?}"
+        );
+    }
+    assert_eq!(number_words(-3., Metric::Memory), number_words(0., Metric::Memory));
+}
+
 fn item(label: &str, pid: u32, usage: Usage) -> Item {
     Item {
         label: label.into(),

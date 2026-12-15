@@ -6,14 +6,16 @@ use std::collections::BTreeSet;
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::*;
-use gpui_kit::{AnyElement, App, Context, FontWeight, Hsla, SharedString, Window, div, px, relative};
+use gpui_kit::{AnyElement, App, Context, ElementId, FontWeight, Hsla, SharedString, Window, div, px};
 use nexus_desktop_ui::buttons::glyph;
 use nexus_desktop_ui::format::disk_size;
 use nexus_desktop_ui::palette::Palette;
 
 use crate::disk_rules::{self, DiskSort, SafeToFree, WorktreeRow};
 use crate::free_plan::{self, Plan, Which};
+use crate::leaving::Leaving;
 use crate::page::ResourcesPage;
+use crate::page_motion;
 use crate::widgets::empty_state;
 
 /// The tab's own state: the sort, its menu, the open ⋯ menu and the picked worktrees.
@@ -25,6 +27,8 @@ pub struct DiskUi {
     pub menu: Option<String>,
     /// Worktrees picked to remove, by path.
     pub picked: BTreeSet<String>,
+    /// Worktrees that left the list, drawn where they were while they fade and fold (board D3).
+    pub leaving: Leaving<WorktreeRow>,
 }
 
 /// The five grey steps of the bar and legend: data, not decoration.
@@ -85,12 +89,22 @@ impl ResourcesPage {
             )
             .into_any_element();
         }
+        // A removed worktree fades and folds; a new sort redraws the list at once.
+        let mut rows = disk.rows().to_vec();
+        disk_rules::sort_rows(&mut rows, self.disk_ui.sort);
+        let keyed = rows.into_iter().map(|row| (row.listed.path.clone(), row)).collect();
+        let view = format!("{:?}", self.disk_ui.sort);
+        let now = cx.background_executor().now();
+        if self.disk_ui.leaving.update(&view, keyed, now, !cx.reduce_motion()) {
+            page_motion::after_leave(cx);
+        }
+        let worktrees = self.render_worktrees(palette, cx).into_any_element();
         v_flex()
             .debug_selector(|| "resources-disk".into())
             .gap(px(28.))
             .child(self.render_breakdown(palette, cx))
             .child(self.render_safe(palette, cx))
-            .child(self.render_worktrees(palette, cx))
+            .child(worktrees)
             .child(
                 h_flex()
                     .gap(px(4.))
@@ -127,30 +141,32 @@ impl ResourcesPage {
                 h_flex()
                     .items_baseline()
                     .gap(px(8.))
+                    // The total ticks over `UI_LONG` as worktrees go (board D3).
                     .child(
                         div()
                             .text_size(px(24.))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(palette.strong)
-                            .child(disk_size(total)),
+                            .child(page_motion::tick("resources-disk-total", total as f64, |bytes| {
+                                disk_size(bytes.max(0.) as u64)
+                            })),
                     )
                     .child(div().text_size(px(12.5)).text_color(palette.muted).child(caption)),
             )
             .child(
+                // Each part's segment resizes in place, keyed by the part.
                 h_flex()
                     .h(px(10.))
-                    .gap(px(2.))
                     .rounded(px(5.))
                     .overflow_hidden()
                     .bg(palette.selected)
-                    .children(parts.iter().enumerate().filter(|(_, (_, bytes))| *bytes > 0).map(
-                        |(step, (_, bytes))| {
-                            div()
-                                .h_full()
-                                .w(relative(*bytes as f32 / total.max(1) as f32))
-                                .bg(step_color(step, palette))
-                        },
-                    )),
+                    .children(parts.iter().enumerate().map(|(step, (label, bytes))| {
+                        page_motion::segment(
+                            format!("resources-disk-part-{label}"),
+                            *bytes as f32 / total.max(1) as f32,
+                            step_color(step, palette),
+                        )
+                    })),
             )
             .child(
                 h_flex()
@@ -168,7 +184,11 @@ impl ResourcesPage {
                                 div()
                                     .font_weight(FontWeight::MEDIUM)
                                     .text_color(palette.foreground)
-                                    .child(disk_size(*bytes)),
+                                    .child(page_motion::tick(
+                                        ElementId::Name(format!("resources-disk-legend-{label}").into()),
+                                        *bytes as f64,
+                                        |bytes| disk_size(bytes.max(0.) as u64),
+                                    )),
                             )
                     })),
             )
