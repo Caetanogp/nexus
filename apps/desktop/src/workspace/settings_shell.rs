@@ -1099,7 +1099,7 @@ impl Workspace {
                         nav_row(
                             SharedString::from(format!("settings-nav-{}", dest.slug())),
                             dest_icon(dest),
-                            dest.title(),
+                            dest.row_title(),
                             open.row() == dest && !unfolded,
                             cursor,
                             palette,
@@ -1447,6 +1447,8 @@ fn dest_icon(dest: Dest) -> Lucide {
         Dest::Assistant => Lucide::BotMessageSquare,
         Dest::Preferences => Lucide::SlidersHorizontal,
         Dest::Computer => Lucide::Laptop,
+        Dest::CloudMachines | Dest::CloudPolicy => Lucide::Cloud,
+        Dest::Installed => Lucide::Blocks,
         Dest::KeepAwake => Lucide::Clock,
         Dest::Privacy => Lucide::Lock,
         Dest::Subscriptions => Lucide::Bot,

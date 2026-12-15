@@ -68,6 +68,9 @@ impl Group {
 pub(super) enum Dest {
     Preferences,
     Computer,
+    /// Where your sessions run off this computer: your own Linux servers and Nexus cloud. Stored per person, so it
+    /// is not part of This computer.
+    CloudMachines,
     KeepAwake,
     LocalProviders,
     Privacy,
@@ -95,6 +98,11 @@ pub(super) enum Dest {
     Design,
     Billing,
     Data,
+    /// The organization's cloud rules: where cloud machines run, when they sleep and where they connect. Nexus UI
+    /// draws the page; this build opens it in the browser.
+    CloudPolicy,
+    /// What you added from the catalog. Nexus UI draws the page; this build opens it in the browser.
+    Installed,
     /// This build's own: who is signed in, and Sign out. Opened from the account's name, not a row.
     Account,
     /// Account › Assistant (brand v5 A4): the Assistant's settings, shown with an agent API and in Local mode. Its page
@@ -236,12 +244,11 @@ const COMPUTER_SECTIONS: &[SettingsSection] = &[
     S::Page(PageId::Worktrees),
     S::Page(PageId::Hooks),
     S::Page(PageId::Subsessions),
-    S::Page(PageId::Servers),
-    S::Page(PageId::Cloud),
     S::Page(PageId::DesktopApp),
     S::Page(PageId::LocalSessions),
     S::Page(PageId::SharedMemory),
 ];
+const CLOUD_MACHINES_SECTIONS: &[SettingsSection] = &[S::Page(PageId::Cloud), S::Page(PageId::Servers)];
 const SUBSCRIPTIONS_SECTIONS: &[SettingsSection] = &[S::Page(PageId::Agents)];
 const INTEGRATIONS_SECTIONS: &[SettingsSection] = &[S::Page(PageId::Connectors), S::Page(PageId::Mcp)];
 /// Skills, and the instructions every cloud agent session gets: what Nexus gives an agent besides tools. Bring your
@@ -255,9 +262,10 @@ const SKILLS_SECTIONS: &[SettingsSection] = &[
 
 impl Dest {
     /// Every destination, in the nav's order.
-    pub const ALL: [Dest; 28] = [
+    pub const ALL: [Dest; 31] = [
         Dest::Preferences,
         Dest::Computer,
+        Dest::CloudMachines,
         Dest::KeepAwake,
         Dest::LocalProviders,
         Dest::Privacy,
@@ -282,6 +290,8 @@ impl Dest {
         Dest::Design,
         Dest::Billing,
         Dest::Data,
+        Dest::CloudPolicy,
+        Dest::Installed,
         Dest::Account,
         Dest::Assistant,
     ];
@@ -291,6 +301,9 @@ impl Dest {
         match self {
             Dest::Preferences => "preferences",
             Dest::Computer => "computer",
+            Dest::CloudMachines => "cloud-machines",
+            Dest::CloudPolicy => "cloud-policy",
+            Dest::Installed => "installed",
             Dest::KeepAwake => "keep-awake",
             Dest::Privacy => "privacy",
             Dest::Subscriptions => "subscriptions",
@@ -338,6 +351,9 @@ impl Dest {
         match self {
             Dest::Preferences => "Preferences",
             Dest::Computer => "Computer",
+            Dest::CloudMachines => "Cloud machines",
+            Dest::CloudPolicy => "Cloud policy",
+            Dest::Installed => "Installed",
             Dest::KeepAwake => "Keep awake",
             Dest::Privacy => "Privacy",
             Dest::Subscriptions => "Subscriptions",
@@ -378,13 +394,15 @@ impl Dest {
             | Dest::Developer
             | Dest::Devices
             | Dest::Referrals
+            | Dest::CloudMachines
+            | Dest::Installed
             | Dest::Account => Group::Account,
             Dest::Members | Dest::Teams => Group::People,
             Dest::Budgets | Dest::Policy | Dest::Providers => Group::Controls,
             // Slack is a connector: the Nexus app shows it on Integrations, under Tools.
             Dest::Integrations | Dest::ConnectorRules | Dest::Skills | Dest::Repositories | Dest::Slack => Group::Tools,
             Dest::Usage | Dest::Audit => Group::Activity,
-            Dest::General | Dest::Design | Dest::Billing | Dest::Data => Group::Admin,
+            Dest::General | Dest::Design | Dest::Billing | Dest::Data | Dest::CloudPolicy => Group::Admin,
         }
     }
 
@@ -400,6 +418,8 @@ impl Dest {
             | Dest::Referrals
             | Dest::Integrations
             | Dest::Skills
+            | Dest::CloudMachines
+            | Dest::Installed
             | Dest::Account
             | Dest::Assistant => Scope::You,
             _ => Scope::Org,
@@ -409,9 +429,12 @@ impl Dest {
     pub fn description(self, visibility: &Visibility) -> &'static str {
         match self {
             Dest::Preferences => "How Nexus looks, alerts you and answers your keys on this device.",
-            Dest::Computer => {
-                "Gateways, worktrees, subsessions, servers, the app and its history, on this computer only."
+            Dest::Computer => "Gateways, worktrees, subsessions, the app and its history, on this computer only.",
+            Dest::CloudMachines => "Where your sessions run when this computer is off: Nexus cloud and your servers.",
+            Dest::CloudPolicy => {
+                "Where your organization's cloud machines run, when they sleep and where they connect."
             }
+            Dest::Installed => "Bots, setups and themes you added from the catalog. Update or remove them.",
             Dest::KeepAwake => "Which agent work keeps this computer awake, and for how long.",
             Dest::Privacy => "Local conversation discovery, outside access and account privacy controls.",
             Dest::Subscriptions => {
@@ -453,6 +476,9 @@ impl Dest {
         match self {
             Dest::Preferences => &["appearance", "accessibility", "shortcuts", "notifications"],
             Dest::Computer => &["this computer", "this mac", "machine", "desktop app"],
+            Dest::CloudMachines => &["cloud", "servers", "cloud machine"],
+            Dest::CloudPolicy => &["cloud", "idle", "egress", "placement", "own cloud", "cloud machine"],
+            Dest::Installed => &["catalog", "plugins", "installed", "update", "remove", "uninstall"],
             Dest::KeepAwake => &["sleep", "awake", "display", "screen", "idle", "wake-up"],
             Dest::Privacy => &["private", "isolation", "separate", "permissions"],
             Dest::Subscriptions => &[
@@ -548,10 +574,9 @@ impl Dest {
                 "/settings/this-computer",
                 "/settings/gateways",
                 "/settings/worktrees",
-                "/settings/servers",
-                "/settings/cloud",
                 "/settings/local-sessions",
             ],
+            Dest::CloudMachines => &["/settings/servers", "/settings/cloud"],
             Dest::Subscriptions => &["/settings/plan-usage", "/settings/agents"],
             Dest::ApiKeys => &["/keys"],
             Dest::Members => &["/members"],
@@ -580,6 +605,7 @@ impl Dest {
             Dest::Account => false,
             Dest::Assistant => visibility.assistant,
             Dest::ConnectorRules => visibility.connector_rules,
+            Dest::CloudPolicy | Dest::Installed => !visibility.signed_out,
             _ => true,
         }
     }
@@ -589,6 +615,7 @@ impl Dest {
         match self {
             Dest::Preferences => PREFERENCES_SECTIONS,
             Dest::Computer => COMPUTER_SECTIONS,
+            Dest::CloudMachines => CLOUD_MACHINES_SECTIONS,
             Dest::KeepAwake => &[S::Page(PageId::KeepAwake)],
             Dest::Privacy => &[S::Page(PageId::Privacy)],
             Dest::Subscriptions => SUBSCRIPTIONS_SECTIONS,
@@ -611,7 +638,7 @@ impl Dest {
             Dest::Usage | Dest::Budgets => &[S::Page(PageId::Usage)],
             Dest::Skills => SKILLS_SECTIONS,
             Dest::Assistant => &[S::Assistant],
-            Dest::Developer | Dest::Slack => &[],
+            Dest::Developer | Dest::Slack | Dest::CloudPolicy | Dest::Installed => &[],
         }
     }
 
@@ -772,6 +799,22 @@ impl Dest {
                 }
                 fields
             }
+            Dest::CloudMachines => vec![
+                yours(field(
+                    "Servers",
+                    "Run coding sessions on your own Linux machines.",
+                    "servers",
+                    &["ssh", "host", "remote"],
+                    S::Page(PageId::Servers),
+                )),
+                yours(field(
+                    "Cloud",
+                    "Run sessions on a cloud machine that keeps going when your laptop sleeps.",
+                    "cloud",
+                    &["cloud machine", "sandbox", "remote", "sleep", "github"],
+                    S::Page(PageId::Cloud),
+                )),
+            ],
             Dest::Computer => {
                 let mut fields = vec![
                     field(
@@ -851,20 +894,6 @@ impl Dest {
                         "setup-scripts",
                         &["install", "initialization", "setup"],
                         worktrees,
-                    )),
-                    yours(field(
-                        "Servers",
-                        "Run coding sessions on your own Linux machines.",
-                        "servers",
-                        &["ssh", "host", "remote"],
-                        S::Page(PageId::Servers),
-                    )),
-                    yours(field(
-                        "Cloud",
-                        "Run sessions on a cloud machine that keeps going when your laptop sleeps.",
-                        "cloud",
-                        &["cloud machine", "sandbox", "remote", "sleep", "github"],
-                        S::Page(PageId::Cloud),
                     )),
                     field(
                         "Global shortcut",
@@ -1371,6 +1400,14 @@ pub(super) fn resolve(path: &str) -> Option<SettingsSection> {
             return Some(section);
         }
     }
+    // Cloud and Servers left This computer for Cloud machines; their old anchors open them there.
+    if page == "/settings/computer" {
+        match anchor {
+            Some("servers") => return Some(S::Page(PageId::Servers)),
+            Some("cloud") => return Some(S::Page(PageId::Cloud)),
+            _ => {}
+        }
+    }
     let legacy = match page.as_str() {
         "/settings/appearance" => Some(S::Appearance),
         "/settings/notifications" => Some(S::Notifications),
@@ -1425,31 +1462,30 @@ pub(super) enum Part {
     Org,
 }
 
-/// The rows of each part, in order. Some shared destinations sit under another row (`Dest::row`).
+/// The rows of each part, in the order the Nexus web app shares. Some destinations sit under another row (`Dest::row`).
 const YOU_ROWS: [Dest; 11] = [
     Dest::Account,
-    Dest::Assistant,
     Dest::Preferences,
     Dest::Computer,
-    Dest::LocalProviders,
-    Dest::Privacy,
+    Dest::Assistant,
     Dest::Subscriptions,
-    Dest::ApiKeys,
-    Dest::Devices,
+    Dest::CloudMachines,
     Dest::Integrations,
+    Dest::Installed,
+    Dest::ApiKeys,
+    Dest::Privacy,
     Dest::Referrals,
 ];
-const ORG_ROWS: [Dest; 10] = [
+const ORG_ROWS: [Dest; 9] = [
     Dest::General,
     Dest::Members,
     Dest::Policy,
-    Dest::Usage,
-    Dest::Billing,
-    Dest::Repositories,
-    Dest::Audit,
-    Dest::Skills,
+    Dest::CloudPolicy,
     Dest::ConnectorRules,
-    Dest::Slack,
+    Dest::Skills,
+    Dest::Repositories,
+    Dest::Usage,
+    Dest::Audit,
 ];
 
 impl Dest {
@@ -1463,18 +1499,34 @@ impl Dest {
             Dest::Members => "People",
             Dest::Policy => "Model access",
             Dest::Audit => "Audit log",
-            // The person's own accounts; the organization's rules are Integrations.
-            Dest::Integrations => "Connections",
             other => other.label(),
         }
     }
 
+    /// Its nav row's name, where a row holds several pages and says so: Developer holds API keys and Developer
+    /// apps, Privacy and devices holds both, Integrations and Slack holds the connector rules and Slack, Usage and
+    /// billing holds Usage, Budgets and Billing. The page keeps its own title.
+    pub fn row_title(self) -> &'static str {
+        match self {
+            Dest::ApiKeys => "Developer",
+            Dest::Privacy => "Privacy and devices",
+            Dest::ConnectorRules => "Integrations and Slack",
+            Dest::Usage => "Usage and billing",
+            other => other.title(),
+        }
+    }
+
     /// The nav row that holds it: People holds Teams, Model access holds Providers, Usage holds Budgets (its
-    /// Limits tab), General holds Data (sharing and retention) and Design (its Branding row), and This computer
-    /// holds Keep awake.
+    /// Limits tab) and Billing, General holds Data (sharing and retention) and Design (its Branding row), This
+    /// computer holds Local providers and Keep awake, Developer (API keys) holds Developer apps, Privacy holds
+    /// Devices, and Integrations and Slack holds Slack.
     pub fn row(self) -> Dest {
         match self {
-            Dest::KeepAwake => Dest::Computer,
+            Dest::KeepAwake | Dest::LocalProviders => Dest::Computer,
+            Dest::Developer => Dest::ApiKeys,
+            Dest::Devices => Dest::Privacy,
+            Dest::Slack => Dest::ConnectorRules,
+            Dest::Billing => Dest::Usage,
             Dest::Teams => Dest::Members,
             Dest::Providers => Dest::Policy,
             Dest::Budgets => Dest::Usage,
@@ -1486,7 +1538,11 @@ impl Dest {
     /// The destinations whose sections this row holds, in order. Their sections are its sub-rows in the nav.
     pub fn tabs(self, visibility: &Visibility) -> Vec<Dest> {
         let tabs: &[Dest] = match self {
-            Dest::Computer => &[Dest::Computer, Dest::KeepAwake],
+            Dest::Computer => &[Dest::Computer, Dest::LocalProviders, Dest::KeepAwake],
+            Dest::ApiKeys => &[Dest::ApiKeys, Dest::Developer],
+            Dest::Privacy => &[Dest::Privacy, Dest::Devices],
+            Dest::ConnectorRules => &[Dest::ConnectorRules, Dest::Slack],
+            Dest::Usage => &[Dest::Usage, Dest::Billing],
             Dest::Members => &[Dest::Members, Dest::Teams],
             Dest::Policy => &[Dest::Policy, Dest::Providers],
             Dest::General => &[Dest::General, Dest::Design],
@@ -1530,10 +1586,16 @@ pub(super) fn nav_items(visibility: &Visibility, open: Dest) -> Vec<NavItem> {
 
 /// This build's nav: its two parts and the rows this account sees in each.
 pub(super) fn layout(visibility: &Visibility) -> Vec<(Part, Vec<Dest>)> {
+    // A row this account cannot see still leaves its first visible tab as a row: Billing without Usage, Slack
+    // without the connector rules.
     let shown = |rows: &[Dest]| -> Vec<Dest> {
         rows.iter()
-            .copied()
-            .filter(|dest| *dest == Dest::Account || dest.visible(visibility))
+            .filter_map(|row| {
+                if *row == Dest::Account || row.visible(visibility) {
+                    return Some(*row);
+                }
+                row.tabs(visibility).into_iter().find(|tab| tab != row)
+            })
             .collect()
     };
     [(Part::You, shown(&YOU_ROWS)), (Part::Org, shown(&ORG_ROWS))]
@@ -1589,6 +1651,9 @@ mod tests {
                 | Dest::LocalProviders
                 | Dest::Developer
                 | Dest::KeepAwake
+                | Dest::CloudMachines
+                | Dest::CloudPolicy
+                | Dest::Installed
         )
     }
 
@@ -1759,7 +1824,7 @@ mod tests {
         ] {
             assert!(!member.contains(&hidden), "{hidden:?}");
         }
-        // Everyone keeps their own Connections; only owners and admins get the organization's Integrations, in the
+        // Everyone keeps their own Integrations; only owners and admins get the organization's Integrations, in the
         // organization's part of this build's nav.
         assert!(member.contains(&Dest::Integrations));
         assert!(all.contains(&Dest::ConnectorRules));
@@ -1772,8 +1837,8 @@ mod tests {
         };
         assert_eq!(part_of(Dest::Integrations), Some(Part::You));
         assert_eq!(part_of(Dest::ConnectorRules), Some(Part::Org));
-        assert_eq!(Dest::Integrations.title(), "Connections");
-        assert_eq!(Dest::ConnectorRules.title(), "Integrations");
+        assert_eq!(Dest::Integrations.row_title(), "Integrations");
+        assert_eq!(Dest::ConnectorRules.row_title(), "Integrations and Slack");
         assert!(
             Dest::Preferences
                 .fields(&personal)
@@ -2041,7 +2106,7 @@ mod tests {
                 .filter(|d| *d == Dest::Account || d.visible(&all))
                 .collect::<Vec<_>>()
         );
-        assert_eq!(parts[0].1.len(), 10);
+        assert_eq!(parts[0].1.len(), 11);
         // Keep awake is a page inside This computer's fold, its last, not a row of its own.
         assert!(!parts[0].1.contains(&Dest::KeepAwake));
         assert_eq!(Dest::KeepAwake.row(), Dest::Computer);
@@ -2076,7 +2141,78 @@ mod tests {
         assert_eq!(Dest::Skills.row(), Dest::Skills);
         assert_eq!(Dest::Members.tabs(&all), vec![Dest::Members, Dest::Teams]);
         assert_eq!(Dest::Policy.tabs(&all), vec![Dest::Policy, Dest::Providers]);
-        assert_eq!(Dest::Usage.tabs(&all), vec![Dest::Usage]);
+        assert_eq!(Dest::Usage.tabs(&all), vec![Dest::Usage, Dest::Billing]);
+    }
+
+    /// The order and row names the Nexus web app shares (You, then the organization).
+    #[test]
+    fn rows_follow_the_shared_order_and_names() {
+        let titles = |visibility: &Visibility| -> Vec<Vec<&'static str>> {
+            layout(visibility)
+                .into_iter()
+                .map(|(_, rows)| rows.into_iter().map(Dest::row_title).collect())
+                .collect()
+        };
+        assert_eq!(
+            titles(&Visibility::all()),
+            vec![
+                vec![
+                    "Account",
+                    "Preferences",
+                    "This computer",
+                    "Nexus",
+                    "Agents and plans",
+                    "Cloud machines",
+                    "Integrations",
+                    "Installed",
+                    "Developer",
+                    "Privacy and devices",
+                    "Referrals",
+                ],
+                vec![
+                    "General",
+                    "People",
+                    "Model access",
+                    "Cloud policy",
+                    "Integrations and Slack",
+                    "Skills",
+                    "Repositories",
+                    "Usage and billing",
+                    "Audit log",
+                ],
+            ]
+        );
+        // A hidden row leaves its first visible tab: Billing without Usage, Slack without the connector rules.
+        let some = Visibility {
+            usage: false,
+            connector_rules: false,
+            ..Visibility::all()
+        };
+        let org = &layout(&some)[1].1;
+        assert!(org.contains(&Dest::Billing) && org.contains(&Dest::Slack));
+        assert!(!org.contains(&Dest::Usage) && !org.contains(&Dest::ConnectorRules));
+        // Pages keep their own titles; only the nav row names the group.
+        assert_eq!(Dest::ApiKeys.title(), "API keys");
+        assert_eq!(Dest::Privacy.nav_sections(&Visibility::all()).len(), 2);
+    }
+
+    /// Cloud and Servers left This computer for Cloud machines. Old links open them there.
+    #[test]
+    fn cloud_and_servers_open_under_cloud_machines() {
+        for (path, section) in [
+            ("/settings/computer#servers", S::Page(PageId::Servers)),
+            ("/settings/computer#cloud", S::Page(PageId::Cloud)),
+            ("/settings/servers", S::Page(PageId::Servers)),
+            ("/settings/cloud", S::Page(PageId::Cloud)),
+            ("/settings/cloud-machines", S::Page(PageId::Cloud)),
+        ] {
+            assert_eq!(resolve(path), Some(section), "{path}");
+            assert_eq!(section.dest(), Dest::CloudMachines, "{path}");
+        }
+        assert!(!Dest::Computer.sections().contains(&S::Page(PageId::Servers)));
+        assert_eq!(Dest::CloudPolicy.web_path(), "settings/cloud-policy");
+        assert_eq!(Dest::Installed.web_path(), "settings/installed");
+        assert!(Dest::CloudPolicy.first().is_none(), "opens in the browser");
     }
 
     /// A4: Account › Assistant shows only with an agent API (and in Local mode), under Account. Its row opens its own
@@ -2123,7 +2259,7 @@ mod tests {
         assert!(!layout(&without)[0].1.contains(&Dest::Assistant));
         let with = without.with_assistant(true);
         assert!(Dest::Assistant.visible(&with));
-        assert_eq!(layout(&with)[0].1[..2], [Dest::Account, Dest::Assistant]);
+        assert!(layout(&with)[0].1.contains(&Dest::Assistant));
         assert!(
             nav(&with)
                 .iter()
@@ -2169,7 +2305,11 @@ mod tests {
             Dest::Members.nav_sections(&all),
             vec![S::Page(PageId::Members), S::Page(PageId::Teams)]
         );
-        assert_eq!(Dest::Privacy.nav_sections(&all), vec![S::Page(PageId::Privacy)]);
+        assert_eq!(
+            Dest::Privacy.nav_sections(&all),
+            vec![S::Page(PageId::Privacy), S::Page(PageId::Devices)]
+        );
+        assert_eq!(Dest::Audit.nav_sections(&all), vec![S::Page(PageId::Audit)]);
         // Only the open row unfolds; a row with one section never does.
         let items = nav_items(&all, Dest::Teams);
         let people = items
@@ -2179,8 +2319,8 @@ mod tests {
         assert_eq!(items[people + 1], NavItem::Section(S::Page(PageId::Members)));
         assert_eq!(items[people + 2], NavItem::Section(S::Page(PageId::Teams)));
         assert!(!items.contains(&NavItem::Section(S::Appearance)));
-        let privacy = nav_items(&all, Dest::Privacy);
-        assert!(privacy.iter().all(|item| matches!(item, NavItem::Row(_))));
+        let audit = nav_items(&all, Dest::Audit);
+        assert!(audit.iter().all(|item| matches!(item, NavItem::Row(_))));
     }
 
     #[test]
@@ -2300,12 +2440,10 @@ mod local_provider_tests {
         assert!(parts[1].1.contains(&Dest::ConnectorRules), "organization Integrations");
         assert!(!parts[1].1.contains(&Dest::LocalProviders));
 
+        // Local providers is a section of This computer, right after its own sections.
+        assert!(!parts[0].1.contains(&Dest::LocalProviders));
+        assert_eq!(Dest::LocalProviders.row(), Dest::Computer);
         let rows = nav_items(&signed_in, Dest::LocalProviders);
-        assert!(rows.windows(3).any(|rows| rows
-            == [
-                NavItem::Row(Dest::Computer),
-                NavItem::Row(Dest::LocalProviders),
-                NavItem::Row(Dest::Privacy),
-            ]));
+        assert!(rows.contains(&NavItem::Section(S::LocalProviders)));
     }
 }
