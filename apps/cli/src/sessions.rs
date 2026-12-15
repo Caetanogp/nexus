@@ -501,6 +501,16 @@ pub fn sessions_command(rest: &[String], ctx: &Context, args: &Args, json: bool,
             const USAGE: &str =
                 "nexus sessions start \"<prompt>\" [--project P] [--agent A] [--model M] [--mode M] [--name N]";
             let prompt = text_of(ctx, rest.get(1), "first message", USAGE)?;
+            // The cloud start's flags: without --cloud they would be dropped, and the start would not wait or would
+            // start in the wrong place.
+            for flag in ["wait", "timeout", "repo", "idempotency-key", "title"] {
+                if args.flags.contains_key(flag) || args.has(flag) {
+                    return usage(
+                        format!("--{flag} is for a cloud session; add --cloud, or leave it out."),
+                        Some(USAGE),
+                    );
+                }
+            }
             if args.has("worktree") && args.has("folder") {
                 return usage("Pick --worktree or --folder, not both.", Some(USAGE));
             }
