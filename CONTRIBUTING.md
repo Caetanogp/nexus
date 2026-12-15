@@ -62,9 +62,16 @@ The [contributor guide](docs/guides/contributing.md) says where code goes, how s
 
 ## Tests and checks
 
+Locally, run only the tests of the modules you changed, and clippy for the packages you changed.
+CI runs the full suites below on every pull request. Do not run them locally.
+Look at a failure outside your change only when CI reports it.
+Filter tests by module path, for example
+`cargo nextest run --locked -p nexus-desktop-gpui -E 'test(/^workspace::sidebar::/)'`
+or `cargo test --locked -p nexus-agents entry::`.
+
 CI checks each package on its own, never with `--workspace`. The desktop app turns on features of shared crates
-that the CLI leaves off, so a workspace build tests a different CLI. Run the checks for the parts you changed
-before you push. They are the commands the workflows in `.github/workflows` run.
+that the CLI leaves off, so a workspace build tests a different CLI. These are the commands the workflows in
+`.github/workflows` run.
 
 Formatting, for every change:
 
