@@ -180,6 +180,11 @@ impl Workspace {
         if !matches!(self.view, View::NewCode) {
             self.groups.section_pending = None;
         }
+        // A session opened is the one picked in the sidebar: the project just made stops being picked, so its head is
+        // not filled as well (`sidebar.rs`).
+        if matches!(self.view, View::Code(_)) && self.org_scope.projects_mode.read(cx).made().is_some() {
+            self.org_scope.projects_mode.update(cx, |mode, _| mode.set_made(None));
+        }
         self.tell_assistant_viewing(cx);
         if !matches!(self.view, View::Page(_)) {
             self.native_page = None;
