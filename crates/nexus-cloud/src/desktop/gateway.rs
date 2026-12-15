@@ -13,12 +13,14 @@ use std::time::Duration;
 
 use crate::{Error, ExecOutput, Machine, Provider, Result, Size, Spec, SshAccess, State};
 use futures::future::BoxFuture;
+use nexus_client::connectors::{self, Connection, Connections, GithubRepositories};
 use nexus_client::{Client, CoreError, Error as ClientError, Transport};
 use nexus_remote::relay::RelayLink;
+use nexus_workbench::clone::{Source, github_key};
 use serde_json::{Value, json};
 
-use super::MACHINE_ONLY_FOR_A_SESSION;
 use super::history::{HistoryPage, Page};
+use super::{CloudRepo, MACHINE_ONLY_FOR_A_SESSION};
 
 /// Gateway's machine (`{id, name, sessionId, title, provider, size, state, error, createdAt, sleepingSince, queuedUntil,
 /// stopReason, hostOnline}`).
@@ -222,7 +224,88 @@ fn machines_of(answer: &Value) -> Result<Vec<GatewayMachine>> {
     Ok(items.iter().filter_map(GatewayMachine::from_json).collect())
 }
 
-/// A start preserves the code even when other cloud operations use a specialized error.
+/// One page of the person's own GitHub repositories, as Gateway's `GET /v1/connections/github/repositories`
+/// answers it: no token of the person's in this app.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct OwnRepos {
+    pub repos: Vec<CloudRepo>,
+    /// The next page's cursor; None at the last page.
+    pub next: Option<String>,
+}
+
+impl OwnRepos {
+    /// Show only rows whose name and URL identify the same GitHub repository.
+    fn from_json(answer: &GithubRepositories) -> OwnRepos {
+        OwnRepos {
+            repos: answer.repositories.iter().filter_map(own_repo).collect(),
+            next: answer.next_cursor.clone().filter(|cursor| !cursor.is_empty()),
+        }
+    }
+}
+
+/// One repository of Gateway's list.
+fn own_repo(repo: &nexus_client::connectors::GithubRepository) -> Option<CloudRepo> {
+    let name = repo
+        .full_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|name| !name.is_empty())?;
+    let url = repo.url.as_deref()?.trim();
+    if !url.starts_with("https://github.com/") || !github_key(&Source::Url(url.to_string()))?.eq_ignore_ascii_case(name)
+    {
+        return None;
+    }
+    Some(CloudRepo {
+        name: name.to_string(),
+        url: url.to_string(),
+        private: repo.private.unwrap_or(false),
+        pushed_at: repo.pushed_at.as_deref().and_then(super::parse_time),
+    })
+}
+
+/// Whether Gateway cannot list the person's repositories through their `github` connection: the sign-in has no own
+/// live one (409 `github_connection_required`), or this Gateway is older than the route (404). The app lists them
+/// its own way then, as it did before the connection.
+pub fn no_github_connection(error: &Error) -> bool {
+    match error {
+        Error::NotFound | Error::Api { status: 404, .. } => true,
+        Error::Api { status: 409, code, .. } => code == "github_connection_required",
+        _ => false,
+    }
+}
+
+/// Whether `connection` is the person's own live `github` connection: its own account (`scope: "user"`) that is
+/// `active` and not suspended. The organization's account is another one, and a row that needs reconnecting is not
+/// live.
+fn is_own_github(connection: &Connection) -> bool {
+    connection.connector.as_deref() == Some("github")
+        && connection.scope.as_deref() == Some("user")
+        && connection.status.as_deref() == Some("active")
+        && connection.suspended != Some(true)
+}
+
+/// The person's own live `github` connection among Gateway's rows.
+pub fn own_github(connections: &Connections) -> Option<Connection> {
+    connections
+        .connections
+        .iter()
+        .find(|connection| is_own_github(connection))
+        .cloned()
+}
+
+/// The stable account ids of the person's own live `github` connections, for when another row joined or left.
+pub fn own_github_account_ids(connections: &Connections) -> std::collections::BTreeSet<String> {
+    connections
+        .connections
+        .iter()
+        .filter(|connection| is_own_github(connection))
+        .filter_map(|connection| connection.account.as_deref())
+        .filter(|id| !id.trim().is_empty())
+        .map(str::to_owned)
+        .collect()
+}
+
+/// Keep the API code and message for starts and connector requests. Machine errors use different wording.
 pub(super) fn start_error(error: ClientError) -> Error {
     match error {
         ClientError::Core(core) => Error::Api {
@@ -254,6 +337,24 @@ impl GatewayCloud {
     pub async fn list(&self) -> Result<Vec<GatewayMachine>> {
         let answer = self.client.get("/v1/cloud/machines").await.map_err(error)?;
         machines_of(&answer)
+    }
+
+    /// The person's connected accounts and the organization's (`GET /v1/connections`): which connectors they
+    /// connected, for the account's GitHub step.
+    pub async fn connections(&self) -> Result<Connections> {
+        let answer = self.client.get(connectors::CONNECTIONS).await.map_err(start_error)?;
+        Ok(connectors::read(&answer))
+    }
+
+    /// One page of the person's own GitHub repositories, through the `github` connection they connected in Nexus
+    /// (`GET /v1/connections/github/repositories`). Gateway reads the connection's token, so this app holds none.
+    pub async fn own_repos(&self, cursor: Option<&str>) -> Result<OwnRepos> {
+        let answer = self
+            .client
+            .get(&connectors::github_repositories(cursor))
+            .await
+            .map_err(start_error)?;
+        Ok(OwnRepos::from_json(&connectors::read(&answer)))
     }
 
     pub async fn machine(&self, id: &str) -> Result<GatewayMachine> {
