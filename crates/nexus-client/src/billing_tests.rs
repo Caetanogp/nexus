@@ -135,6 +135,15 @@ fn a_change_seats_and_a_trial_choice_read_leniently() {
         ("", false)
     );
     assert_eq!(read::<Seats>(&json!({ "limit": null })).limit, None);
+    // An older Gateway sends no cap: the fields read as unknown.
+    assert_eq!((seats.pending, seats.max, seats.can_buy), (None, None, None));
+    let capped: Seats = read(&json!({ "limit": 10, "assigned": 8, "pending": 3, "max": 11, "canBuy": true }));
+    assert_eq!(
+        (capped.pending, capped.max, capped.can_buy),
+        (Some(3), Some(11), Some(true))
+    );
+    let grant: Seats = read(&json!({ "limit": 10, "source": "grant", "max": null, "canBuy": false }));
+    assert_eq!((grant.max, grant.can_buy), (None, Some(false)));
 
     let choice: TrialChoice = read(&json!({ "trial": {}, "checkout": { "url": "https://pay" } }));
     assert_eq!(

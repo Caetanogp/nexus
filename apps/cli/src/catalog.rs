@@ -201,11 +201,11 @@ pub const MEMBER_COMMANDS: Rows = &[
         "People in teams by email who have not joined yet (owners and admins)",
     ),
     (
-        "invite <email…> [--role admin] [--dry-run] [--yes]",
-        "Invite people by email; the sign-in provider sends each one (owners and admins)",
+        "invite <email…> [--role admin] [--dry-run] [--yes] [--add-seats]",
+        "Invite people by email; the sign-in provider sends each one (owners and admins); --add-seats buys missing seats",
     ),
     (
-        "invite --pending [--dry-run] [--yes]",
+        "invite --pending [--dry-run] [--yes] [--add-seats]",
         "Invite everyone in a team by email who has not joined yet",
     ),
     (
@@ -1340,6 +1340,10 @@ const FLAG_TEXT: &[(&str, &str)] = &[
     ),
     ("--description", "A description"),
     ("--yes", "Confirm a change that deletes or sends more than one thing"),
+    (
+        "--add-seats",
+        "Buy the seats the invitations need without asking (owners and billing managers)",
+    ),
     ("--cascade", "Also delete every team under it"),
     ("--lead", "Add the person as a lead"),
     ("--home", "Make it the person's default team"),

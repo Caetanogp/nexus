@@ -77,6 +77,7 @@ mod etag;
 pub mod fence;
 pub mod github;
 pub mod guest;
+pub mod invite_seats;
 mod lenient;
 pub mod library;
 pub use nexus_local_agents as local_agents;

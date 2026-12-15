@@ -22,6 +22,11 @@ use std::time::Duration;
 use super::{Ctx, Load, Verb, palette, row, ui};
 use crate::palette::Palette;
 
+#[path = "members_seats.rs"]
+mod seats;
+use nexus_client::invite_seats::{self as seat_words, BILLING_PERMISSION};
+use seats::{Next, SeatAsk};
+
 /// Whether the settings nav opens this page here (true) or in the browser.
 pub const NATIVE: bool = true;
 /// The person column: wide enough for a name and an email, so Role and Spent line up row to row.
@@ -341,11 +346,11 @@ fn spent_text(value: &Value) -> String {
 }
 
 /// Await a Gateway call and apply its answer with the window at hand (to clear a field), then redraw.
-fn fetch_in<V: 'static>(
+fn fetch_in<V: 'static, E: 'static>(
     window: &mut Window,
     cx: &mut Context<V>,
-    request: impl std::future::Future<Output = Result<Value, String>> + 'static,
-    apply: impl FnOnce(&mut V, Result<Value, String>, &mut Window, &mut Context<V>) + 'static,
+    request: impl std::future::Future<Output = Result<Value, E>> + 'static,
+    apply: impl FnOnce(&mut V, Result<Value, E>, &mut Window, &mut Context<V>) + 'static,
 ) {
     cx.spawn_in(window, async move |this, cx| {
         let answer = request.await;
@@ -368,6 +373,10 @@ struct MembersPage {
     invite_admin: bool,
     sending: bool,
     outcome: Option<Outcome>,
+    /// The invitations need seats: the panel that asks to buy them, or says who can.
+    seat_ask: Option<SeatAsk>,
+    /// Nexus sets the seats (`GET /v1/orgs/seats` says `source: "grant"`).
+    grant: bool,
     confirm: Option<Confirm>,
     /// The row menu that is open.
     menu: Option<RowMenu>,
@@ -417,6 +426,8 @@ impl MembersPage {
             invite_admin: false,
             sending: false,
             outcome: None,
+            seat_ask: None,
+            grant: false,
             confirm: None,
             menu: None,
             working: false,
@@ -451,6 +462,7 @@ impl MembersPage {
                 let me = parse_me(&value);
                 if me.can("members.invite") && !me.personal {
                     this.load_domains(cx);
+                    this.load_seat_source(cx);
                 }
                 this.me = Load::Ready(me);
             }
@@ -467,6 +479,22 @@ impl MembersPage {
                 Err(error) => Load::Failed(error.into()),
             };
         });
+    }
+
+    /// Who sets the seats, for the words when none can be bought here. A Gateway without seats leaves it unknown.
+    fn load_seat_source(&mut self, cx: &mut Context<Self>) {
+        let request = self.ctx.gateway.query(nexus_client::billing::ORG_SEATS.into());
+        super::read(cx, request, |this, answer, _| {
+            if let Ok(value) = answer {
+                let seats: nexus_client::billing::Seats = nexus_client::billing::read(&value);
+                this.grant = seats.source.as_deref() == Some("grant");
+            }
+        });
+    }
+
+    /// The person may buy seats (`org.billing`).
+    fn can_bill(&self) -> bool {
+        matches!(&self.me, Load::Ready(me) if me.can(BILLING_PERMISSION))
     }
 
     fn load_domains(&mut self, cx: &mut Context<Self>) {
@@ -511,17 +539,15 @@ impl MembersPage {
         let role = if self.invite_admin { "admin" } else { "member" };
         self.sending = true;
         self.outcome = None;
+        self.seat_ask = None;
         cx.notify();
-        if emails.len() == 1 {
-            self.send(json!({ "emails": emails, "role": role }), window, cx);
-            return;
-        }
-        // More than one email: Gateway sends only the count we confirm, so ask it first how many it would send.
+        // Ask Gateway first what it would send: it sends only the count we confirm, and it says whether the
+        // invitations need more seats than are free.
         let body = json!({ "emails": emails, "role": role, "dryRun": true });
         let request = self
             .ctx
             .gateway
-            .request(Verb::Post, nexus_client::account::INVITATIONS.into(), Some(body));
+            .request_typed(Verb::Post, nexus_client::account::INVITATIONS.into(), Some(body));
         fetch_in(window, cx, request, move |this, answer, window, cx| match answer {
             Ok(value) => {
                 let to_send = value.get("toSend").and_then(Value::as_u64).unwrap_or(0);
@@ -532,29 +558,52 @@ impl MembersPage {
                         text: format!("No invitations were sent. {text}").into(),
                         error: true,
                     });
-                } else {
-                    this.send(json!({ "emails": emails, "role": role, "expect": to_send }), window, cx);
+                    return;
+                }
+                let body = json!({ "emails": emails, "role": role, "expect": to_send });
+                match seats::after_dry_run(&value, body, this.can_bill(), this.grant) {
+                    Next::Send(body) => this.send(body, window, cx),
+                    Next::Ask(ask) => {
+                        this.sending = false;
+                        this.seat_ask = Some(ask);
+                    }
                 }
             }
             Err(error) => {
                 this.sending = false;
-                this.outcome = Outcome::failed("No invitations were sent", &error);
+                this.outcome = Outcome::failed("No invitations were sent", &error.to_string());
             }
         });
     }
 
+    /// The owner confirmed the seats: send again, buying them.
+    fn buy_seats(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(SeatAsk::Buy { body, .. }) = &self.seat_ask else {
+            return;
+        };
+        if self.sending {
+            return;
+        }
+        let body = seats::with_seats(body);
+        self.sending = true;
+        cx.notify();
+        self.send(body, window, cx);
+    }
+
     fn send(&mut self, body: Value, window: &mut Window, cx: &mut Context<Self>) {
-        let request = self
-            .ctx
-            .gateway
-            .request(Verb::Post, nexus_client::account::INVITATIONS.into(), Some(body));
-        fetch_in(window, cx, request, |this, answer, window, cx| {
+        let request = self.ctx.gateway.request_typed(
+            Verb::Post,
+            nexus_client::account::INVITATIONS.into(),
+            Some(body.clone()),
+        );
+        fetch_in(window, cx, request, move |this, answer, window, cx| {
             this.sending = false;
             match answer {
                 Ok(value) => {
+                    this.seat_ask = None;
                     let (text, all_failed) = invite_outcome(&value);
                     this.outcome = Some(Outcome {
-                        text: text.into(),
+                        text: seats::sent_text(text, seat_words::seats_added(&value)).into(),
                         error: all_failed,
                     });
                     if !all_failed {
@@ -562,8 +611,29 @@ impl MembersPage {
                         this.load_members(cx);
                     }
                 }
-                Err(error) => this.outcome = Outcome::failed("No invitations were sent", &error),
+                Err(error) => match seats::after_refusal(&error, &body, this.can_bill(), this.grant) {
+                    Some(ask @ SeatAsk::Buy { .. }) => this.price_seat_ask(ask, &body, window, cx),
+                    Some(ask) => this.seat_ask = Some(ask),
+                    None => {
+                        this.seat_ask = None;
+                        this.outcome = Outcome::failed("No invitations were sent", &error.to_string());
+                    }
+                },
             }
+        });
+    }
+
+    /// A seat was taken before the send: a 409 has no prices, so run the dry run again for them, then open the panel.
+    fn price_seat_ask(&mut self, ask: SeatAsk, body: &Value, window: &mut Window, cx: &mut Context<Self>) {
+        self.sending = true;
+        let request = self.ctx.gateway.request_typed(
+            Verb::Post,
+            nexus_client::account::INVITATIONS.into(),
+            Some(seats::dry_run_of(body)),
+        );
+        fetch_in(window, cx, request, move |this, answer, _, _| {
+            this.sending = false;
+            this.seat_ask = Some(seats::priced(ask, answer.ok().as_ref()));
         });
     }
 
@@ -1167,6 +1237,7 @@ impl Render for MembersPage {
         let manage = me.can("members.manage");
         let page = page.when(me.can("members.invite"), |page| {
             page.child(self.render_invite(palette, cx))
+                .children(self.render_seat_ask(palette, cx))
         });
         let members = match &self.members {
             Load::Loading => return page.child(ui::skeleton(6, palette)),

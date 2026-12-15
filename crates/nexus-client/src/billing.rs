@@ -43,7 +43,8 @@ pub const TRIAL_CHOICE: &str = "/v1/billing/trial/choice";
 pub const ADDITIONAL_PAYMENT_METHOD: &str = "/v1/billing/payment-method/additional";
 /// `POST`: the additional payment method becomes the primary, and the primary the additional. Owners.
 pub const PROMOTE_ADDITIONAL: &str = "/v1/billing/payment-method/additional/promote";
-/// `GET`: the organization's seats: the limit, how many are given out, and each member with their seat ([`Seats`]).
+/// `GET`: the organization's seats: the limit, how many are given out, the pending invitations, the most the owner can
+/// buy, and each member with their seat ([`Seats`]).
 /// Any member reads it.
 pub const ORG_SEATS: &str = "/v1/orgs/seats";
 
@@ -180,6 +181,16 @@ pub struct Seats {
     pub assigned: u32,
     #[serde(default, deserialize_with = "lenient")]
     pub free: Option<u32>,
+    /// Live invitations and pending team memberships: each holds a seat until it is accepted or expires.
+    #[serde(default, deserialize_with = "lenient")]
+    pub pending: Option<u32>,
+    /// The most seats the owner can buy now (the members and the pending invitations); `None` when they cannot buy,
+    /// or from a Gateway that does not send it.
+    #[serde(default, deserialize_with = "lenient")]
+    pub max: Option<u32>,
+    /// The seats come from a Stripe plan that is not ending, and no contract sets them. `None` from an older Gateway.
+    #[serde(default, rename = "canBuy", deserialize_with = "lenient")]
+    pub can_buy: Option<bool>,
     #[serde(default, deserialize_with = "objects")]
     pub members: Vec<SeatMember>,
 }
@@ -201,7 +212,7 @@ pub struct SeatMember {
 // ------------------------------------------------------------------ Billing-only reads
 
 /// Money as Gateway sends it: a decimal string, or a number from an older Gateway. Anything else reads as absent.
-fn money<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<String>, D::Error> {
+pub(crate) fn money<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<String>, D::Error> {
     Ok(match Value::deserialize(deserializer)? {
         Value::String(text) => Some(text),
         Value::Number(number) => Some(number.to_string()),

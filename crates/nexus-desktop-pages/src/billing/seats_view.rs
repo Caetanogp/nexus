@@ -71,9 +71,10 @@ impl BillingPage {
             .and_then(|catalogue| catalogue.find(&live.plan))
             .map(|plan| plan.min_seats)
             .unwrap_or(1);
+        let current = seats.limit.unwrap_or(live.seats);
         Some(Stepper {
-            current: seats.limit.unwrap_or(live.seats),
-            bounds: seats::bounds(seats.assigned, min_seats),
+            current,
+            bounds: seats::bounds(seats.assigned, min_seats, current, seats::Cap::of(seats)),
             price: seats::seat_price(Some(live), self.catalogue.as_ref()),
         })
     }
@@ -253,7 +254,8 @@ impl BillingPage {
                             .flex_1()
                             .gap(px(2.))
                             .child(ui::note(text, palette))
-                            .children(bounds.why(target).map(|why| ui::label(why, palette))),
+                            .children(bounds.why(target).map(|why| ui::label(why, palette)))
+                            .children(bounds.why_not_more(target).map(|why| ui::label(why, palette))),
                     )
                     .when(changed && !self.seats.confirming, |row| {
                         row.child(
@@ -364,16 +366,12 @@ impl BillingPage {
 
     fn render_seat_list(&self, seats: &Seats, me: &Me, palette: Palette, cx: &mut Context<Self>) -> Div {
         let can_buy = self.stepper(me, self.billing()).is_some();
+        let full = seats::full(seats);
         v_flex()
             .pt(px(8.))
             .children(seats::order(&seats.members).into_iter().map(|member| {
                 let working = self.busy == Some(Busy::Seat(member.user_id.clone()));
-                let label = match (working, member.holds_seat) {
-                    (true, true) => "Removing…",
-                    (true, false) => "Giving…",
-                    (false, true) => "Remove seat",
-                    (false, false) => "Give seat",
-                };
+                let label = seats::seat_action(working, member.holds_seat, full && can_buy);
                 let id = SharedString::from(format!("billing-seat-{}", member.user_id));
                 let detail = if member.user_id == me.user_id {
                     format!("{} · you", member.email)

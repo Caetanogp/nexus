@@ -654,7 +654,14 @@ fn import(slug: Option<&String>, cmd: &Cmd) -> Result<i32> {
     let mut failure: Option<CliError> = None;
     if !emails.is_empty() {
         let retry = format!("nexus members invite {}", emails.join(" "));
-        match send_invitations(cmd, json!({ "emails": emails }), dry_run, true, &retry) {
+        match send_invitations(
+            cmd,
+            json!({ "emails": emails }),
+            dry_run,
+            true,
+            cmd.has("add-seats"),
+            &retry,
+        ) {
             Ok(result) => invitations = Some(result),
             Err(Error::Cli(error)) => failure = Some(error),
             Err(error) => return Err(error),

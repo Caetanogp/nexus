@@ -26,6 +26,7 @@ export * from "./money";
 export * from "./billing-words";
 export * from "./notifications";
 export * from "./ask-owner";
+export * from "./invite-seats";
 export * from "./page-bridge";
 export * from "./pages";
 export * from "./plan";

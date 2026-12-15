@@ -1966,8 +1966,8 @@
         },
         {
           "name": "members invite",
-          "usage": "nexus members invite <email…> [--role admin] [--dry-run] [--yes]",
-          "description": "Invite people by email; the sign-in provider sends each one (owners and admins)",
+          "usage": "nexus members invite <email…> [--role admin] [--dry-run] [--yes] [--add-seats]",
+          "description": "Invite people by email; the sign-in provider sends each one (owners and admins); --add-seats buys missing seats",
           "flags": [
             {
               "name": "--role",
@@ -1983,6 +1983,10 @@
               "description": "Confirm a change that deletes or sends more than one thing"
             },
             {
+              "name": "--add-seats",
+              "description": "Buy the seats the invitations need without asking (owners and billing managers)"
+            },
+            {
               "name": "--pending",
               "description": "Everyone added to a team by email who has not joined yet"
             }
@@ -1990,7 +1994,7 @@
           "examples": [],
           "variants": [
             {
-              "usage": "nexus members invite --pending [--dry-run] [--yes]",
+              "usage": "nexus members invite --pending [--dry-run] [--yes] [--add-seats]",
               "description": "Invite everyone in a team by email who has not joined yet"
             }
           ]
