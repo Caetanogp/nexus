@@ -190,10 +190,10 @@ fn a_grey_row_never_stands_beside_a_known_row_or_for_it() {
     let all = [named(connecting()), named(unreachable()), named(Link::Closed)];
     let shown = waiting(&all, false);
     assert_eq!((shown.rows.len(), shown.skeleton, shown.failed.len()), (3, false, 0));
-    // Nothing known: one grey row for all of them.
-    let none = [unnamed(connecting()), unnamed(connecting())];
+    // Nothing known: one grey row for all of them. A host that updates is loading, not lost.
+    let none = [unnamed(connecting()), unnamed(Link::Updating)];
     let shown = waiting(&none, false);
-    assert_eq!((shown.rows.len(), shown.skeleton), (0, true));
+    assert_eq!((shown.rows.len(), shown.skeleton, shown.failed.len()), (0, true, 0));
     // Beside a known row, they take rows of their own.
     assert_eq!(waiting(&none, true).rows, [0, 1]);
     let mixed = [unnamed(connecting()), named(connecting())];

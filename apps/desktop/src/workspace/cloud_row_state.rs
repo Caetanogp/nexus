@@ -176,7 +176,8 @@ pub(super) fn waiting<'a>(machines: impl IntoIterator<Item = &'a CloudView>, gro
         match machine.status {
             _ if named || words::is_asleep(&machine.info) => out.rows.push(ix),
             Link::Connected { .. } => out.rows.push(ix),
-            Link::Connecting { .. } => unnamed.push(ix),
+            // Its host updates, then the link connects on its own: it is still loading, not lost.
+            Link::Connecting { .. } | Link::Updating => unnamed.push(ix),
             _ => out.failed.push(ix),
         }
     }
