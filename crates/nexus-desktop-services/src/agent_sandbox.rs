@@ -105,7 +105,7 @@ fn remove_unless_linked(root: &Path, dir: &Path) {
 /// of its closed folder is left out, and logged once.
 fn plan(home: &Path, session: Option<&Path>) -> Plan {
     let env = |name: &str| std::env::var(name).ok().filter(|value| !value.is_empty());
-    let plan = policy::plan(
+    let mut plan = policy::plan(
         Os::this(),
         home,
         &env,
@@ -113,6 +113,12 @@ fn plan(home: &Path, session: Option<&Path>) -> Plan {
         cfg!(target_os = "linux") && nexus_desktop_core::secrets::linux_keyring_on(),
         session,
     );
+    if cfg!(unix)
+        && let Some(data) = crate::paths::data_dir()
+    {
+        plan.files
+            .extend(["token", "outside-access.json"].map(|name| data.join(name)));
+    }
     let (plan, dropped) = policy::without_escaping_open(&plan, &|path| path.canonicalize().ok());
     if !dropped.is_empty() {
         static ESCAPING: OnceLock<()> = OnceLock::new();
@@ -304,6 +310,11 @@ fn sandboxed_with(spawn: Spawn, plan: &Plan, sandbox_exec: &'static Path) -> Spa
     }
 }
 
+#[cfg(target_os = "linux")]
+fn hides_session_bus(plan: &Plan, runtime: Option<&Path>) -> bool {
+    runtime.is_some_and(|dir| plan.files.contains(&dir.join("bus")))
+}
+
 /// `bwrap` on `PATH`, when it can make a sandbox here (some systems turn user namespaces off), and which processes
 /// its sandbox sees: its own, or the host's where bwrap could not make its own process namespace and `/proc`.
 /// [`policy::Processes::Own`] is cached once it works. Any other result is probed again at the next launch, so a
@@ -366,7 +377,8 @@ fn sandboxed_with(mut spawn: Spawn, plan: &Plan, (bwrap, processes): (&'static P
     }
     let mut args = policy::bwrap_args(plan, processes, &|path| path.exists());
     // The bus socket is covered: an address in the environment would still name an abstract one.
-    if !plan.files.is_empty() {
+    let runtime = std::env::var_os("XDG_RUNTIME_DIR");
+    if hides_session_bus(plan, runtime.as_deref().map(Path::new)) {
         spawn.env.remove("DBUS_SESSION_BUS_ADDRESS");
     }
     args.push("--".into());

@@ -433,3 +433,24 @@ fn a_restricted_command_cannot_read_a_closed_folder() {
     // The person's own processes still read it.
     assert_eq!(std::fs::read_to_string(tree.secret()).expect("read"), "closed words");
 }
+
+#[cfg(unix)]
+#[test]
+fn the_plan_excludes_local_service_credentials() {
+    let plan = plan(Path::new("/home/test-user"), None);
+    let data = crate::paths::data_dir().expect("test data directory");
+    assert!(plan.files.contains(&data.join("token")));
+    assert!(plan.files.contains(&data.join("outside-access.json")));
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn only_the_bus_rule_hides_its_address() {
+    let runtime = Path::new("/run/user/1000");
+    let mut plan = Plan::default();
+    plan.files.push(runtime.join("token"));
+    assert!(!hides_session_bus(&plan, Some(runtime)));
+    plan.files.push(runtime.join("bus"));
+    assert!(hides_session_bus(&plan, Some(runtime)));
+    assert!(!hides_session_bus(&plan, None));
+}
