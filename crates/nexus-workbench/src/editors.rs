@@ -260,6 +260,8 @@ fn in_terminal(
     {
         use std::os::windows::process::CommandExt;
         const CREATE_NEW_CONSOLE: u32 = 0x10;
+        // Only the search for a Linux terminal reads it.
+        let _ = path;
         // A console window is the point here, so not `process::command` (clippy.toml).
         #[allow(clippy::disallowed_methods)]
         let mut command = std::process::Command::new(program);

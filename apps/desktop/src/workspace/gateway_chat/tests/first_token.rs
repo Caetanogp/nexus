@@ -170,7 +170,7 @@ fn first_token_hooks_stop_on_failure_and_refuse_revoked_authority(cx: &mut TestA
         },
     );
     native.simulate_frame_request(RequestFrameOptions::default());
-    workspace.read_with(cx, |workspace, cx| {
+    workspace.read_with(cx, |workspace, _| {
         assert!(workspace.chat_turns.asking.is_none());
         assert!(!workspace.chat_run.first_token_armed);
     });
