@@ -380,6 +380,37 @@ fn one_group_s_cloud_sessions_load_or_fail_alone(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn a_synced_machine_s_session_files_by_gateway_s_repository(cx: &mut TestAppContext) {
+    let (workspace, backend, cx) = fixture(cx);
+    crate::projects_mode::save(&scope("sync", "p1"), Mode::Gateway).unwrap();
+    read(&workspace, account("sync", "p1"), cx);
+    answer(&backend, Ok(seeded()), cx);
+    // Gateway's sync added the machine: this device saved no repository, and Gateway's row names it.
+    let mut synced = machine(
+        "m1",
+        "acme/web",
+        nexus_remote::machine::Status::Connecting { attempt: 1 },
+    );
+    synced.info.repo = None;
+    let row = nexus_client::sessions::Session {
+        id: "s-m1".into(),
+        repo: Some("acme/web".into()),
+        ..Default::default()
+    };
+    workspace.update_in(cx, |workspace, _, cx| {
+        workspace.code_state.gateway_tree.answered(Some(vec![row]));
+        workspace.cloud_machines = vec![synced];
+        cx.notify();
+    });
+    assert!(drawn(cx, "code-s-m1-title"));
+    let inside = workspace.read_with(cx, |workspace, cx| {
+        workspace.unread_in(&["github.com/acme/web".into()], false, cx).sessions
+    });
+    assert_eq!(inside.len(), 1, "the row draws in Web App's group");
+    assert!(!drawn(cx, "cloud-project"), "no Cloud project");
+}
+
+#[gpui_kit::test]
 fn a_refused_rename_comes_back_with_its_line(cx: &mut TestAppContext) {
     let (workspace, backend, cx) = fixture(cx);
     crate::projects_mode::save(&scope("rename", "p1"), Mode::Gateway).unwrap();

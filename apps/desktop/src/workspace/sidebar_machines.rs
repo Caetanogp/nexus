@@ -5,8 +5,9 @@
 //! (`session_menu.rs`), in its repository's project. Its machine adds a small mark (`cloud_row_state.rs`): a quiet moon
 //! while asleep (a click only opens it; the machine wakes when the person types or sends there, `cloud_view.rs`), a dot
 //! when it does not answer. Before its machine is read, the row draws from what Gateway keeps ([`Unread`]), and the
-//! session files by the repository this device started it on. One whose repository has no project in the list gets a
-//! cloud project of its own, named for the repository; one with no known repository goes in a project named "Cloud".
+//! session files by its repository: the one this device started it on, else Gateway's. One whose repository has no
+//! project in the list gets a cloud project of its own, named for the repository; one with no known repository goes in
+//! a project named "Cloud".
 //! Agent runs never wait among the chats. A machine that needs the person says so once, in the cloud strip at the foot
 //! of the sidebar, with Retry.
 
@@ -142,7 +143,7 @@ impl Workspace {
         self.cloud_machines
             .iter()
             .filter(|machine| !listed.contains(machine.id.as_str()))
-            .filter(|machine| self.files_in(machine_repo_key(machine).as_deref(), key, cx))
+            .filter(|machine| self.files_in(self.machine_repo_key(machine).as_deref(), key, cx))
             .collect()
     }
 
@@ -188,6 +189,23 @@ impl Workspace {
     fn gateway_session(&self, machine: &CloudView) -> Option<&nexus_client::sessions::Session> {
         let id = machine.info.session_id.as_deref()?;
         self.code_state.gateway_tree.rows().iter().find(|row| row.id == id)
+    }
+
+    /// The repository `machine`'s session clones: as this device saved it, else as Gateway's row names it. A machine
+    /// that Gateway's sync adds has no saved repository, and its session still belongs in its repository's project.
+    fn machine_repo(&self, machine: &CloudView) -> Option<String> {
+        machine
+            .info
+            .repo
+            .clone()
+            .filter(|repo| !repo.is_empty())
+            .or_else(|| self.gateway_session(machine)?.repo.clone())
+    }
+
+    /// [`Self::machine_repo`], keyed as `repo_groups::repo_key`.
+    fn machine_repo_key(&self, machine: &CloudView) -> Option<String> {
+        let repo = self.machine_repo(machine)?;
+        super::repo_groups::repo_key(std::slice::from_ref(&repo))
     }
 
     /// The id `machine`'s session has there (`t_…`): its start learned it, or Gateway names it.
@@ -371,7 +389,7 @@ impl Workspace {
             gateway.session_here(&session.id).is_some()
                 || self
                     .cloud_machine(session)
-                    .and_then(machine_repo_key)
+                    .and_then(|machine| self.machine_repo_key(machine))
                     .is_some_and(|repo| gateway.lists(&repo))
         })
     }
@@ -575,7 +593,7 @@ impl Workspace {
             .unread_cloud_machines_in(None, cx)
             .into_iter()
             .filter(|machine| own != Some(machine.id.as_str()))
-            .filter_map(|machine| Some((machine.info.repo.clone(), self.unread_session(machine)?)))
+            .filter_map(|machine| Some((self.machine_repo(machine), self.unread_session(machine)?)))
             .collect();
         cloud_projects(starting.into_iter().chain(unread))
             .into_iter()
@@ -595,6 +613,7 @@ impl Workspace {
         let folded = sb.folded_projects.contains(&id);
         let head = h_flex()
             .id(SharedString::from(id.clone()))
+            .debug_selector(|| "cloud-project".into())
             .h(px(ROW))
             .px(px(8.))
             .gap(px(8.))
@@ -853,12 +872,6 @@ fn repo_name(repo: Option<&str>) -> String {
         .and_then(|repo| repo.path.rsplit('/').next().map(str::to_string))
         .filter(|name| !name.is_empty())
         .unwrap_or_else(|| "Cloud".into())
-}
-
-/// The repository a cloud machine's session clones, keyed as `repo_groups::repo_key`, when this device knows it.
-fn machine_repo_key(machine: &CloudView) -> Option<String> {
-    let repo = machine.info.repo.as_ref()?;
-    super::repo_groups::repo_key(std::slice::from_ref(repo))
 }
 
 /// A small text action in a group's head ("Retry").
