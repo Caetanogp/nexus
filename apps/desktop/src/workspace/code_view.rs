@@ -1198,6 +1198,10 @@ impl Workspace {
             Some(Block::Notice(text)) if let Some(watch) = nexus_workbench::terminal::watch_notice(text) => {
                 column.pt(top).child(self.render_watched(ix, &watch, palette, cx))
             }
+            // A project nobody trusted yet: the notice with its answer, Trust project or Keep off (`trust_notice_row.rs`).
+            Some(Block::Notice(text)) if let Some(notice) = nexus_workbench::claude_trust::trust_notice(text) => {
+                column.pt(top).child(self.render_trust_notice(ix, &notice, palette, cx))
+            }
             // A voice call's end-of-call card, as the Assistant's thread draws it (`session_voice.rs`).
             Some(Block::Voice(summary)) => column
                 .pt(top)

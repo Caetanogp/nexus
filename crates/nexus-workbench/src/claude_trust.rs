@@ -643,6 +643,29 @@ const OPENCODE: Limiter = Limiter {
     turned_on: opencode_turned_on,
 };
 
+/// The notice a session gets in a project nobody answered yet, read back so a window can offer the answer beside it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TrustNotice {
+    /// The agent the notice is about: "Claude" or "OpenCode".
+    pub agent: &'static str,
+    /// What the project's settings would turn on, as [`Found::summary`] wrote it: "3 skills, subagents or slash
+    /// commands".
+    pub found: String,
+}
+
+/// The notice `text` when it is the one for a project nobody answered yet ([`limited`]); None for any other notice,
+/// a review's or a changed worktree's included: trusting the project does not change those.
+pub fn trust_notice(text: &str) -> Option<TrustNotice> {
+    [CLAUDE, OPENCODE].into_iter().find_map(|agent| {
+        let rest = text.strip_prefix(agent.notice)?.strip_prefix(" (")?;
+        let (found, _) = rest.split_once("). ")?;
+        Some(TrustNotice {
+            agent: agent.name,
+            found: found.to_string(),
+        })
+    })
+}
+
 /// The variable that keeps OpenCode from loading the project's `opencode.json(c)` and `.opencode/` folders.
 pub const OPENCODE_PROJECT_CONFIG_OFF: &str = "OPENCODE_DISABLE_PROJECT_CONFIG";
 
@@ -812,6 +835,49 @@ impl Workbench {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_unanswered_notice_reads_back_with_what_it_found() {
+        let found = Found {
+            extras: 3,
+            ..Found::default()
+        };
+        let place = Place {
+            trusted: None,
+            root: Path::new("/p"),
+            folder: Path::new("/p"),
+            review: false,
+        };
+        let limiter = Limiter {
+            scan: |_| Found {
+                extras: 3,
+                ..Found::default()
+            },
+            ..CLAUDE
+        };
+        let text = limited(&limiter, place, &[]).flatten().expect("the notice");
+        let notice = trust_notice(&text).expect("it reads back");
+        assert_eq!(notice.agent, "Claude");
+        assert_eq!(notice.found, found.summary());
+        assert_eq!(
+            trust_notice("This project's own OpenCode config is off (1 MCP server). OpenCode uses only ...")
+                .map(|notice| notice.agent),
+            Some("OpenCode")
+        );
+    }
+
+    #[test]
+    fn other_notices_offer_no_answer() {
+        assert_eq!(trust_notice("Switched to Opus 5.5"), None);
+        assert_eq!(
+            trust_notice("This pull request's own Claude settings are off (1 hook). A review session uses ..."),
+            None
+        );
+        assert_eq!(
+            trust_notice("This worktree's Claude settings differ from the project's (it turns on ...)"),
+            None
+        );
+    }
 
     fn folder(files: &[(&str, &str)]) -> std::path::PathBuf {
         let dir = std::env::temp_dir().join(format!("nexus-claude-trust-{}", uuid::Uuid::new_v4().simple()));
