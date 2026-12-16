@@ -597,3 +597,7 @@ impl Requests {
         });
     }
 }
+
+#[cfg(all(test, unix))]
+#[path = "desktop_tests.rs"]
+mod tests;
