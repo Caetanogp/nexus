@@ -113,6 +113,91 @@ fn a_run_the_person_may_not_read_shows_its_outcome_line(cx: &mut TestAppContext)
         !gateway.paths().iter().any(|path| path.contains("/history/")),
         "no history is asked for a session Gateway refused"
     );
+    // Gateway does not say why: the generic line, and no button that would ask again.
+    assert_eq!(
+        closed(&page, cx, 0).as_deref(),
+        Some("You can't open this run's steps.")
+    );
+    assert!(cx.debug_bounds("bot-run-closed").is_some());
+    assert!(cx.debug_bounds("bot-run-show").is_none());
+}
+
+/// The reason line under the foot whose run ends at row `ix`.
+fn closed(page: &gpui_kit::Entity<super::BotPage>, cx: &mut gpui_kit::VisualTestContext, ix: usize) -> Option<String> {
+    page.read_with(cx, |page, cx| page.foot_at(ix, cx).and_then(|foot| foot.closed))
+}
+
+#[gpui_kit::test]
+fn a_company_bots_run_says_only_its_owner_sees_the_steps(cx: &mut TestAppContext) {
+    let gateway = Rc::new(Gateway::default());
+    gateway.refuse(RUN_SESSION, 403);
+    let mut company = bot(None);
+    company["ownerKind"] = json!("company");
+    let cards = vec![card("brun_1", "done", "check CI", Some("CI is green."))];
+    let (page, _, cx) = open_on(cx, gateway, company, cards);
+    assert_eq!(
+        closed(&page, cx, 0).as_deref(),
+        Some("Acme's bot did this run. Only its owner sees the steps.")
+    );
+}
+
+#[gpui_kit::test]
+fn a_run_whose_history_is_off_says_its_steps_were_not_kept(cx: &mut TestAppContext) {
+    let gateway = with_history(Vec::new());
+    gateway.set(EVENTS, json!({ "enabled": false, "events": [] }));
+    let cards = vec![card("brun_1", "done", "check CI", Some("CI is green."))];
+    let (page, _, cx) = open_on(cx, gateway, bot(None), cards);
+    assert_eq!(
+        closed(&page, cx, 0).as_deref(),
+        Some("History is off on this bot's machine, so its steps were not kept.")
+    );
+}
+
+#[gpui_kit::test]
+fn a_live_run_the_person_may_not_read_has_no_stop(cx: &mut TestAppContext) {
+    let gateway = Rc::new(Gateway::default());
+    gateway.refuse(RUN_SESSION, 404);
+    let cards = vec![card("brun_1", "running", "check CI", None)];
+    let (page, _, cx) = open_on(cx, gateway, bot(None), cards);
+    assert_eq!(
+        closed(&page, cx, 0).as_deref(),
+        Some("You can't open this run's steps. Its answer shows here when it ends.")
+    );
+    assert!(cx.debug_bounds("bot-run-stop").is_none(), "Stop needs the session");
+}
+
+#[gpui_kit::test]
+fn an_older_run_gateway_refuses_loses_its_button_and_says_why(cx: &mut TestAppContext) {
+    let gateway = with_history(vec![prompt(), text("Old news."), turn_end()]);
+    let cards: Vec<Value> = (0..=nexus_desktop_models::bots::runs::READ_AT_OPEN)
+        .map(|at| card(&format!("brun_{at}"), "done", "check CI", None))
+        .collect();
+    let (page, gateway, cx) = open_on(cx, gateway, bot(None), cards);
+    page.update(cx, |page, _| {
+        page.transcript.list().list.scroll_to(gpui_kit::ListOffset {
+            item_ix: 0,
+            offset_in_item: gpui_kit::px(0.),
+        })
+    });
+    draw(cx);
+    gateway.refuse(RUN_SESSION, 403);
+    let show = cx.debug_bounds("bot-run-show").expect("Show this run");
+    cx.simulate_click(show.center(), Default::default());
+    draw(cx);
+    let oldest = format!("brun_{}", nexus_desktop_models::bots::runs::READ_AT_OPEN);
+    let refused = page.read_with(cx, |page, _| page.transcript.asked.get(&oldest).copied());
+    assert!(
+        matches!(refused, Some(Some(_))),
+        "the chat saw the refusal it asked for"
+    );
+    assert_eq!(
+        closed(&page, cx, 0).as_deref(),
+        Some("You can't open this run's steps.")
+    );
+    assert!(
+        cx.debug_bounds("bot-run-show").is_none(),
+        "the button does not come back"
+    );
 }
 
 #[gpui_kit::test]

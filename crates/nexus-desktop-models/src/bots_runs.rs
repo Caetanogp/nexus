@@ -4,7 +4,8 @@
 //!
 //! The events come from Gateway's stored history, so reading never wakes the run's machine. Gateway shows a session
 //! only to the person it belongs to. A run with no session the person may read (a company bot's, one on a computer, or
-//! one whose history is off) is [`RunLog::Closed`]: its card then says what Gateway's run says.
+//! one whose history is off) is [`RunLog::Closed`], with the reason the app can tell: its card then says what Gateway's
+//! run says.
 
 use std::rc::Rc;
 use std::time::Duration;
@@ -41,7 +42,17 @@ pub enum RunLog {
     /// pause while Gateway is away.
     Failed,
     /// The person cannot read this run's session, or it kept no history.
-    Closed,
+    Closed(Closed),
+}
+
+/// Why a run's steps cannot be read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Closed {
+    /// Gateway refused the session: it is another's (a company bot's run), on a computer, or gone. Gateway does not say
+    /// which.
+    Refused,
+    /// The session is the person's, but its machine keeps no history.
+    HistoryOff,
 }
 
 impl RunLog {
@@ -83,7 +94,7 @@ enum Found {
     Page(HistoryPage),
     /// Its agent did not start yet.
     Starting,
-    Closed,
+    Closed(Closed),
     Failed,
 }
 
@@ -104,7 +115,7 @@ async fn read(gateway: &Rc<dyn BotsGateway>, session: &str, place: &mut Option<P
         };
         match known {
             Ok(known) => *place = known.machine_id().map(String::from).zip(known.thread_id.clone()),
-            Err(error) if refused(&error) => return Found::Closed,
+            Err(error) if refused(&error) => return Found::Closed(Closed::Refused),
             Err(_) => return Found::Failed,
         }
     }
@@ -120,9 +131,9 @@ async fn read(gateway: &Rc<dyn BotsGateway>, session: &str, place: &mut Option<P
     match gateway.read(path).await {
         Ok(answer) => match HistoryPage::from_json(&answer) {
             page if page.enabled => Found::Page(page),
-            _ => Found::Closed,
+            _ => Found::Closed(Closed::HistoryOff),
         },
-        Err(error) if refused(&error) => Found::Closed,
+        Err(error) if refused(&error) => Found::Closed(Closed::Refused),
         Err(_) => Found::Failed,
     }
 }
@@ -174,7 +185,7 @@ impl Bots {
                     RunLog::Read(read) => Some(read.session.as_str()) != run_session(card),
                     // A run that works again is followed, with a pause after each read.
                     RunLog::Failed => live(card.run.status),
-                    RunLog::Reading | RunLog::Closed => false,
+                    RunLog::Reading | RunLog::Closed(_) => false,
                 };
                 other && (*at < READ_AT_OPEN || live(card.run.status))
             })
@@ -281,8 +292,8 @@ impl Bots {
         let running = self.card(id, run).is_some_and(|card| live(card.run.status));
         let log = self.logs.entry(run.into()).or_default();
         let (started, page) = match found {
-            Found::Closed => {
-                *log = RunLog::Closed;
+            Found::Closed(why) => {
+                *log = RunLog::Closed(why);
                 return Next::Done;
             }
             Found::Failed if running => return Next::After(FOLLOW_EVERY),

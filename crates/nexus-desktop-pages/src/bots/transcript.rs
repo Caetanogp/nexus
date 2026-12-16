@@ -1,7 +1,8 @@
 //! The bot page's chat, drawn with the session's transcript (`nexus_desktop_composer::transcript`): each run's message,
 //! then what its own session did, in the session's rows, column and widths. Under each run sits its foot: its state as
 //! its card said it, Read-only, Stop while its agent works, and "Show this run" for an older run not read yet. A run
-//! the person may not read (a company bot's, one on a computer, one with history off) shows its outcome line instead.
+//! the person may not read (a company bot's, one on a computer, one with history off) shows its outcome line instead,
+//! and why its steps are hidden (design "Bot chat: runs you can't read").
 
 use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
@@ -13,7 +14,7 @@ use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use nexus_client::bot_sessions::RunCard;
-use nexus_client::bots::BotRunStatus;
+use nexus_client::bots::{BotOwnerKind, BotRunStatus};
 use nexus_desktop_composer::transcript::{self, RowIds, RowState, TranscriptHost, TranscriptList};
 use nexus_desktop_composer::{row_ids, transcript_lines};
 use nexus_desktop_core::chat_width::GUTTERS;
@@ -25,8 +26,10 @@ use nexus_desktop_services::clock::now_ms;
 use nexus_desktop_sessions::now_line;
 use nexus_desktop_ui::buttons::ghost_button;
 use nexus_desktop_ui::facet::{Look, facet};
+use nexus_desktop_ui::motion;
 use nexus_workbench::event::SessionAgent;
 
+use super::closed_line::closed_line;
 use super::run_blocks::{ChatBlocks, chat_blocks, ms};
 use super::{BotPage, run_facts};
 use crate::palette::Palette;
@@ -54,7 +57,24 @@ pub(super) struct BotChat {
     texts: HashMap<usize, Entity<TextViewState>>,
     /// The bot's agent, for a turn whose events do not name one.
     agent: Option<SessionAgent>,
+    /// The runs the person asked to show, and when the chat saw Gateway refuse each.
+    asked: HashMap<String, Option<Instant>>,
 }
+
+/// "Show this run" on a run's foot (design board M1).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum Show {
+    Hidden,
+    /// An older run not read yet, or whose read failed.
+    Ready,
+    /// The person asked, and the app reads it: the button dims after `motion::HOLD_OFF`.
+    Reading,
+    /// Gateway just refused it: the button fades out.
+    Leaving,
+}
+
+/// How long after a refusal the foot moves: the button leaves, and the reason rises into place.
+const REFUSED_MOTION: Duration = motion::SLOW;
 
 impl BotChat {
     pub(super) fn list(&self) -> &TranscriptList {
@@ -73,8 +93,11 @@ struct Foot {
     stop: bool,
     stopping: bool,
     stop_failed: Option<String>,
-    /// An older run not read yet: "Show this run".
-    unread: bool,
+    show: Show,
+    /// Why its steps cannot be read, for a run the person may not read.
+    closed: Option<String>,
+    /// Gateway refused it just now, at the person's ask: the reason rises into place.
+    arriving: bool,
 }
 
 impl TranscriptHost for BotPage {
@@ -138,6 +161,11 @@ impl BotPage {
         let fresh = chat_blocks(&cards, |run| bots.run_log(run));
         let chat = &mut self.transcript;
         chat.agent = agent;
+        for (run, refused) in chat.asked.iter_mut() {
+            if refused.is_none() && matches!(bots.run_log(run), RunLog::Closed(_)) {
+                *refused = Some(Instant::now());
+            }
+        }
         if fresh != chat.chat {
             for (ix, block) in fresh.blocks.iter().enumerate() {
                 let Block::Text(text) = block else {
@@ -204,19 +232,41 @@ impl BotPage {
         let log = bots.run_log(run);
         let stopping = bots.stopping(run);
         let read = matches!(log, RunLog::Read(read) if !read.events.is_empty());
+        let live = nexus_desktop_models::bots::chat::live(card.run.status);
+        let asked = self.transcript.asked.get(run);
+        let arriving = asked
+            .copied()
+            .flatten()
+            .is_some_and(|refused| refused.elapsed() < REFUSED_MOTION);
+        let show = match log {
+            RunLog::Unread | RunLog::Failed if run_session(card).is_some() && !live_status(card) => Show::Ready,
+            RunLog::Reading if asked.is_some() => Show::Reading,
+            RunLog::Closed(_) if arriving => Show::Leaving,
+            _ => Show::Hidden,
+        };
+        // A company bot's session is the bot's own: Gateway refuses it to members.
+        let company = bots
+            .bot(&self.id)
+            .filter(|bot| bot.owner_kind == BotOwnerKind::Company)
+            .map(|_| self.org_name.as_ref());
         Some(Foot {
             run: run.clone(),
             facts: run_facts(card, &said),
             read_only: card.run.read_only,
             answer: if read { None } else { said.line },
-            live: nexus_desktop_models::bots::chat::live(card.run.status),
+            live,
             stop: can_stop(card, log),
             stopping: *stopping == WriteState::Sending,
             stop_failed: match stopping {
                 WriteState::Failed(line) => Some(line.clone()),
                 _ => None,
             },
-            unread: matches!(log, RunLog::Unread | RunLog::Failed) && run_session(card).is_some() && !live_status(card),
+            show,
+            closed: match log {
+                RunLog::Closed(why) => Some(closed_line(*why, company, live)),
+                _ => None,
+            },
+            arriving,
         })
     }
 
@@ -244,14 +294,48 @@ impl BotPage {
                     }))
                 })
         });
-        let show = foot.unread.then(|| {
-            let run = run.clone();
-            ghost_button(SharedString::from(format!("bot-run-show-{run}")), "Show this run", p)
-                .debug_selector(|| "bot-run-show".into())
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    let id = this.id.clone();
-                    this.bots.update(cx, |bots, cx| bots.read_run(&id, &run, cx));
-                }))
+        let button = ghost_button(SharedString::from(format!("bot-run-show-{run}")), "Show this run", p);
+        let show = match foot.show {
+            Show::Hidden => None,
+            Show::Ready => {
+                let run = run.clone();
+                Some(
+                    button
+                        .debug_selector(|| "bot-run-show".into())
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.transcript.asked.insert(run.clone(), None);
+                            let id = this.id.clone();
+                            this.bots.update(cx, |bots, cx| bots.read_run(&id, &run, cx));
+                        }))
+                        .into_any_element(),
+                )
+            }
+            Show::Reading => Some(
+                held_dim(
+                    button.debug_selector(|| "bot-run-show-reading".into()),
+                    SharedString::from(format!("bot-run-show-dim-{run}")),
+                )
+                .into_any_element(),
+            ),
+            Show::Leaving => Some(
+                motion::fade_out(
+                    button.debug_selector(|| "bot-run-show-leaving".into()),
+                    SharedString::from(format!("bot-run-show-out-{run}")),
+                )
+                .into_any_element(),
+            ),
+        };
+        let closed = foot.closed.map(|line| {
+            let why = h_flex()
+                .debug_selector(|| "bot-run-closed".into())
+                .gap(px(8.))
+                .child(ui::icon(gpui_kit::assets::IconName::Lock, p.faint).size(px(14.)))
+                .child(div().text_size(px(13.)).text_color(p.muted).child(line));
+            if foot.arriving {
+                motion::arrive(why, SharedString::from(format!("bot-run-closed-{run}")), 4.).into_any_element()
+            } else {
+                why.into_any_element()
+            }
         });
         v_flex()
             .debug_selector(move || format!("bot-run-foot-{run}"))
@@ -276,6 +360,7 @@ impl BotPage {
                     .text_color(if foot.live { p.muted } else { p.foreground })
                     .child(line)
             }))
+            .children(closed)
             .children(foot.stop_failed.map(|line| ui::error_line(line, p)))
             .into_any_element()
     }
@@ -335,6 +420,17 @@ fn started(card: &RunCard) -> Instant {
     Instant::now()
         .checked_sub(Duration::from_millis(ago))
         .unwrap_or_else(Instant::now)
+}
+
+/// "Show this run" while its run is read: it holds still for `motion::HOLD_OFF`, so a quick read shows no change, then
+/// dims to half over `motion::HOVER`, as Stop does while it sends. Less motion dims it in place.
+fn held_dim<E: IntoElement + Styled + 'static>(element: E, id: impl Into<ElementId>) -> impl IntoElement {
+    let length = motion::HOLD_OFF + motion::HOVER;
+    element.with_animation(id, Animation::new(length), move |element, delta| {
+        let into = length.as_secs_f32() * delta - motion::HOLD_OFF.as_secs_f32();
+        let t = motion::standard((into / motion::HOVER.as_secs_f32()).clamp(0., 1.));
+        element.opacity(1. - 0.5 * t)
+    })
 }
 
 #[cfg(test)]

@@ -23,6 +23,7 @@ mod overview;
 use super::{palette, ui};
 use crate::palette::Palette;
 
+mod closed_line;
 mod composer;
 #[cfg(test)]
 mod fixture;

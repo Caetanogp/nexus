@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 
 use super::*;
 use crate::bots::chat::FOLLOW_EVERY;
-use crate::bots::runs::{READ_AT_OPEN, RunLog, can_stop};
+use crate::bots::runs::{Closed, READ_AT_OPEN, RunLog, can_stop};
 
 const SESSIONS: &str = "/v1/bots/bot_a/sessions";
 const SESSION: &str = "/v1/bots/bot_a/sessions/bss_1";
@@ -142,13 +142,25 @@ fn a_session_the_person_may_not_read_closes_the_run(cx: &mut TestAppContext) {
     follow(&f, cx);
     f.gateway.answer(RUN_SESSION, refused(404));
     cx.run_until_parked();
-    assert_eq!(log(&f, cx, "brun_1"), RunLog::Closed);
+    assert_eq!(log(&f, cx, "brun_1"), RunLog::Closed(Closed::Refused));
     follow(&f, cx);
     assert_eq!(
         f.gateway.paths().iter().filter(|path| *path == RUN_SESSION).count(),
         1,
         "a closed run is not asked for again"
     );
+}
+
+#[gpui_kit::test]
+fn a_session_whose_machine_keeps_no_history_closes_the_run_as_history_off(cx: &mut TestAppContext) {
+    let f = opened(cx, vec![card("brun_1", "done", true)]);
+    follow(&f, cx);
+    f.gateway.answer(RUN_SESSION, Ok(run_session(true)));
+    cx.run_until_parked();
+    f.gateway
+        .answer(&events(0), Ok(json!({ "enabled": false, "events": [] })));
+    cx.run_until_parked();
+    assert_eq!(log(&f, cx, "brun_1"), RunLog::Closed(Closed::HistoryOff));
 }
 
 #[gpui_kit::test]
