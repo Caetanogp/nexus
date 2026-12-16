@@ -300,13 +300,29 @@ chmod 700 "$HOME/.boat/pre-stop"
 # folders cargo never removes: one machine's target/debug/incremental reached 51 GB and filled the disk. Cargo's own
 # setting reaches every build here (an agent's, a terminal's, a script's) in a project under the home folder, and a
 # project's .cargo/config.toml or CARGO_INCREMENTAL=1 still overrides it. A base image's own [build] table is kept.
+#
+# 6c. And sccache, a compiler cache all the machine's Rust builds share: each worktree and branch otherwise compiles the
+# same dependencies again, 5 to 15 minutes a build. It caches no incremental build, hence the two together. From
+# Ubuntu's signed archive. Its cache is under ~/.nexus, which the snapshot keeps (it leaves out ~/.cache), capped at
+# 5 GB. A project opts out with its own build.rustc-wrapper = "" or RUSTC_WRAPPER="".
+sudo -n apt-get update -qq
+sudo -n env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends sccache
+sudo -n apt-get clean
+mkdir -p "$HOME/.nexus/sccache" "$HOME/.config/sccache"
+cat > "$HOME/.config/sccache/config" <<SCCACHE
+# Written by the Nexus cloud image.
+[cache.disk]
+dir = "$HOME/.nexus/sccache"
+size = 5368709120
+SCCACHE
 mkdir -p "$HOME/.cargo"
 cargo_config="$HOME/.cargo/config.toml"
 if grep -qs '^\[build\]' "$cargo_config"; then
   log "$cargo_config already has a [build] table: left as it is"
 else
   printf '%s\n' '' '# Written by the Nexus cloud image. Incremental caches filled cloud disks; a project may turn it on.' \
-    '[build]' 'incremental = false' >> "$cargo_config"
+    '# sccache shares compiled crates across the machine'"'"'s builds; a project may set rustc-wrapper = "".' \
+    '[build]' 'incremental = false' 'rustc-wrapper = "sccache"' >> "$cargo_config"
 fi
 
 # 7. What the snapshot leaves out: caches and logs that only make the image larger and the first start slower.

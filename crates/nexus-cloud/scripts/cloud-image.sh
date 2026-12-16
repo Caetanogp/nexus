@@ -235,6 +235,7 @@ for t in "$HOME/.local/bin/claude" "$HOME/.local/bin/codex" "$HOME/.local/bin/op
   ls $t >/dev/null 2>&1 || missing="$missing $t"
 done
 command -v ffmpeg >/dev/null 2>&1 || missing="$missing ffmpeg"
+command -v sccache >/dev/null 2>&1 || missing="$missing sccache"
 ls -d "$HOME"/.nexus/browsers/chromium-* >/dev/null 2>&1 || missing="$missing chromium"
 if [ -n "$missing" ]; then echo "missing:$missing" >&2; exit 1; fi
 echo "clean"

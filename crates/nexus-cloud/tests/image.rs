@@ -54,9 +54,11 @@ esac"#
             "echo \"$*\" >> '{h}/.npx'\ncase \"$*\" in *' install chromium') mkdir -p \"$PLAYWRIGHT_BROWSERS_PATH/chromium-1234\" ;; esac"
         ),
     );
-    // boat's base image has ffmpeg; apt installs only the build packages (stage build).
+    // boat's base image has ffmpeg; apt installs the build packages (stage build) and sccache.
     script(&bin.join("apt-get"), &format!("echo \"$*\" >> '{h}/.apt-get'"));
     script(&bin.join("ffmpeg"), "echo ffmpeg");
+    // apt's stand-in installs nothing: sccache is here as the image's check expects it.
+    script(&bin.join("sccache"), "echo sccache");
     script(&bin.join("sudo"), "[ \"$1\" = -n ] && shift; exec \"$@\"");
     script(
         &bin.join("loginctl"),
@@ -273,6 +275,15 @@ async fn builds_the_image_saves_it_twice_keeps_three_versions_and_deletes_every_
     // Cargo's user config turns off the incremental cache that filled cloud disks.
     let cargo = std::fs::read_to_string(home.join(".cargo/config.toml")).unwrap_or_default();
     assert!(cargo.contains("[build]\nincremental = false\n"), "{cargo}");
+    // ...and shares compiled crates through sccache, its cache kept with the snapshot and capped.
+    assert!(cargo.contains("rustc-wrapper = \"sccache\""), "{cargo}");
+    assert!(apt.contains("sccache"), "{apt}");
+    let sccache = std::fs::read_to_string(home.join(".config/sccache/config")).unwrap_or_default();
+    assert!(
+        sccache.contains(&format!("dir = \"{}/.nexus/sccache\"", home.display())),
+        "{sccache}"
+    );
+    assert!(sccache.contains("size = 5368709120"), "{sccache}");
     // The Nexus CLI, in the installer's layout and on the agents' PATH, not signed in.
     let nexus = nexus_workbench::process::command(home.join(".local/bin/nexus"))
         .arg("--version")
