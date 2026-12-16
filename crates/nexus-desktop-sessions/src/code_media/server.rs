@@ -136,6 +136,22 @@ impl ServerPlace {
     /// host with `file-preview-pieces` sends an image or PDF in pieces; one without `file-previews` reads it as text
     /// (`wb_file_read`), as the Nexus app's `file-view.tsx` reads it.
     pub async fn preview(&self, path: &str) -> Result<(nexus_workbench::output_files::Preview, bool), String> {
+        self.read_file(path, false).await
+    }
+
+    /// File `path` for a copy on this computer (`wb_file_preview` with `copy`): the preview's read, and an Office
+    /// file's bytes. A host older than `copy` ignores it and answers [`Status::Unsupported`] for an Office file.
+    ///
+    /// [`Status::Unsupported`]: nexus_workbench::output_files::Status::Unsupported
+    pub async fn copy(&self, path: &str) -> Result<nexus_workbench::output_files::Preview, String> {
+        Ok(self.read_file(path, true).await?.0)
+    }
+
+    async fn read_file(
+        &self,
+        path: &str,
+        copy: bool,
+    ) -> Result<(nexus_workbench::output_files::Preview, bool), String> {
         let thread = self.thread()?;
         if !self
             .machines
@@ -155,6 +171,9 @@ impl ServerPlace {
                 let mut args = json!({ "threadId": thread, "path": path });
                 if let Some(offset) = offset {
                     args["offset"] = offset.into();
+                }
+                if copy {
+                    args["copy"] = true.into();
                 }
                 let answer = self.call("wb_file_preview", args).await?;
                 serde_json::from_value(answer).map_err(|error| error.to_string())

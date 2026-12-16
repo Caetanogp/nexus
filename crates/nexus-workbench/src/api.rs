@@ -621,6 +621,9 @@ struct FilePreviewArgs {
     /// Set: an image or PDF comes in pieces from here ([`crate::output_files::read_piece`]).
     #[serde(default)]
     offset: Option<u64>,
+    /// The app copies the file to open it in its own computer's app ([`crate::output_files::read_copy`]).
+    #[serde(default)]
+    copy: bool,
 }
 
 #[derive(Deserialize)]
@@ -1159,7 +1162,7 @@ impl Api {
             }
             "wb_file_preview" => {
                 let a: FilePreviewArgs = args_of(name, args)?;
-                json(self.file_preview(&a.thread_id, a.path, a.offset).await)
+                json(self.file_preview(&a.thread_id, a.path, a.offset, a.copy).await)
             }
             "wb_file_media" => {
                 let a: FileMediaArgs = args_of(name, args)?;
@@ -2366,9 +2369,11 @@ impl Api {
         thread_id: &str,
         path: String,
         offset: Option<u64>,
+        copy: bool,
     ) -> Result<crate::output_files::Preview> {
         let dir = self.wb.folder(thread_id)?;
         blocking(move || match offset {
+            _ if copy => crate::output_files::read_copy(&dir, &path, offset),
             Some(offset) => crate::output_files::read_piece(&dir, &path, offset),
             None => crate::output_files::read(&dir, &path),
         })

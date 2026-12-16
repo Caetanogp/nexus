@@ -107,7 +107,7 @@ fn read_error(error: io::Error) -> String {
 
 /// The whole file (text, or media up to [`MAX_MEDIA`]). [`read_piece`] reads media in pieces instead.
 pub fn read(root: &Path, path: &str) -> Result<Preview, String> {
-    read_at(root, path, None)
+    read_at(root, path, None, false)
 }
 
 /// Save `text` over the project's file at `path`, only while it still holds `expected` (the text read): a change on
@@ -153,7 +153,14 @@ pub fn write_capped(root: &Path, path: &str, expected: &str, text: &str) -> Resu
 /// As [`read`], but an image or PDF comes as the piece from `offset`, at most [`crate::output_media::CHUNK`] bytes;
 /// `size` says how many there are in all. Text is read whole as before (it is at most [`MAX_TEXT`]).
 pub fn read_piece(root: &Path, path: &str, offset: u64) -> Result<Preview, String> {
-    read_at(root, path, Some(offset))
+    read_at(root, path, Some(offset), false)
+}
+
+/// A read for a copy on the person's computer, which its apps open: as [`read`] or [`read_piece`], and an Office file
+/// comes as its bytes, up to [`MAX_MEDIA`]. Refused unless the file itself (a link's target) is a format
+/// [`can_open`] allows.
+pub fn read_copy(root: &Path, path: &str, offset: Option<u64>) -> Result<Preview, String> {
+    read_at(root, path, offset, true)
 }
 
 impl Preview {
@@ -228,17 +235,22 @@ where
     })
 }
 
+const NOT_OPENED: &str = "Open this file from your file manager. Nexus only launches document and image formats.";
+
 /// The file "Open in default app" opens: a document or image format only ([`can_open`]), never an executable.
 pub fn openable(root: &Path, path: &str) -> Result<PathBuf, String> {
     let file = resolve(root, path)?;
     if !can_open(&file) {
-        return Err("Open this file from your file manager. Nexus only launches document and image formats.".into());
+        return Err(NOT_OPENED.into());
     }
     Ok(file)
 }
 
-fn read_at(root: &Path, path: &str, offset: Option<u64>) -> Result<Preview, String> {
+fn read_at(root: &Path, path: &str, offset: Option<u64>, copy: bool) -> Result<Preview, String> {
     let full = resolve(root, path)?;
+    if copy && !can_open(&full) {
+        return Err(NOT_OPENED.into());
+    }
     let mut options = std::fs::OpenOptions::new();
     options.read(true);
     // A file replaced with a FIFO between resolution and open must not block a worker forever.
@@ -252,8 +264,13 @@ fn read_at(root: &Path, path: &str, offset: Option<u64>) -> Result<Preview, Stri
     if !metadata.is_file() {
         return Err("Only regular files can be previewed.".into());
     }
-    let media = media_type(&full);
-    let binary_media = media.starts_with("image/") || media == "application/pdf";
+    let office = copy && is_office(&full);
+    let media = if office {
+        "application/octet-stream"
+    } else {
+        media_type(&full)
+    };
+    let binary_media = office || media.starts_with("image/") || media == "application/pdf";
     let limit = if binary_media { MAX_MEDIA } else { MAX_TEXT };
     let mut preview = Preview {
         path: full.to_string_lossy().into_owned(),
@@ -356,16 +373,18 @@ pub fn can_open(path: &Path) -> bool {
             | "yml"
             | "toml"
             | "xml"
-            | "doc"
-            | "docx"
-            | "odt"
-            | "rtf"
-            | "xls"
-            | "xlsx"
-            | "ods"
-            | "ppt"
-            | "pptx"
-            | "odp"
+    ) || is_office(path)
+}
+
+/// Whether `path` is an Office document: an app opens it, and no preview shows it.
+pub fn is_office(path: &Path) -> bool {
+    matches!(
+        path.extension()
+            .and_then(|s| s.to_str())
+            .unwrap_or("")
+            .to_ascii_lowercase()
+            .as_str(),
+        "doc" | "docx" | "odt" | "rtf" | "xls" | "xlsx" | "ods" | "ppt" | "pptx" | "odp"
     )
 }
 
@@ -583,6 +602,46 @@ mod tests {
         let whole = read(&f.root(), "deck.pdf").expect("read the PDF whole");
         assert_eq!(whole.offset, None);
         assert_eq!(decode(&whole), bytes);
+    }
+
+    /// An Office file comes as bytes only for a copy, in pieces and within the size limit; its preview stays
+    /// unsupported, as older apps expect.
+    #[test]
+    fn an_office_file_is_read_for_a_copy_only() {
+        let f = Fixture::new();
+        let chunk = crate::output_media::CHUNK;
+        let bytes: Vec<u8> = (0..chunk + 7).map(|n| (n % 241) as u8).collect();
+        std::fs::write(f.root().join("Deck.PPTX"), &bytes).expect("write the deck");
+        let preview = read_piece(&f.root(), "Deck.PPTX", 0).expect("preview the deck");
+        assert_eq!((preview.status, preview.data), (Status::Unsupported, None));
+        let read = |offset| std::future::ready(read_copy(&f.root(), "Deck.PPTX", offset));
+        let copy = futures::executor::block_on(read_whole(read, true)).expect("copy the deck");
+        assert_eq!(copy.bytes(), Some(bytes));
+        std::fs::write(f.root().join("notes.md"), "# Notes").expect("write the text fixture");
+        let text = read_copy(&f.root(), "notes.md", Some(0)).expect("copy text");
+        assert_eq!(text.text.as_deref(), Some("# Notes"));
+        std::fs::File::create(f.root().join("big.xlsx"))
+            .and_then(|file| file.set_len(MAX_MEDIA + 1))
+            .expect("make a large sheet");
+        let big = read_copy(&f.root(), "big.xlsx", Some(0)).expect("report the large sheet");
+        assert_eq!((big.status, big.data), (Status::TooLarge, None));
+    }
+
+    #[test]
+    fn a_copy_refuses_a_file_no_app_may_open() {
+        let f = Fixture::new();
+        std::fs::write(f.root().join("run.sh"), b"echo").expect("write the script");
+        assert_eq!(read_copy(&f.root(), "run.sh", Some(0)), Err(NOT_OPENED.into()));
+        assert!(read_copy(&f.root(), ".", Some(0)).is_err());
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(f.root().join("run.sh"), f.root().join("letter.docx")).expect("link the script");
+            assert_eq!(
+                read_copy(&f.root(), "letter.docx", Some(0)),
+                Err(NOT_OPENED.into()),
+                "a link's target decides"
+            );
+        }
     }
 
     // `read_whole`: the Nexus app's `preview-pieces.test.ts`.

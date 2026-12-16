@@ -481,6 +481,20 @@ async fn a_sessions_files_are_read_and_searched_inside_its_folder_only() {
             .is_err()
     );
 
+    std::fs::write(s.root.join("deck.pptx"), [0u8, 1, 2]).unwrap_or_else(|e| panic!("{e}"));
+    let deck = json!({ "threadId": id, "path": "../deck.pptx", "offset": 0 });
+    assert_eq!(
+        call(&s.api, "wb_file_preview", deck.clone()).await["status"],
+        "unsupported"
+    );
+    let mut copy = deck;
+    copy["copy"] = json!(true);
+    let copy = call(&s.api, "wb_file_preview", copy).await;
+    assert_eq!(
+        (&copy["status"], &copy["data"], &copy["offset"]),
+        (&json!("ready"), &json!("AAEC"), &json!(0))
+    );
+
     let found = call(&s.api, "wb_file_search", json!({ "threadId": id, "query": "hello" })).await;
     assert_eq!(
         found,

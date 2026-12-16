@@ -1,7 +1,7 @@
 //! Copies of a server's or cloud machine's files on this computer, for this computer's apps: "Open in default app" on
 //! an answer's file chip, and an answer's video in the Artifacts tab's player. The file is read with the calls the
-//! side pane reads it with (`wb_file_media` for an image or video, `wb_file_preview` for the rest), so each check the
-//! host makes on a read holds. The copy goes in a folder of its own under the system's temporary folder, with the
+//! side pane reads it with (`wb_file_media` for an image or video, `wb_file_preview` for the rest, an Office file
+//! included), so each check the host makes on a read holds. The copy goes in a folder of its own under the system's temporary folder, with the
 //! file's own name, so the app shows that name.
 
 use std::path::{Path, PathBuf};
@@ -11,20 +11,16 @@ use nexus_workbench::output_files::{self, Status};
 
 use super::server::ServerPlace;
 
-/// Office formats: the host sends no preview of them, so they cannot be copied here yet.
-const OFFICE: &[&str] = &["doc", "docx", "odt", "rtf", "xls", "xlsx", "ods", "ppt", "pptx", "odp"];
-
 const NOT_COPIED: &str = "This file cannot be copied from its machine. Open it in Files instead.";
 
+/// A host from before Office copies.
+const OLD_HOST: &str =
+    "The Nexus host on this file's machine is too old to copy Office files. Update it, then try again.";
+
 /// Whether "Open in default app" can open a machine's file `path` here: a document or image format this computer's
-/// apps open (`output_files::can_open`), which the host's reads send whole. Office formats are not sent.
+/// apps open (`output_files::can_open`).
 pub fn copyable(path: &str) -> bool {
-    let extension = Path::new(path)
-        .extension()
-        .and_then(|extension| extension.to_str())
-        .unwrap_or_default()
-        .to_ascii_lowercase();
-    output_files::can_open(Path::new(path)) && !OFFICE.contains(&extension.as_str())
+    output_files::can_open(Path::new(path))
 }
 
 /// The name a copy of `path` takes: the path's last part, when it is a plain file name.
@@ -48,8 +44,8 @@ pub async fn copy_here(server: &ServerPlace, path: &str) -> Result<PathBuf, Stri
     write_copy(&copies_dir(), path, &bytes)
 }
 
-/// The file's bytes: an image or video in pieces (`wb_file_media`), within its kind's cap; else the preview, read
-/// whole (`wb_file_preview`).
+/// The file's bytes: an image or video in pieces (`wb_file_media`), within its kind's cap; else a preview read for a
+/// copy (`wb_file_preview`).
 async fn read(server: &ServerPlace, path: &str) -> Result<Vec<u8>, String> {
     if inline_media::media_kind(path).is_some() && server.shows_media() {
         let read = inline_media::read_all(path, |offset| {
@@ -66,13 +62,22 @@ async fn read(server: &ServerPlace, path: &str) -> Result<Vec<u8>, String> {
             )),
         };
     }
-    let (preview, _) = server.preview(path).await?;
+    let preview = server.copy(path).await?;
+    if preview.status == Status::Unsupported && output_files::is_office(Path::new(path)) {
+        return Err(OLD_HOST.into());
+    }
     preview_bytes(&preview)
 }
 
-/// What a preview holds whole: an image's or PDF's bytes, or the text. A cut text, a file over the preview limit or a
+/// What a preview holds whole: an image's, PDF's or Office file's bytes, or the text. A cut text, a file over the preview limit or a
 /// format with no preview is not copied.
 pub fn preview_bytes(preview: &output_files::Preview) -> Result<Vec<u8>, String> {
+    if preview.status == Status::TooLarge {
+        return Err(format!(
+            "This file is over the {} MB limit for a copy. Open it on its machine.",
+            output_files::MAX_MEDIA / 1024 / 1024
+        ));
+    }
     if preview.status != Status::Ready || preview.truncated {
         return Err(NOT_COPIED.into());
     }
@@ -116,7 +121,7 @@ mod tests {
     }
 
     #[test]
-    fn documents_and_media_copy_and_office_files_and_code_do_not() {
+    fn documents_office_files_and_media_copy_and_code_does_not() {
         for path in [
             "report.pdf",
             "shot.PNG",
@@ -124,17 +129,14 @@ mod tests {
             "notes.md",
             "data.csv",
             "page.html",
-        ] {
-            assert!(copyable(path), "{path}");
-        }
-        for path in [
             "deck.pptx",
             "sheet.xlsx",
             "letter.docx",
-            "main.rs",
-            "run.sh",
-            "Makefile",
+            "letter.rtf",
         ] {
+            assert!(copyable(path), "{path}");
+        }
+        for path in ["main.rs", "run.sh", "macro.docm", "Makefile"] {
             assert!(!copyable(path), "{path}");
         }
     }

@@ -1653,9 +1653,14 @@ export interface Commands {
    */
   /**
    * A selected output on the session's machine. With `offset` (hosts with `file-preview-pieces`), an image or PDF
-   * comes as the piece of at most 4 MiB from there, so a large file fits a remote connection's messages.
+   * comes as the piece of at most 4 MiB from there, so a large file fits a remote connection's messages. With `copy`,
+   * the app copies the file to open it in an app: an Office file then comes as its bytes too, and a format the app may
+   * not open is refused. An older host ignores `copy` and answers `unsupported` for an Office file.
    */
-  wb_file_preview: { args: { threadId: string; path: string; offset?: number }; result: FilePreview };
+  wb_file_preview: {
+    args: { threadId: string; path: string; offset?: number; copy?: boolean };
+    result: FilePreview;
+  };
   wb_file_media: { args: { threadId: string; path: string; offset: number }; result: MediaChunk };
   /**
    * Save a file the Files tool edited: inside the session folder only, at most 1 MB, and only while the file still

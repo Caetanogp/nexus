@@ -61,6 +61,8 @@ pub struct Fake {
     overviews: AtomicU32,
     /// What its hello says the host does.
     features: Vec<String>,
+    /// The host is older than Office copies.
+    old_copies: AtomicBool,
 }
 
 impl Fake {
@@ -79,6 +81,7 @@ impl Fake {
             release: tokio::sync::Notify::new(),
             overviews: AtomicU32::new(0),
             features: features.iter().map(|feature| feature.to_string()).collect(),
+            old_copies: AtomicBool::new(false),
         })
     }
 
@@ -258,6 +261,16 @@ fn answer(fake: &Fake, call: &str, args: &Value) -> Result<Value, String> {
                 preview["offset"] = offset.into();
             }
             Ok(preview)
+        }
+        // A two-byte Office file: a host from before Office copies ignores `copy` and has no preview of it.
+        "wb_file_preview" if args["path"] == "deck.pptx" => {
+            let copied = args["copy"] == true && !fake.old_copies.load(Ordering::Relaxed);
+            Ok(json!({
+                "path": "/srv/api/deck.pptx", "mediaType": "text/plain", "size": 2, "outsideProject": false,
+                "text": null, "data": copied.then(|| base64_of(&[0, 7])), "truncated": false,
+                "status": if copied { "ready" } else { "unsupported" },
+                "offset": copied.then_some(0),
+            }))
         }
         "wb_file_preview" => Ok(json!({
             "path": format!("/srv/api/{}", args["path"].as_str().unwrap_or_default()), "mediaType": "text/markdown",
@@ -1026,6 +1039,30 @@ async fn a_servers_file_previews_there_in_pieces() {
     assert_eq!(image.bytes(), Some(vec![1, 2, 3, 4, 5]));
     machines.shutdown();
     whole.shutdown();
+}
+
+/// An Office file is copied here from its machine; a host too old to send it gives a notice that says so.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_servers_office_file_copies_here_unless_its_host_is_too_old() {
+    use crate::code_media::copies::copy_here;
+    use nexus_workbench::output_files::{FEATURE, PIECES_FEATURE};
+    let fake = Fake::with_features(PROTOCOL, &[FEATURE, PIECES_FEATURE]);
+    let machines = machines(&fake);
+    machines.sync(&settings(&[("m1", "me@box")]));
+    until("connected", || matches!(status(&machines), Status::Connected { .. })).await;
+    let place = crate::code_media::server::ServerPlace {
+        machines: machines.clone(),
+        machine: "m1".into(),
+        thread: Some("t1".into()),
+        project: None,
+    };
+    let copy = copy_here(&place, "deck.pptx").await.expect("the copy");
+    assert_eq!(std::fs::read(&copy).expect("read the copy"), [0, 7]);
+    let _ = copy.parent().map(std::fs::remove_dir_all);
+    fake.old_copies.store(true, Ordering::Relaxed);
+    let error = copy_here(&place, "deck.pptx").await.expect_err("an older host");
+    assert!(error.contains("too old"), "{error}");
+    machines.shutdown();
 }
 
 /// The Files tool saves a server's or cloud machine's file through its host, only on a host that takes the call, and
