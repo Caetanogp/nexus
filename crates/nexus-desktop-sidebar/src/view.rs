@@ -27,6 +27,8 @@ pub enum SidebarEvent {
     OpenInbox,
     /// The Artifacts row.
     OpenLibrary,
+    /// The Channels row.
+    OpenChannels,
     /// A bot's row (the app's `sidebar_bots.rs`), by the bot's id.
     OpenBot(String),
     /// The Bots group's "+", or its "Make a bot" row: the New bot dialog.

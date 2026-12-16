@@ -33,3 +33,27 @@ It never touches the person's app, mouse or keyboard, and it takes screenshots.
 On a machine with no display, such as a Nexus cloud machine, run it on Xvfb (`--screen xvfb`).
 The skill's "Screenshot a view on a machine with no display" section gives the steps.
 If you could not, say so in the PR body.
+
+## Test Channels
+
+Use a development account and a Board that you trust with that account's Gateway token.
+Replace both example addresses and the tenant ID with values from the same environment.
+
+```sh
+NEXUS_URL=https://gateway.example \
+NEXUS_BOARD_URL=https://board.example/w/ten_example \
+cargo run --locked --profile fast -p nexus-desktop-gpui
+```
+
+Sign in and select the organization with that tenant ID.
+Open **Channels** in the sidebar.
+If the row is missing, check both addresses and the active organization.
+A managed Gateway setting can override the environment.
+Use HTTPS except for a local server on the loopback interface.
+Leave `NEXUS_BOARD_URL` unset to hide Channels.
+
+Use a test workspace with sync off for writes.
+On an empty board, start **#general** with a public message.
+Check live updates from a second client, then reply, react, and save a small attachment.
+Refresh while drafting a reply and check that the same thread and draft return.
+Switch organizations and check that the first board closes.

@@ -139,6 +139,7 @@ impl Workspace {
             SidebarEvent::OpenAssistant => self.open_agent(None, window, cx),
             SidebarEvent::NewSession => self.start_new_session(window, cx),
             SidebarEvent::OpenSearch => self.open_palette(window, cx),
+            SidebarEvent::OpenChannels => super::channels::ChannelsOpen::open(self, window, cx),
             SidebarEvent::OpenInbox => self.open_inbox(window, cx),
             SidebarEvent::OpenLibrary => self.open_library(window, cx),
             SidebarEvent::OpenBot(id) => self.open_bot(id, cx),
@@ -393,6 +394,16 @@ impl Workspace {
                             palette,
                         )
                         .on_click(sb.ask(SidebarEvent::OpenLibrary))
+                    }))
+                    .children(super::channels::ChannelsOpen::available(self, cx).then(|| {
+                        place_row(
+                            "channels",
+                            Lucide::MessageCircle,
+                            tr("Channels"),
+                            self.overlay.channels().is_some(),
+                            palette,
+                        )
+                        .on_click(sb.ask(SidebarEvent::OpenChannels))
                     }))
                     // More, last: Find a session and the sidebar's other less used tools (sidebar crate, `more.rs`).
                     .child(sb.render_more_row(palette, self.working_here()))

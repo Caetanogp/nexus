@@ -162,6 +162,7 @@ mod agent_switch;
 mod base_pick;
 use crate::models::attached_files;
 pub(crate) use crate::models::code_picker;
+mod channels;
 mod docs_view;
 mod feedback_dialog;
 #[cfg(test)]
@@ -3451,6 +3452,7 @@ impl Render for Workspace {
             .child(self.prompts.crash_prompt.clone())
             .child(self.prompts.usage_prompt.clone())
             .children(self.render_link_menu())
+            .children(self.overlay.channels().map(channels::ChannelsOpen::element))
             .children(self.render_feedback())
             .children(self.render_new_bot())
             .children(self.render_project_dialog())

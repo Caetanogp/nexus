@@ -10,6 +10,7 @@
 
 use std::ffi::OsString;
 
+const BOARD_URL: &str = "NEXUS_BOARD_URL";
 const CANON_KEYS: &str = "NEXUS_DESKTOP_CANON_KEYS";
 const CANON_TRANSCRIPT_ACTIONS: &str = "NEXUS_DESKTOP_CANON_TRANSCRIPT_ACTIONS";
 const CEF_OZONE: &str = "NEXUS_CEF_OZONE";
@@ -69,6 +70,7 @@ const WEB_URL: &str = "NEXUS_WEB_URL";
 
 /// Every setting read through this module.
 pub const NAMES: &[&str] = &[
+    BOARD_URL,
     CANON_KEYS,
     CANON_TRANSCRIPT_ACTIONS,
     CEF_OZONE,
@@ -432,6 +434,11 @@ pub fn measure_page_hover_ms() -> Option<u64> {
 }
 
 // Addresses and launch
+
+/// Full board URL, including its workspace path. No default until a deployment is configured.
+pub fn board_url() -> Option<String> {
+    std::env::var(BOARD_URL).ok().filter(|s| !s.trim().is_empty())
+}
 
 /// `NEXUS_URL`: the Gateway to use at launch; unset or empty means none.
 pub fn gateway_url() -> Option<String> {
