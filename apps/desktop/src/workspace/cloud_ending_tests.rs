@@ -133,3 +133,35 @@ fn commits_on_no_remote_bring_the_row_back_and_ask(cx: &mut TestAppContext) {
         assert!(!workspace.cloud_ui.ending.holds("cm_1"), "Delete anyway can go");
     });
 }
+
+#[gpui_kit::test]
+fn a_deleted_session_leaves_no_local_record_and_no_late_read_brings_it_back(cx: &mut TestAppContext) {
+    let (workspace, cx) = fixture(cx);
+    let listed = || {
+        let session = tests::session("t_1", "p", None);
+        vec![tests::project("p", Some("cm_1"), vec![session])]
+    };
+    workspace.update(cx, |workspace, _| {
+        workspace.cloud_machines[0].info.thread_id = Some("t_1".into());
+        workspace.projects = listed();
+        workspace.sending_to_cloud("cs_1");
+        workspace.cloud_ui.outgoing.sent("t_1", "And the tests".into());
+    });
+    delete(&workspace, cx);
+    // The machine can leave the list before the delete answers.
+    workspace.update(cx, |workspace, _| workspace.cloud_machines.clear());
+    answer(&workspace, Ok(Ended::Gone), cx);
+    workspace.update(cx, |workspace, _| {
+        assert!(
+            workspace.projects.is_empty(),
+            "the count and the recents follow at once"
+        );
+        assert_eq!(workspace.cloud_ui.sent_to().count(), 0);
+        assert_eq!(workspace.cloud_ui.outgoing.waiting("t_1").count(), 0);
+
+        // A read that began before the delete lands now.
+        let mut late = listed();
+        workspace.code_state.gateway_tree.nest(&mut late);
+        assert!(late.is_empty(), "it does not come back");
+    });
+}

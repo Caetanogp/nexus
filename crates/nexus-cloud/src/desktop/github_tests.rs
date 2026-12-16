@@ -16,6 +16,7 @@ use crate::link::Provision;
 
 use super::*;
 
+mod deleted;
 mod repos;
 
 const TOKEN: &str = "nxd_test";

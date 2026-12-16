@@ -25,17 +25,20 @@ fn deleted(id: &str, cloud: bool, answer: Result<Option<&str>, &str>) -> Deleted
 
 #[test]
 fn the_confirmation_says_the_worktrees_go_with_their_changes() {
-    let (what, worktrees) = confirm_lines(3, 2);
+    let (what, worktrees) = confirm_lines(3, 2, 0);
     assert!(what.contains("stay on GitHub"), "{what}");
     assert_eq!(
         worktrees.as_deref(),
         Some("2 worktrees are removed too, with any uncommitted changes.")
     );
     assert_eq!(
-        confirm_lines(1, 1).1.as_deref(),
+        confirm_lines(1, 1, 0).1.as_deref(),
         Some("Its worktree is removed too, with any uncommitted changes.")
     );
-    assert_eq!(confirm_lines(4, 0).1, None, "no worktree, nothing to say");
+    assert_eq!(confirm_lines(4, 0, 0).1, None, "no worktree, nothing to say");
+    assert!(confirm_lines(1, 0, 1).0.contains("its cloud machine go away"));
+    assert!(confirm_lines(4, 0, 1).0.contains("and 1 cloud machine go away"));
+    assert!(confirm_lines(4, 0, 3).0.contains("and 3 cloud machines go away"));
 }
 
 #[test]

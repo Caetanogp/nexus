@@ -2660,6 +2660,8 @@ impl Workspace {
     /// no card: the status mark, the title, "{project} · {agent}" and the age.
     pub(super) fn render_recents(&self, palette: Palette, cx: &mut Context<Self>) -> Option<impl IntoElement> {
         let current = self.code_form.project.as_deref();
+        // A deleted or archived session leaves this list with its sidebar row, not when the call answers.
+        let exits = &self.sidebar.state(cx).row_exits;
         let mut sessions: Vec<_> = self
             .projects
             .iter()
@@ -2667,6 +2669,7 @@ impl Workspace {
                 project
                     .sessions
                     .iter()
+                    .filter(|session| !exits.leaving(&session.id))
                     .map(move |session| (project.id.as_str(), project.name.as_str(), session))
             })
             .collect();

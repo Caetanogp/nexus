@@ -172,6 +172,17 @@ impl CloudUi {
         self.sending.remove(session);
     }
 
+    /// `machine` is gone with its sessions `ids`: no message is on its way there, and no question waits.
+    pub(super) fn forget(&mut self, machine: &str, ids: &HashSet<String>) {
+        self.questions.answered(machine);
+        self.woken.remove(machine);
+        self.sending
+            .retain(|id, sent| sent.machine != machine && !ids.contains(id));
+        for id in ids {
+            self.outgoing.forget(id);
+        }
+    }
+
     /// The repository picked, the list read and the sessions starting belong to one account: forget them.
     pub fn reset_repos(&mut self) {
         self.repo = None;
@@ -1429,8 +1440,7 @@ impl Workspace {
     ) {
         match ended {
             Ok(crate::cloud::Ended::Gone) => {
-                Ending::gone(self, &machine);
-                self.cloud_session_gone(session, window, cx);
+                Ending::gone(self, &machine, session, window, cx);
                 // A deleted row just leaves, as a session on this computer does.
                 if end == End::Archive {
                     self.show_notice(words::ended_text(title, end), None, row_exit::DELETED_STAY, cx);
@@ -1455,6 +1465,7 @@ impl Workspace {
 
     /// Cloud session `session` and its machine are gone. Ended while it started: its waiting messages go, and so does
     /// its start. On screen, New session takes its place.
+    /// [`Ending::gone`] forgets the rest.
     pub(super) fn cloud_session_gone(&mut self, session: &str, window: &mut Window, cx: &mut Context<Self>) {
         let ours = |start: &CloudStart| start.is_session(session);
         if let Some(ended) = self.cloud_ui.starts.take_session(session) {
