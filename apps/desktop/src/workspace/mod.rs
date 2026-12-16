@@ -3705,6 +3705,12 @@ fn apply_kit_theme(dark: bool, window: &mut Window, cx: &mut App) {
             }
         });
     }
+    // The kit fills the clipped corners of scrolling Markdown tables with its Base background.
+    // Use the transcript's pane color so the fill follows the rounded border on the window's ground.
+    let pane = crate::frost::Look::now(&solid).veil.alpha(1.);
+    if cx.global::<gpui_kit::base::Theme>().tokens.colors.background != pane {
+        gpui_kit::base::Theme::global_mut(cx).tokens.colors.background = pane;
+    }
 }
 
 /// Whether the kit's theme already is the one `apply_kit_theme` would set: the mode, and the font it sets after.
@@ -3867,6 +3873,19 @@ mod tests {
                 let style = &Theme::global(cx).highlight_theme.style;
                 assert_eq!(style.editor_gutter_background, Some(gpui_kit::transparent_black()));
                 assert_eq!(style.editor_active_line, Some(palette.hover));
+            }
+        });
+    }
+
+    #[gpui_kit::test]
+    fn markdown_table_corner_fill_uses_the_pane_color(cx: &mut gpui_kit::TestAppContext) {
+        cx.update(gpui_kit::init);
+        cx.add_empty_window().update(|window, cx| {
+            for dark in [true, false, true] {
+                super::apply_kit_theme(dark, window, cx);
+                let palette = crate::palette::Palette::solid_for(dark);
+                let pane = crate::frost::Look::now(&palette).veil.alpha(1.);
+                assert_eq!(gpui_kit::base::Theme::global(cx).tokens.colors.background, pane);
             }
         });
     }
