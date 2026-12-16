@@ -34,11 +34,11 @@ pub(super) use nexus_desktop_composer::slash_menu::{SlashState, menu_rows, recen
 // Declared here, not in `workspace/mod.rs`.
 #[path = "mention.rs"]
 pub(super) mod mention;
-use crate::models::slash::no_session;
 pub(super) use crate::models::slash::{
     Action, QueuedCommand, SlashAt, SlashCommand, Submission, enqueue, palette_commands, rows_for, session_rules,
     slash_at, slash_commands, submission,
 };
+use crate::models::slash::{COMPACT_UNAVAILABLE, NATIVE_BUSY, no_session};
 pub(super) use nexus_desktop_composer::menu::{Glyph, MenuLook, render_menu};
 
 /// What `/context` says: the share of the window the session uses, as the top bar's meter reads it.
@@ -62,14 +62,10 @@ impl Workspace {
     fn slash_list(&self) -> Vec<SlashCommand> {
         match &self.view {
             View::Code(view) if !view.is_draft() => {
-                let agent = self
-                    .code_session()
-                    .map_or(SessionAgent::Claude, |session| session.agent);
-                let mut commands = slash_commands(agent, view.commands.as_deref(), self.code_running());
-                session_rules(
-                    &mut commands,
-                    self.code_session().is_some_and(|session| session.compact),
-                );
+                let session = self.code_session();
+                let agent = session.map_or(SessionAgent::Claude, |session| session.agent);
+                let mut commands = slash_commands(agent, view.commands.as_deref(), self.turn_busy());
+                session_rules(&mut commands, session.is_some_and(|session| session.compact));
                 commands
             }
             View::Code(_) | View::NewCode => {
@@ -114,6 +110,21 @@ impl Workspace {
         )?;
         let rows = rows_for(&slash, self.slash_list());
         (!rows.is_empty()).then_some((slash, rows))
+    }
+
+    /// A refusal belongs to one draft and only while its cause still holds.
+    pub(super) fn clear_slash_refusal(&self, edited: bool, cx: &mut Context<Self>) {
+        let clear = match self.composer.state(cx).note.as_deref() {
+            Some(NATIVE_BUSY) => edited || !self.turn_busy(),
+            Some(COMPACT_UNAVAILABLE) => edited || self.code_session().is_some_and(|session| session.compact),
+            _ => false,
+        };
+        if clear {
+            self.composer.edit(cx, |composer, cx| {
+                composer.note = None;
+                cx.notify();
+            });
+        }
     }
 
     /// A "/" typed in a session that has not started: read the commands it borrows (`recent_sources`) away from the UI
@@ -232,6 +243,9 @@ impl Workspace {
                 self.create_side_chat((!question.is_empty()).then(|| question.to_string()), window, cx);
             }
             return true;
+        }
+        if !prompt.trim_start().starts_with('/') {
+            return false;
         }
         match submission(prompt, &self.slash_list()) {
             Submission::Text => false,
@@ -352,12 +366,15 @@ impl Workspace {
         );
     }
 
-    /// The open session's turn is not over: it runs, or it waits for the person's answer.
+    /// A compaction is in flight even before the first running status reaches the session list.
     pub(super) fn turn_busy(&self) -> bool {
-        self.code_running()
-            || self
-                .code_session()
-                .is_some_and(|session| session.status == crate::code::Status::NeedsYou)
+        matches!(&self.view, View::Code(view) if matches!(view.compaction, super::compaction::State::Compacting { .. }))
+            || self.code_session().is_some_and(|session| {
+                matches!(
+                    session.status,
+                    crate::code::Status::Running | crate::code::Status::NeedsYou
+                )
+            })
     }
 
     /// Put `action` in the open session's queue: it runs when the turn ends (`run_due_command`).
@@ -473,11 +490,13 @@ impl Workspace {
             cx.notify();
             return;
         };
-        if action == Action::Compact && (self.code_running() || !session.compact) {
-            self.composer.set_note(
-                Some("Wait for the turn to finish and resume an agent with compaction support.".into()),
-                cx,
-            );
+        if action == Action::Compact && (self.turn_busy() || !session.compact) {
+            let reason = if session.compact {
+                NATIVE_BUSY
+            } else {
+                COMPACT_UNAVAILABLE
+            };
+            self.composer.set_note(Some(reason.into()), cx);
             cx.notify();
             return;
         }
@@ -496,6 +515,7 @@ impl Workspace {
         {
             return;
         }
+        self.composer.set_note(None, cx);
         let read = if compact {
             runs.call(
                 "wb_compact",
@@ -510,20 +530,17 @@ impl Workspace {
                 .unwrap_or_else(|_| Err("The command's answer was lost.".into()));
             let _ = this.update(cx, |this, cx| {
                 // A failed compaction is the transcript's notice (`compaction.rs`), not the composer's note.
-                let error = if compact {
+                if compact {
                     if let Some(state) = this.compaction_of(&id) {
                         state.finish(result.map(|_| ()));
+                        this.clear_slash_refusal(false, cx);
+                        this.settle_due_command(cx);
+                        cx.notify();
                     }
-                    cx.notify();
-                    None
-                } else {
-                    result.err()
-                };
-                if this.code_session().is_some_and(|session| session.id == id) {
-                    match error {
-                        Some(error) => this.composer.pass_note(error, cx),
-                        None => this.composer.set_note(None, cx),
-                    }
+                } else if this.code_session().is_some_and(|session| session.id == id)
+                    && let Err(error) = result
+                {
+                    this.composer.pass_note(error, cx);
                     cx.notify();
                 }
             });

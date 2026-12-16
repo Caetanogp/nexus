@@ -67,7 +67,7 @@ impl Workspace {
                             state
                                 .autocompact
                                 .map(compact_caps)
-                                .unwrap_or_else(|| "Not reported".into()),
+                                .unwrap_or_else(|| "No confirmed limit".into()),
                         ),
                     )
                     .into_any_element(),

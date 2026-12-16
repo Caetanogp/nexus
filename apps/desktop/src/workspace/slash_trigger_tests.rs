@@ -111,3 +111,39 @@ fn the_code_list_landing_runs_the_queue(cx: &mut TestAppContext) {
         assert_eq!(queued(workspace), 0, "the landing ran the queue");
     });
 }
+
+#[gpui_kit::test]
+fn compaction_holds_later_commands_even_before_the_running_status_arrives(cx: &mut TestAppContext) {
+    let workspace = fixture(cx);
+    workspace.update(cx, |workspace, cx| {
+        workspace.projects[0].sessions[0].status = Status::Idle;
+        let View::Code(view) = &mut workspace.view else {
+            unreachable!()
+        };
+        assert!(view.compaction.begin(None));
+        workspace.composer.set_note(Some(super::NATIVE_BUSY.into()), cx);
+        workspace.clear_slash_refusal(false, cx);
+        assert!(workspace.composer.state(cx).note.is_some());
+        assert!(!workspace.command_due());
+        let View::Code(view) = &mut workspace.view else {
+            unreachable!()
+        };
+        view.compaction.finish(Ok(()));
+        workspace.clear_slash_refusal(false, cx);
+        assert!(workspace.command_due());
+        assert!(workspace.composer.state(cx).note.is_none());
+    });
+}
+
+#[gpui_kit::test]
+fn editing_clears_only_the_stale_command_refusal(cx: &mut TestAppContext) {
+    let workspace = fixture(cx);
+    workspace.update(cx, |workspace, cx| {
+        workspace.composer.set_note(Some(super::COMPACT_UNAVAILABLE.into()), cx);
+        workspace.clear_slash_refusal(true, cx);
+        assert!(workspace.composer.state(cx).note.is_none());
+        workspace.composer.set_note(Some("Upload failed".into()), cx);
+        workspace.clear_slash_refusal(true, cx);
+        assert_eq!(workspace.composer.state(cx).note.as_deref(), Some("Upload failed"));
+    });
+}

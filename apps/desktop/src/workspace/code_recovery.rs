@@ -227,6 +227,7 @@ impl Workspace {
                 this.probe_controlled_from(cx);
                 this.probe_plans_in_view(cx);
                 // A turn that ended with Nexus commands queued runs the first (`slash.rs`).
+                this.clear_slash_refusal(false, cx);
                 this.settle_due_command(cx);
                 if let Ok(archived_projects) = archived_projects {
                     this.code_list.archived_projects = archived_projects;

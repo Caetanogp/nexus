@@ -83,6 +83,13 @@ impl SlashState {
         slash_at(text, caret)
     }
 
+    /// Editing starts a fresh search. Keep the first hit visible even after scrolling through a longer list.
+    pub fn edited(&mut self) {
+        self.query.clear();
+        self.active = 0;
+        self.scroll.scroll_to_item(0);
+    }
+
     /// The highlighted row for `query`: another query starts again at the top.
     pub fn active_for(&self, query: &str, rows: usize) -> usize {
         if self.query == query {

@@ -467,11 +467,12 @@ impl CodeReader {
         };
         let (archived, active): (Vec<_>, Vec<_>) = threads
             .into_iter()
-            .map(|record| live(record.summary))
+            .map(|record| record.summary)
             .partition(|thread| thread.archived);
         let mut archived: Vec<_> = archived
             .into_iter()
             .filter(|thread| !thread.side_chat)
+            .map(live)
             .map(CodeSession::of)
             .collect();
         archived.sort_by(list_order);
@@ -704,10 +705,12 @@ pub fn group(
 ) -> Vec<CodeProject> {
     let mut sessions: HashMap<String, Vec<CodeSession>> = HashMap::new();
     let mut sides: HashMap<String, Vec<SideChatActivity>> = HashMap::new();
-    for thread in threads {
+    for mut thread in threads {
         if thread.archived {
             continue;
         }
+        // Remote summaries already carry their own capabilities. Only local rows come from the store.
+        let compact = machine.is_none() && crate::live_fields::apply(&mut thread);
         if thread.side_chat {
             if let Some(parent) = thread.source_thread_id.as_deref() {
                 sides
@@ -718,6 +721,7 @@ pub fn group(
             continue;
         }
         let mut session = CodeSession::of(thread);
+        session.compact |= compact;
         session.machine = machine.map(str::to_string);
         sessions.entry(session.project_id.clone()).or_default().push(session);
     }

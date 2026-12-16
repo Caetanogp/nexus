@@ -137,6 +137,8 @@ impl Workspace {
             // The window's subscription keeps the draft first (`Workspace::new`).
             ComposerEvent::Edited => {
                 self.chat_skills_typed(cx);
+                self.clear_slash_refusal(true, cx);
+                self.slash.edited();
                 self.slash_recent_typed(cx);
                 // A sleeping cloud machine starts waking at the first key, before the message is sent.
                 let typed = !self.composer.state(cx).empty;

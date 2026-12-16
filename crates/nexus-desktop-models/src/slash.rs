@@ -2,6 +2,8 @@
 //! the "/" word being typed, what a sent "/" message does, and the commands queued behind a running turn. The menu
 //! that lists them and the commands' effects are the app's (`workspace/slash.rs`).
 
+use std::collections::HashSet;
+
 use nexus_workbench::event::SessionAgent;
 
 use crate::mention_text::MentionQuery;
@@ -84,12 +86,15 @@ pub fn enqueue(queue: &mut Vec<QueuedCommand>, action: Action, instructions: Opt
     });
 }
 
+pub const COMPACT_UNAVAILABLE: &str = "Resume an agent that supports compaction.";
+pub const NATIVE_BUSY: &str = "Send this command when the turn ends.";
+
 /// An open session's rules over its commands: `/compact` runs only where the agent reported compaction. A turn that
 /// runs refuses none of `Action::waits_for_turn`'s commands: they queue.
 pub fn session_rules(commands: &mut [SlashCommand], compact: bool) {
     for command in commands {
-        if command.action == Some(Action::Compact) && !compact {
-            command.reason = Some("This process or host has not reported compaction support. Resume the agent first.");
+        if command.action == Some(Action::Compact) {
+            command.reason = (!compact).then_some(COMPACT_UNAVAILABLE);
         }
     }
 }
@@ -145,13 +150,21 @@ pub fn rows_for(slash: &SlashAt, mut commands: Vec<SlashCommand>) -> Vec<SlashCo
         for command in &mut commands {
             command.reason = None;
         }
+    } else {
+        // A pick only fills the draft. Submission still checks the original list against the current turn.
+        for command in &mut commands {
+            if command.reason == Some(NATIVE_BUSY) {
+                command.hint = "Send when idle".into();
+                command.reason = None;
+            }
+        }
     }
     match_commands(commands, &slash.at.query)
 }
 
 /// The agent's commands that a Nexus command of the same name replaces: the menu lists only Nexus's, with no
 /// `agent:` alias. Any other clash keeps the agent's command as `agent:<name>`.
-pub const REPLACED: [&str; 1] = ["rename"];
+pub const REPLACED: [&str; 2] = ["rename", "compact"];
 
 /// The word typed after a leading "/" (`slashQuery`), lowercase, or None when the text is not a bare slash command in
 /// progress: a space, a second line or any other character closes the menu.
@@ -216,32 +229,34 @@ pub fn slash_commands(agent: SessionAgent, reported: Option<&[String]>, busy: bo
     if harness.session_features().native_commands.is_none() {
         return commands;
     }
-    let mut used: Vec<String> = commands.iter().map(|command| command.name.to_lowercase()).collect();
-    let reserved = used.clone();
-    let mut seen: Vec<&String> = Vec::new();
+    let reserved: HashSet<_> = UI_COMMANDS.iter().map(|(_, name, _)| *name).collect();
+    let mut used = HashSet::new();
     for name in reported.unwrap_or_default() {
-        let valid = !name.is_empty()
-            && !name.starts_with("__")
-            && name
-                .chars()
-                .all(|c| c.is_alphanumeric() || c == '_' || c == ':' || c == '-');
-        if !valid || seen.contains(&name) || REPLACED.contains(&name.to_lowercase().as_str()) {
+        let key = name.to_lowercase();
+        if name.is_empty()
+            || name.starts_with("__")
+            || !name.chars().all(command_char)
+            || REPLACED.contains(&key.as_str())
+            || !used.insert(key.clone())
+        {
             continue;
         }
-        seen.push(name);
         let mut alias = name.clone();
-        if reserved.contains(&name.to_lowercase()) {
+        if reserved.contains(key.as_str()) {
             alias = format!("agent:{name}");
-            while used.contains(&alias.to_lowercase()) {
+            while !used.insert(alias.to_lowercase()) {
                 alias = format!("agent:{alias}");
             }
         }
-        used.push(alias.to_lowercase());
         commands.push(SlashCommand {
             name: alias,
-            hint: format!("{} command: /{name}", harness.label()),
+            hint: if key == "autocompact" {
+                "Set token limit".into()
+            } else {
+                format!("{} command: /{name}", harness.label())
+            },
             action: None,
-            reason: busy.then_some("Wait for the current turn before running a Claude Code command."),
+            reason: busy.then_some(NATIVE_BUSY),
         });
     }
     commands
@@ -257,13 +272,25 @@ pub fn no_session(mut commands: Vec<SlashCommand>) -> Vec<SlashCommand> {
     commands
 }
 
-/// The commands whose names hold `query` (`matchCommands`): those that start with it first, then the rest.
+/// Exact matches win Enter, then prefixes, then other matches. Keep discovery order within each group.
 pub fn match_commands(commands: Vec<SlashCommand>, query: &str) -> Vec<SlashCommand> {
-    let (starts, rest): (Vec<_>, Vec<_>) = commands
-        .into_iter()
-        .filter(|command| command.name.to_lowercase().contains(query))
-        .partition(|command| command.name.to_lowercase().starts_with(query));
-    starts.into_iter().chain(rest).collect()
+    if query.is_empty() {
+        return commands;
+    }
+    let (mut exact, mut starts, mut rest) = (Vec::new(), Vec::new(), Vec::new());
+    for command in commands {
+        let name = command.name.to_lowercase();
+        if name == query {
+            exact.push(command);
+        } else if name.starts_with(query) {
+            starts.push(command);
+        } else if name.contains(query) {
+            rest.push(command);
+        }
+    }
+    exact.extend(starts);
+    exact.extend(rest);
+    exact
 }
 
 /// What a message sent from the composer does (`commandSubmission`), for a Nexus command or a disabled one. Anything
@@ -299,5 +326,43 @@ pub fn submission(text: &str, commands: &[SlashCommand]) -> Submission {
         )),
         Some(action) => Submission::Action(action),
         None => Submission::Text,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn compact_has_one_route_and_autocompact_remains_a_native_command() {
+        let names = ["autocompact".into(), "compact".into()];
+        let mut commands = slash_commands(SessionAgent::Claude, Some(&names), false);
+        session_rules(&mut commands, true);
+        assert_eq!(submission("/compact", &commands), Submission::Action(Action::Compact));
+        assert_eq!(submission("/autocompact 400k", &commands), Submission::Text);
+        let rows = match_commands(commands, "comp");
+        assert_eq!(
+            rows.iter().map(|row| row.name.as_str()).collect::<Vec<_>>(),
+            ["compact", "autocompact"]
+        );
+    }
+
+    #[test]
+    fn a_busy_turn_allows_completion_but_keeps_the_native_command_in_the_draft() {
+        let names = ["autocompact".into()];
+        let busy = slash_commands(SessionAgent::Claude, Some(&names), true);
+        let rows = rows_for(&slash_at("/autocom", 8).unwrap(), busy.clone());
+        assert_eq!(rows[0].name, "autocompact");
+        assert!(rows[0].reason.is_none());
+        assert!(matches!(submission("/autocompact 400k", &busy), Submission::Refused(_)));
+        let idle = slash_commands(SessionAgent::Claude, Some(&names), false);
+        assert_eq!(submission("/autocompact 400k", &idle), Submission::Text);
+    }
+
+    #[test]
+    fn an_exact_skill_precedes_longer_prefix_matches() {
+        let names = ["review-all".into(), "review".into()];
+        let rows = match_commands(slash_commands(SessionAgent::Claude, Some(&names), false), "review");
+        assert_eq!(rows[0].name, "review");
     }
 }

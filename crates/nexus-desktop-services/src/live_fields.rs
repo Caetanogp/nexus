@@ -11,7 +11,7 @@
 use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
 
-use nexus_workbench::event::{LiveFields, ThreadSummary};
+use nexus_workbench::event::{LiveFields, SessionAgent, ThreadSummary};
 
 /// The live fields of each session, with the push that set them: a [`seed`] read before a later push never
 /// overwrites it.
@@ -24,7 +24,29 @@ pub struct Live {
 struct Entries {
     /// Counts the pushes and the seeds, in order.
     clock: u64,
-    by_thread: HashMap<String, (u64, LiveFields)>,
+    by_thread: HashMap<String, Entry>,
+}
+
+struct Entry {
+    at: u64,
+    fields: LiveFields,
+    // Keep only the compaction signal. Restoring capabilities on a stored summary would also mark it live
+    // and expose unrelated process controls. A switch must not inherit the previous agent's support.
+    compact: Option<SessionAgent>,
+}
+
+impl Entry {
+    fn new(at: u64, thread: &ThreadSummary) -> Self {
+        Self {
+            at,
+            fields: thread.take_live(),
+            compact: thread
+                .capabilities
+                .as_ref()
+                .filter(|caps| caps.compact)
+                .map(|_| thread.agent),
+        }
+    }
 }
 
 impl Live {
@@ -37,7 +59,7 @@ impl Live {
         let mut entries = self.lock();
         entries.clock += 1;
         let at = entries.clock;
-        entries.by_thread.insert(thread.id.clone(), (at, thread.take_live()));
+        entries.by_thread.insert(thread.id.clone(), Entry::new(at, thread));
     }
 
     /// The point a [`Live::seed`] read starts from: pushes after it win over what it read.
@@ -51,18 +73,22 @@ impl Live {
     pub fn seed(&self, mark: u64, threads: impl IntoIterator<Item = ThreadSummary>) {
         let mut entries = self.lock();
         for thread in threads {
-            let pushed_since = entries.by_thread.get(&thread.id).is_some_and(|(at, _)| *at > mark);
+            let pushed_since = entries.by_thread.get(&thread.id).is_some_and(|entry| entry.at > mark);
             if !pushed_since {
-                entries.by_thread.insert(thread.id.clone(), (mark, thread.take_live()));
+                entries.by_thread.insert(thread.id.clone(), Entry::new(mark, &thread));
             }
         }
     }
 
     /// Puts the session's live fields back on a summary read from the store. None known: it stays as stored.
-    pub fn apply(&self, thread: &mut ThreadSummary) {
-        if let Some((_, live)) = self.lock().by_thread.get(&thread.id) {
-            thread.with_live(live);
-        }
+    /// Returns whether this agent reported manual compaction for the session list.
+    pub fn apply(&self, thread: &mut ThreadSummary) -> bool {
+        let entries = self.lock();
+        let Some(entry) = entries.by_thread.get(&thread.id) else {
+            return false;
+        };
+        thread.with_live(&entry.fields);
+        entry.compact == Some(thread.agent)
     }
 
     /// Drops every session's live fields.
@@ -92,8 +118,8 @@ pub fn seed(mark: u64, threads: impl IntoIterator<Item = ThreadSummary>) {
 }
 
 /// [`Live::apply`] on this app's sessions: every summary read from the store goes through it.
-pub fn apply(thread: &mut ThreadSummary) {
-    held().apply(thread);
+pub fn apply(thread: &mut ThreadSummary) -> bool {
+    held().apply(thread)
 }
 
 /// [`Live::forget`] on this app's sessions: the window leaves its organization (`leave_org`).
@@ -123,6 +149,27 @@ mod tests {
             started_at: Some(1),
         }];
         thread
+    }
+
+    #[test]
+    fn compact_support_belongs_to_the_live_agent_and_a_newer_push_wins() {
+        let live = Live::default();
+        let mut read = summary("compact");
+        let mut pushed = read.clone();
+        pushed.capabilities = Some(Box::new(nexus_workbench::event::AgentCapabilities {
+            compact: true,
+            ..Default::default()
+        }));
+        live.seed(live.mark(), [pushed.clone()]);
+        assert!(live.apply(&mut read));
+        assert!(read.capabilities.is_none());
+        let mut other = read.clone();
+        other.agent = SessionAgent::Codex;
+        assert!(!live.apply(&mut other));
+        let mark = live.mark();
+        live.noted(&read);
+        live.seed(mark, [pushed]);
+        assert!(!live.apply(&mut read));
     }
 
     #[test]
