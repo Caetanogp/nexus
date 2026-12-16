@@ -16,6 +16,7 @@
 #   NEXUS_CLI_URL      optional: where to download it (default: the stable release of NEXUS_CLI_VERSION)
 #   STAGE              one of: host agents browser build finish. cloud-image.sh runs them in this order, one command
 #                      each, because boat ends a command after 10 minutes at most.
+#   SYSTEM_ROOT        optional: where the system's / is, for a test (default: the real root)
 #
 # boat's base image already has ffmpeg, Chrome, Node.js, gh, rg and jq (docs.boat.dev/machines/tools): this installs
 # none of them.
@@ -223,7 +224,62 @@ sudo -n apt-get clean
 log "build packages installed"
 }
 
+# The system journal outlives a reboot, capped, and each boot says how the one before it ended
+# (`journalctl -t nexus-boot`), so whoever debugs a machine that restarted can read why. Each boot of a cloud machine
+# has a new machine id, and `journalctl --list-boots` reads only the current one's: read past boots with
+# `journalctl -D /var/log/journal`. journald is not restarted here, so the builder's own log stays out of the image.
+system_logs() {
+sys="${SYSTEM_ROOT:-}"
+sudo -n mkdir -p "$sys/etc/systemd/journald.conf.d" "$sys/etc/systemd/system/multi-user.target.wants" \
+  "$sys/usr/local/libexec"
+sudo -n tee "$sys/etc/systemd/journald.conf.d/nexus.conf" >/dev/null <<'CONF'
+# Written by Nexus (nexus-cloud image). Kept across boots, never more than 500 MB, never the disk's last 2 GB.
+[Journal]
+Storage=persistent
+SystemMaxUse=500M
+SystemKeepFree=2G
+CONF
+sudo -n tee "$sys/usr/local/libexec/nexus-boot-cause" >/dev/null <<'CAUSE'
+#!/bin/sh
+# Written by Nexus (nexus-cloud image). At boot: how the previous boot ended, its OOM kills and full-disk errors.
+prev="$(journalctl -D /var/log/journal --list-boots -q --no-pager 2>/dev/null | awk '$1 == "-1" { print $2 }')"
+if [ -z "$prev" ]; then echo "no previous boot in the journal"; exit 0; fi
+case "$(journalctl -D /var/log/journal -b "$prev" -q --no-pager -o cat -n 400 2>/dev/null)" in
+  *"reboot.target"*) how="a clean reboot" ;;
+  *"poweroff.target"*) how="a clean power-off (a machine stop)" ;;
+  *"shutdown.target"*) how="a clean shutdown" ;;
+  *) how="no clean shutdown (a crash, a kernel panic or a hard reset)" ;;
+esac
+echo "the previous boot ($prev) ended with $how"
+journalctl -D /var/log/journal -b "$prev" -q --no-pager -o short-iso 2>/dev/null \
+  | grep -E -i 'out of memory: kill|invoked oom-killer|oom-kill:|systemd-oomd\[[0-9]+\]: killed' | tail -n 5 \
+  | sed 's/^/oom: /'
+full="$(journalctl -D /var/log/journal -b "$prev" -q --no-pager -o cat 2>/dev/null | grep -c 'No space left on device')"
+[ "$full" -eq 0 ] || echo "the disk was full: $full lines say 'No space left on device'"
+echo "disk now: $(df -P / | awk 'NR == 2 { print $5 " used, " $4 " KiB free" }')"
+CAUSE
+sudo -n chmod 755 "$sys/usr/local/libexec/nexus-boot-cause"
+sudo -n tee "$sys/etc/systemd/system/nexus-boot-cause.service" >/dev/null <<'UNIT'
+[Unit]
+Description=Nexus: say how the previous boot ended
+After=systemd-journal-flush.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/libexec/nexus-boot-cause
+SyslogIdentifier=nexus-boot
+
+[Install]
+WantedBy=multi-user.target
+UNIT
+sudo -n ln -sf /etc/systemd/system/nexus-boot-cause.service \
+  "$sys/etc/systemd/system/multi-user.target.wants/nexus-boot-cause.service"
+log "journal kept across boots; nexus-boot-cause enabled"
+}
+
 stage_finish() {
+system_logs
+
 # 6. boat's pre-stop hook: stop the host cleanly before the disk is saved (the same as link.rs writes at connect).
 mkdir -p "$HOME/.boat"
 cat > "$HOME/.boat/pre-stop" <<'HOOK'

@@ -76,6 +76,8 @@ esac"#
         exec_env: vec![
             ("HOME".into(), home.display().to_string()),
             ("PATH".into(), format!("{}:/usr/bin:/bin", bin.display())),
+            // The system files go here, not into this computer's /etc.
+            ("SYSTEM_ROOT".into(), dir.join("root").display().to_string()),
         ],
         ..Config::default()
     })
@@ -281,6 +283,18 @@ async fn builds_the_image_saves_it_twice_keeps_three_versions_and_deletes_every_
     );
     assert!(!home.join(".nexus/factory/config.json").exists(), "no Nexus sign-in");
     assert!(home.join(".boat/pre-stop").is_file());
+    // The journal kept across boots, and the unit that says at boot how the last one ended.
+    let root = dir.path().join("root");
+    let journald = std::fs::read_to_string(root.join("etc/systemd/journald.conf.d/nexus.conf")).unwrap_or_default();
+    assert!(
+        journald.contains("Storage=persistent") && journald.contains("SystemMaxUse="),
+        "{journald}"
+    );
+    assert!(root.join("usr/local/libexec/nexus-boot-cause").is_file());
+    assert!(
+        root.join("etc/systemd/system/multi-user.target.wants/nexus-boot-cause.service")
+            .is_symlink()
+    );
     assert!(
         std::fs::read_to_string(home.join(".boatignore"))
             .unwrap_or_default()
@@ -862,4 +876,84 @@ async fn nothing_is_built_when_no_input_changed_unless_forced() {
     .await;
     assert!(forced.status.success(), "{}", text(&forced));
     assert_eq!(creates(&fake), 4);
+}
+
+/// The finish stage, run alone into `dir`'s `root`: the boot script it writes.
+fn boot_cause_script(dir: &Path) -> PathBuf {
+    let bin = dir.join("bin");
+    script(&bin.join("sudo"), "[ \"$1\" = -n ] && shift; exec \"$@\"");
+    let install = Path::new(env!("CARGO_MANIFEST_DIR")).join("scripts/cloud-image-install.sh");
+    let home = dir.join("home");
+    std::fs::create_dir_all(&home).unwrap_or_else(|e| panic!("{e}"));
+    let output = nexus_workbench::process::command("sh")
+        .arg(&install)
+        .env_clear()
+        .env("PATH", format!("{}:/usr/bin:/bin", bin.display()))
+        .env("HOME", &home)
+        .env("SYSTEM_ROOT", dir.join("root"))
+        .env("STAGE", "finish")
+        .env("HOST_DIR", "slug")
+        .env("CLAUDE_CODE_VERSION", "1")
+        .env("CODEX_VERSION", "1")
+        .env("OPENCODE_VERSION", "1")
+        .env("PLAYWRIGHT_MCP", "@playwright/mcp@1")
+        .env("UV_VERSION", "1")
+        .env("NEXUS_CLI_VERSION", "1")
+        .output()
+        .unwrap_or_else(|e| panic!("{e}"));
+    let made = dir.join("root/usr/local/libexec/nexus-boot-cause");
+    assert!(made.is_file(), "{}", text(&output));
+    made
+}
+
+/// What the boot script says when the previous boot's journal is `journal`.
+fn boot_cause(dir: &Path, cause: &Path, journal: &str) -> String {
+    let bin = dir.join("bin");
+    std::fs::write(dir.join("journal"), journal).unwrap_or_else(|e| panic!("{e}"));
+    let j = dir.join("journal");
+    script(
+        &bin.join("journalctl"),
+        &format!(
+            "case \"$*\" in *--list-boots*) printf ' -1 aaa first last\\n  0 bbb first last\\n' ;; *'-b aaa'*) cat '{}' ;; esac",
+            j.display()
+        ),
+    );
+    script(
+        &bin.join("df"),
+        "printf 'Filesystem 1024-blocks Used Available Capacity Mounted\\n/dev/vda1 100 100 0 100%% /\\n'",
+    );
+    let output = nexus_workbench::process::command("sh")
+        .arg(cause)
+        .env_clear()
+        .env("PATH", format!("{}:/usr/bin:/bin", bin.display()))
+        .output()
+        .unwrap_or_else(|e| panic!("{e}"));
+    assert!(output.status.success(), "{}", text(&output));
+    String::from_utf8_lossy(&output.stdout).into_owned()
+}
+
+#[test]
+fn the_boot_script_says_how_the_previous_boot_ended() {
+    let dir = Scratch::new("image-boot-cause");
+    let cause = boot_cause_script(dir.path());
+    let said = |journal: &str| boot_cause(dir.path(), &cause, journal);
+    assert!(said("Reached target reboot.target - System Reboot.\n").contains("ended with a clean reboot"));
+    let stop = said("Reached target poweroff.target - System Power Off.\n");
+    assert!(stop.contains("a clean power-off (a machine stop)"), "{stop}");
+    assert!(!stop.contains("oom:") && !stop.contains("disk was full"), "{stop}");
+    let crash = said(
+        "kernel: cc1plus invoked oom-killer: gfp_mask=0x140cca\n\
+         kernel: Out of memory: Killed process 4242 (cc1plus)\n\
+         a [memory-cage] line that names OOM but kills nothing\n\
+         write: No space left on device\n\
+         write: No space left on device\n",
+    );
+    assert!(crash.contains("no clean shutdown"), "{crash}");
+    assert!(
+        crash.contains("oom: kernel: Out of memory: Killed process 4242"),
+        "{crash}"
+    );
+    assert_eq!(crash.matches("oom: ").count(), 2, "{crash}");
+    assert!(crash.contains("the disk was full: 2 lines"), "{crash}");
+    assert!(crash.contains("disk now: 100% used, 0 KiB free"), "{crash}");
 }
