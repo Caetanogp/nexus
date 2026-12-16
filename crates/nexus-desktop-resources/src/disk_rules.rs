@@ -228,34 +228,115 @@ pub enum DiskSort {
     #[default]
     Size,
     BuildOutput,
+    LastActive,
     Name,
 }
 
 impl DiskSort {
-    pub const ALL: [DiskSort; 3] = [DiskSort::Size, DiskSort::BuildOutput, DiskSort::Name];
+    pub const ALL: [DiskSort; 4] = [
+        DiskSort::Size,
+        DiskSort::BuildOutput,
+        DiskSort::LastActive,
+        DiskSort::Name,
+    ];
 
     pub fn label(self) -> &'static str {
         match self {
             DiskSort::Size => "Size",
             DiskSort::BuildOutput => "Build output",
+            DiskSort::LastActive => "Last active",
             DiskSort::Name => "Name",
         }
     }
 }
 
-/// How two rows compare in `sort`'s order: the largest first, a row still measuring last in name order.
+/// How two rows compare in `sort`'s order: the largest (or newest) first, a row with no number last in name order.
 fn compare(a: &WorktreeRow, b: &WorktreeRow, sort: DiskSort) -> std::cmp::Ordering {
-    let key = |row: &WorktreeRow| -> Option<u64> {
+    let key = |row: &WorktreeRow| -> Option<i64> {
+        if sort == DiskSort::LastActive {
+            return row.listed.updated_at;
+        }
         let size = row.size.as_ref()?;
-        Some(match sort {
+        let bytes = match sort {
             DiskSort::BuildOutput => size.output_total(),
             _ => size.total(),
-        })
+        };
+        Some(i64::try_from(bytes).unwrap_or(i64::MAX))
     };
     match sort {
         DiskSort::Name => name(a).cmp(&name(b)),
         _ => key(b).cmp(&key(a)).then_with(|| name(a).cmp(&name(b))),
     }
+}
+
+/// The Disk list's filter (board T1 of the toolbar design): what can go, what stays, worktrees with no session.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum DiskFilter {
+    #[default]
+    All,
+    /// Removing loses nothing: merged, pushed or already gone.
+    CanGo,
+    /// In use, uncommitted or unpushed.
+    Kept,
+    /// No session's: an orphan.
+    NoSession,
+}
+
+impl DiskFilter {
+    pub const ALL: [DiskFilter; 4] = [
+        DiskFilter::All,
+        DiskFilter::CanGo,
+        DiskFilter::Kept,
+        DiskFilter::NoSession,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            DiskFilter::All => "All",
+            DiskFilter::CanGo => "Can go",
+            DiskFilter::Kept => "Kept",
+            DiskFilter::NoSession => "No session",
+        }
+    }
+
+    /// A row still being checked is kept only by All: whether it can go is not known yet.
+    pub fn keeps(self, row: &WorktreeRow) -> bool {
+        match self {
+            DiskFilter::All => true,
+            DiskFilter::CanGo => row.can_go.is_some_and(CanGo::can_go),
+            DiskFilter::Kept => row.can_go.is_some_and(|can_go| !can_go.can_go()),
+            DiskFilter::NoSession => row.listed.thread_id.is_none(),
+        }
+    }
+}
+
+/// How many rows each filter keeps, over every row: the find text does not change them, as on the Sessions tab.
+pub fn filter_counts<'a>(rows: impl IntoIterator<Item = &'a WorktreeRow>) -> [usize; 4] {
+    let mut counts = [0; 4];
+    for row in rows {
+        for (ix, filter) in DiskFilter::ALL.into_iter().enumerate() {
+            counts[ix] += usize::from(filter.keeps(row));
+        }
+    }
+    counts
+}
+
+/// The row holds `find` (already trimmed and lowercased) in its name, branch, folder or session title. Empty matches.
+pub fn matches(row: &WorktreeRow, session_title: Option<&str>, find: &str) -> bool {
+    if find.is_empty() {
+        return true;
+    }
+    let name = name(row);
+    [
+        Some(name.as_str()),
+        row.listed.branch.as_deref(),
+        Some(row.listed.path.as_str()),
+        session_title,
+        row.listed.title.as_deref(),
+    ]
+    .into_iter()
+    .flatten()
+    .any(|text| text.to_lowercase().contains(find))
 }
 
 /// The rows in `sort`'s order: the largest first, a row still measuring last.

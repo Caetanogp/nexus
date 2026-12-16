@@ -223,3 +223,49 @@ fn sorts_by_size_output_or_name_with_unmeasured_rows_last() {
     sort_rows(&mut rows, DiskSort::Name);
     assert_eq!(name(&rows[0]), "nexus/arch");
 }
+
+#[test]
+fn last_active_sorts_newest_first_with_unknown_times_last() {
+    let mut rows = rows();
+    rows[0].listed.updated_at = Some(10);
+    rows[3].listed.updated_at = Some(30);
+    rows[6].listed.updated_at = Some(20);
+    sort_rows(&mut rows, DiskSort::LastActive);
+    let order: Vec<&str> = rows.iter().map(|row| row.listed.path.as_str()).collect();
+    // Then the rows with no time, by name.
+    assert_eq!(order, ["arch", "unpushed", "live", "dirty", "fresh", "idle", "orphan"]);
+    assert_eq!(DiskSort::LastActive.label(), "Last active");
+}
+
+#[test]
+fn filters_keep_what_can_go_what_stays_and_orphans() {
+    let mut rows = rows();
+    // A row still being checked: only All keeps it.
+    rows[1].can_go = None;
+    let paths = |filter: DiskFilter| -> Vec<&str> {
+        rows.iter()
+            .filter(|row| filter.keeps(row))
+            .map(|row| row.listed.path.as_str())
+            .collect()
+    };
+    assert_eq!(paths(DiskFilter::All).len(), 7);
+    assert_eq!(paths(DiskFilter::CanGo), ["fresh", "arch", "orphan"]);
+    assert_eq!(paths(DiskFilter::Kept), ["live", "dirty", "unpushed"]);
+    assert_eq!(paths(DiskFilter::NoSession), ["orphan", "unpushed"]);
+    assert_eq!(filter_counts(&rows), [7, 3, 3, 2]);
+}
+
+#[test]
+fn find_matches_name_branch_folder_and_session_title_in_any_case() {
+    let mut row = rows().remove(0);
+    row.listed.path = "/home/me/nexus-worktrees/nexus/k3f9".into();
+    row.listed.branch = Some("nexus/k3f9".into());
+    assert!(matches(&row, None, ""));
+    assert!(matches(&row, None, "k3f9"));
+    assert!(matches(&row, None, "nexus-worktrees"));
+    assert!(matches(&row, Some("Session Start Timing"), "start timing"));
+    assert!(!matches(&row, Some("Session start timing"), "bots"));
+    // The listed title counts when the session is not loaded.
+    row.listed.title = Some("Bots contract gaps".into());
+    assert!(matches(&row, None, "bots"));
+}

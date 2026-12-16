@@ -1,19 +1,22 @@
 //! The Disk tab (boards D1 and D3): what Nexus keeps on this disk, what is safe to free now, and each worktree with
 //! whether it can go. The numbers come from [`crate::disk_rules`]; what a confirmation does from [`crate::free_plan`].
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::rc::Rc;
 use std::time::Instant;
 
 use gpui_kit::assets::IconName as Lucide;
+use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::*;
-use gpui_kit::{AnyElement, App, Context, ElementId, FontWeight, Hsla, SharedString, Window, div, px};
+use gpui_kit::{
+    AnyElement, App, Context, ElementId, Entity, FontWeight, Hsla, SharedString, Subscription, Window, div, px,
+};
 use nexus_desktop_ui::buttons::glyph;
 use nexus_desktop_ui::format::disk_size;
 use nexus_desktop_ui::palette::Palette;
 
-use crate::disk_rules::{self, SafeToFree, WorktreeRow};
+use crate::disk_rules::{self, DiskFilter, SafeToFree, WorktreeRow};
 use crate::free_plan::{self, Plan, Which};
 use crate::leaving::Leaving;
 use crate::page::ResourcesPage;
@@ -21,9 +24,19 @@ use crate::page_motion;
 use crate::status::{LoadStatus, TabCount, placeholder};
 use crate::widgets::empty_state;
 
-/// The tab's own state: the sort menu, the open ⋯ menu and the picked worktrees. The sort is the scan's.
-#[derive(Clone, Debug, Default)]
+/// The tab's own state: the filter, find, the sort menu, the open ⋯ menu and the picked worktrees. The sort is the
+/// scan's.
+#[derive(Default)]
 pub struct DiskUi {
+    pub filter: DiskFilter,
+    pub find: Option<Entity<InputState>>,
+    /// The find field's text as typed.
+    pub find_text: String,
+    pub(crate) _find_changed: Option<Subscription>,
+    /// How many worktrees each filter keeps, over every row (the find text does not change them).
+    pub counts: [usize; 4],
+    /// The shown rows' paths, in order, as last computed: the header box picks over them.
+    pub shown: Vec<String>,
     pub sort_open: bool,
     /// The worktree, by path, whose ⋯ menu is open.
     pub menu: Option<String>,
@@ -91,15 +104,48 @@ impl ResourcesPage {
         free_plan::suggestions(disk.rows(), disk.safe(), which)
     }
 
-    pub(crate) fn render_disk(&mut self, palette: Palette, _: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    fn ensure_disk_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.disk_ui.find.is_some() {
+            return;
+        }
+        let find = cx.new(|cx| InputState::new(window, cx).placeholder("Find a worktree"));
+        let changed = cx.subscribe(&find, |this, find, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::Change) {
+                this.disk_ui.find_text = find.read(cx).value().to_string();
+                cx.notify();
+            }
+        });
+        self.disk_ui.find = Some(find);
+        self.disk_ui._find_changed = Some(changed);
+    }
+
+    /// ✕ in the field, Esc, or "Show all worktrees": empty the find field.
+    pub(crate) fn clear_disk_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.disk_ui.find_text.clear();
+        if let Some(find) = self.disk_ui.find.clone() {
+            find.update(cx, |state, cx| state.set_value("", window, cx));
+        }
+        cx.notify();
+    }
+
+    /// A filter segment: show only what it keeps.
+    pub(crate) fn set_disk_filter(&mut self, filter: DiskFilter, cx: &mut Context<Self>) {
+        self.disk_ui.filter = filter;
+        cx.notify();
+    }
+
+    pub(crate) fn render_disk(&mut self, palette: Palette, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        self.ensure_disk_find(window, cx);
         let disk = self.disk.read(cx);
         if !disk.listed() {
-            // The tab's frame, with faint bars where the numbers will land (board DL0).
+            // The tab's frame, with faint bars where the numbers will land (board DL0). The toolbar already works, its
+            // segments without numbers (board T6).
+            let toolbar = self.render_disk_toolbar(None, palette, cx).into_any_element();
             return v_flex()
                 .debug_selector(|| "resources-disk-loading".into())
                 .gap(px(28.))
                 .child(breakdown_frame(palette))
-                .child(crate::disk_list::worktrees_frame(palette))
+                .child(crate::disk_list::worktrees_frame(toolbar, palette))
                 .into_any_element();
         }
         if disk.rows().is_empty() {
@@ -111,14 +157,37 @@ impl ResourcesPage {
             )
             .into_any_element();
         }
-        // A removed worktree fades and folds; a new sort redraws the list at once. While measuring, the order holds.
-        // The list is handed over only when it changed, or while a row is still leaving.
-        let view = format!("{:?}", disk.sort());
+        let disk = self.disk.read(cx);
+        // A removed worktree fades and folds; a new sort, filter or find redraws the list at once. While measuring, the
+        // order holds. The list is handed over only when it changed, or while a row is still leaving.
+        let ui = &self.disk_ui;
+        let view = format!("{:?}|{:?}|{}", disk.sort(), ui.filter, ui.find_text);
         let key = (disk.revision(), view);
         let now = cx.background_executor().now();
         if self.disk_ui.drawn.as_ref() != Some(&key) || self.disk_ui.settle_until.is_some() {
-            let keyed = disk.sorted().to_vec();
-            if self.disk_ui.leaving.update(&key.1, keyed, now, !cx.reduce_motion()) {
+            let find = self.disk_ui.find_text.trim().to_lowercase();
+            let filter = self.disk_ui.filter;
+            let titles: HashMap<&str, &str> = self
+                .sessions
+                .iter()
+                .map(|session| (session.id.as_str(), session.title.as_str()))
+                .collect();
+            let keyed: Vec<(String, Rc<WorktreeRow>)> = disk
+                .sorted()
+                .iter()
+                .filter(|(_, row)| {
+                    let title = row.listed.thread_id.as_deref().and_then(|id| titles.get(id).copied());
+                    filter.keeps(row) && disk_rules::matches(row, title, &find)
+                })
+                .cloned()
+                .collect();
+            let ui = &mut self.disk_ui;
+            ui.counts = disk_rules::filter_counts(disk.rows());
+            ui.shown = keyed.iter().map(|(path, _)| path.clone()).collect();
+            // A pick the filter or find hides drops out, so Remove never takes a row the person can't see.
+            let shown: HashSet<&str> = ui.shown.iter().map(String::as_str).collect();
+            ui.picked.retain(|path| shown.contains(path.as_str()));
+            if ui.leaving.update(&key.1, keyed, now, !cx.reduce_motion()) {
                 self.disk_ui.settle_until = Some(now + crate::leaving::leave_time());
                 page_motion::after_leave(cx);
             } else if self.disk_ui.settle_until.is_some_and(|until| now >= until) {

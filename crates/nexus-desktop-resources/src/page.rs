@@ -428,13 +428,16 @@ impl Render for ResourcesPage {
             .key_context("ResourcesPage")
             .track_focus(&self.focus)
             // The free-disk dialog takes Enter and Esc first. Esc then closes the sheet, then clears the picked rows,
-            // as the bulk bar's ✕. ↑ ↓ move the sheet.
-            .on_key_down(cx.listener(|this, event: &gpui_kit::KeyDownEvent, _, cx| {
+            // as the bulk bar's ✕, then empties the Disk tab's find field. ↑ ↓ move the sheet.
+            .on_key_down(cx.listener(|this, event: &gpui_kit::KeyDownEvent, window, cx| {
                 match event.keystroke.key.as_str() {
                     "enter" if this.freeing.is_some() => this.run_free(cx),
                     "escape" if this.freeing.is_some() => this.cancel_free(cx),
                     "escape" if this.sheet.is_some() => this.close_sheet(cx),
                     "escape" if !this.sessions_ui.selection.is_empty() => this.clear_selection(cx),
+                    "escape" if this.tab == Tab::Disk && !this.disk_ui.find_text.is_empty() => {
+                        this.clear_disk_find(window, cx)
+                    }
                     "up" if this.sheet.is_some() => this.step_sheet(-1, cx),
                     "down" if this.sheet.is_some() => this.step_sheet(1, cx),
                     _ => return,

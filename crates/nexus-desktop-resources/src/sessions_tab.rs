@@ -10,7 +10,7 @@ use std::rc::Rc;
 pub use derived::Derived;
 
 use gpui_kit::assets::IconName as Lucide;
-use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{
@@ -33,7 +33,7 @@ use crate::session_list::{
     self, Figures, Filter, Inputs, Line, Measuring, Reading, Sort, State, memory_words as memory, percent,
 };
 use crate::status::{LoadStatus, StatusAction, TabCount, placeholder};
-use crate::widgets::empty_state;
+use crate::widgets::{self, empty_state};
 
 /// The footer under the list.
 pub const FOOTER: &str =
@@ -273,66 +273,22 @@ impl ResourcesPage {
         let ui = &self.sessions_ui;
         let counts = counts.map(|counts| counts.map(Some)).unwrap_or([None; 4]);
         let segments = Filter::ALL.into_iter().zip(counts).map(|(filter, n)| {
-            let on = ui.filter == filter;
-            h_flex()
-                .id(SharedString::from(format!("resources-filter-{}", filter.label())))
-                .debug_selector(move || format!("resources-filter-{}", filter.label()))
-                .h(px(26.))
-                .px(px(12.))
-                .gap(px(6.))
-                .rounded_full()
-                .text_size(px(12.5))
-                .cursor_pointer()
-                .text_color(if on { palette.foreground } else { palette.muted })
-                .when(on, |segment| {
-                    segment.bg(palette.selected).font_weight(FontWeight::MEDIUM)
-                })
-                .when(!on, |segment| {
-                    segment.hover(|style| style.text_color(palette.foreground))
-                })
-                .child(filter.label())
-                .when_some(n, |segment, n| {
-                    segment.child(
-                        div()
-                            .text_color(palette.faint)
-                            .font_weight(FontWeight::NORMAL)
-                            .child(n.to_string()),
-                    )
-                })
-                .on_click(cx.listener(move |this, _, _, cx| {
+            let id = format!("resources-filter-{}", filter.label());
+            widgets::segment(id, filter.label(), n, ui.filter == filter, palette).on_click(cx.listener(
+                move |this, _, _, cx| {
                     this.sessions_ui.filter = filter;
                     this.recompute_sessions(cx);
                     cx.notify();
-                }))
+                },
+            ))
         });
         h_flex()
             .gap(px(8.))
             .mb(px(12.))
-            .child(
-                h_flex()
-                    .p(px(2.))
-                    .gap(px(2.))
-                    .border_1()
-                    .border_color(palette.border)
-                    .rounded_full()
-                    .children(segments),
-            )
+            .child(widgets::segments(palette, segments))
             .child(div().flex_1())
-            .when_some(ui.find.clone(), |bar, find| {
-                bar.child(
-                    h_flex()
-                        .debug_selector(|| "resources-find".into())
-                        .h(px(30.))
-                        .w(px(200.))
-                        .px(px(10.))
-                        .gap(px(6.))
-                        .border_1()
-                        .border_color(palette.border)
-                        .rounded(px(radius::CONTROL))
-                        .text_size(px(12.5))
-                        .child(glyph(Lucide::Search, palette.icon))
-                        .child(div().flex_1().min_w(px(0.)).child(Input::new(&find).appearance(false))),
-                )
+            .when_some(ui.find.as_ref(), |bar, find| {
+                bar.child(widgets::find_field("resources-find", find, None, palette))
             })
             .child(self.render_sort(measuring, palette, cx))
     }
@@ -345,29 +301,15 @@ impl ResourcesPage {
         div()
             .relative()
             .child(
-                h_flex()
-                    .id("resources-sort")
-                    .debug_selector(|| "resources-sort".into())
-                    .h(px(30.))
-                    .px(px(10.))
-                    .gap(px(6.))
-                    .border_1()
-                    .border_color(palette.border)
-                    .rounded_full()
-                    .text_size(px(12.5))
-                    .cursor_pointer()
-                    .hover(|style| style.bg(palette.hover))
-                    .child(format!("Sort: {}", picked.label()))
-                    .child(glyph(Lucide::ChevronDown, palette.icon))
-                    .menu_trigger(
-                        open,
-                        cx,
-                        |this| this.sessions_ui.sort_open,
-                        |this, _, cx| {
-                            this.sessions_ui.sort_open = !this.sessions_ui.sort_open;
-                            cx.notify();
-                        },
-                    ),
+                widgets::sort_pill("resources-sort", picked.label(), palette).menu_trigger(
+                    open,
+                    cx,
+                    |this| this.sessions_ui.sort_open,
+                    |this, _, cx| {
+                        this.sessions_ui.sort_open = !this.sessions_ui.sort_open;
+                        cx.notify();
+                    },
+                ),
             )
             .when(open, |anchor| {
                 let rows = Sort::ALL.into_iter().map(|sort| {
