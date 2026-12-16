@@ -77,6 +77,30 @@ fn a_stale_socket_ends_the_wait() {
 }
 
 #[test]
+fn a_session_asks_as_a_client_of_its_own() {
+    assert_eq!(client_name(CLIENT, false), CLIENT);
+    assert_eq!(client_name(CLIENT, true), "nexus CLI in a session");
+    let long = "x".repeat(64);
+    let named = client_name(&long, true);
+    assert_eq!(named.chars().count(), 64);
+    assert!(named.ends_with(" in a session"));
+
+    let mut ctx = context();
+    assert!(!in_session(&ctx));
+    for name in ["NEXUS_SESSION_ID", "NEXUS_SESSION_SEND_TOKEN"] {
+        ctx.env.insert(name.into(), "x".into());
+        assert!(in_session(&ctx));
+        assert_eq!(
+            Desktop::new(&ctx, CLIENT).expect("desktop").client(),
+            "nexus CLI in a session"
+        );
+        ctx.env.insert(name.into(), String::new());
+        assert!(!in_session(&ctx));
+    }
+    std::fs::remove_dir_all(ctx.cwd).expect("clean up");
+}
+
+#[test]
 fn session_cli_refuses_person_actions_before_contacting_desktop() {
     for marker in ["NEXUS_SESSION_ID", "NEXUS_SESSION_SEND_TOKEN"] {
         let mut ctx = context();

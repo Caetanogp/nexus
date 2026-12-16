@@ -290,6 +290,14 @@ impl Host for GpuiOutside {
         (self.changed)();
     }
 
+    /// Whether `id` is one of the runner's sessions. When the list does not read, yes: the caller stays refused.
+    fn is_session(&self, id: &str) -> bool {
+        match self.runtime.block_on(self.api.sessions()) {
+            Ok((threads, _, _)) => threads.iter().any(|thread| thread.id == id),
+            Err(_) => true,
+        }
+    }
+
     fn call(&self, name: &str, args: &Map<String, Value>) -> Result<Value, String> {
         // Stopping spawns the escalation timer, which needs the runtime.
         if let Some(done) = self.runtime.block_on(tools::run(&self.api, name, args)) {

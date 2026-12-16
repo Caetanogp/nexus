@@ -9,7 +9,7 @@ use crate::error::{CliError, Error, Result};
 
 use super::{
     ACCESS_REFUSED, CALL_WAIT, CONNECT_WAIT, DESKTOP_UNAVAILABLE, NO_ACCESS, NO_ANSWER, NOT_RUNNING, NOT_RUNNING_HINT,
-    SEND_TOKEN_VAR, SESSION_NOT_FOUND, message_of, save_token, saved_token, session_not_found, socket,
+    SESSION_NOT_FOUND, client_name, in_session, message_of, save_token, saved_token, session_not_found, socket,
 };
 
 /// One request line to the app and its one reply line.
@@ -61,7 +61,8 @@ fn exchange_with(_: &Path, _: &Value, _: Duration, _: bool, _: impl FnOnce()) ->
     Err(CliError::new("Outside access needs Nexus for desktop on macOS or Linux.").into())
 }
 
-/// A connection to the app as one client: its socket, its name, and its token once granted.
+/// A connection to the app as one client: its socket, its name, and its token once granted. In a Nexus session the
+/// name is the session's own client ([`client_name`]), so a grant saved for the person is never used there.
 pub struct Desktop<'a> {
     ctx: &'a Context,
     path: PathBuf,
@@ -78,11 +79,16 @@ impl<'a> Desktop<'a> {
         Ok(Desktop {
             ctx,
             path,
-            client: client.to_string(),
+            client: client_name(client, in_session(ctx)),
             wait_limit: None,
             final_read: None,
             access_requested: Cell::new(false),
         })
+    }
+
+    /// The name this connection asks for access with.
+    pub fn client(&self) -> &str {
+        &self.client
     }
 
     /// Bound every request by the time left for the command.
@@ -171,9 +177,7 @@ impl<'a> Desktop<'a> {
     /// Sends one MCP message with the saved token, asking for access first when there is none, and once more when the
     /// app no longer knows the token (revoked).
     pub fn send(&self, message: &Value) -> Result<Value> {
-        let from_session = ["NEXUS_SESSION_ID", SEND_TOKEN_VAR]
-            .iter()
-            .any(|name| self.ctx.var(name).is_some_and(|value| !value.is_empty()));
+        let from_session = in_session(self.ctx);
         if from_session && message["method"] == "tools/call" {
             let name = message["params"]["name"].as_str();
             let scoped_send = name == Some("send_message") && message["params"]["arguments"]["as_session"].is_object();

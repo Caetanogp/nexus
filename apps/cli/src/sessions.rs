@@ -160,13 +160,45 @@ fn sender(ctx: &Context, target: &str) -> Result<Option<Value>> {
             ),
             format!(
                 "Nexus gives {SEND_TOKEN_VAR} only to the commands the session's agent writes. An agent: run it with \
-                 terminal_run, or use the inbox_send tool. To send as yourself, run \
-                 `env -u NEXUS_SESSION_ID nexus sessions send {target} …`."
+                 terminal_run, or use the inbox_send tool. To send {target} a message as yourself, run the command \
+                 in your own terminal, outside Nexus."
             ),
         )
         .into()),
         (None, _) => Ok(None),
     }
+}
+
+/// Whether this command runs in a Nexus session: the app gives each process of a session `NEXUS_SESSION_ID`, and each
+/// command its agent writes [`SEND_TOKEN_VAR`].
+pub(crate) fn in_session(ctx: &Context) -> bool {
+    ["NEXUS_SESSION_ID", SEND_TOKEN_VAR]
+        .iter()
+        .any(|name| ctx.var(name).is_some_and(|value| !value.is_empty()))
+}
+
+/// The client name a command asks for access with. In a session it is a client of its own, so the command never
+/// reuses the person's saved grant: the person approves this name in Nexus first. Clipped to the app's 64 characters.
+pub(crate) fn client_name(client: &str, in_session: bool) -> String {
+    if !in_session {
+        return client.to_string();
+    }
+    const SUFFIX: &str = " in a session";
+    let kept: String = client.chars().take(64 - SUFFIX.len()).collect();
+    format!("{}{SUFFIX}", kept.trim_end())
+}
+
+/// Refuses `command` in a session before the app is reached: a start and a stop act as the person, and the app refuses
+/// them from a session's processes.
+fn person_only(ctx: &Context, command: &str) -> Result<()> {
+    if !in_session(ctx) {
+        return Ok(());
+    }
+    Err(CliError::hint(
+        format!("Nothing was done. This command runs in a Nexus session, and `nexus sessions {command}` acts as you."),
+        "Run it in your own terminal, outside Nexus. An agent starts a session with the start_session tool.",
+    )
+    .into())
 }
 
 /// `send_message`'s arguments, with `as_session` from [`sender`].
@@ -501,6 +533,7 @@ pub fn sessions_command(rest: &[String], ctx: &Context, args: &Args, json: bool,
             const USAGE: &str =
                 "nexus sessions start \"<prompt>\" [--project P] [--agent A] [--model M] [--mode M] [--name N]";
             let prompt = text_of(ctx, rest.get(1), "first message", USAGE)?;
+            person_only(ctx, "start")?;
             // The cloud start's flags: without --cloud they would be dropped, and the start would not wait or would
             // start in the wrong place.
             for flag in ["wait", "timeout", "repo", "idempotency-key", "title"] {
@@ -563,6 +596,7 @@ pub fn sessions_command(rest: &[String], ctx: &Context, args: &Args, json: bool,
         }
         "stop" => {
             let word = word_of("nexus sessions stop <id|name|title>")?;
+            person_only(ctx, "stop")?;
             let desktop = Desktop::new(ctx, CLIENT)?;
             let id = session_of(&desktop, &word)?;
             let stopped = desktop.call("stop_session", json!({"session_id": id}))?;
@@ -596,20 +630,24 @@ pub fn sessions_command(rest: &[String], ctx: &Context, args: &Args, json: bool,
         }
         "connect" => {
             let scope = if args.has("read-only") { "read" } else { "act" };
-            let (_, granted) = Desktop::new(ctx, CLIENT)?.connect(scope)?;
+            let desktop = Desktop::new(ctx, CLIENT)?;
+            let (_, granted) = desktop.connect(scope)?;
+            let client = desktop.client();
             if json {
-                return print(&json!({"client": CLIENT, "scope": granted}));
+                return print(&json!({"client": client, "scope": granted}));
             }
             let what = if granted == "act" { "read and act" } else { "read only" };
-            out(&format!("Nexus for desktop granted {CLIENT} {what} access."));
+            out(&format!("Nexus for desktop granted {client} {what} access."));
             Ok(0)
         }
         "disconnect" => {
-            Desktop::new(ctx, CLIENT)?.forget()?;
+            let desktop = Desktop::new(ctx, CLIENT)?;
+            desktop.forget()?;
+            let client = desktop.client();
             if json {
-                return print(&json!({"client": CLIENT, "forgotten": true}));
+                return print(&json!({"client": client, "forgotten": true}));
             }
-            out(&format!("Forgot {CLIENT}'s access on this computer."));
+            out(&format!("Forgot {client}'s access on this computer."));
             out(&style.dim(REVOKE_HINT));
             Ok(0)
         }

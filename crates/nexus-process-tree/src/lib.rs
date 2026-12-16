@@ -12,6 +12,8 @@
 //! The environment read is the one a process started with. A process that drops the mark (`env -u`, `env -i`)
 //! escapes; that is the documented way out.
 //!
+//! [`parent`] walks a process's ancestors.
+//!
 //! [`start_time`] tells a living owner from a dead one whose pid was reused. On Linux, [`term_on_parent_death`] makes
 //! a harness get SIGTERM when its owner ends, a crash included.
 
@@ -22,6 +24,7 @@ mod linux;
 mod macos;
 #[cfg(any(test, target_os = "macos"))]
 mod macos_parse;
+mod parent;
 #[cfg(windows)]
 pub mod restricted;
 mod start_time;
@@ -31,6 +34,7 @@ mod windows;
 pub use environ::{env_value, has_env, with_env};
 #[cfg(target_os = "linux")]
 pub use linux::{not_dumpable, term_on_parent_death};
+pub use parent::parent;
 pub use start_time::start_time;
 #[cfg(windows)]
 pub use windows::Job;

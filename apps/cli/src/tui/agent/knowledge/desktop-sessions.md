@@ -13,7 +13,7 @@ Read this before you start, stop, archive or hand off a Code session of Nexus fo
 - Run inside a session, `nexus sessions send` sends as that session, not as the person.
   The message waits in the target's inbox, framed as your request.
   Only commands the agent writes get the session's send token (`NEXUS_SESSION_SEND_TOKEN`).
-  A command without it sends nothing. To send as the person, unset `NEXUS_SESSION_ID`.
+  A command without it sends nothing. The person sends as themself from their own terminal, outside Nexus.
 - A busy session's messages wait in its inbox. `inbox_read` reads yours mid-turn.
   `inbox_status` and `inbox_edit` check or change one you sent.
   `message_session`, `message_status` and `edit_message` are their old names, kept for one release.

@@ -193,6 +193,17 @@ pub fn as_session(args: &Map<String, Value>) -> Result<Option<(String, String)>,
     Ok(Some((field("session_id")?, field("token")?)))
 }
 
+/// Whether a call of `name` with `args` acts as the person: a start, a stop, or a message without `as_session`. A
+/// process that one of the app's sessions started may not make one ([`super::caller`]). A malformed `as_session` is
+/// the tool's own error.
+pub fn person_acts(name: &str, args: &Map<String, Value>) -> bool {
+    match name {
+        START | STOP => true,
+        SEND => matches!(as_session(args), Ok(None)),
+        _ => false,
+    }
+}
+
 /// Whether `name` changes something, and so needs a grant that may act.
 pub fn acts(name: &str) -> bool {
     matches!(name, START | SEND | STOP | NAME | ADD_PROJECT | DO)

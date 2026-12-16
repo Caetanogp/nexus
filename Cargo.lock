@@ -5973,9 +5973,11 @@ version = "0.1.0"
 dependencies = [
  "nexus-agent-memory",
  "nexus-desktop-core",
+ "nexus-process-tree",
  "nexus-pull-requests",
  "nexus-remote",
  "nexus-workbench",
+ "nix 0.31.3",
  "serde",
  "serde_json",
  "tokio",

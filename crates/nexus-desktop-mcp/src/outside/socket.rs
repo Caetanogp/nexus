@@ -11,6 +11,7 @@ use std::time::Duration;
 
 use serde_json::Value;
 
+use super::caller::Caller;
 use super::{Host, Outside};
 
 /// The largest request line.
@@ -109,10 +110,27 @@ fn answer(outside: &Outside, host: &dyn Host, mut stream: UnixStream) -> Result<
         return Err("Request too large.".into());
     }
     let reply = match serde_json::from_str::<Value>(&line) {
-        Ok(request) => outside.handle(host, &request),
+        Ok(request) => outside.handle_from(host, &request, &Caller::of_pid(peer_pid(&stream))),
         Err(_) => super::error("bad_request", "Send one JSON object on one line."),
     };
     writeln!(stream, "{reply}").map_err(|error| error.to_string())
+}
+
+/// The process id of the process that connected `stream`: `SO_PEERCRED` on Linux, `LOCAL_PEERPID` on macOS. None
+/// when the system does not say.
+fn peer_pid(stream: &UnixStream) -> Option<u32> {
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    let pid = nix::sys::socket::getsockopt(stream, nix::sys::socket::sockopt::PeerCredentials)
+        .ok()
+        .map(|credentials| credentials.pid());
+    #[cfg(target_os = "macos")]
+    let pid = nix::sys::socket::getsockopt(stream, nix::sys::socket::sockopt::LocalPeerPid).ok();
+    #[cfg(not(any(target_os = "linux", target_os = "android", target_os = "macos")))]
+    let pid: Option<i32> = {
+        let _ = stream;
+        None
+    };
+    pid.and_then(|pid| u32::try_from(pid).ok()).filter(|pid| *pid > 0)
 }
 
 #[cfg(test)]
@@ -154,6 +172,13 @@ mod tests {
         assert!(!path.exists());
         assert!(UnixStream::connect(&path).is_err());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The socket names the process at the other end: here, this test process.
+    #[test]
+    fn the_socket_names_the_connecting_process() {
+        let (ours, _theirs) = UnixStream::pair().expect("pair");
+        assert_eq!(peer_pid(&ours), Some(std::process::id()));
     }
 
     fn tools_list() -> &'static str {

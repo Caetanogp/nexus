@@ -536,7 +536,8 @@ fn an_agent_sends_as_its_session_and_the_person_as_themself() {
             "{}",
             refused.err
         );
-        assert!(refused.err.contains("env -u NEXUS_SESSION_ID"), "{}", refused.err);
+        assert!(refused.err.contains("your own terminal"), "{}", refused.err);
+        assert!(!refused.err.contains("env -u"), "{}", refused.err);
     }
     assert_eq!(
         seen.lock().expect("seen").calls.len(),
@@ -551,6 +552,53 @@ fn an_agent_sends_as_its_session_and_the_person_as_themself() {
                "as_session": {"session_id": "t_lead", "token": "send-token"}})
     );
     assert_eq!(sends[1]["args"], json!({"session_id": "t_1", "text": "hi"}));
+}
+
+/// In a Nexus session the CLI never reuses the person's saved grant: it asks for access as a client of its own. A start
+/// and a stop act as the person, so they stop before the app is reached.
+#[test]
+fn a_session_never_reuses_the_persons_grant_and_cannot_start_or_stop() {
+    let dir = temp("in-session");
+    let (socket, seen) = fake_app(&dir, false, None);
+    let person = run(&dir, &socket, &["sessions", "send", "t_1", "hi"], "");
+    assert_eq!(person.out, "Sent to t_1.");
+    let agent = [
+        ("NEXUS_SESSION_ID", "t_lead"),
+        ("NEXUS_SESSION_SEND_TOKEN", "send-token"),
+    ];
+    let sent = run_with(
+        &dir,
+        &socket,
+        &["sessions", "send", "t_1", "Check the build"],
+        "",
+        &agent,
+    );
+    assert_eq!(sent.code, 0, "{}", sent.err);
+    let asked: Vec<Value> = seen
+        .lock()
+        .expect("seen")
+        .asked
+        .iter()
+        .map(|asked| asked["client"].clone())
+        .collect();
+    assert_eq!(asked, [json!("nexus CLI"), json!("nexus CLI in a session")]);
+
+    let before = seen.lock().expect("seen").calls.len();
+    for env in [&agent[..], &agent[..1], &agent[1..]] {
+        for argv in [&["sessions", "start", "Build it"][..], &["sessions", "stop", "t_1"][..]] {
+            let refused = run_with(&dir, &socket, argv, "", env);
+            assert_eq!(refused.code, 1, "{argv:?} {env:?}");
+            assert!(refused.err.contains("Nothing was done"), "{}", refused.err);
+            assert!(refused.err.contains("your own terminal"), "{}", refused.err);
+        }
+    }
+    let seen = seen.lock().expect("seen");
+    assert_eq!(
+        seen.calls.len(),
+        before,
+        "a refused start or stop never reaches the app"
+    );
+    assert_eq!(seen.asked.len(), 2, "and asks for no access");
 }
 
 /// Sets the sessions the app lists, each `(id, name, title)`.

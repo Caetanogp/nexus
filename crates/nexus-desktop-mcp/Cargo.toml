@@ -25,6 +25,12 @@ serde_json = { version = "=1.0.157", features = ["preserve_order"] }
 tokio = { version = "=1.53.3", features = ["sync", "time"] }
 # request_secret's request ids and file names.
 uuid = { version = "=1.28.0", features = ["v4"] }
+# Outside access's caller: a process's parent and the environment it started with.
+nexus-process-tree = { path = "../nexus-process-tree" }
+
+[target.'cfg(unix)'.dependencies]
+# Outside access's caller: the process id at the other end of the socket (SO_PEERCRED, LOCAL_PEERPID).
+nix = { version = "=0.31.3", default-features = false, features = ["socket"] }
 
 [dev-dependencies]
 tokio = { version = "=1.53.3", features = ["macros", "rt"] }
