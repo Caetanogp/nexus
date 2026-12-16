@@ -16,7 +16,7 @@ pub struct RetainedSharedTerminals {
     inline_limit: f32,
     inline_selected: Option<String>,
     inline_initialized: bool,
-    show_history: bool,
+    tab: Tab,
     history_allowed: bool,
     delete_confirmation: Option<Vec<String>>,
     focus_output: Option<String>,
@@ -134,7 +134,7 @@ impl SharedTerminals {
             inline_limit: std::mem::take(&mut self.inline_limit),
             inline_selected: std::mem::take(&mut self.inline_selected),
             inline_initialized: std::mem::take(&mut self.inline_initialized),
-            show_history: std::mem::take(&mut self.show_history),
+            tab: std::mem::take(&mut self.tab),
             history_allowed: std::mem::take(&mut self.history_allowed),
             delete_confirmation: std::mem::take(&mut self.delete_confirmation),
             focus_output: std::mem::take(&mut self.focus_output),
@@ -185,7 +185,7 @@ impl SharedTerminals {
         view.inline_limit = saved.inline_limit;
         view.inline_selected = saved.inline_selected;
         view.inline_initialized = saved.inline_initialized;
-        view.show_history = saved.show_history;
+        view.tab = saved.tab;
         view.history_allowed = saved.history_allowed;
         view.delete_confirmation = saved.delete_confirmation;
         view.focus_output = saved.focus_output;

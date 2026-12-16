@@ -53,7 +53,12 @@ fn toolbar(active: usize, new_shell: Option<NewShell>, palette: Palette) -> AnyE
     };
     h_flex()
         .gap(px(8.))
-        .child(ui::tabs(palette).child(ui::tab("commands-active", format!("Active {active}"), true, palette)))
+        .child(ui::tabs(palette).child(
+            ui::tab("commands-active", format!("Active {active}"), true, palette).tooltip(|window, cx| {
+                let tip = crate::shared_terminals::Tab::Active.tip();
+                gpui_kit::component::tooltip::Tooltip::new(tip).build(window, cx)
+            }),
+        ))
         .child(div().flex_1())
         .child(button)
         .into_any_element()

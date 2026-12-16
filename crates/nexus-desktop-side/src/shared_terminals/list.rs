@@ -10,6 +10,8 @@ pub(super) enum Tone {
     Attention,
     /// Running now: the mark breathes.
     Running,
+    /// Running, and the agent does not wait on it: the same mark, still.
+    Kept,
     /// Starting, or waiting on the provider.
     Pending,
     /// The person asked it to stop, and it has not ended yet: the running dot becomes a filled square.
@@ -34,6 +36,7 @@ pub(super) fn tone(entry: &Entry) -> Tone {
         return Tone::Stopping;
     }
     match (entry.status.as_str(), entry.exit_code) {
+        ("running", _) if !entry.waits => Tone::Kept,
         ("running", _) => Tone::Running,
         ("starting" | "providerPending", _) => Tone::Pending,
         // Stopped by a person: the stopped mark, whatever exit code the stop left.
@@ -234,6 +237,13 @@ mod tests {
     fn each_state_reads_as_one_tone() {
         assert_eq!(tone(&entry("awaitingUser", None)), Tone::Attention);
         assert_eq!(tone(&entry("running", None)), Tone::Running);
+        let mut kept = entry("running", None);
+        kept.waits = false;
+        assert_eq!(
+            tone(&kept),
+            Tone::Kept,
+            "a server the agent does not wait on stays still"
+        );
         let mut stopping = entry("running", None);
         stopping.stop_requested = true;
         assert_eq!(tone(&stopping), Tone::Stopping, "a stop is not a start");

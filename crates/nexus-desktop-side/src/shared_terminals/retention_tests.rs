@@ -137,7 +137,7 @@ fn staging_and_receipts_cross_retirement_once_and_new_controls_remain_live(cx: &
     let old = host.read_with(cx, |host, _| host.0.clone());
     old.update(cx, |view, cx| {
         view.query = "nondefault query".into();
-        view.show_history = true;
+        view.tab = super::Tab::History;
         view.history_allowed = true;
         view.selected = Some("same-command".into());
         view.collapsed.insert("same-command".into());
@@ -247,7 +247,7 @@ fn input_delete_and_undo_receipts_follow_the_state_and_old_callbacks_are_inert(c
     let returned = cx.update(|window, cx| cx.new(|cx| SharedTerminals::restore(saved, Arc::new(|| true), window, cx)));
     returned.update(cx, |view, cx| {
         view.drain_receipts(cx);
-        assert!(view.show_history);
+        assert_eq!(view.tab, super::Tab::History);
         assert!(view.undo_ids.is_empty());
         assert_eq!(view.pending_actions, 0);
         let sender = view.output_sender("same-command".into());

@@ -73,7 +73,7 @@ fn a_long_history_draws_only_the_rows_near_the_screen_and_quiet_reads_do_not_red
         Host(cx.new(|cx| {
             let mut view = SharedTerminals::new(Rc::new(runner), "session".into(), window, cx);
             view.history_allowed = true;
-            view.show_history = true;
+            view.tab = super::Tab::History;
             view
         }))
     });

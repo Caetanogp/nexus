@@ -448,8 +448,8 @@ impl SharedTerminals {
         }
     }
 
-    /// The open row's buttons, for what needs the whole command in view: edit a request before it runs, or review a
-    /// declined one again. Decide, Use shell, Stop and Delete live on the row itself (`render_row_actions`).
+    /// The open row's buttons, for what needs the whole command in view: edit a request before it runs, review a
+    /// declined one again, or say whether the agent waits on a running one. Decide, Use shell, Stop and Delete live on the row itself (`render_row_actions`).
     fn render_controls(&self, entry: &Entry, palette: Palette, cx: &mut Context<Self>) -> AnyElement {
         let id = entry.id.clone();
         let mut controls = h_flex().gap(px(8.)).flex_wrap();
@@ -470,6 +470,23 @@ impl SharedTerminals {
                         cx.notify();
                     }),
                 ),
+            );
+        }
+        // A shell always stays in Active: it waits on the person.
+        let runs = entry.attached() && entry.status == "running" && !entry.stop_requested;
+        if runs && !entry.interactive && !self.busy && !self.read_only {
+            let waits = !entry.waits;
+            let label = if waits { "Move to Active" } else { "Move to Background" };
+            let id = id.clone();
+            controls = controls.child(
+                ui::ghost_button(SharedString::from(format!("command-move-{id}")), label, palette)
+                    .debug_selector({
+                        let id = id.clone();
+                        move || format!("command-move-{id}")
+                    })
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.perform("move", json!({"id": id, "waits": waits}), cx);
+                    })),
             );
         }
         if entry.status == "declined" && !self.busy && !self.read_only {
@@ -605,6 +622,8 @@ pub(super) fn mark(entry: &Entry, tone: Tone, changed: bool, motion: bool, palet
                 dot.into_any_element()
             }
         }
+        // Still and fainter: it only runs, and nobody waits on it.
+        Tone::Kept => div().size(px(7.)).rounded_full().bg(palette.icon).into_any_element(),
         Tone::Stopping => {
             // The running dot squares off as the stop is asked: a 7px circle becomes an 8px square with 2px corners,
             // then holds still. The stopped mark is the same square, outlined.
@@ -652,7 +671,7 @@ pub(super) fn mark(entry: &Entry, tone: Tone, changed: bool, motion: bool, palet
 /// that widens to "Stopping…" when the person stops it, so the row's words slide aside. After `HOLD_OFF` the word
 /// shimmers until the command ends, so a quick stop shows no loop. A word that just changed rises into place.
 fn word(entry: &Entry, tone: Tone, changed_at: Option<Instant>, motion: bool, palette: Palette) -> Option<AnyElement> {
-    if matches!(tone, Tone::Running | Tone::Stopping) {
+    if matches!(tone, Tone::Running | Tone::Kept | Tone::Stopping) {
         let stopping = tone == Tone::Stopping;
         let content = stopping.then(|| {
             let word = div().flex_none().text_size(px(12.)).text_color(palette.muted);
@@ -712,7 +731,7 @@ fn slot(id: String, shown: bool, content: Option<AnyElement>) -> AnyElement {
 fn status_word(entry: &Entry, tone: Tone, palette: Palette) -> Option<Div> {
     let (text, color, strong) = match tone {
         // A request's mark and its Decline and Run already say it needs the person; a stopping row has its own slot.
-        Tone::Done | Tone::Running | Tone::Stopping | Tone::Attention => return None,
+        Tone::Done | Tone::Running | Tone::Kept | Tone::Stopping | Tone::Attention => return None,
         Tone::Failed => (entry.status(), palette.destructive, false),
         Tone::Pending if entry.status == "providerPending" => ("Pending".into(), palette.muted, false),
         _ => (entry.status(), palette.muted, false),
@@ -744,6 +763,9 @@ fn notes(entry: &Entry) -> Vec<String> {
         );
     } else if entry.restored {
         notes.push("Recovered history. Process handles and raw output are unavailable after restart.".into());
+    }
+    if list::tone(entry) == Tone::Kept {
+        notes.push("This keeps running. The agent does not wait on it.".into());
     }
     if entry.status == "unknown" {
         notes.push("Nexus could not confirm this command's outcome. Check its effects before running it again.".into());
