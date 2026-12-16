@@ -82,7 +82,7 @@ async fn a_result_carries_the_branch_its_changes_and_the_tests_line() {
     assert!(
         frame.contains(&format!(
             " branch=\"{}\" base=\"main\" files=\"1\" added=\"{}\" removed=\"0\" uncommitted=\"true\" tests=\"Tests: \
-             cargo test, 3 passed\">",
+             cargo test, 3 passed\" availability=\"complete\">",
             worktree.branch, file.added
         )),
         "{frame}"
@@ -137,7 +137,9 @@ async fn committed_work_counts_and_no_tests_line_is_none() {
     assert_eq!(first.tests, None);
     assert_eq!(first.changes.as_ref().map(|changes| changes.file_count), Some(0));
     assert!(
-        first.frame().contains(" files=\"0\" added=\"0\" removed=\"0\">"),
+        first
+            .frame()
+            .contains(" files=\"0\" added=\"0\" removed=\"0\" availability=\"complete\">"),
         "{}",
         first.frame()
     );

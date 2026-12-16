@@ -959,6 +959,22 @@ impl Engine {
         }
     }
 
+    /// Read a result on the original store, while the caller's source is current.
+    pub async fn result_snapshot(
+        &self,
+        args: Value,
+        valid: &(dyn Fn() -> bool + Send + Sync),
+    ) -> Result<Value, String> {
+        let name = nexus_workbench::session_results::snapshot::CALL;
+        if !valid() {
+            return Err("The result's original source is unavailable.".into());
+        }
+        match &self.service {
+            Some(remote) => Self::relay_guarded(remote, name, args, Some(valid)).await,
+            None => self.api.call(name, args).await,
+        }
+    }
+
     /// A session's latest `limit` events, oldest first (`wb_thread_page` with no `beforeSeq`).
     pub async fn latest_events(&self, thread_id: String, limit: usize) -> Result<Vec<StoredEvent>, String> {
         match &self.service {

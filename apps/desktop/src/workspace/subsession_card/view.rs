@@ -54,15 +54,7 @@ pub(in crate::workspace) fn render(
             .children(match card.state {
                 CardState::Running => running(&card, ix, child, palette, cx),
                 CardState::Needs => needs(&card, ix, child, palette, cx),
-                _ => finished(
-                    &card,
-                    ix,
-                    child,
-                    cards.results.get(child).map(|result| result.text.as_str()),
-                    menu_open,
-                    palette,
-                    cx,
-                ),
+                _ => finished(ws, &card, ix, child, cards.results.get(child), menu_open, palette, cx),
             });
         session_message_body::with_entrance(
             body,
@@ -89,6 +81,7 @@ pub(in crate::workspace) fn render(
 fn head(card: &Card, ix: usize, child: &str, palette: Palette, cx: &mut Context<Workspace>) -> impl IntoElement {
     let toggle = child.to_string();
     let selector = format!("subsession-card-head-{child}");
+    let shows_result = !matches!(card.state, CardState::Running | CardState::Needs);
     h_flex()
         .id(("subsession-card-head", ix))
         .debug_selector(move || selector)
@@ -163,10 +156,20 @@ fn head(card: &Card, ix: usize, child: &str, palette: Palette, cx: &mut Context<
             palette.icon,
         ))
         .on_click(cx.listener(move |this, _, _, cx| {
-            if let View::Code(view) = &mut this.view {
-                view.subsessions.toggle(&toggle);
-                view.list.remeasure_items(ix..ix + 1);
-                cx.notify();
+            let View::Code(view) = &mut this.view else { return };
+            view.subsessions.toggle(&toggle);
+            let place = nexus_desktop_code_view::result_bodies::Place::Card(toggle.clone());
+            let open = view.subsessions.is_open(&toggle);
+            if !open {
+                view.result_bodies.close(&place);
+            }
+            view.list.remeasure_items(ix..ix + 1);
+            cx.notify();
+            if shows_result
+                && open
+                && let Some(result) = view.subsessions.results.get(&toggle).cloned()
+            {
+                super::super::session_result_body::opened(this, place, result, cx);
             }
         }))
 }
@@ -263,18 +266,31 @@ fn needs(card: &Card, ix: usize, child: &str, palette: Palette, cx: &mut Context
 }
 
 /// A finished child: its result, branch and Tests line, then its actions.
+#[allow(clippy::too_many_arguments)]
 fn finished(
+    ws: &Workspace,
     card: &Card,
     ix: usize,
     child: &str,
-    result: Option<&str>,
+    result: Option<&nexus_workbench::session_results::ReadResult>,
     menu_open: bool,
     palette: Palette,
     cx: &mut Context<Workspace>,
 ) -> Vec<AnyElement> {
+    use super::super::session_result_body;
+    use nexus_desktop_code_view::result_bodies::Place;
+
     let mut parts = Vec::new();
-    if let Some(result) = result.filter(|result| !result.is_empty()) {
-        let text = session_message_body::render(format!("subsession-result-{child}"), result, palette);
+    let place = Place::Card(child.to_string());
+    if let Some(result) = result.filter(|result| !result.text.is_empty()) {
+        let text = session_result_body::render(
+            ws,
+            place.clone(),
+            format!("subsession-result-{child}"),
+            result,
+            palette,
+            cx,
+        );
         parts.push(session_message_body::with_entrance(
             text,
             ("subsession-finished", ix),
@@ -282,7 +298,7 @@ fn finished(
             |body, id| crate::motion::arrive(body, id, 4.),
         ));
     }
-    let body_tests = result.and_then(nexus_workbench::branch_changes::tests_line);
+    let body_tests = result.and_then(|result| session_result_body::body_tests(ws, &place, result));
     let tests = card.tests.as_ref().filter(|tests| Some(*tests) != body_tests.as_ref());
     if card.branch.is_some() || card.changes.is_some() || tests.is_some() {
         parts.push(

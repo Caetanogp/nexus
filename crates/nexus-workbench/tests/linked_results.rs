@@ -783,9 +783,39 @@ async fn a_long_last_message_is_cut_at_8_kib() {
     assert!(message.ends_with("seq as turn_end_seq.]"));
     assert!(escape(message).len() <= MAX_MESSAGE);
     assert_eq!(got.text().matches("</nexus-session-result>").count(), 1);
+    let batch = format!("{RESULTS_HEADER}\n{}", result.frame());
+    let framed = nexus_workbench::session_results::session_results(&batch).expect("result batch");
+    let (turn, prefix) = framed[0].page_request().expect("pageable frame");
+    assert_eq!(
+        framed[0].availability,
+        nexus_workbench::session_results::ResultAvailability::Pageable
+    );
+    assert_eq!(i64::from(turn), last_end(&s, &c.id));
+    assert!(message.starts_with(prefix));
 
     let read = |seq, offset| s.workbench.read_session_result(&lead.id, &c.id, seq, offset);
     let expected = format!("Message 1 of this session. Heard: {long}");
+    use nexus_workbench::session_results::snapshot::{self, Answer, Failure, Reply, Request};
+    let api = crate::api::api_for(s.workbench.clone(), s.root.clone());
+    let mut request = Request {
+        thread_id: lead.id.clone(),
+        child_id: c.id.clone(),
+        turn_end_seq: turn,
+        expected: None,
+    };
+    let snapshot = async |request: &Request| {
+        let value = api
+            .call(snapshot::CALL, serde_json::to_value(request).expect("encoded request"))
+            .await
+            .expect("snapshot command replied");
+        serde_json::from_value::<Reply>(value).expect("parsed snapshot reply")
+    };
+    let Answer::Body(body) = snapshot(&request).await.expect("authorized result") else {
+        panic!("expected a complete answer")
+    };
+    assert_eq!(body.text, expected);
+    request.expected = Some(body.digest);
+    assert_eq!(snapshot(&request).await, Ok(Answer::Confirmed));
     let before = s.workbench.events(&lead.id, 0).expect("parent events");
     let mut rebuilt = String::new();
     let mut offset = 0;
@@ -845,6 +875,7 @@ async fn a_long_last_message_is_cut_at_8_kib() {
         .await
         .expect("rewind parent");
     assert!(read(result.seq, 0).is_err());
+    assert_eq!(snapshot(&request).await, Err(Failure::Unavailable));
     s.workbench.shutdown().await;
     let _ = std::fs::remove_dir_all(&s.root);
 }

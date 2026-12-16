@@ -16,6 +16,9 @@ use serde_json::{Map, Value, json};
 use crate::code_run::{CodeEvent, CodeRunner, NewSession};
 use crate::machines::Machines;
 
+mod result_snapshot;
+pub use result_snapshot::ResultReader;
+
 /// How long `Runs::call` waits for a command's answer.
 const CALL_LIMIT: std::time::Duration = std::time::Duration::from_secs(25);
 
@@ -156,6 +159,22 @@ impl Relay {
 }
 
 impl Runs {
+    pub fn result_revision(&self, thread: &str, seq: i64) -> crate::services::browser_calls::Guard {
+        match self {
+            Self::Here(runner) => runner.result_revision(thread, seq),
+            Self::There(relay) => relay.machines.result_revision(&relay.machine, thread, seq),
+        }
+    }
+
+    #[cfg(feature = "test-support")]
+    pub fn result_event_for_test(&self, event: &nexus_workbench::event::StoredEvent) {
+        let Self::There(relay) = self else {
+            panic!("expected a deferred runner")
+        };
+        assert!(relay.calls.is_some());
+        relay.machines.result_event_for_test(&relay.machine, event);
+    }
+
     pub fn source_guard(&self) -> crate::services::browser_calls::Guard {
         match self {
             Self::Here(runner) => runner.source_guard(),

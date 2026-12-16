@@ -56,7 +56,7 @@ fn copied(code: &SharedString) -> bool {
 
 /// Copy `code`, show "Copied" on its block, and take it away after [`COPIED_FOR`].
 fn copy(code: SharedString, window: &mut Window, cx: &mut App) {
-    cx.write_to_clipboard(ClipboardItem::new_string(code.to_string()));
+    crate::clipboard::write(code.to_string(), cx);
     COPIED.with(|copied| *copied.borrow_mut() = Some((code, Instant::now())));
     // A refresh draws cached views again too, as the transcript's pane is.
     window.refresh();
@@ -321,7 +321,9 @@ mod view_tests {
     fn copy_puts_the_blocks_code_on_the_clipboard(cx: &mut TestAppContext) {
         let cx = answer("Try this:\n\n```rust\nfn main() {}\n```\n", None, cx);
         assert!(cx.debug_bounds("code-run").is_none(), "Rust is not a shell");
+        let pending = cx.update(|window, cx| crate::clipboard::Intent::begin(window.window_handle().window_id(), cx));
         click(cx, "code-copy");
+        cx.update(|_, cx| pending.finish("earlier result".into(), cx));
         let copied = cx.read_from_clipboard().and_then(|item| item.text());
         assert_eq!(copied.as_deref(), Some("fn main() {}"));
         assert!(super::copied(&"fn main() {}".into()), "its Copy says Copied");
