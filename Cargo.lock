@@ -5623,6 +5623,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "nexus-board-client"
+version = "0.1.0"
+dependencies = [
+ "futures",
+ "reqwest",
+ "rustls",
+ "serde",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
 name = "nexus-browser"
 version = "0.1.0"
 dependencies = [
