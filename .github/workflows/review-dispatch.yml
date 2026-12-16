@@ -1,8 +1,9 @@
 name: Review dispatch
 
-# Asks the review bot to review a pull request when it opens or changes, so it need not wait for the
-# next scheduled sweep. This job only starts the review: it runs no code from the pull request and
-# passes it only the number.
+# Asks the review bot to review a pull request when it opens or changes, or when someone requests the
+# bot's review, so it need not wait for the next scheduled sweep. The sweep skips a commit the bot
+# already reviewed, so only this job sees a request for another look at the same commit.
+# This job only starts the review: it runs no code from the pull request and passes it only the number.
 # Needs the secret REVIEW_DISPATCH_TOKEN in the environment `review-dispatch` (deployable from main
 # only), a token that may run workflows on the reviewer's repository, and the variable
 # REVIEW_DISPATCH_REPO, that repository as owner/name.
@@ -10,11 +11,17 @@ name: Review dispatch
 on:
   pull_request_target:
     branches: [main]
-    types: [opened, reopened, synchronize, ready_for_review]
+    types: [opened, reopened, synchronize, ready_for_review, review_requested]
 
-# One run per pull request: a new push replaces the one still starting.
+# One run per pull request: a new push replaces the one still starting. A review requested from
+# someone else gets a group of its own, so it cannot cancel that run. Keep the bot's login here in
+# step with the job's `if:`.
 concurrency:
-  group: review-dispatch-${{ github.event.pull_request.number }}
+  group: >-
+    review-dispatch-${{ github.event.pull_request.number }}${{
+    github.event.action == 'review_requested' &&
+    github.event.requested_reviewer.login != 'nexus-coding-agent' &&
+    format('-other-{0}', github.run_id) || '' }}
   cancel-in-progress: true
 
 permissions: {}
@@ -24,7 +31,9 @@ jobs:
     # Drafts and the dependency bots are not reviewed.
     if: >-
       !github.event.pull_request.draft &&
-      github.event.pull_request.user.login != 'dependabot[bot]'
+      github.event.pull_request.user.login != 'dependabot[bot]' &&
+      (github.event.action != 'review_requested' ||
+      github.event.requested_reviewer.login == 'nexus-coding-agent')
     # Holds REVIEW_DISPATCH_TOKEN. Its deployment branch policy admits only main, so a workflow from
     # a pull request or another branch cannot read the token.
     environment: review-dispatch
