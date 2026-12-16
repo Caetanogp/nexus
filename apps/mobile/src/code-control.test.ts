@@ -2,7 +2,7 @@ import { createCoreClient, type CodeAction, type CodeCommand, type CodeCommandEn
 import { generateDeviceKey } from "@nexus/kit/e2e";
 import { fixtureDevice, fixtureDeviceKey, fixtureKeyCopy, FIXTURE } from "@nexus/kit/synced-fixture";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { CLAIM_STALL_MS, codeControlSession, deliveryPending, deliveryText, POLL_MS, SLOW_POLL_MS } from "./code-control";
+import { CLAIM_STALL_MS, codeControlSession, deliveryPending, deliveryText, deliveryUnderway, POLL_MS, SLOW_POLL_MS } from "./code-control";
 import type { CodeWait, CodeWaitStore } from "./code-draft";
 import { commandFeed } from "./command-feed";
 import type { ComputerLinks } from "./computer-links";
@@ -275,6 +275,8 @@ describe("a message that waits for a sleeping computer", () => {
       const delivery = session.snapshot().delivery;
       expect(deliveryText(delivery)).toBe(`Waits for ${fixtureDevice().name}. Runs when it's back, within 24 hours.`);
       expect(deliveryPending(delivery)).toBe(true);
+      // The person needs to know it waits, so its line shows at once.
+      expect(deliveryUnderway(delivery)).toBe(false);
       expect(session.canCancel()).toBe(true);
       // Stop and answers never wait.
       await session.submit({ kind: "stop" }, { waits: true });
@@ -457,16 +459,19 @@ describe("a phone command's delivery", () => {
       expect(session.snapshot().delivery.kind).toBe("queued");
       expect(deliveryPending(session.snapshot().delivery)).toBe(true);
       expect(deliveryText(session.snapshot().delivery)).toBe("Waiting for the computer to receive it…");
+      expect(deliveryUnderway(session.snapshot().delivery)).toBe(true);
       expect(posts).toHaveLength(1);
       expect(JSON.stringify(posts[0])).not.toContain("Check the parser");
       state("claimed");
       await vi.advanceTimersByTimeAsync(2000);
       expect(session.snapshot().delivery.kind).toBe("claimed");
       expect(deliveryPending(session.snapshot().delivery)).toBe(true);
+      expect(deliveryUnderway(session.snapshot().delivery)).toBe(true);
       state("completed");
       await vi.advanceTimersByTimeAsync(2000);
       expect(session.snapshot().delivery).toMatchObject({ kind: "completed", action: { kind: "send", text: "Check the parser" } });
       expect(deliveryPending(session.snapshot().delivery)).toBe(false);
+      expect(deliveryUnderway(session.snapshot().delivery)).toBe(false);
     } finally {
       session.pause();
     }

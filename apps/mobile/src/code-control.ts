@@ -636,6 +636,17 @@ export function deliveryPending(delivery: Delivery): boolean {
   return delivery.kind === "sending" || delivery.kind === "queued" || delivery.kind === "claimed" || delivery.kind === "unknown" || delivery.kind === "retry" || delivery.kind === "recheck";
 }
 
+/**
+ * A command on its usual way to the computer: sent, waiting for the computer to take it, or taken. The spinning Send
+ * button says so, so the composer shows these stages only once the wait is slow (`SLOW_DELIVERY_MS`).
+ * A message that waits for a sleeping computer is not underway: its line tells the person it will wait.
+ */
+export function deliveryUnderway(delivery: Delivery): boolean {
+  return delivery.kind === "sending" || delivery.kind === "claimed" || (delivery.kind === "queued" && !delivery.waitsFor);
+}
+
+export const SLOW_DELIVERY_MS = 5_000;
+
 export function deliveryText(delivery: Delivery): string | null {
   switch (delivery.kind) {
     case "idle": return null;

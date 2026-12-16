@@ -35,6 +35,7 @@ import { hiddenBy } from "@/hidden-authors";
 import { HiddenNotice } from "@/hidden-notice";
 import { sessionReportTarget, threadHideTarget, threadKeys, type SessionAuthor } from "@/team-sessions";
 import { useHiddenAuthors } from "@/use-hidden-authors";
+import { EdgeFade } from "@/top-bar";
 
 /** How close to the end still counts as at the end: new events then scroll into view. */
 const FOLLOW_SLACK = 80;
@@ -132,6 +133,9 @@ export function NativeConversation({ threadId }: { threadId: string }) {
   [ready, view.thread, view.deleted, view.missing, computerId, settingsState.settings, details, items, openHandoffSession]);
   const model = useCallback((id: string) => nameOf(models, id), [models]);
 
+  // The composer floats over the transcript's foot, as in Chat: the transcript scrolls under it and ends above it.
+  const [dock, setDock] = useState(() => ONE_LINE_DOCK + Math.max(insets.bottom, 12));
+
   // Keep to the end while the reader is there; leave them where they are once they scroll up.
   const list = useRef<FlatList<TimelineItem>>(null);
   const atEnd = useRef(true);
@@ -190,49 +194,60 @@ export function NativeConversation({ threadId }: { threadId: string }) {
   return (
     <ScreenKeyboardAvoidingView style={styles.screen} keyboardVerticalOffset={0}>
       {header}
-      <FlatList
-        ref={list}
-        style={{ backgroundColor: theme.screen }}
-        contentContainerStyle={[styles.content, { paddingBottom: 24 }]}
-        data={items}
-        keyExtractor={(item) => item.key}
-        renderItem={({ item }) => {
-          const timeline = <TimelineItemView item={item} images={images} model={model} view={transcriptView} outputActions={ownThread} />;
-          if (!answerRatingsOn || item.kind !== "text" || item.answerSeq === undefined) return timeline;
-          const seq = item.answerSeq;
-          return <View>
-            {timeline}
-            <AnswerRatingFooter answer={item.text}
-              audience={ratings.snapshot?.audience}
-              saved={ratings.snapshot?.ratings.find((rating) => rating.answerSeq === seq)}
-              pending={ratings.snapshot?.pending.find((rating) => rating.answerSeq === seq)?.value.rating}
-              failed={ratings.failedAnswer === seq}
-              onRating={(value) => ratings.put(seq, value)} />
-          </View>;
-        }}
-        onScroll={onScroll}
-        scrollEventThrottle={64}
-        onContentSizeChange={onContentSizeChange}
-        maintainVisibleContentPosition={{ minIndexForVisible: 0 }}
-        ListHeaderComponent={
-          <View style={styles.head}>
-            {view.more ? (
-              <Pressable onPress={view.loadOlder} disabled={view.loadingOlder} style={[styles.earlier, { backgroundColor: theme.fill }]} accessibilityRole="button" hitSlop={6}>
-                <Text style={[styles.earlierText, { color: theme.foreground }]}>{view.loadingOlder ? "Loading…" : "Show earlier"}</Text>
-              </Pressable>
-            ) : null}
-            {notes.map((note) => (
-              <Text key={note} style={[styles.note, { color: theme.tertiary }]}>
-                {note}
-              </Text>
-            ))}
-          </View>
-        }
-        ListEmptyComponent={<Text style={[styles.note, { color: theme.tertiary }]}>Nothing to show yet. It appears here as the session runs.</Text>}
-        keyboardShouldPersistTaps="handled"
-      />
-      {ready ? <CodeControls key={threadId} core={core} threadId={threadId} computerId={computerId || undefined} linkNote={linkNote} reader={ready.reader} events={timeline.events} running={running}
-        unlocked={view.keyHeld === true} checkingKey={view.keyHeld === undefined} unconfirmed={unconfirmed} bottom={insets.bottom} settings={composerSettings} startedAt={startedAt} /> : null}
+      {/* The page above the keyboard: the padding the keyboard adds shrinks it, which carries the floating dock up. */}
+      <View style={[styles.screen, { backgroundColor: theme.screen }]}>
+        <FlatList
+          ref={list}
+          style={styles.screen}
+          contentContainerStyle={[styles.content, { paddingBottom: ready ? dock + 8 : 24 }]}
+          scrollIndicatorInsets={{ bottom: ready ? dock : 0 }}
+          keyboardDismissMode="interactive"
+          data={items}
+          keyExtractor={(item) => item.key}
+          renderItem={({ item }) => {
+            const timeline = <TimelineItemView item={item} images={images} model={model} view={transcriptView} outputActions={ownThread} />;
+            if (!answerRatingsOn || item.kind !== "text" || item.answerSeq === undefined) return timeline;
+            const seq = item.answerSeq;
+            return <View>
+              {timeline}
+              <AnswerRatingFooter answer={item.text}
+                audience={ratings.snapshot?.audience}
+                saved={ratings.snapshot?.ratings.find((rating) => rating.answerSeq === seq)}
+                pending={ratings.snapshot?.pending.find((rating) => rating.answerSeq === seq)?.value.rating}
+                failed={ratings.failedAnswer === seq}
+                onRating={(value) => ratings.put(seq, value)} />
+            </View>;
+          }}
+          onScroll={onScroll}
+          scrollEventThrottle={64}
+          onContentSizeChange={onContentSizeChange}
+          maintainVisibleContentPosition={{ minIndexForVisible: 0 }}
+          ListHeaderComponent={
+            <View style={styles.head}>
+              {view.more ? (
+                <Pressable onPress={view.loadOlder} disabled={view.loadingOlder} style={[styles.earlier, { backgroundColor: theme.fill }]} accessibilityRole="button" hitSlop={6}>
+                  <Text style={[styles.earlierText, { color: theme.foreground }]}>{view.loadingOlder ? "Loading…" : "Show earlier"}</Text>
+                </Pressable>
+              ) : null}
+              {notes.map((note) => (
+                <Text key={note} style={[styles.note, { color: theme.tertiary }]}>
+                  {note}
+                </Text>
+              ))}
+            </View>
+          }
+          ListEmptyComponent={<Text style={[styles.note, { color: theme.tertiary }]}>Nothing to show yet. It appears here as the session runs.</Text>}
+          keyboardShouldPersistTaps="handled"
+        />
+      {ready ? (
+        <View style={styles.dock} pointerEvents="box-none" onLayout={(e) => setDock(e.nativeEvent.layout.height)}>
+          {/* The activity and receipt lines sit over the transcript too: the screen fades in behind the whole dock. */}
+          <EdgeFade color={theme.screen} edge="bottom" style={[StyleSheet.absoluteFill, { top: -20 }]} />
+          <CodeControls key={threadId} core={core} threadId={threadId} computerId={computerId || undefined} linkNote={linkNote} reader={ready.reader} events={timeline.events} running={running}
+            unlocked={view.keyHeld === true} checkingKey={view.keyHeld === undefined} unconfirmed={unconfirmed} bottom={insets.bottom} settings={composerSettings} startedAt={startedAt} />
+        </View>
+      ) : null}
+      </View>
       {settings}
     </ScreenKeyboardAvoidingView>
   );
@@ -261,8 +276,12 @@ const PAIRING_WORDS = {
   revoked: "This phone was removed from your devices. Connect it again.",
 } as const;
 
+/** A one-line composer's height above the home indicator, before the dock measures itself: pill and its padding. */
+const ONE_LINE_DOCK = 96;
+
 const styles = StyleSheet.create({
   screen: { flex: 1 },
+  dock: { position: "absolute", left: 0, right: 0, bottom: 0 },
   content: { paddingHorizontal: 16, paddingTop: 16, gap: 14 },
   head: { gap: 8, alignItems: "center" },
   earlier: { minHeight: 44, paddingHorizontal: 16, borderRadius: 18, justifyContent: "center", marginBottom: 6 },

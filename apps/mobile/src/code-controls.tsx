@@ -5,7 +5,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import { approvalPreview, type PreviewBody } from "./approval-preview";
 import { useAuth } from "./auth";
-import { deliveryPending, deliveryText, slotOf, type ControlState, type Delivery, type Slot } from "./code-control";
+import { deliveryPending, deliveryText, deliveryUnderway, SLOW_DELIVERY_MS, slotOf, type ControlState, type Delivery, type Slot } from "./code-control";
 import type { CodeDraftStore } from "./code-draft";
 import { answerReceipt, answerValues, codeAnswers, codeQuestions, type QuestionChoice } from "./code-questions";
 import { canSendLater, showsOwnReceipt } from "./code-send-later";
@@ -22,6 +22,7 @@ import { activityText, planProgress } from "./session-activity";
 import { font, mono, text, useTheme, type Theme } from "./theme";
 import { useCodeControl } from "./use-code-control";
 import { useCodeDraft, useCodeStores } from "./use-code-draft";
+import { useLate } from "./use-late";
 import { useNow } from "./use-now";
 
 type Approval = Extract<SessionEvent, { kind: "approval" }>;
@@ -83,7 +84,8 @@ export function CodeControlForm({ events, running, unlocked, checkingKey = false
   const plan = useMemo(() => planProgress(events), [events]);
   const now = useNow(running && !open.length);
   const activity = activityText({ running, waiting: open.length > 0, since: startedAt, now });
-  const receipt = deliveryText(control.delivery);
+  const receipt = useReceipt(control.delivery);
+  const stopReceipt = useReceipt(control.stop);
 
   useEffect(() => {
     const delivery = control.delivery;
@@ -129,7 +131,7 @@ export function CodeControlForm({ events, running, unlocked, checkingKey = false
   // Locked by an unconfirmed approver: no key opens until it is confirmed, so say that instead of the key's state.
   const confirm = !unlocked && unconfirmed !== undefined;
   const status = confirm ? null : !unlocked ? checkingKey ? "Opening the session’s key…" : "This phone needs the session’s current key." : control.control.kind !== "ready" && !ownReceipt ? linkNote ?? controlText(control.control) : control.delivery.kind === "completed" ? null : receipt;
-  const stopStatus = ready && control.stop.kind !== "completed" ? deliveryText(control.stop) : null;
+  const stopStatus = ready && control.stop.kind !== "completed" ? stopReceipt : null;
   const stopping = running && !draft.trim() && !asleep;
   const sendLater = canSendLater({ ready, asleep, stopping, delivery: control.delivery });
 
@@ -228,6 +230,13 @@ function controlText(control: ControlState): string {
       return exhaustive;
     }
   }
+}
+
+/** A command's receipt line. The usual stages stay hidden behind the spinning Send button until the wait is slow. */
+function useReceipt(delivery: Delivery): string | null {
+  const underway = deliveryUnderway(delivery);
+  const slow = useLate(underway, SLOW_DELIVERY_MS);
+  return underway && !slow ? null : deliveryText(delivery);
 }
 
 /** The text of a message still on its way: the composer keeps it until the computer confirms. */
