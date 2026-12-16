@@ -510,10 +510,9 @@ impl Workspace {
         if start.thread().is_some_and(|thread| listed(&thread)) {
             return None;
         }
-        // Its view is open on the draft; with another session open, its row opens what Gateway made.
-        let open = matches!(&self.view, View::Code(view) if view.id == draft);
+        // Gateway's id as soon as it is known, open or not. The sidebar holds its rows by id under the pointer
+        // (`sidebar_hold.rs`), so an id that changed with the view would take the row out and slide it back in.
         let id = machine
-            .filter(|_| !open)
             .and_then(|machine| machine.info.session_id.as_deref())
             .unwrap_or(draft);
         let mut session = super::session_menu_offer::stand_in(id, &words::session_title(&start.new.text))?;

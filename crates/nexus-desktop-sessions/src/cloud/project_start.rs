@@ -115,6 +115,13 @@ impl ProjectRun {
         self.with(|state| state.session.clone())
     }
 
+    /// This run once Gateway answered it with session `session`.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn answered(self, session: &str) -> ProjectRun {
+        self.with(|state| state.session = Some(session.into()));
+        self
+    }
+
     /// Its machine, once known.
     pub fn machine(&self) -> Option<String> {
         self.with(|state| state.machine.clone())

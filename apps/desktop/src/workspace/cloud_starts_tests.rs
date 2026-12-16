@@ -194,3 +194,55 @@ fn a_session_made_meanwhile_opens_with_its_first_message(cx: &mut TestAppContext
         );
     });
 }
+
+/// The row left the sidebar while the pointer was on it, and slid back in once the pointer went to the session.
+#[gpui_kit::test]
+fn a_starting_row_stays_under_the_pointer_when_its_session_opens(cx: &mut TestAppContext) {
+    use crate::code::cloud_children::tests as fixtures;
+    const REPO: &str = "https://github.com/acme/web";
+    let _agents = crate::code_run::fixture_agents(vec![]);
+    let (workspace, cx, draft) = pending(cx);
+    workspace.update_in(cx, |workspace, window, cx| {
+        let mut one = workspace.cloud_ui.starts.take(&draft).expect("a start");
+        one.start.repo = REPO.into();
+        one.start.run = crate::cloud::run_of(REPO).answered("cs_1");
+        workspace.cloud_ui.starts.add(one);
+        let mut machine = fixtures::machine("cm_1", "cs_1", crate::cloud::CloudState::Creating);
+        machine.info.repo = Some(REPO.into());
+        workspace.cloud_machines = vec![machine];
+        workspace.projects = vec![crate::code::CodeProject {
+            id: "web".into(),
+            name: "web".into(),
+            branch: None,
+            pinned: false,
+            remotes: vec![REPO.into()],
+            sessions: vec![fixtures::session("here", "web", None)],
+            machine: None,
+            added_at: 0,
+            empty_workspace: false,
+        }];
+        workspace.open_new_code(window, cx);
+    });
+    let at = |cx: &mut VisualTestContext| {
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.debug_bounds("code-cs_1-title")
+    };
+    let closed = at(cx).expect("its row");
+    cx.simulate_click(closed.center(), gpui_kit::Modifiers::none());
+    // Its title gives room to the button that hovering shows: the place is what counts.
+    assert_eq!(
+        at(cx).map(|row| row.origin),
+        Some(closed.origin),
+        "it stays in its place"
+    );
+    workspace.read_with(cx, |workspace, _| {
+        assert_eq!(open(workspace).id, draft, "its session is open");
+        let row = fixtures::session("cs_1", "web", None);
+        let row = crate::code::CodeSession {
+            machine: Some("cm_1".into()),
+            ..row
+        };
+        assert!(workspace.session_open(&row), "and its row is the selected one");
+    });
+}
