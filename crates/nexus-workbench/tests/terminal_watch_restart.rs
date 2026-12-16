@@ -1,8 +1,7 @@
 //! Watched commands Nexus closed on: the next start ends them `interrupted`, and their sessions hear it. A subsession's
 //! agent is started with the notice; any other session's transcript says it, and its agent hears it next time.
-#![cfg(unix)]
 
-mod support;
+use crate::support;
 
 use nexus_workbench::event::{PermissionMode, SessionAgent, WbEvent};
 use nexus_workbench::{Config, NewThread, Workbench};

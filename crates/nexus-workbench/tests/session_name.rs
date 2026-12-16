@@ -2,7 +2,7 @@
 //! when another session holds it (the refusal names the holder), cleared, and given to Claude Code as `--name` on a
 //! fresh start and on a resume. The stand-in `claude` records what it was started with (`FAKE_LAUNCH_RECORD`).
 
-mod support;
+use crate::support;
 
 use std::time::{Duration, Instant};
 

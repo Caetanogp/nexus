@@ -7,7 +7,7 @@
 #[cfg(feature = "opencode")]
 #[path = "linked_steer/acp.rs"]
 mod acp;
-mod support;
+use crate::support;
 
 use nexus_workbench::event::{PermissionMode, Sender, SessionAgent, StoredEvent, TurnStatus, WbEvent};
 use nexus_workbench::{Config, Halt, Limits, MessageEdit, MessageStatus, NewThread, OrchCode, StartChild, ThreadPatch};

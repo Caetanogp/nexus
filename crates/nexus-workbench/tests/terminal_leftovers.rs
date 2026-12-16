@@ -1,8 +1,7 @@
 //! Commands an agent leaves running when its turn ends: the reminder that names them, `keep_running`, and
 //! `terminal_stop`.
-#![cfg(unix)]
 
-mod support;
+use crate::support;
 
 use nexus_workbench::event::{StoredEvent, WbEvent};
 use serde_json::json;

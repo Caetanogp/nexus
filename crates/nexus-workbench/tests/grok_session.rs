@@ -1,6 +1,5 @@
 //! The Grok 1.0.92 ACP handshake, exercised through the same Workbench used by Desktop.
-#![cfg(feature = "grok")]
-mod support;
+use crate::support;
 
 #[path = "grok_session/app_tools.rs"]
 mod app_tools;

@@ -1,7 +1,6 @@
 //! Opens a local OpenCode session with a stand-in for ACP.
-#![cfg(feature = "opencode")]
 
-mod support;
+use crate::support;
 
 use nexus_workbench::NewThread;
 use nexus_workbench::event::{Decision, PermissionMode, SessionAgent, Via, WbEvent};

@@ -1,4 +1,4 @@
-mod support;
+use crate::support;
 
 #[path = "linked_reports/restart.rs"]
 mod restart;

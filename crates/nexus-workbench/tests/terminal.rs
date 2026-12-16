@@ -1,5 +1,5 @@
 //! Actual PTYs and the public terminal API, driven with isolated fake agent runtimes.
-mod support;
+use crate::support;
 use nexus_workbench::Config;
 use nexus_workbench::event::PermissionMode;
 use serde_json::{Value, json};

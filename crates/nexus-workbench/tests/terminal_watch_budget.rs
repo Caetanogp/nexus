@@ -1,7 +1,6 @@
 //! A session's watch notice budget and what changes it.
-#![cfg(unix)]
 
-mod support;
+use crate::support;
 
 use nexus_workbench::event::Sender;
 use nexus_workbench::{Config, Limits, Subsessions, WatchNoticeLimit};

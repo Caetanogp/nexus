@@ -5,7 +5,7 @@
 //! group, and its first message is the person's own. In a project that is a folder of repositories it works in the
 //! repository its parent works in.
 
-mod support;
+use crate::support;
 
 use std::path::{Path, PathBuf};
 

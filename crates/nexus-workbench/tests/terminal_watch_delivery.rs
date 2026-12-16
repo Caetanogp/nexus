@@ -1,8 +1,7 @@
 //! How a watched `terminal_run` command's exit notice reaches its session: as a steer mid-turn, as a new turn when
 //! idle, or as a transcript row when the agent cannot take it.
-#![cfg(unix)]
 
-mod support;
+use crate::support;
 
 use nexus_workbench::ThreadPatch;
 use nexus_workbench::event::{PermissionMode, SessionAgent, TurnStatus, WbEvent};

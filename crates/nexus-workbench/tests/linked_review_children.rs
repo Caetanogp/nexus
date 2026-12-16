@@ -1,7 +1,7 @@
 //! A review session starts subsessions that review the same pull request at the same commit, with the project's
 //! settings off, and reaches no session outside its own tree.
 
-mod support;
+use crate::support;
 
 use std::path::Path;
 

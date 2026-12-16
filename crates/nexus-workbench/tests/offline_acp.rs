@@ -1,5 +1,4 @@
 //! Run the executable fixtures over pipes with the Python standard library.
-#![cfg(unix)]
 
 #[test]
 fn offline_acp_peers() {

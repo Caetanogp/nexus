@@ -1,5 +1,5 @@
 //! Session switching through the production JSON API and real scripted agent subprocesses.
-mod support;
+use crate::support;
 
 use futures::future::BoxFuture;
 use nexus_workbench::agent_switch::AgentSwitch;

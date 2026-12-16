@@ -3,7 +3,7 @@
 //! when it does not. Full access always sets `accept-edits`. Each keeps the session in its chosen mode. Every ask agy
 //! still makes reaches the person, in every mode.
 
-mod support;
+use crate::support;
 
 use std::sync::atomic::Ordering;
 

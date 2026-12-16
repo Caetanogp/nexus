@@ -1,7 +1,7 @@
 //! Caller trust checks for subsessions and schedules. A review session starts local subsessions on its own pull
 //! request and nothing else. A trusted project's worktree with different settings can still start and schedule sessions.
 
-mod support;
+use crate::support;
 
 use nexus_workbench::event::{PermissionMode, SessionAgent, ThreadSummary};
 use nexus_workbench::linked::cloud::ChildTransport;

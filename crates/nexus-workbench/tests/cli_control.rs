@@ -1,7 +1,7 @@
 //! A CLI run's phone control: it reads only its own thread's commands, runs each once, and leases its thread only
 //! while it can apply commands and Phone control is on.
 
-mod support;
+use crate::support;
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};

@@ -2,9 +2,7 @@
 //! ends, and on a cleanup sweep. One with nothing of its own, one not merged, one with uncommitted changes, one the
 //! person pinned and one the person restored stay.
 
-#![cfg(unix)]
-
-mod support;
+use crate::support;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};

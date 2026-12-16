@@ -2,7 +2,7 @@
 //! agent's instructions name the project and each repository, so it works in them instead of saying it has no code.
 //! The stand-in `claude` records what it was started with (`FAKE_LAUNCH_RECORD`).
 
-mod support;
+use crate::support;
 
 use std::time::{Duration, Instant};
 

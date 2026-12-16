@@ -6,7 +6,7 @@
 
 #[path = "linked_results/prompt_privacy.rs"]
 mod prompt_privacy;
-mod support;
+use crate::support;
 
 use std::time::Duration;
 

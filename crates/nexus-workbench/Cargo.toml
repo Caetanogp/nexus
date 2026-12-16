@@ -11,6 +11,8 @@ edition = "2024"
 rust-version.workspace = true
 publish = false
 license = "MIT"
+# One test binary (`tests/it.rs`), not one per file.
+autotests = false
 
 [[bin]]
 # The stand-in `claude` the tests drive: the same stream-json control protocol, scripted by the prompt. Not shipped.
@@ -102,6 +104,10 @@ tokio = { version = "=1.53.3", features = ["test-util"] }
 # Signals to the agent's whole process group (its MCP servers and shells die with it), and a pseudo-terminal's
 # settings (`pty.rs`) and directory-relative secret cleanup.
 nix = { version = "=0.31.3", default-features = false, features = ["signal", "hostname", "term", "user", "fs", "dir"] }
+
+[[test]]
+name = "it"
+path = "tests/it.rs"
 
 [lints.rust]
 unsafe_code = "forbid"

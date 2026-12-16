@@ -581,7 +581,15 @@ async fn host_status_reports_idle_time() {
     let interacted = status["interactedAt"].as_i64().unwrap_or_default();
     assert!(interacted >= started_at && interacted <= unix_ms(), "{status}");
     // For a cloud machine's sleep, the agent waiting for the person's answer is idle.
-    let beat = host.server.heartbeat().unwrap_or_else(|e| panic!("{e}"));
+    // The session's status settles just after its approval is stored.
+    let mut beat = host.server.heartbeat().unwrap_or_else(|e| panic!("{e}"));
+    for _ in 0..50 {
+        if !beat.busy {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        beat = host.server.heartbeat().unwrap_or_else(|e| panic!("{e}"));
+    }
     assert!(!beat.busy, "{beat:?}");
     assert!(beat.agent_idle_since.is_some_and(|t| t >= started_at), "{beat:?}");
     assert_eq!(beat.interacted_at, Some(interacted));

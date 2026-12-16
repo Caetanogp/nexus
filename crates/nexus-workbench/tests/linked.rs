@@ -2,7 +2,7 @@
 //! `codex`: what `start_child` inherits and refuses, the keyed retry, `from` on the rows it writes, the start counter,
 //! and the mode clamp at every launch. Each test replays one scenario.
 
-mod support;
+use crate::support;
 
 use std::path::PathBuf;
 use std::sync::Arc;

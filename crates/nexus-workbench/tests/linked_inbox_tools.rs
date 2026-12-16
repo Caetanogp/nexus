@@ -1,7 +1,7 @@
 //! The agent inbox's own tools (agent inbox spec, §3.5 and §3.7): a key makes a retry safe, `inbox_read` takes the
 //! waiting messages mid-turn, the tools answer through the session's server, and a command its agent runs sends as
 //! the session only with its run's send token.
-mod support;
+use crate::support;
 use nexus_workbench::event::{InboxStatus, Sender, StoredEvent, WbEvent};
 use nexus_workbench::orchestra::{SEND_TOKEN_VAR, TOKEN_VAR};
 use nexus_workbench::{Config, Limits, MessageProgress, MessageStatus, OrchCode};

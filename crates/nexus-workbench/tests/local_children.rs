@@ -2,7 +2,7 @@
 //! runs it in a new worktree with the stand-in agent, and confirms the start with its thread. A session that is not
 //! this computer's is confirmed with an error and runs nothing.
 
-mod support;
+use crate::support;
 
 use std::sync::{Arc, Mutex};
 

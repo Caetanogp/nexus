@@ -3,9 +3,8 @@
 //! spent, the agent read the exit, the person stopped the session), the result goes at the turn's end. Each test
 //! replays one scenario with the stand-in `claude`: the lead runs a `slow` turn, the child a `relay` turn that ends on
 //! the test's word.
-#![cfg(unix)]
 
-mod support;
+use crate::support;
 
 #[path = "linked_watch_results/continuations.rs"]
 mod continuations;

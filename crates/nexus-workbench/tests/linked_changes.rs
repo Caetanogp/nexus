@@ -3,7 +3,7 @@
 //! that turn's checkpoint, and kept on its worktree, so a restart keeps them; `list_sessions` gives the branch and the
 //! totals too.
 
-mod support;
+use crate::support;
 
 use std::time::Duration;
 

@@ -2,7 +2,7 @@
 //! changes go with it, the folder is left clean, the setup script runs there, and the agent resumes its own
 //! conversation in the new folder, told once that it moved. Refused while a turn runs; a failed move changes nothing.
 
-mod support;
+use crate::support;
 
 use std::path::Path;
 

@@ -1,6 +1,6 @@
 //! A session's messages waiting in another session's inbox: `edit_message` rewrites or takes one back while it waits,
 //! and `message_status` says how far it got.
-mod support;
+use crate::support;
 use nexus_workbench::event::{InboxStatus, WbEvent};
 use nexus_workbench::{Limits, MessageEdit, MessageProgress, MessageStatus, OrchCode};
 use support::*;

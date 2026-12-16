@@ -13,7 +13,7 @@ mod model_alias;
 mod read_session_result;
 #[path = "orchestra/session_choice.rs"]
 mod session_choice;
-mod support;
+use crate::support;
 
 #[cfg(unix)]
 #[tokio::test]

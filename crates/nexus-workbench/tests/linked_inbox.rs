@@ -1,6 +1,6 @@
 //! The agent inbox (agent inbox spec, §4): another session's message waits in the recipient's inbox, never in the
 //! person's queue, and reaches the agent exactly once, after the person's own queued messages.
-mod support;
+use crate::support;
 use nexus_workbench::event::{InboxRelation, InboxStatus, Sender, StoredEvent, WbEvent};
 use nexus_workbench::queued_delivery::Queue;
 use nexus_workbench::{Limits, MessageEdit, MessageProgress, MessageStatus, OrchCode};

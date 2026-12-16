@@ -1,8 +1,7 @@
 //! A watched command that prints nothing for a while may be hung: its session hears it once, and the notice takes a
 //! wake-up slot only when the session's budget has room.
-#![cfg(unix)]
 
-mod support;
+use crate::support;
 
 use std::time::Duration;
 

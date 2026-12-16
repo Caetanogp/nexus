@@ -2,7 +2,7 @@
 //! runs on the person's own sign-in. The per-agent switch gates starts and handoffs. A signed-out agent's failure
 //! reaches the parent as its result. The cross-agent switch applies on both routes, and unsupported modes are refused.
 
-mod support;
+use crate::support;
 
 use std::time::Duration;
 

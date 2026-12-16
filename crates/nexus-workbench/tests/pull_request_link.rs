@@ -3,9 +3,7 @@
 //! than one branch: each is saved once, the latest last. The watch's guess from the branch saves none for a session in
 //! its project's folder; the one its agent's `gh pr create` printed is saved there too.
 
-#![cfg(unix)]
-
-mod support;
+use crate::support;
 
 use nexus_workbench::NewWorktree;
 use support::*;

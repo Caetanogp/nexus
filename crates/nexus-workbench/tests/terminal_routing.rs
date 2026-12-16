@@ -1,5 +1,5 @@
 //! Provider event reconciliation never starts or replays a command.
-mod support;
+use crate::support;
 use nexus_workbench::{
     Config,
     event::{Decision, PermissionMode, WbEvent},

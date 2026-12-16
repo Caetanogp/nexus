@@ -1,4 +1,4 @@
-mod support;
+use crate::support;
 
 use nexus_workbench::event::{Decision, SessionAgent, ThreadStatus, TurnStatus, WbEvent};
 use nexus_workbench::{Config, Limits, MessageStatus};
