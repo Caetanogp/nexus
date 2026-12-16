@@ -111,7 +111,7 @@ impl Loops {
             sweep_first: cleanup::FIRST_SWEEP_AFTER,
             sweep_every: cleanup::SWEEP_EVERY,
             settings: Arc::new(crate::desktop_settings::load),
-            secret_files: nexus_desktop_services::agent_sandbox::secrets_dir(),
+            secret_files: crate::secret_request::local_files(),
             outside_socket: crate::paths::data_dir().and_then(|data| crate::outside::socket_path(&data)),
             keep_running: Arc::new(crate::service::wanted_now),
             local_cache: crate::managed::local_cache(crate::managed::policy()),
@@ -704,8 +704,6 @@ impl CodeRunner {
     ) -> Result<Option<(CodeRunner, UnboundedReceiver<CodeEvent>)>, String> {
         let data = crate::paths::data_dir().ok_or("This computer has no app data folder.")?;
         let loops = Loops::app(client, local_providers_opt_in);
-        // Earlier builds kept requested secrets in the cache folder, outside the agent sandbox's secrets folder.
-        nexus_desktop_services::agent_sandbox::remove_old_secret_files();
         #[cfg(unix)]
         {
             let (worktrees, reviews) = worktree_roots(&home(), &(loops.settings)());
@@ -844,6 +842,9 @@ impl CodeRunner {
                 }
             })
         };
+        if loops.secret_files == crate::secret_request::local_files() {
+            nexus_desktop_services::agent_sandbox::remove_old_secret_files(&data);
+        }
         let secrets = GpuiSecrets::new(
             workbench.clone(),
             runtime.clone(),
@@ -963,7 +964,14 @@ impl CodeRunner {
             app: OnceLock::new(),
             sync: Arc::default(),
         });
-        let local = local(&host)?;
+        let mut local = local(&host)?;
+        // Only this service sink can answer a secret request without creating a window-owned file.
+        let sign_in = local.sign_in;
+        local.sign_in = Arc::new(move || {
+            let mut hello = sign_in()?;
+            hello["clientFeatures"] = serde_json::json!([nexus_workbench::secret_files::SERVICE_FEATURE]);
+            Some(hello)
+        });
         if crate::service::held_in_process(&local) {
             return Ok(None);
         }
@@ -1008,7 +1016,12 @@ impl CodeRunner {
         let secrets = GpuiSecrets::reading(
             workbench,
             runtime.clone(),
-            loops.secret_files.clone(),
+            // Only legacy services ask the window to write files. Their sandbox mounts the unscoped session folder.
+            if loops.secret_files == crate::secret_request::local_files() {
+                nexus_desktop_services::agent_sandbox::secrets_dir()
+            } else {
+                loops.secret_files.clone()
+            },
             changed.clone(),
             Some(sessions),
         );
@@ -3111,8 +3124,19 @@ impl ServiceSink {
                 };
                 let (secrets, runtime) = (self.secrets.clone(), self.runtime.clone());
                 let (browser, ended) = (self.browser.clone(), self.ended.clone());
+                // A disconnect after dispatch must not change who owns this delivery.
+                let service_writes = call.input["tools"] == nexus_desktop_mcp::secret_request::TOOLS
+                    && crate::secret_request::service_writes(&remote.status());
                 std::thread::spawn(move || {
                     let args = reply(&call, &host.scope(), |grant, input| {
+                        if service_writes {
+                            return runtime.block_on(nexus_desktop_mcp::secret_request::answer_remote(
+                                &secrets,
+                                &grant.thread,
+                                &grant.run,
+                                &input["message"],
+                            ));
+                        }
                         if !input["tools"].is_null() {
                             return crate::app_socket::call(grant, input, &runtime, &secrets);
                         }

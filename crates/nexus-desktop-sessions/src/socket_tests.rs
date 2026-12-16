@@ -193,6 +193,16 @@ fn a_provided_secret_reaches_the_agent_as_a_private_file_only() {
         assert_eq!(mode, 0o600);
     }
     assert!(runner.secret_request(SESSION).is_none(), "the card closed");
+    // A window reading a service-owned store must leave active files alone.
+    let window = crate::secret_request::GpuiSecrets::reading(
+        runner.api.workbench().clone(),
+        runner.runtime.clone(),
+        dir.join("secret-files"),
+        Arc::new(|| {}),
+        Some(Arc::new(|| Ok(Vec::new()))),
+    );
+    drop(window);
+    assert!(path.exists());
     // The run ends: the file goes.
     socket.end_run(RUN);
     assert!(!path.exists());

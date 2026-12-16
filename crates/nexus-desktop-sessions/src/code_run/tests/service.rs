@@ -728,8 +728,31 @@ pub fn the_services_agents_reach_this_builds_tools_through_it() {
         .and_then(|(_, rest)| rest.split_once(", readable"))
         .map(|(path, _)| PathBuf::from(path))
         .unwrap_or_else(|| panic!("no file in {text}"));
+    assert!(
+        path.starts_with(data.join("service-secret-files")),
+        "the service owns the file"
+    );
     assert_eq!(std::fs::read_to_string(&path).ok().as_deref(), Some("sk_test_value"));
 
+    let pid = local.running().expect("running service");
+    runner.shutdown();
+    drop(runner);
+    drop(events);
+    assert!(path.is_file(), "the service owns the grant after disconnect");
+
+    let (runner, _events) = CodeRunner::start_with(data.clone(), &gateway, &scope, switch(Arc::new(|| true)), |_| {
+        Ok(local.clone())
+    })
+    .expect("restart runner")
+    .expect("reattach");
+    assert_eq!(local.running(), Some(pid));
+    assert!(path.is_file(), "reconnecting preserves the live grant");
+    runtime().block_on(runner.api.stop(&thread)).expect("stop the run");
+    assert!(
+        wait_for(Duration::from_secs(10), || !path.exists()),
+        "ending the run must revoke the grant"
+    );
+    assert!(path.parent().expect("session folder").is_dir());
     drop(runner);
     drop(_stop);
     let _ = std::fs::remove_dir_all(root);

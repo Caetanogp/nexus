@@ -105,6 +105,7 @@ pub fn serve() -> Option<i32> {
         nexus_host::local::set_antigravity_sandbox(std::sync::Arc::new(|| {
             crate::desktop_settings::load().antigravity_sandboxed()
         }));
+        nexus_host::local::set_desktop_secrets(nexus_desktop_services::agent_sandbox::service_secrets);
         nexus_host::local::set_subsessions_source(|| crate::desktop_settings::load().subsessions());
         // The service runs the person's hooks (Settings › Hooks); it shows no notifications.
         if let Some(source) = nexus_desktop_core::hooks::FromSettings::in_config_dir(None) {

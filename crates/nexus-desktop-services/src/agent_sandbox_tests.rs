@@ -61,6 +61,52 @@ fn nexus_s_own_agent_and_a_switch_left_off_start_as_before() {
 
 #[cfg(unix)]
 #[test]
+fn desktop_service_secrets_follow_the_locked_store_and_only_migrate_the_default_cache() {
+    use nexus_workbench::secret_files;
+
+    // Each service process selects its store once. Give each case its own home and launch hook.
+    const STORE: &str = "NEXUS_TEST_SECRET_STORE";
+    const NAME: &str =
+        "agent_sandbox::tests::desktop_service_secrets_follow_the_locked_store_and_only_migrate_the_default_cache";
+    let Ok(case) = std::env::var(STORE) else {
+        for case in ["default", "custom"] {
+            let temp = tempfile::tempdir().expect("isolated home");
+            let done = nexus_workbench::process::command(std::env::current_exe().expect("test binary"))
+                .args(["--exact", NAME])
+                .env(STORE, case)
+                .env("HOME", temp.path())
+                .status()
+                .expect("run service fixture");
+            assert!(done.success(), "{case} store");
+            assert!(temp.path().join("checked").exists(), "service fixture ran");
+        }
+        return;
+    };
+    let home = home().expect("fixture home");
+    assert!(home.starts_with(std::env::temp_dir()));
+    let default = crate::paths::data_dir().expect("default store");
+    let data = if case == "default" {
+        default.clone()
+    } else {
+        home.join("custom")
+    };
+    let old = secret_files::write(&crate::paths::cache_dir().join(FOLDER), "session", "legacy").expect("old cache");
+    let root = policy::secrets_base(&home);
+    let expected = secret_files::store_base(&root, &data);
+    let selected = service_secrets(&data);
+    assert_eq!(selected, expected);
+    assert_eq!(store_secrets(&root), selected);
+    assert_eq!(old.is_file(), data != default);
+    let file = secret_files::write(&selected, "session", "fixture").expect("service file");
+    assert_eq!(
+        file.parent(),
+        Some(secret_files::session_dir(&expected, "session").as_path())
+    );
+    std::fs::write(home.join("checked"), []).expect("fixture completed");
+}
+
+#[cfg(unix)]
+#[test]
 fn the_old_secrets_folder_goes_only_when_no_folder_on_its_way_is_a_link() {
     use std::os::unix::fs::symlink;
 
@@ -231,11 +277,15 @@ fn a_running_sandbox_reads_only_its_own_secret_files_through_cleanup() {
         return;
     }
     let tree = Tree::new("secret-files");
-    let base = policy::secrets_base(&tree.root);
-    let first = secret_files::write(&base, "own", "first\n").expect("first file");
+    let root = policy::secrets_base(&tree.root);
+    let data = crate::paths::data_dir().expect("app store");
+    let base = secret_files::store_base(&root, &data);
+    let sibling = secret_files::store_base(&root, &tree.root.join("second-store"));
+    let same_session = secret_files::write(&sibling, "own", "other store").expect("other store file");
+    let grants = secret_files::Grants::default();
+    let first = grants.provide(&base, "own", "run", "first\n").expect("first file");
     let other = secret_files::write(&base, "other", "other\n").expect("other file");
     let own = secret_files::session_dir(&base, "own");
-    let plan = policy::plan(Os::this(), &tree.root, &|_| None, None, false, Some(&own));
 
     // One sandbox runs the whole time, as an agent does: it runs each line it gets as a shell command, then prints
     // `=ok` or `=no`.
@@ -249,7 +299,10 @@ fn a_running_sandbox_reads_only_its_own_secret_files_through_cleanup() {
         env: Default::default(),
         cwd: tree.root.clone(),
     };
-    let mut agent = command(&sandboxed(agent, &plan))
+    let wrapped = wrap_with(&agent, SessionAgent::Antigravity, "own", &tree.root)
+        .expect("prepare sandbox")
+        .expect("sandbox available");
+    let mut agent = command(&wrapped)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()
@@ -275,9 +328,10 @@ fn a_running_sandbox_reads_only_its_own_secret_files_through_cleanup() {
     let quoted = |path: &Path| format!("'{}'", path.display());
     let cat = |path: &Path| format!("/bin/cat {}", quoted(path));
     assert!(!ask(cat(&other)).0, "the other session's file was read");
+    assert!(!ask(cat(&same_session)).0, "same session in a different store");
     // Moving the closed folder or the open one aside from inside fails: the app's next files land where they were.
     if cfg!(target_os = "linux") {
-        for (from, to) in [(&base, tree.root.join("moved")), (&own, base.join("moved"))] {
+        for (from, to) in [(&root, tree.root.join("moved")), (&own, base.join("moved"))] {
             assert!(
                 !ask(format!("/bin/mv {} {}", quoted(from), quoted(&to))).0,
                 "{} was moved",
@@ -294,11 +348,13 @@ fn a_running_sandbox_reads_only_its_own_secret_files_through_cleanup() {
     let late = secret_files::write(&base, "own", "late\n").expect("file after launch");
     read(&late, "late\n");
     secret_files::remove(&late);
-    secret_files::remove(&first);
+    grants.end_run("run");
+    assert!(!first.exists());
     let next = secret_files::write(&base, "own", "next\n").expect("file after removal");
     read(&next, "next\n");
     secret_files::clear_files(&base);
     assert!(!next.exists());
+    assert!(same_session.is_file());
     let final_file = secret_files::write(&base, "own", "last\n").expect("file after startup cleanup");
     read(&final_file, "last\n");
     assert!(!ask(cat(&other)).0, "the other session's file was read");

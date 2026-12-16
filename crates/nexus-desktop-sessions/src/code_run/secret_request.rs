@@ -1,14 +1,9 @@
 //! `request_secret` in this build: the requests are
 //! `nexus_desktop_mcp::secret_request`'s, and [`GpuiSecrets`] is their `Shell` over this build's runner.
 //!
-//! An agent's call reaches [`GpuiSecrets::answer`] over the app's socket (`app_socket.rs`), or from the background
-//! service that runs the sessions (`code_run.rs`). The open request shows as a
-//! private card in its session's dock (`workspace/secret_card.rs`), and a notification says so (`notify.rs`). The value
-//! goes from the card's password field to [`GpuiSecrets::settle`], which writes it to a 0600 file in a 0700 folder
-//! under this build's cache folder. The agent gets only the file's path. Decline ends the request with no file.
-//!
-//! The runner makes one when it takes the store, and its folder is emptied then: a file an earlier run left goes. A
-//! run's files go when it ends, 15 minutes after they are written, or with the runner.
+//! Desktop shows consent cards for its own sessions and relayed calls.
+//! Only the runner that takes the store clears files at startup.
+//! Reconnecting windows leave the service's files and expiration timers alone.
 
 use std::future::Future;
 use std::path::PathBuf;
@@ -27,7 +22,7 @@ struct Held {
     secrets: Secrets,
     workbench: Workbench,
     runtime: tokio::runtime::Handle,
-    /// The folder the files go in: the cache folder's `secret-files`.
+    /// The folder for files this process writes.
     base: PathBuf,
     /// The open requests changed: the windows draw their cards again.
     changed: Arc<dyn Fn() + Send + Sync>,
@@ -37,6 +32,15 @@ struct Held {
 
 /// This computer's sessions, read from the store the background service holds.
 pub type Threads = Arc<dyn Fn() -> Result<Vec<ThreadSummary>, String> + Send + Sync>;
+
+pub(crate) fn service_writes(status: &nexus_remote::machine::Status) -> bool {
+    matches!(status, nexus_remote::machine::Status::Connected { host, .. }
+        if host.features.iter().any(|feature| feature == nexus_workbench::secret_files::SERVICE_FEATURE))
+}
+
+pub(crate) fn local_files() -> PathBuf {
+    nexus_desktop_services::agent_sandbox::owned_secrets_dir()
+}
 
 /// The runner's requests: the `Shell` the shared requests run on.
 #[derive(Clone)]
@@ -50,6 +54,7 @@ impl GpuiSecrets {
         base: PathBuf,
         changed: Arc<dyn Fn() + Send + Sync>,
     ) -> GpuiSecrets {
+        nexus_workbench::secret_files::clear_files(&base);
         GpuiSecrets::reading(workbench, runtime, base, changed, None)
     }
 
@@ -61,7 +66,6 @@ impl GpuiSecrets {
         changed: Arc<dyn Fn() + Send + Sync>,
         threads: Option<Threads>,
     ) -> GpuiSecrets {
-        nexus_workbench::secret_files::clear_files(&base);
         GpuiSecrets(Arc::new(Held {
             secrets: Secrets::default(),
             workbench,
@@ -140,12 +144,30 @@ impl Shell for GpuiSecrets {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+    use nexus_remote::machine::Status;
+
+    #[test]
+    fn secret_delivery_uses_the_receiving_services_capability() {
+        let mut host = nexus_workbench::api::HostInfo {
+            version: "test".into(),
+            protocol: 1,
+            machine: "local".into(),
+            org: None,
+            features: vec![],
+        };
+        assert!(!service_writes(&Status::Connected {
+            host: host.clone(),
+            update: None
+        }));
+        host.features
+            .push(nexus_workbench::secret_files::SERVICE_FEATURE.into());
+        assert!(service_writes(&Status::Connected { host, update: None }));
+    }
     use futures::future::BoxFuture;
     use nexus_workbench::event::Usage;
     use nexus_workbench::secret_files;
     use nexus_workbench::{Config, Emit, Host, Launch, LaunchRequest, ProcessEnd, store::Store};
-
-    use super::*;
 
     struct NoSessions;
 
@@ -180,12 +202,11 @@ mod tests {
             Config::default(),
         )
         .expect("workbench");
-        let _secrets = GpuiSecrets::reading(
+        let _secrets = GpuiSecrets::new(
             workbench,
             tokio::runtime::Handle::current(),
             base.clone(),
             Arc::new(|| {}),
-            Some(Arc::new(|| Ok(Vec::new()))),
         );
 
         assert!(!file.exists());

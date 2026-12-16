@@ -73,6 +73,8 @@ const PUSH_QUEUE: usize = 4096;
 #[derive(Clone)]
 pub struct Hub {
     tx: broadcast::Sender<Arc<str>>,
+    // Each client subscribes to one queue. Keep requests ordered with later run-end events.
+    desktop: broadcast::Sender<Arc<str>>,
     activity: Arc<Mutex<Activity>>,
 }
 
@@ -215,6 +217,7 @@ impl Hub {
     pub fn new() -> Hub {
         Hub {
             tx: broadcast::channel(PUSH_QUEUE).0,
+            desktop: broadcast::channel(PUSH_QUEUE).0,
             activity: Arc::new(Mutex::new(Activity::new(now_ms()))),
         }
     }
@@ -227,11 +230,11 @@ impl Hub {
         {
             activity.seen(&thread.id, thread.status, now_ms());
         }
-        if self.tx.receiver_count() == 0 {
+        if self.clients() == 0 {
             return;
         }
         if let Ok(text) = serde_json::to_string(&Push::new(emit)) {
-            let _ = self.tx.send(text.into());
+            self.broadcast(text.into());
         }
     }
 
@@ -249,12 +252,21 @@ impl Hub {
 
     /// Sends the host's own event `event` to every client connected now; with none, it is dropped.
     pub fn push(&self, event: &str, payload: &Value) {
-        if self.tx.receiver_count() == 0 {
+        if self.clients() == 0 {
             return;
         }
-        let _ = self
-            .tx
-            .send(json!({ "event": event, "payload": payload }).to_string().into());
+        self.broadcast(json!({ "event": event, "payload": payload }).to_string().into());
+    }
+
+    fn broadcast(&self, push: Arc<str>) {
+        let _ = self.tx.send(push.clone());
+        let _ = self.desktop.send(push);
+    }
+
+    /// Only a local Desktop that opted into service-owned files may open the consent card.
+    pub(crate) fn request_secret(&self, payload: &Value) -> bool {
+        let push = json!({ "event": nexus_workbench::app_socket::CALL_EVENT, "payload": payload });
+        self.desktop.send(push.to_string().into()).is_ok()
     }
 
     pub fn subscribe(&self) -> broadcast::Receiver<Arc<str>> {
@@ -263,7 +275,7 @@ impl Hub {
 
     /// How many clients are connected now (each one is subscribed from its hello until it leaves).
     pub fn clients(&self) -> usize {
-        self.tx.receiver_count()
+        self.tx.receiver_count() + self.desktop.receiver_count()
     }
 }
 
@@ -277,7 +289,15 @@ struct HelloBody {
     token: String,
     protocol: u32,
     #[serde(default, rename = "signIn")]
-    sign_in: Option<HelloSession>,
+    sign_in: Option<DesktopHello>,
+}
+
+#[derive(Debug, Deserialize)]
+struct DesktopHello {
+    #[serde(default, rename = "clientFeatures")]
+    features: Vec<String>,
+    #[serde(flatten)]
+    session: HelloSession,
 }
 
 #[derive(Debug, Deserialize)]
@@ -880,7 +900,7 @@ impl Peer {
 }
 
 /// Reads the client's hello; the error is what the client is told.
-async fn hello<S>(source: &mut S, server: &Server, peer: Peer) -> Result<(), String>
+async fn hello<S>(source: &mut S, server: &Server, peer: Peer) -> Result<broadcast::Receiver<Arc<str>>, String>
 where
     S: futures::Stream<Item = Result<Message, tokio_tungstenite::tungstenite::Error>> + Unpin,
 {
@@ -900,7 +920,15 @@ where
             hello.hello.protocol
         ));
     }
-    match hello.hello.sign_in {
+    let accepts_secrets = peer == Peer::Local
+        && server.local.is_some()
+        && hello.hello.sign_in.as_ref().is_some_and(|desktop| {
+            desktop
+                .features
+                .iter()
+                .any(|f| f == nexus_workbench::secret_files::SERVICE_FEATURE)
+        });
+    match hello.hello.sign_in.map(|desktop| desktop.session) {
         Some(HelloSession::SignedIn(sign_in)) => server.sign_in(&sign_in)?,
         Some(session @ (HelloSession::Local { .. } | HelloSession::LocalAccountPending { .. })) => {
             let Some(host) = server.local.as_ref().filter(|host| {
@@ -923,7 +951,11 @@ where
         }
         None => {}
     }
-    Ok(())
+    Ok(if accepts_secrets {
+        server.hub.desktop.subscribe()
+    } else {
+        server.hub.subscribe()
+    })
 }
 
 /// A stream whose writes fail once they have made no progress for `limit`, so a send to a client that stopped
@@ -1022,18 +1054,20 @@ pub async fn serve_socket<S>(
     S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
     let (mut sink, mut source) = ws.split();
-    if let Err(error) = hello(&mut source, &server, peer).await {
-        let mut refusal = json!({ "error": error });
-        // A protocol mismatch still says which host this is, for "Update now"; a wrong token says nothing more.
-        if error.starts_with("This Nexus host speaks") {
-            refusal["hello"] = serde_json::to_value(&server.info).unwrap_or_default();
+    // Subscribe before answering the hello so the client gets every update during catch-up.
+    let mut pushes = match hello(&mut source, &server, peer).await {
+        Ok(pushes) => pushes,
+        Err(error) => {
+            let mut refusal = json!({ "error": error });
+            // A protocol mismatch still says which host this is, for "Update now"; a wrong token says nothing more.
+            if error.starts_with("This Nexus host speaks") {
+                refusal["hello"] = serde_json::to_value(&server.info).unwrap_or_default();
+            }
+            let _ = sink.send(text(&refusal)).await;
+            let _ = sink.send(close(CloseCode::Policy, "refused")).await;
+            return;
         }
-        let _ = sink.send(text(&refusal)).await;
-        let _ = sink.send(close(CloseCode::Policy, "refused")).await;
-        return;
-    }
-    // Subscribed before the hello is answered: whatever the client reads from the log after this, it also gets live.
-    let mut pushes = server.hub.subscribe();
+    };
     if sink.send(text(&json!({ "hello": server.info }))).await.is_err() {
         return;
     }
@@ -1223,7 +1257,84 @@ mod tests {
             "signIn": {(mcp_field): {"servers": [], "values": {}}, "accounts": []}
         }});
         let mut input = futures::stream::iter([Ok(Message::text(packet.to_string()))]);
-        hello(&mut input, server, peer).await
+        hello(&mut input, server, peer).await.map(drop)
+    }
+
+    #[tokio::test]
+    async fn local_secret_requests_only_reach_connections_that_negotiated_service_files() {
+        use crate::app_relay::{AppRelay, FileLocation};
+        use nexus_workbench::app_socket::{self, CALL_EVENT, Relayed};
+        use nexus_workbench::mcp_servers::{REPLY_WAIT, SECRET_TOOLS};
+        use nexus_workbench::secret_files;
+
+        let server = local_service(true);
+        let temp = tempfile::tempdir().expect("store");
+        let relay = AppRelay::bind(server.hub.clone(), Arc::new(|| ("scope".into(), "me".into()))).expect("app relay");
+        relay.write_secrets_in(FileLocation::Desktop(temp.path().join("files")));
+        let connect = |compatible: bool| {
+            let mut session = json!({"localMcp":{"servers":[], "values":{}}, "accounts":[]});
+            if compatible {
+                session["clientFeatures"] = json!([secret_files::SERVICE_FEATURE]);
+            }
+            let packet = json!({"hello":{"token":server.token,"protocol":PROTOCOL,"signIn":session}});
+            let server = &server;
+            async move {
+                let mut input = futures::stream::iter([Ok(Message::text(packet.to_string()))]);
+                hello(&mut input, server, Peer::Local).await.expect("local hello")
+            }
+        };
+        let ask = || {
+            let address = relay.address();
+            let token = relay.grant("thread", "scope", "run", "me");
+            tokio::task::spawn_blocking(move || {
+                let input = json!({"token":token,"tools":SECRET_TOOLS,"message":{"jsonrpc":"2.0","id":1}});
+                let reply = app_socket::relay(&address, &input, REPLY_WAIT).expect("reply");
+                serde_json::from_str::<Value>(&reply).expect("JSON reply")
+            })
+        };
+
+        let mut old = connect(false).await;
+        for _ in 0..2 {
+            let refused = tokio::time::timeout(Duration::from_secs(2), ask())
+                .await
+                .expect("immediate refusal")
+                .expect("caller");
+            assert_eq!(refused["result"]["isError"], true);
+            assert!(refused.to_string().contains("update Nexus Desktop"));
+            assert!(old.is_empty());
+            let mut current = connect(true).await;
+            assert_eq!(server.hub.clients(), 2);
+            let caller = ask();
+            let push = tokio::time::timeout(Duration::from_secs(2), current.recv())
+                .await
+                .expect("request timeout")
+                .expect("request");
+            let event: Value = serde_json::from_str(&push).expect("push JSON");
+            let call = Relayed::from_payload(&event["payload"]).expect("call");
+            assert!(old.is_empty());
+            relay
+                .answered(&call.reply(json!({"id":1,secret_files::VALUE_FIELD:{"name":"test","value":"fixture"}})))
+                .expect("answer");
+            let reply = caller.await.expect("caller");
+            assert_eq!(reply["result"]["isError"], false);
+            assert!(!reply.to_string().contains("fixture"));
+            server.hub.push(CALL_EVENT, &json!({"tools":"ordinary"}));
+            assert_eq!(
+                old.try_recv().expect("legacy app call"),
+                current.try_recv().expect("current app call")
+            );
+            drop(current);
+            assert_eq!(server.hub.clients(), 1);
+        }
+        relay.end_run("run");
+        assert!(
+            temp.path()
+                .join("files/thread")
+                .read_dir()
+                .expect("session")
+                .next()
+                .is_none()
+        );
     }
 
     #[tokio::test]

@@ -2,6 +2,9 @@
 //! only its path. The desktop apps write it on their own computer; `nexus-host` writes it on a person's own server from
 //! the value the app hands back in its answer (`app_relay`), so the agent there reads it.
 
+mod grants;
+pub use grants::Grants;
+
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
@@ -9,8 +12,11 @@ use serde_json::Value;
 
 use crate::app_tools::SECRET_TTL;
 
+/// The local service accepts answers in memory and owns their files.
+pub const SERVICE_FEATURE: &str = "service-secret-files";
+
 /// The field of a relayed `request_secret` answer that carries the person's value to a server's host, which writes it
-/// and puts the file's path in its place ([`take_value`]). Only an app connected over SSH sends it.
+/// and puts the file's path in its place ([`take_value`]). The receiving host owns the file.
 pub const VALUE_FIELD: &str = "nexusSecret";
 
 /// The secret's name and value in a relayed answer, taken out of it. None: the answer carries none.
@@ -69,9 +75,31 @@ pub fn session_dir(base: &Path, thread: &str) -> PathBuf {
     base.join(if name.is_empty() { "session".into() } else { name })
 }
 
+// Session names cannot contain a dot. Legacy cleanup only unlinks direct children of session folders.
+const STORE_PREFIX: &str = "store.";
+
+pub fn store_base(root: &Path, data: &Path) -> PathBuf {
+    use sha2::{Digest, Sha256};
+    let key = Sha256::digest(data.as_os_str().as_encoded_bytes());
+    let digest: String = key.iter().map(|byte| format!("{byte:02x}")).collect();
+    root.join(format!("{STORE_PREFIX}{digest}"))
+}
+
+fn store_root(base: &Path) -> Option<&Path> {
+    let name = base.file_name()?.to_str()?.strip_prefix(STORE_PREFIX)?;
+    if name.len() == 64 && name.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        base.parent()
+    } else {
+        None
+    }
+}
+
 /// Makes the secrets base and the session's folder private before a write or a sandboxed launch. The error is the
 /// cause, naming the folder: a link in its place is refused, never removed.
 pub fn prepare_session_dir(base: &Path, thread: &str) -> Result<PathBuf, String> {
+    if let Some(root) = store_root(base) {
+        private_dir(root)?;
+    }
     private_dir(base)?;
     let dir = session_dir(base, thread);
     private_dir(&dir)?;
@@ -131,7 +159,18 @@ pub fn clear_files(base: &Path) {
 
     // Open each directory without following links. Use its descriptor even if its path changes during cleanup.
     let flags = OFlag::O_RDONLY | OFlag::O_DIRECTORY | OFlag::O_NOFOLLOW | OFlag::O_CLOEXEC;
-    let Ok(mut base) = Dir::open(base, flags, Mode::empty()) else {
+    let opened = match store_root(base) {
+        Some(root) => Dir::open(root, flags, Mode::empty()).and_then(|dir| {
+            Dir::openat(
+                &dir,
+                Path::new(base.file_name().expect("store name")),
+                flags,
+                Mode::empty(),
+            )
+        }),
+        None => Dir::open(base, flags, Mode::empty()),
+    };
+    let Ok(mut base) = opened else {
         return;
     };
     let names = |dir: &mut Dir| {
@@ -154,7 +193,9 @@ pub fn clear_files(base: &Path) {
 /// follow a junction or a link.
 #[cfg(not(unix))]
 pub fn clear_files(base: &Path) {
-    let _ = std::fs::remove_dir_all(base);
+    if store_root(base).is_none_or(|root| std::fs::symlink_metadata(root).is_ok_and(|meta| is_plain_dir(&meta))) {
+        let _ = std::fs::remove_dir_all(base);
+    }
 }
 
 /// What the agent reads when the person provided the secret: the path and how to use it. Never the value.
@@ -172,6 +213,47 @@ pub fn provided_text(name: &str, path: &Path) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn startup_cleanup_is_scoped_to_the_store_even_for_identical_session_ids() {
+        let home = tempfile::tempdir().expect("home");
+        let root = home.path().join(".nexus-secrets");
+        let a = store_base(&root, Path::new("first"));
+        let b = store_base(&root, Path::new("second"));
+        let legacy = write(&root, "same", "legacy").expect("legacy file");
+        let first = write(&a, "same", "first").expect("first file");
+        let second = write(&b, "same", "second").expect("second file");
+        clear_files(&a);
+        assert!(!first.exists());
+        assert!(second.is_file());
+        assert!(legacy.is_file());
+        let next = write(&a, "same", "next").expect("new file");
+        clear_files(&b);
+        assert!(next.is_file());
+        assert!(!second.exists());
+        // A legacy window connects to the local service on Unix and sweeps the unscoped root.
+        #[cfg(unix)]
+        {
+            clear_files(&root);
+            assert!(!legacy.exists());
+            assert!(next.is_file());
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn store_cleanup_and_writes_refuse_a_linked_root() {
+        let home = tempfile::tempdir().expect("home");
+        let root = home.path().join("root");
+        let linked = home.path().join("linked");
+        let data = Path::new("data");
+        let file = write(&store_base(&root, data), "session", "test").expect("file");
+        std::os::unix::fs::symlink(&root, &linked).expect("link");
+        let base = store_base(&linked, data);
+        clear_files(&base);
+        assert!(file.exists());
+        assert!(write(&base, "session", "test").is_err());
+    }
 
     #[test]
     fn removing_a_file_keeps_the_session_folder() {

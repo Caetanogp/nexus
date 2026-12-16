@@ -48,8 +48,33 @@ pub fn secrets_dir() -> PathBuf {
         .unwrap_or_else(|| crate::paths::cache_dir().join(FOLDER))
 }
 
+// The background service can receive a different store through --data.
+static SERVICE_DATA: OnceLock<PathBuf> = OnceLock::new();
+
+pub fn service_secrets(data: &Path) -> PathBuf {
+    let data = SERVICE_DATA.get_or_init(|| data.to_owned());
+    remove_old_secret_files(data);
+    owned_secrets_dir()
+}
+
+fn store_secrets(root: &Path) -> PathBuf {
+    let data = SERVICE_DATA.get().cloned().or_else(crate::paths::data_dir);
+    match data {
+        Some(data) => nexus_workbench::secret_files::store_base(root, &data),
+        None => root.to_owned(),
+    }
+}
+
+pub fn owned_secrets_dir() -> PathBuf {
+    store_secrets(&secrets_dir())
+}
+
 /// Deletes the requested secrets that earlier builds kept in the app's cache folder.
-pub fn remove_old_secret_files() {
+pub fn remove_old_secret_files(data: &Path) {
+    // Only the default store owns the unscoped cache from earlier builds.
+    if crate::paths::data_dir().as_deref() != Some(data) {
+        return;
+    }
     let app_cache = crate::paths::cache_dir();
     let old = app_cache.join(FOLDER);
     if old == secrets_dir() {
@@ -78,12 +103,11 @@ fn remove_unless_linked(root: &Path, dir: &Path) {
 
 /// This computer's plan, with `session` the launching session's secrets folder. An open folder whose link leads out
 /// of its closed folder is left out, and logged once.
-fn plan(session: Option<&Path>) -> Option<Plan> {
-    let home = home()?;
+fn plan(home: &Path, session: Option<&Path>) -> Plan {
     let env = |name: &str| std::env::var(name).ok().filter(|value| !value.is_empty());
     let plan = policy::plan(
         Os::this(),
-        &home,
+        home,
         &env,
         sealed_dir().as_deref(),
         cfg!(target_os = "linux") && nexus_desktop_core::secrets::linux_keyring_on(),
@@ -98,7 +122,7 @@ fn plan(session: Option<&Path>) -> Option<Plan> {
             )
         });
     }
-    Some(plan)
+    plan
 }
 
 /// Logs `message` once per process for each `key`.
@@ -111,10 +135,8 @@ fn log_once(key: &'static OnceLock<()>, message: impl FnOnce() -> String) {
 /// Makes `~/.nexus` and `~/.nexus/pages` when missing, so the sandbox has something to cover (bubblewrap's tmpfs,
 /// the Windows deny entry), a later `nexus auth login` saves into a folder already closed, and the agent's pages
 /// folder is open from its first page on.
-fn ensure_folders() {
-    let Some(nexus) = home().map(|home| home.join(".nexus")) else {
-        return;
-    };
+fn ensure_folders(home: &Path) {
+    let nexus = home.join(".nexus");
     for dir in [nexus.clone(), nexus.join("pages")] {
         if !dir.exists() {
             let _ = nexus_client::config::create_private_dir(&dir);
@@ -137,45 +159,53 @@ pub fn wrap(spawn: &Spawn, agent: SessionAgent, thread: &str) -> std::io::Result
     let Some(home) = home() else {
         return Ok(None);
     };
+    wrap_with(spawn, agent, thread, &home)
+}
+
+fn wrap_with(spawn: &Spawn, agent: SessionAgent, thread: &str, home: &Path) -> std::io::Result<Option<Spawn>> {
     // macOS cannot start Claude Code's own Seatbelt sandbox inside this one: with it on, Claude Code keeps only its
     // own, which then holds the same closed folders.
     let own_sandbox = agent == SessionAgent::Claude
         && Os::this() == Os::Mac
-        && policy::claude_sandbox_on(&claude_settings(spawn, &home));
+        && policy::claude_sandbox_on(&claude_settings(spawn, home));
     let tool = if own_sandbox { None } else { Some(tool()) };
     if tool.as_ref().is_some_and(Option::is_none) {
         return Ok(None);
     }
     // A sandbox applies from here on. Its folders exist first, so bubblewrap covers and binds them.
-    ensure_folders();
+    ensure_folders(home);
     let session = if matches!(Os::this(), Os::Mac | Os::Linux) {
-        let session = nexus_workbench::secret_files::prepare_session_dir(&policy::secrets_base(&home), thread)
-            .map_err(|cause| {
-                std::io::Error::other(format!(
-                    "Nexus could not prepare the agent sandbox's secrets folder: {cause}"
-                ))
-            })?;
+        let session =
+            nexus_workbench::secret_files::prepare_session_dir(&store_secrets(&policy::secrets_base(home)), thread)
+                .map_err(|cause| {
+                    std::io::Error::other(format!(
+                        "Nexus could not prepare the agent sandbox's secrets folder: {cause}"
+                    ))
+                })?;
         Some(session)
     } else {
         None
     };
-    let Some(plan) = plan(session.as_deref()) else {
-        return Ok(None);
-    };
+    let plan = plan(home, session.as_deref());
+    if session.as_ref().is_some_and(|path| !plan.open.contains(path)) {
+        return Err(std::io::Error::other(
+            "The sandbox cannot open this session's secrets folder.",
+        ));
+    }
     let mut spawn = spawn.clone();
     if agent == SessionAgent::Claude {
         #[cfg(target_os = "macos")]
         let (plan, shell_only) = if own_sandbox {
             (
                 with_resolved_paths(&plan),
-                with_resolved_spellings(vec![policy::secrets_base(&home)]),
+                with_resolved_spellings(vec![policy::secrets_base(home)]),
             )
         } else {
             (plan.clone(), Vec::new())
         };
         #[cfg(not(target_os = "macos"))]
         let shell_only: Vec<PathBuf> = Vec::new();
-        policy::with_claude_denies(&mut spawn.args, &plan, &home, own_sandbox, &shell_only);
+        policy::with_claude_denies(&mut spawn.args, &plan, home, own_sandbox, &shell_only);
         if own_sandbox {
             static OWN: OnceLock<()> = OnceLock::new();
             log_once(&OWN, || {
@@ -462,9 +492,9 @@ pub fn serve() -> Option<i32> {
 /// runs [`INNER`] on the restricted token.
 #[cfg(windows)]
 fn outer(command: Vec<String>) -> i32 {
-    ensure_folders();
-    if let Some(plan) = plan(None) {
-        close_folders(&plan);
+    if let Some(home) = home() {
+        ensure_folders(&home);
+        close_folders(&plan(&home, None));
     }
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
     while !nexus_process_tree::restricted::in_job() && std::time::Instant::now() < deadline {

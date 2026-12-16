@@ -70,6 +70,17 @@ pub(crate) fn subsessions() -> Option<nexus_workbench::Subsessions> {
     std::sync::OnceLock::get(&SUBSESSIONS).map(|read| read())
 }
 
+static DESKTOP_SECRETS: std::sync::OnceLock<fn(&std::path::Path) -> PathBuf> = std::sync::OnceLock::new();
+
+/// The desktop binary supplies the same location its launch hook uses.
+pub fn set_desktop_secrets(source: fn(&std::path::Path) -> PathBuf) {
+    let _ = DESKTOP_SECRETS.set(source);
+}
+
+pub(crate) fn desktop_secrets(data: &std::path::Path) -> Option<PathBuf> {
+    DESKTOP_SECRETS.get().map(|read| read(data))
+}
+
 /// How long the service waits with no app and nothing busy before it stops, unless the app says otherwise.
 pub const IDLE_EXIT: Duration = Duration::from_secs(15 * 60);
 

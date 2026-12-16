@@ -180,6 +180,35 @@ async fn beat_once(host: &HeadlessHost, server: &Server, sources: &cloud::Source
     cloud::beat(server, sources).await;
 }
 
+// Select the locked store before workbench recovery can launch an agent, even without an app socket.
+fn secret_file_location(
+    mode: &Mode,
+    data: &std::path::Path,
+    desktop: impl FnOnce(&std::path::Path) -> Option<std::path::PathBuf>,
+) -> app_relay::FileLocation {
+    match mode {
+        Mode::Local(_) => {
+            let folder = desktop(data);
+            let base = folder.unwrap_or_else(|| data.join("service-secret-files"));
+            nexus_workbench::secret_files::clear_files(&base);
+            app_relay::FileLocation::Desktop(base)
+        }
+        Mode::Server => app_relay::FileLocation::Server(data.join("secret-files")),
+    }
+}
+
+fn configure_secret_files(
+    location: app_relay::FileLocation,
+    relay: Option<&app_relay::AppRelay>,
+    features: &mut Vec<String>,
+) {
+    let Some(relay) = relay else { return };
+    if matches!(location, app_relay::FileLocation::Desktop(_)) {
+        features.push(nexus_workbench::secret_files::SERVICE_FEATURE.into());
+    }
+    relay.write_secrets_in(location);
+}
+
 /// [`serve`] as a server or as the desktop app's service. The service has no sign-in of its own: the app hands it
 /// its own in each hello, and the lost sessions are ended once it has one. It also stops by itself once no app has
 /// been connected and no session has been busy for its `idle_exit`.
@@ -195,6 +224,7 @@ pub async fn serve_as(
     paths.create()?;
     let _lock = Lock::take(&paths.lock())?;
     let _ownership = nexus_workbench::owner::StoreOwner::take(&paths.dir)?;
+    let secret_location = secret_file_location(&mode, &paths.dir, local::desktop_secrets);
     // End what the agent runs of a host that crashed, or was killed, left running. Runs of a host that still runs stay.
     nexus_workbench::run_mark::end_orphaned_runs_in_background();
     let token = files::token(&paths.token())?;
@@ -354,25 +384,6 @@ pub async fn serve_as(
         host.set_session_runners(runners.clone());
         runners
     });
-    let server = Arc::new(Server {
-        api,
-        hub: hub.clone(),
-        token,
-        info: HostInfo {
-            version: VERSION.into(),
-            protocol: PROTOCOL,
-            machine: machine_name(),
-            org,
-            features,
-        },
-        shells: shells.clone(),
-        local: local.as_ref().map(|_| host.clone()),
-        provision: local
-            .is_none()
-            .then(|| provision::Places::new(paths.dir.clone(), home.clone())),
-        runners,
-        tools_host: Some(host.clone()),
-    });
     // On a cloud machine (`cloud.json`), clones are shallow and blobless. The app's own service clones whole.
     if local.is_none() {
         nexus_workbench::clone::blobless_when(Some(paths.cloud()));
@@ -404,12 +415,6 @@ pub async fn serve_as(
                 }
                 Err(error) => return Err(error),
             };
-            // A server's agents read `request_secret`'s files here; the app's service's read them where the app is.
-            if local.is_none()
-                && let Some(relay) = &relay
-            {
-                relay.write_secrets_in(paths.dir.join("secret-files"));
-            }
             // A cloud machine's agents drive a browser on the machine; a server's drive the app's.
             if on_cloud && let Some(relay) = &relay {
                 relay.browse_here(cloud_browser::Browsers::new(hub.clone(), paths.dir.join("browser")));
@@ -431,6 +436,26 @@ pub async fn serve_as(
         }
         None => None,
     };
+    configure_secret_files(secret_location, relay.as_deref(), &mut features);
+    let server = Arc::new(Server {
+        api,
+        hub: hub.clone(),
+        token,
+        info: HostInfo {
+            version: VERSION.into(),
+            protocol: PROTOCOL,
+            machine: machine_name(),
+            org,
+            features,
+        },
+        shells: shells.clone(),
+        local: local.as_ref().map(|_| host.clone()),
+        provision: local
+            .is_none()
+            .then(|| provision::Places::new(paths.dir.clone(), home.clone())),
+        runners,
+        tools_host: Some(host.clone()),
+    });
     // A cloud machine's Gateway tools alone (`cloud_tools`), when its app's socket could not open. They also mark the
     // host as a cloud machine for its launches.
     if local.is_none()
