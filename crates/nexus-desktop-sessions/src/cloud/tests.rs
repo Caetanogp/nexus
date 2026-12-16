@@ -70,6 +70,8 @@ struct TestEnv {
     data: PathBuf,
     /// Each event's name, in order.
     events: Mutex<Vec<String>>,
+    /// The line above the composer after each event, for each machine (`words::machine_line`).
+    lines: Mutex<Vec<Option<StartLine>>>,
 }
 
 impl CloudEnv for TestEnv {
@@ -96,6 +98,14 @@ impl CloudEnv for TestEnv {
             events.push(event.to_string());
         }
         self.machines.cloud_event(event, &payload, &self.settings());
+        if let Ok(mut lines) = self.lines.lock() {
+            lines.extend(
+                self.machines
+                    .cloud()
+                    .iter()
+                    .map(|machine| words::machine_line(machine, now())),
+            );
+        }
     }
 
     fn sink(&self, machine: &str) -> Arc<dyn Sink> {
@@ -192,6 +202,7 @@ fn device(dir: &Path, gateway: &FakeGateway, token: &str) -> (Arc<Machines>, Arc
         host: host.clone(),
         data: dir.join(format!("data-{token}")),
         events: Mutex::new(Vec::new()),
+        lines: Mutex::new(Vec::new()),
     });
     env.sign_in(gateway, Some(token));
     let options = Options {
@@ -1590,3 +1601,4 @@ async fn a_refused_notes_copy_does_not_stop_the_start() {
 
 mod github_repos;
 mod tool_calls;
+mod typing_wake;

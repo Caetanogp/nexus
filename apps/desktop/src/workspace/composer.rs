@@ -140,7 +140,7 @@ impl Workspace {
                 self.slash_recent_typed(cx);
                 // A sleeping cloud machine starts waking at the first key, before the message is sent.
                 let typed = !self.composer.state(cx).empty;
-                self.wake_on_typing(typed, cx);
+                self.wake_on_typing(typed, window, cx);
             }
         }
     }

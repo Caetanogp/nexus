@@ -1060,8 +1060,9 @@ impl Workspace {
     }
 
     /// The person typed in the open session's composer: a sleeping cloud machine starts waking now, so it is (nearly)
-    /// up by the time they send. Once per sleep; opening the session alone never wakes it.
-    pub(super) fn wake_on_typing(&mut self, typed: bool, cx: &mut App) {
+    /// up by the time they send. Once per sleep; opening the session alone never wakes it. The saved state may be
+    /// stale, so Gateway says whether it really sleeps first (`Cloud::wake_if_asleep`).
+    pub(super) fn wake_on_typing(&mut self, typed: bool, window: &mut Window, cx: &mut Context<Self>) {
         let View::Code(view) = &self.view else {
             return;
         };
@@ -1071,9 +1072,17 @@ impl Workspace {
         let (id, asleep) = (machine.id.clone(), words::is_asleep(&machine.info));
         if take_wake(&mut self.cloud_ui.woken, &id, asleep, typed)
             && let Some(cloud) = crate::cloud::get()
-            && let Err(error) = cloud.wake(&id)
         {
-            self.composer.pass_note(error, cx);
+            on_runtime(
+                window,
+                cx,
+                async move { cloud.wake_if_asleep(&id).await },
+                |this, woke, _, cx| {
+                    if let Err(error) = woke {
+                        this.composer.pass_note(error, cx);
+                    }
+                },
+            );
         }
     }
 

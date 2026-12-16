@@ -96,8 +96,15 @@ pub fn shows_steps(progress: Option<&CloudProgress>) -> bool {
     progress.is_some_and(|progress| progress.error.is_some() || progress.step != CloudStep::Ready)
 }
 
+/// Whether the machine is waking: asleep with a wake on its way, or starting again (`CloudState::Starting` is a
+/// wake; a new machine reads as `Creating` until it runs).
+fn waking(info: &CloudInfo) -> bool {
+    is_asleep(info) || info.state == CloudState::Starting
+}
+
 /// A cloud session's machine on its way (`CloudMachineProgress`): its title, whether its step shows, and why it
-/// failed. None once the machine runs.
+/// failed. None once the machine runs: a connect to a running machine is not a start, and the sidebar's cloud strip
+/// says "Reconnecting…" when it takes long.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Coming {
     pub title: String,
@@ -110,17 +117,19 @@ pub fn coming(machine: &CloudView, now: i64) -> Option<Coming> {
     let progress = machine.progress.as_ref();
     let queued = info.state == CloudState::Queued;
     let restarting = resizing(info);
-    let asleep = is_asleep(info);
+    let waking = waking(info);
     let failed = progress.is_some_and(|progress| progress.error.is_some()) || info.state == CloudState::Failed;
-    // A sleeping machine is not on its way until something wakes it: its wake's steps show then.
-    if !queued && !restarting && !failed && !shows_steps(progress) {
+    // A sleeping machine is not on its way until something wakes it: its wake's steps show then. A running one's
+    // steps are a reconnect, and show nothing.
+    let comes_up = waking || info.state == CloudState::Creating;
+    if !queued && !restarting && !failed && !(comes_up && shows_steps(progress)) {
         return None;
     }
     let title = if queued {
         queue_line(info.queued_until, now)
     } else if restarting {
         "Restarting on a bigger machine".into()
-    } else if asleep {
+    } else if waking {
         "Waking the machine".into()
     } else if failed {
         "The machine did not start".into()

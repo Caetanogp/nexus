@@ -1268,6 +1268,28 @@ impl Cloud {
             .ok_or_else(|| CHANGED.to_string())?
     }
 
+    /// The person typed in a session on machine `id`: it wakes only when Gateway says it sleeps. The saved state may be
+    /// stale, for example after a laptop boot while the machine ran, so Gateway is asked first. A running machine's
+    /// held relay connects again with no wake ([`Inner::apply`]). True when it woke; false when it runs, or Gateway did
+    /// not answer (a message sent then still wakes it, [`Cloud::call`]).
+    pub async fn wake_if_asleep(&self, id: &str) -> Result<bool, String> {
+        let inner = &self.inner;
+        let owner = inner.owner()?;
+        let asleep = match inner.refresh(owner, id).await {
+            Some(CloudState::Sleeping | CloudState::Stopping) => true,
+            // A sleep this app asked for just now that Gateway does not show yet: the relay stays held.
+            Some(CloudState::Ready) => inner.asleep(id),
+            _ => false,
+        };
+        if !asleep {
+            return Ok(false);
+        }
+        inner
+            .while_owner(owner, || inner.wake(owner, id))
+            .ok_or_else(|| CHANGED.to_string())?
+            .map(|()| true)
+    }
+
     /// Puts it to sleep: the relay is held (not retried), the previews close, then the provider saves its disk.
     pub async fn sleep(&self, id: &str) -> Result<(), String> {
         let inner = &self.inner;
@@ -2535,7 +2557,7 @@ impl Inner {
             return;
         }
         // Nexus has no room yet: Gateway makes it when there is. No deadline here; the session shows the wait.
-        loop {
+        let runs = loop {
             let machine = match provider.machine(id).await {
                 Ok(machine) => machine,
                 Err(error) if error.is_retryable() => {
@@ -2555,14 +2577,22 @@ impl Inner {
                 return;
             }
             if machine.state != "queued" {
-                break;
+                break machine.state == "ready";
             }
             self.progress(id, CloudStep::Create, Some("Waiting for a machine"), None);
             tokio::time::sleep(self.options.poll.min(Duration::from_secs(5))).await;
+        };
+        // A machine that runs already has no start step: its relay connects next.
+        if !runs {
+            self.progress(id, CloudStep::Start, Some("Starting the machine"), None);
         }
-        self.progress(id, CloudStep::Start, Some("Starting the machine"), None);
         let ready = wait_ready(&*provider, id, WAKE_DEADLINE, |state| {
             let (state, error) = from_provider(state);
+            // A new machine reads as made until it runs: `Starting` is a wake's state.
+            let state = match state {
+                CloudState::Starting => CloudState::Creating,
+                state => state,
+            };
             if self.owns(owner) {
                 self.set_state(id, state, error, None);
             }
@@ -3104,6 +3134,11 @@ impl Inner {
     fn apply(&self, owner: Owner, id: &str, machine: &Machine) -> CloudState {
         let live = self.live_of(id);
         let (state, error) = from_provider(&machine.state);
+        // A new machine reads as made until it runs: `Starting` is a wake's state.
+        let state = match state {
+            CloudState::Starting if live.creating() => CloudState::Creating,
+            state => state,
+        };
         let waking = live.wake.load(Ordering::SeqCst);
         match state {
             CloudState::Sleeping | CloudState::Stopping if !waking => {
