@@ -1,86 +1,33 @@
-//! Whether the workbench follows the agent: the words its button's tooltip says, the action it offers (Pause, or
-//! Follow agent), and its mark. Clicking inside the workbench pauses it on its own, so Manual is mostly a state the
-//! person falls into; the button is the way back.
+//! Whether the Workbench follows the agent, in the words its head shows. It follows by default, and a click inside it
+//! pauses it. While it follows, the head shows nothing. While it is paused, the head shows a "Resume following" pill,
+//! with the count of updates the person missed, and a click on it follows the agent again.
 use super::Target;
-use crate::motion::{self, Tween, TweenExt as _};
-use crate::palette::Palette;
-use gpui_kit::prelude::*;
-use gpui_kit::{IntoElement, div, px, rgb};
 
-/// The live mark's green (`--nx-live`, brand v5).
-const LIVE: u32 = 0x30D158;
-
-/// What the line says: its headline, the detail after it, and its action's label.
-#[derive(Debug, PartialEq, Eq)]
-pub(super) struct Status {
-    pub headline: &'static str,
-    pub detail: Option<String>,
-    pub action: &'static str,
-}
-
-/// The line's words for a mode, the count of updates the person has not seen, and the newest item.
-pub(super) fn status(manual: bool, unread: usize, latest: Option<&Target>) -> Status {
-    let label = latest.map(Target::label);
+/// The pill's words while paused: "Resume following", with "· 2 new" once updates were missed. None while following.
+pub(in crate::workspace) fn resume_label(manual: bool, unread: usize) -> Option<String> {
     if !manual {
-        return Status {
-            headline: "Following agent",
-            detail: label,
-            action: "Pause",
-        };
+        return None;
     }
-    let detail = match (unread, label) {
-        (0, label) => label,
-        (count, Some(label)) => Some(format!("{count} new · {label}")),
-        (count, None) => Some(format!("{count} new")),
-    };
-    Status {
-        headline: "Manual",
-        detail,
-        action: "Follow agent",
-    }
+    Some(match unread {
+        0 => "Resume following".to_string(),
+        count => format!("Resume following · {count} new"),
+    })
 }
 
-/// The mode's mark: a filled green dot while following, a hollow ring in Manual. The fill and the ring cross-fade over
-/// `UI` when following starts and `UI_EXIT` when it stops; the mode a session loads with sits still.
-pub(super) fn mark(manual: bool, palette: Palette) -> impl IntoElement {
-    let live = gpui_kit::Hsla::from(rgb(LIVE));
-    let ring = palette.icon;
-    let tween = Tween::new(if manual { motion::UI_EXIT } else { motion::UI }, motion::ease_out);
-    div().flex_none().size(px(7.)).rounded_full().border_1().with_tween(
-        "workbench-follow-mark",
-        if manual { 0. } else { 1. },
-        tween,
-        move |mark, t| mark.bg(live.opacity(t)).border_color(ring.opacity(1. - t)),
-    )
+/// The pill's tooltip: why the Workbench stopped, the newest update it skipped, and what a click does.
+pub(in crate::workspace) fn resume_tip(latest: Option<&Target>) -> String {
+    let newest = latest
+        .map(|target| format!(" Newest: {}.", target.label()))
+        .unwrap_or_default();
+    format!("Paused: you clicked in the Workbench.{newest} Click to follow the agent again.")
+}
+
+/// About how wide the pill draws its `label`: its padding, its border and 7 px a letter, as the head's tabs are
+/// counted (`side_pane.rs`). The head uses it to decide when its tabs go compact.
+pub(in crate::workspace) fn pill_width(label: &str) -> f32 {
+    2. * 10. + 2. + 7. * label.chars().count() as f32
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn following_names_what_it_shows_and_offers_pause() {
-        let page = Target::Page("pag_1".into());
-        assert_eq!(
-            status(false, 0, Some(&page)),
-            Status {
-                headline: "Following agent",
-                detail: Some(page.label()),
-                action: "Pause",
-            }
-        );
-        assert_eq!(status(false, 3, None).detail, None);
-    }
-
-    #[test]
-    fn manual_counts_what_it_missed_and_offers_the_way_back() {
-        let changes = Target::Changes("src/a.rs".into());
-        let missed = status(true, 2, Some(&changes));
-        assert_eq!(missed.headline, "Manual");
-        assert_eq!(missed.action, "Follow agent");
-        assert_eq!(missed.detail, Some(format!("2 new · {}", changes.label())));
-        assert_eq!(status(true, 0, Some(&changes)).detail, Some(changes.label()));
-        assert_eq!(status(true, 1, None).detail.as_deref(), Some("1 new"));
-        assert_eq!(status(true, 0, None).detail, None);
-    }
-}
+#[path = "status_tests.rs"]
+mod tests;

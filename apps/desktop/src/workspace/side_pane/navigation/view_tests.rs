@@ -517,7 +517,20 @@ fn navigation_controls_stay_inside_the_workbench_and_hidden_activity_stays_in_co
         assert!(this.render_navigation(palette, cx).is_none());
         assert!(this.render_background_workbench(palette, cx).is_some());
         this.side.open = true;
-        assert!(this.render_navigation(palette, cx).is_some());
+        assert!(
+            this.render_navigation(palette, cx).is_none(),
+            "following the agent shows no control"
+        );
         assert!(this.render_background_workbench(palette, cx).is_none());
+        // A click inside the Workbench pauses it: the head offers Resume following.
+        this.manual_workbench();
+        assert!(this.render_navigation(palette, cx).is_some());
+        assert!(this.navigation_width() > 0.);
+        this.follow_workbench(cx);
+        assert!(
+            this.render_navigation(palette, cx).is_none(),
+            "resuming hides the pill again"
+        );
+        assert_eq!(this.navigation_width(), 0.);
     });
 }

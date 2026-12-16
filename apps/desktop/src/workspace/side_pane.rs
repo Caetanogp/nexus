@@ -2848,17 +2848,19 @@ impl Workspace {
                 Tool::Artifacts => in_side_chat || self.page.is_none(),
                 _ => true,
             };
-        // Following the agent: a small button among the pane's (`navigation.rs`), not a row over it.
+        // Paused, not following the agent: a small "Resume following" pill among the pane's buttons (`navigation.rs`).
         let follow = if in_side_chat {
             None
         } else {
             self.render_navigation(palette, cx)
         };
-        let buttons = usize::from(maximize)
-            + usize::from(close)
-            + usize::from(plus)
-            + usize::from(move_window.is_some())
-            + usize::from(follow.is_some());
+        let follow_width = if follow.is_some() {
+            self.navigation_width() + 6.
+        } else {
+            0.
+        };
+        let buttons =
+            usize::from(maximize) + usize::from(close) + usize::from(plus) + usize::from(move_window.is_some());
         let named: f32 = tabs
             .iter()
             .map(|tool| {
@@ -2873,6 +2875,7 @@ impl Workspace {
                 0.
             }
             + buttons as f32 * 32.
+            + follow_width
             + window_controls
             + 10.
             + 16.
