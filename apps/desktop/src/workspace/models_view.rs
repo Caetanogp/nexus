@@ -12,7 +12,7 @@ use gpui_kit::*;
 
 use super::model_menu::{maker_mark, provider_model_maker};
 use super::{Place, View, Workspace, glyph};
-use crate::catalog::{self, CatalogModel, CatalogProvider};
+use crate::catalog::{CatalogModel, CatalogProvider};
 use crate::model::{maker_name, older_ids};
 use crate::palette::Palette;
 

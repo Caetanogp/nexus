@@ -162,7 +162,7 @@ mod tests {
     use core::prelude::v1::test;
     use std::sync::Arc;
 
-    use nexus_workbench::{api::AgentInfo, event::SessionAgent, plans::PlanUsage};
+    use nexus_workbench::{api::AgentInfo, plans::PlanUsage};
 
     use super::*;
     use crate::code_run::AgentAccess;

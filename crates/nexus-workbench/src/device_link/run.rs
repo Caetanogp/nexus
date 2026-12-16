@@ -2,12 +2,14 @@
 //! `nexus claude` / `nexus codex` run ([`Workbench::run_thread_link`]) that attaches to its computer's host, or hosts
 //! the link itself when none runs.
 
+#[cfg(unix)]
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
 use futures::future::BoxFuture;
+#[cfg(unix)]
 use nexus_link::message::{CommandState, Message};
 use serde_json::Value;
 use tokio::sync::watch;

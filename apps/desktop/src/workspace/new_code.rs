@@ -19,28 +19,35 @@ use gpui_kit::component::{Icon, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use nexus_workbench::driver::label;
-use nexus_workbench::event::{Effort, PermissionMode, SessionAgent, Via};
+#[cfg(test)]
+use nexus_workbench::event::Via;
+use nexus_workbench::event::{Effort, PermissionMode, SessionAgent};
+#[cfg(test)]
 use nexus_workbench::project_defaults::{ProjectDefaults, Workspace as WorksIn};
+#[cfg(test)]
 use serde_json::{Value, json};
 
 use super::code_dock::{effort, menu_box};
-use super::menu_side::Side;
 use super::model_menu::{harness_mark, maker_mark, provider_model_maker};
 use super::place_links::{LinkNote, MissingRepo};
+#[cfg(test)]
 pub(super) use super::project_menu::ProjectPick;
 use super::project_menu::{Badge, pick_row};
 use super::usage_meter::{PlanRead, composer_plan_source, unreported_plan_note};
 use super::{Auth, Place, View, Workspace};
 pub(super) use crate::agents::agent_maker;
-use crate::code_run::{AgentAccess, NewSession, Payer};
-use crate::i18n::tr;
+#[cfg(test)]
+use crate::code_run::AgentAccess;
+use crate::code_run::{NewSession, Payer};
 use crate::motion::{self, TweenExt as _};
 use crate::palette::Palette;
 pub(super) use nexus_desktop_new_session::chips::{cloud_closed, toolbar_chip, usage_donut};
 use nexus_desktop_new_session::chips::{effort_name, home_note};
+#[cfg(test)]
+pub(super) use nexus_desktop_new_session::form::RowPay;
 pub(super) use nexus_desktop_new_session::form::{
-    CodeForm, LaunchList, LaunchRow, LocalProviderChoice, PanelPick, PickerGroup, RowNames, RowPay, SessionPick,
-    SessionUpdate, default_name, listed_pick_in, plan_only, project_pick, source_at,
+    CodeForm, LaunchList, LaunchRow, LocalProviderChoice, PanelPick, PickerGroup, RowNames, SessionPick, SessionUpdate,
+    default_name, listed_pick_in, plan_only, project_pick, source_at,
 };
 use nexus_desktop_new_session::host::NewSessionHost;
 use nexus_desktop_new_session::machine_menu::{MachineMenu, MachinePick, ServerRow, render_machine_menu};

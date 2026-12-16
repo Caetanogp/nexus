@@ -15,7 +15,7 @@ use super::Workspace;
 use super::code_dock::menu_row;
 use crate::code_run::default_worktree_base;
 use crate::palette::Palette;
-pub(super) use nexus_desktop_new_session::base_pick::{BasePick, SHOWN, matches};
+pub(super) use nexus_desktop_new_session::base_pick::{SHOWN, matches};
 
 impl Workspace {
     /// New worktree picked: the menu stays open on the list of bases, read for this project.

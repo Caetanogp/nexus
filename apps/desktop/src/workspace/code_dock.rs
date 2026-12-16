@@ -19,7 +19,7 @@ use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use nexus_workbench::api::UpdateArgs;
-use nexus_workbench::event::{Decision, Effort, LimitStop, PermissionMode, PermissionSuggestion, SessionAgent};
+use nexus_workbench::event::{Decision, Effort, LimitStop, PermissionMode, SessionAgent};
 use nexus_workbench::limit_stop;
 use serde_json::{Map, Value};
 
@@ -36,15 +36,12 @@ pub(super) use crate::ui::buttons::small_icon_button as icon_button;
 pub(super) use crate::ui::menu::menu_layer;
 
 pub(super) use crate::agents::agent_name;
-pub(crate) use crate::agents::modes::permission_copy;
 pub(super) use crate::models::agent_questions::{
     PLAN_TOOL, QUESTION_TOOL, Question, next_step, plan_of, question_answers, question_receipt, question_values,
     questions_of,
 };
 pub(super) use crate::models::permission_rules::describe_all;
-pub(super) use crate::ui::card_buttons::{
-    answer_button, answer_button_with, card, card_head, reason_field, text_button,
-};
+pub(super) use crate::ui::card_buttons::{answer_button, card, card_head, reason_field, text_button};
 #[cfg(test)]
 use crate::ui::dock_pieces::QUEUE_LINE;
 use crate::ui::dock_pieces::{QUEUE_OPEN_EXTRA, QUEUED_CHIP_LINE, queue_actions, queue_opens};
@@ -58,9 +55,7 @@ pub(super) use nexus_desktop_code_view::dock_parts::{
     todo_bar, todo_row,
 };
 #[cfg(test)]
-pub(super) use nexus_desktop_code_view::dock_parts::{
-    mode_chip_names, mode_tip, mode_tip_with_shift_tab, unavailable_mode_hint,
-};
+pub(super) use nexus_desktop_code_view::dock_parts::{mode_chip_names, mode_tip_with_shift_tab, unavailable_mode_hint};
 pub(super) use nexus_desktop_composer::marks::chip;
 
 /// The dock for an opened session: its fields, and what the window does when they change.
@@ -1674,8 +1669,8 @@ pub(crate) use crate::ui::menu::{
 #[cfg(test)]
 mod menu_box_scroll {
     use gpui_kit::{
-        AppContext as _, Context, InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Render,
-        ScrollHandle, StatefulInteractiveElement as _, Styled as _, TestAppContext, Window, WindowAppearance, div, px,
+        Context, IntoElement, ParentElement as _, Pixels, Render, ScrollHandle, StatefulInteractiveElement as _,
+        Styled as _, TestAppContext, Window, WindowAppearance, div, px,
     };
 
     struct Menu {

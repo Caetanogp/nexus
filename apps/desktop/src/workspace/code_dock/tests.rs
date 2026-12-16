@@ -1,7 +1,5 @@
 // Not `super::*`: GPUI's prelude has a `test` attribute of its own.
-use super::{
-    KEEP_PLANNING, MODES, PLAN_ANSWERS, PermissionMode, SessionAgent, Value, mode_tip, mode_words, next_prompt_mode,
-};
+use super::{KEEP_PLANNING, MODES, PLAN_ANSWERS, PermissionMode, SessionAgent, mode_words, next_prompt_mode};
 
 /// A menu item's hover is `menu_hover`, which differs from the menu's own color in both themes: the Frost
 /// board's selected-row ink, white at 8% in dark and black at 5% in light.
@@ -20,11 +18,6 @@ fn a_menu_item_hover_shows_on_the_menu_in_both_themes() {
             "{choice:?}: the hover must differ from the menu"
         );
     }
-}
-
-/// JSON from text: `json!` with this much nesting reaches the macro recursion limit.
-fn parse(text: &str) -> Value {
-    serde_json::from_str(text).unwrap()
 }
 
 #[test]

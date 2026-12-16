@@ -115,8 +115,6 @@ mod returns;
 mod setup_fix;
 mod share_ui;
 mod warm_chat;
-/// The permission modes with their names, for Settings › Projects' defaults.
-pub(crate) use crate::agents::modes::MODES as PERMISSION_MODES;
 /// Build the new session's background before the first window (`backdrop.rs`).
 pub(crate) use backdrop::prewarm as prewarm_backdrop;
 pub(crate) use code_dock::MenuTrigger;
@@ -135,7 +133,6 @@ mod code_view;
 pub(crate) mod commands_detach;
 mod compare_card;
 mod composer;
-pub(crate) use nexus_desktop_composer::cache as composer_cache;
 mod composer_indent;
 pub(crate) use crate::ui::composer_marks;
 pub(crate) use nexus_desktop_composer::strip as composer_strip;
@@ -160,7 +157,6 @@ mod send_now;
 pub(crate) use drafts::flush as flush_composer_drafts;
 mod agent_switch;
 mod base_pick;
-pub(crate) use crate::agents::modes::takes_auto;
 use crate::models::attached_files;
 pub(crate) use crate::models::code_picker;
 mod docs_view;
@@ -169,7 +165,6 @@ mod feedback_dialog;
 mod file_card_tests;
 use crate::side::file_chips;
 mod file_open;
-use crate::side::file_peek;
 mod file_picker;
 pub(crate) mod find_bar;
 pub(crate) mod find_query;
@@ -220,10 +215,9 @@ mod no_key;
 #[cfg(test)]
 mod notify_allow_tests;
 use nexus_desktop_composer::sent_files;
-mod session_picker;
-pub(crate) use crate::agents::modes::{local_plan_agent, mode_for_agent};
 #[cfg(test)]
 mod agent_window_tests;
+mod session_picker;
 use nexus_desktop_composer::artifact_chip_menu;
 mod artifact_list;
 mod artifact_media;
@@ -295,6 +289,10 @@ mod resources_host;
 use nexus_desktop_sessions::repo_groups;
 mod review_pick;
 use crate::ui::row_exit;
+#[cfg(test)]
+mod browser_origin_tests;
+mod first_connection;
+mod handoff_card;
 mod pull_rollup;
 mod runs;
 mod search;
@@ -306,12 +304,7 @@ mod session_export;
 pub(crate) mod session_keys;
 mod session_menu;
 mod session_menu_offer;
-pub(crate) use session_menu::pull_color;
-#[cfg(test)]
-mod browser_origin_tests;
-mod first_connection;
-mod handoff_card;
-#[cfg(test)]
+#[cfg(all(test, target_os = "linux"))]
 pub(crate) use first_connection::tests as first_connection_tests;
 #[cfg(test)]
 mod live_fields_tests;
@@ -432,10 +425,6 @@ use gpui_kit::component::{Theme, ThemeMode, TitleBar, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
-/// The permission modes with their names, for the schedules form in Settings.
-pub(crate) use crate::agents::modes::MODES;
-/// A mode's name as the composer's picker says it, for the transcript's mode marker (`code::mode_marker`).
-pub(crate) use crate::agents::modes::mode_words;
 use crate::backend::Backend;
 use crate::code::{CodeProject, CodeStore};
 use crate::code_run::{CodeEvent, CodeRunner};
@@ -443,13 +432,10 @@ use crate::gateway::Event;
 use crate::model::{ModelChoice, SessionSummary};
 use crate::owner::Owner;
 use crate::palette::{Palette, ThemeChoice};
-pub(crate) use code_dock::{menu_box, menu_label, menu_row};
 use code_view::CodeView;
 use mic::MicState;
 use settings_view::SettingsSection;
 use transcript::Entry;
-/// The chat's Markdown style, for the Assistant's answers (`pages/agent.rs`).
-pub(crate) use transcript::prose;
 
 actions!(workspace, [NewChat, ToggleSidebar, FindChat, FindInChat]);
 // The next and the previous match, find reopened with its last query when closed (F3, Shift+F3, Mod+G, Mod+Shift+G).
@@ -465,7 +451,6 @@ actions!(workspace, [NewConversation]);
 // ⌃⌘O: the account switcher.
 actions!(workspace, [SwitchAccount]);
 pub use page_panel::TogglePageCommentMode;
-pub(crate) use side_pane::ide_selection::AddSelectionToChat;
 pub use side_pane::{
     MaximizeTerminal, NewTerminal, ResetLayout, SideTool1, SideTool2, SideTool3, SideTool4, SideTool5, SideTool6,
     SideTool7, ToggleChatBrowser, ToggleMaximizeWorkbench, ToggleSidePane, ToggleTerminal,

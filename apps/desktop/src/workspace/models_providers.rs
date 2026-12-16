@@ -12,7 +12,7 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 
 use super::model_menu::{maker_mark, provider_model_maker};
-use crate::catalog::{self, CacheWrite, CatalogModel, CatalogProvider, ProviderRates};
+use crate::catalog::{CacheWrite, CatalogModel, CatalogProvider, ProviderRates};
 use crate::palette::Palette;
 
 /// Whether Gateway calls a provider today.

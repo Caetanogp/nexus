@@ -110,11 +110,13 @@ impl SidebarFrame {
 /// A session's state as a shape (`composer::status_marks`); the box it is drawn in.
 pub(super) use nexus_desktop_composer::status_marks::status_mark;
 pub(super) use nexus_desktop_sidebar::rows::{
-    CHILD_INDENT, HEAD_GAP, MENU_ROW_HEIGHT, ROW, ROW_NAME_SHARE, ROW_TEXT, SESSION_INDENT, TITLE_NAME_MAX, count,
-    group_head, group_head_frame, hint, icon_button, loudest, menu_row, menu_row_still, menu_row_with_icon_color, note,
-    place_row, place_row_with, render_skeleton, row_mark, row_tip, session_name_tag, session_state_word, shortcut_hint,
-    small_button, state_slot, state_text, state_word, thread_row, thread_row_marked,
+    CHILD_INDENT, HEAD_GAP, MENU_ROW_HEIGHT, ROW, ROW_TEXT, SESSION_INDENT, TITLE_NAME_MAX, count, group_head,
+    group_head_frame, hint, icon_button, loudest, menu_row, menu_row_still, menu_row_with_icon_color, note, place_row,
+    place_row_with, render_skeleton, row_mark, session_name_tag, session_state_word, shortcut_hint, small_button,
+    state_slot, state_word, thread_row, thread_row_marked,
 };
+#[cfg(test)]
+pub(super) use nexus_desktop_sidebar::rows::{ROW_NAME_SHARE, row_tip, state_text};
 pub(super) use nexus_desktop_sidebar::view::{Sidebar, SidebarEvent};
 
 /// The new-chat shortcut as this platform writes it.

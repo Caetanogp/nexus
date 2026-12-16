@@ -24,7 +24,7 @@ use crate::model::{Message, Meta, PageBlock, Role, Stored};
 use crate::motion;
 use crate::palette::Palette;
 /// Answers draw through the ui crate's `prose`; these paths keep it where it was.
-pub(crate) use crate::ui::prose::{prose, prose_running};
+pub(crate) use crate::ui::prose::prose;
 
 /// How close to the bottom still counts as reading the latest.
 const NEAR_BOTTOM: f32 = 48.;

@@ -17,7 +17,7 @@ use serde_json::json;
 use super::Workspace;
 use super::code_dock::menu_row;
 use crate::palette::Palette;
-pub(super) use nexus_desktop_new_session::review_pick::{ReviewPick, matches};
+pub(super) use nexus_desktop_new_session::review_pick::matches;
 
 /// Where a project's pull requests live, by its remotes, as the git panel names them: GitLab's merge requests, else
 /// GitHub's pull requests.

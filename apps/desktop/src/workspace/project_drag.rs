@@ -8,8 +8,10 @@ use gpui_kit::*;
 use super::Workspace;
 use super::sidebar::{ROW, Sidebar, SidebarEvent};
 use crate::palette::Palette;
+pub(super) use nexus_desktop_sidebar::project_drag::ProjectSlot;
+#[cfg(test)]
+pub(super) use nexus_desktop_sidebar::project_drag::Spot;
 use nexus_desktop_sidebar::project_drag::{LIFTED, ProjectDrag, drop_line};
-pub(super) use nexus_desktop_sidebar::project_drag::{ProjectSlot, Spot};
 
 impl Workspace {
     /// `head`, a project's head, made draggable: pressed and moved, it lifts the project named `name`.

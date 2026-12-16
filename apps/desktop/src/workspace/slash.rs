@@ -36,8 +36,8 @@ pub(super) use nexus_desktop_composer::slash_menu::{SlashState, menu_rows, recen
 pub(super) mod mention;
 use crate::models::slash::no_session;
 pub(super) use crate::models::slash::{
-    Action, QueuedCommand, SlashAt, SlashCommand, Submission, enqueue, palette_commands, rows_for, session_rules,
-    slash_at, slash_commands, submission,
+    Action, SlashAt, SlashCommand, Submission, enqueue, palette_commands, rows_for, session_rules, slash_at,
+    slash_commands, submission,
 };
 pub(super) use nexus_desktop_composer::menu::{Glyph, MenuLook, render_menu};
 

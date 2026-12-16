@@ -22,8 +22,6 @@ use crate::palette::Palette;
 
 pub(super) use nexus_desktop_sessions::answer_links::{Chip, answer_of, chips, is_video, media_in, media_kind, row_of};
 
-pub(super) use nexus_desktop_code_view::answer_files::AnswerFiles;
-
 fn file_name(path: &str) -> &str {
     path.rsplit('/').next().unwrap_or(path)
 }

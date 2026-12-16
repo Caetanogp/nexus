@@ -6,6 +6,7 @@ pub(super) use nexus_desktop_code_view::nav::{
     NextPrompt, Outcome, PreviousPrompt, SessionLatest, SessionTop, loading_earlier,
 };
 
+#[cfg(test)]
 pub(super) use nexus_desktop_code_view::prompt_stops::prompt_stops;
 
 #[cfg(test)]

@@ -1,5 +1,6 @@
 //! Draft revisions and preparation tickets are independent of views and storage completion order.
 use super::storage::{Change, DiskStore};
+#[cfg(test)]
 use crate::attachments::Attachment;
 use crate::i18n::tr;
 pub(in crate::workspace) use nexus_desktop_composer::parked_draft::ParkedDraft;

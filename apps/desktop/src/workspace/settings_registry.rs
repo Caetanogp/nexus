@@ -11,6 +11,7 @@
 //! places: each opens its destination at its own section.
 
 use super::SettingsSection;
+#[cfg(test)]
 use crate::pages::PageExt as _;
 use crate::pages::PageId;
 use crate::pages::assistant_views::Part as AssistantPart;

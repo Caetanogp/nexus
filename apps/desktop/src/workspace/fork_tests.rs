@@ -179,7 +179,7 @@ fn fork_offers_each_recorded_turn(cx: &mut TestAppContext) {
 #[cfg(all(debug_assertions, feature = "grok"))]
 #[gpui_kit::test]
 fn a_signed_in_grok_plan_alone_leaves_the_fork_subscription_link(cx: &mut TestAppContext) {
-    use nexus_workbench::{event::SessionAgent, plans::PlanUsage};
+    use nexus_workbench::plans::PlanUsage;
 
     let rpc = Rpc {
         turns: json!([0, 4, 9]),
