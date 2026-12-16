@@ -19,6 +19,7 @@ use crate::mcp_servers::BROWSER;
 use crate::{Live, Workbench};
 
 pub mod fields;
+pub mod machine;
 pub mod purchase;
 pub mod server;
 mod tools;

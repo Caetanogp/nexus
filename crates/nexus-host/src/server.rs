@@ -474,6 +474,13 @@ impl Server {
                     None => Answer::Error("This Nexus host relays no app tools.".into()),
                 },
             },
+            nexus_workbench::browser_routing::machine::FRAME_CALL => Reply {
+                id: request.id,
+                answer: match self.browser_frame(request.args, peer).await {
+                    Ok(frame) => Answer::Ok(frame),
+                    Err(error) => Answer::Error(error),
+                },
+            },
             nexus_workbench::provision::CALL => Reply {
                 id: request.id,
                 answer: match self.provision(request.args).await {
@@ -511,6 +518,20 @@ impl Server {
             },
             _ => self.api.answer(request).await,
         }
+    }
+
+    /// `host_browser_frame`: a frame of the machine's own browser for the person's app (`crate::cloud_browser`). Only the
+    /// person's own app sees it, as with a shell.
+    async fn browser_frame(&self, args: Value, peer: Peer) -> Result<Value, String> {
+        if !peer.is_the_person() {
+            return Err("Only the person's own app sees this machine's browser.".into());
+        }
+        let relay = self.app_tools().and_then(|tools| tools.relay.clone());
+        let browsers = relay
+            .as_ref()
+            .and_then(|relay| relay.browsers().cloned())
+            .ok_or("This Nexus host runs no browser of its own.")?;
+        browsers.frame(args).await
     }
 
     /// A `wb_shell_*` call: a shell is the person's own, so only the person's own app opens or reaches one.
