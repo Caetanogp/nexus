@@ -125,6 +125,8 @@ struct Snapshot {
 impl Snapshot {
     fn of(database: &Path) -> Result<Self, String> {
         let directory = std::env::temp_dir().join(format!("nexus-cookies-{}", uuid::Uuid::new_v4()));
+        // Only Unix sets a mode on it.
+        #[cfg_attr(not(unix), allow(unused_mut))]
         let mut create = std::fs::DirBuilder::new();
         #[cfg(unix)]
         std::os::unix::fs::DirBuilderExt::mode(&mut create, 0o700);

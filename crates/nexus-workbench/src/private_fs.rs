@@ -22,6 +22,8 @@ pub(crate) fn create_dir_all(dir: &Path) -> io::Result<()> {
 
 /// Makes the folder `dir`, 0700. Fails when it is there already, as [`std::fs::create_dir`] does.
 pub(crate) fn create_dir(dir: &Path) -> io::Result<()> {
+    // Only Unix sets a mode on it.
+    #[cfg_attr(not(unix), allow(unused_mut))]
     let mut builder = std::fs::DirBuilder::new();
     #[cfg(unix)]
     std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
