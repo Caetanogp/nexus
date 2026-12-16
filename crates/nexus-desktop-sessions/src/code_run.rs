@@ -3468,11 +3468,13 @@ pub fn test_runner(data: PathBuf, scope: &str) -> (CodeRunner, UnboundedReceiver
 /// and this build only reads them. Discovery asks each agent for its catalog and sends no prompt.
 pub fn read_agents() -> futures::channel::oneshot::Receiver<Vec<AgentInfo>> {
     let (answer, receiver) = futures::channel::oneshot::channel();
+    // A view test never reads this computer's agents: the answer would wake the test from the runtime's thread, which
+    // GPUI's test scheduler refuses. With no fixture the sender drops here, and the callers keep what they have.
     #[cfg(any(test, feature = "test-support"))]
     if let Some(agents) = TEST_AGENT_CATALOG.with(|catalog| catalog.borrow().clone()) {
         let _ = answer.send(agents);
-        return receiver;
     }
+    #[cfg(not(any(test, feature = "test-support")))]
     runtime().spawn(async move {
         let mut agents = match tokio::task::spawn_blocking(|| SessionAgent::ALL.map(agent_info)).await {
             Ok(agents) => agents,
