@@ -6,8 +6,9 @@
 //!
 //! A cloud session's browser shows the machine's ports that the Cloud panel's Preview forwards here, in the machine's
 //! own unsaved profile, without its agent, server checks or sign-in import, as in the Nexus app
-//! (`nexus_browser::place`). A server session's browser is the same, but it checks and opens the server's dev servers
-//! through an SSH forward ([`server_preview`]).
+//! (`nexus_browser::place`). With no page of the person's on screen, it shows the agent's own browser on the machine,
+//! read-only (`machine_view`). A server session's browser is the same, but it checks and opens the server's dev
+//! servers through an SSH forward ([`server_preview`]).
 //!
 //! The agent's browser tools reach a tab by its id: [`Browser::tabs`] and [`Browser::page`].
 
@@ -18,6 +19,7 @@ pub mod agent;
 pub use nexus_desktop_services::auto_preview;
 pub mod cookies;
 mod full;
+mod machine_view;
 pub mod popup;
 pub mod preview;
 mod retention;
@@ -117,6 +119,9 @@ pub struct Browser {
     /// A server session's forwards to its dev servers, and the one on its way for the tab on screen.
     server: Option<server_preview::ServerPreview>,
     forwarding: Option<Task<()>>,
+    /// A cloud session's agent's browser on the machine, and the task that follows it.
+    machine: machine_view::MachineView,
+    _machine: Option<Task<()>>,
     /// Its website profile: the sign-in's, or a cloud machine's own. Every tab's page, and their popups, keep their
     /// cookies there.
     profile: nexus_browser::profile::Profile,
@@ -248,6 +253,8 @@ impl Browser {
                 .and_then(Place::machine)
                 .map(server_preview::ServerPreview::new),
             forwarding: None,
+            machine: machine_view::MachineView::default(),
+            _machine: None,
             place,
             profile,
             found: Vec::new(),
@@ -287,6 +294,7 @@ impl Browser {
             next_import: IMPORT_IDS,
             _subscriptions: subscriptions,
         };
+        browser._machine = browser.follow_machine(cx);
         if let Some(url) = url.as_deref().and_then(address::preview_url) {
             browser.open(&url, window, cx);
             // The dev server the agent started, not the person's choice: a server that answers may take its place.
@@ -1796,13 +1804,19 @@ impl Render for Browser {
             .map(|(page, _)| page.clone());
         let (request, console) = self.render_agent(palette, cx);
         let aura = has_page && self.aura_lit(cx);
-        let body = match page {
-            Some(page) if has_page => self
+        let page = page.filter(|_| has_page);
+        let machine = match &page {
+            Some(_) => None,
+            None => self.render_machine(palette, cx),
+        };
+        let body = match (page, machine) {
+            (Some(page), _) => self
                 .render_page(page)
                 .relative()
                 .when(aura, |page| page.child(self.render_aura(palette, cx)))
                 .into_any_element(),
-            _ => {
+            (None, Some(machine)) => machine,
+            (None, None) => {
                 // This computer's recent addresses: a server's browser would open them on the server.
                 let recent = match &self.server {
                     Some(_) => Vec::new(),

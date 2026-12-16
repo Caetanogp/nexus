@@ -36,7 +36,9 @@ use serde_json::{Value, json};
 use crate::cloud::{Cloud, CloudInfo, CloudProgress};
 
 mod cloud_memory;
+mod machine_browser;
 mod server_tools;
+pub use machine_browser::machine_tabs;
 pub use server_tools::ServerTools;
 mod subsession_settings;
 
@@ -299,6 +301,9 @@ struct MachineSink {
 
 impl Sink for MachineSink {
     fn push(&self, push: &Pushed) {
+        if machine_browser::heard(&self.machine, push) {
+            return;
+        }
         if let Some(machines) = self.machines.upgrade()
             && !machines.app_tool(&self.machine, push)
         {
