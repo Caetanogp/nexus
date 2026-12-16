@@ -18,8 +18,9 @@ if sys.version_info < (3, 9):
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 
 import sandbox_client as client  # noqa: E402
-from sandbox_profile import (Fail, Profile, Source, marks, prepare, root, saved_token, started_by,  # noqa: E402
-                             trust_project)
+import sandbox_screen as screen  # noqa: E402
+from sandbox_profile import (Fail, Profile, Source, marks, parse_env, prepare, root, saved_token,  # noqa: E402
+                             started_by, trust_project)
 
 DEV_BUILD = os.path.expanduser("~/.local/share/nexus-desktop-gpui-dev/current/nexus-desktop-gpui")
 UP_WAIT = 90
@@ -35,6 +36,10 @@ def main():
     up.add_argument("--app", help=f"the nexus-desktop-gpui binary (default: the dev build, {DEV_BUILD})")
     up.add_argument("--window", action="store_true", help="show it in a window on the person's desktop")
     up.add_argument("--size", default="1440x900", help="screen size, WIDTHxHEIGHT (default 1440x900)")
+    up.add_argument("--screen", choices=screen.KINDS,
+                    help="kwin (Wayland) or xvfb (X11, for machines with no desktop). Default: kwin where installed")
+    up.add_argument("--env", action="append", default=[], metavar="KEY=VALUE",
+                    help="set a variable for the app, such as NEXUS_OPEN_PAGE=code/new (repeatable; kept on restart)")
     up.add_argument("--project", action="append", default=[], help="add this folder as a project (repeatable)")
     up.add_argument("--no-sign-in", action="store_true", help="start signed out: import nothing from the person")
     up.add_argument("--untrusted", action="store_true", help="do not trust the projects --project adds")
@@ -107,12 +112,11 @@ def main():
 # ---------------------------------------------------------------------------------------------------- processes
 
 
-def require_linux():
+def require_linux(requested, window):
+    """The screen kind to run on, once its tools are there."""
     if not sys.platform.startswith("linux"):
-        raise Fail("sandboxes need Linux with KWin (kwin_wayland) for now.")
-    missing = [tool for tool in ("kwin_wayland", "dbus-run-session") if not shutil.which(tool)]
-    if missing:
-        raise Fail(f"missing {', '.join(missing)}: install KWin (Plasma 6) and D-Bus.")
+        raise Fail("sandboxes need Linux, with KWin (kwin_wayland) or Xvfb, for now.")
+    return screen.choose(requested, window, shutil.which)
 
 
 class locked:
@@ -145,35 +149,25 @@ def alive(meta):
         return False
 
 
-def session_script(profile, app):
-    """What the nested KWin runs: D-Bus activation learns the nested display, then the app runs."""
+def session_script(profile, meta):
+    """What the screen runs: D-Bus activation learns the sandbox's display, then the app runs."""
     path = profile.path("session.sh")
-    keys = " ".join(["WAYLAND_DISPLAY", *profile.xdg])
+    lines = screen.session_lines(screen.kind_of(meta), list(profile.xdg), meta["app"])
     with open(path, "w", encoding="utf-8") as file:
-        file.write("#!/bin/sh\n"
-                   f"dbus-update-activation-environment {keys} 2>/dev/null\n"
-                   'echo "$DBUS_SESSION_BUS_ADDRESS" > "$XDG_RUNTIME_DIR/bus.addr"\n'
-                   f"exec {quote(app)}\n")
+        file.write("\n".join(lines) + "\n")
     os.chmod(path, 0o755)
     return path
 
 
-def quote(text):
-    return "'" + text.replace("'", "'\\''") + "'"
+quote = screen.quote
 
 
 def compositor(profile, meta, display):
-    width, height = meta["size"].split("x")
-    command = ["dbus-run-session", "--", "kwin_wayland", "--socket", "wayland-sandbox", "--width", width,
-               "--height", height, "--no-lockscreen", "--no-global-shortcuts", "--no-kactivities"]
-    if meta["window"]:
-        command += ["--wayland-display", display]
-    else:
-        command += ["--virtual"]
-    return command + ["--exit-with-session", session_script(profile, meta["app"])]
+    return screen.command(screen.kind_of(meta), meta["size"], meta["window"], session_script(profile, meta),
+                          display)
 
 
-def app_env(profile):
+def app_env(profile, meta):
     env = {key: value for key, value in os.environ.items()
            if not key.startswith(("XDG_", "WAYLAND_", "DBUS_", "NEXUS_")) and key != "DISPLAY"}
     env.update(profile.xdg)
@@ -182,10 +176,11 @@ def app_env(profile):
         "NEXUS_DESKTOP_KEYCHAIN": "file",
         # Debug builds open their driver on a free port; release builds ignore it.
         "NEXUS_DEBUG_DRIVER": "0",
-        # The compositor lets the sandbox's own tools take screenshots without a prompt.
-        "KWIN_SCREENSHOT_NO_PERMISSION_CHECKS": "1",
-        "XDG_SESSION_TYPE": "wayland",
+        "NEXUS_LOG": client.LOG_FILTER,
     })
+    env.update(screen.app_env(screen.kind_of(meta)))
+    # The variables `up --env` asked for come last, so they win.
+    env.update(meta.get("env") or {})
     return env
 
 
@@ -201,7 +196,7 @@ def parent_display():
 
 def start(profile, meta):
     os.makedirs(os.path.dirname(profile.log()), exist_ok=True)
-    for stale in (profile.socket(), profile.path("run", "bus.addr")):
+    for stale in (profile.socket(), profile.path("run", "bus.addr"), profile.path("run", screen.DISPLAY_FILE)):
         if os.path.exists(stale):
             os.unlink(stale)
     display = parent_display() if meta["window"] else None
@@ -209,7 +204,8 @@ def start(profile, meta):
         log.write(f"\n=== up {time.strftime('%Y-%m-%d %H:%M:%S')} app={meta['app']}\n".encode())
         # The sandbox's own folder as the working folder: the app and the MCP servers it starts write files there
         # (logs, caches), never into the checkout the agent called from.
-        process = subprocess.Popen(compositor(profile, meta, display), env=app_env(profile), cwd=profile.dir,
+        process = subprocess.Popen(compositor(profile, meta, display), env=app_env(profile, meta),
+                                   cwd=profile.dir,
                                    stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
                                    start_new_session=True)
     meta.update(pid=process.pid, startedAt=int(time.time()))
@@ -219,10 +215,19 @@ def start(profile, meta):
         if process.poll() is not None:
             raise Fail(f"the sandbox stopped as it started (exit {process.returncode}). See: nexus-sandbox logs "
                        f"{profile.name}")
-        if os.path.exists(profile.socket()):
+        if client.started(latest_start(profile), os.path.exists(profile.socket()), meta.get("signedIn", True)):
             return
         time.sleep(0.5)
     raise Fail(f"the app opened no outside-access socket in {UP_WAIT} s. See: nexus-sandbox logs {profile.name}")
+
+
+def latest_start(profile):
+    """The log since the latest start: an earlier run's lines are stale."""
+    try:
+        with open(profile.log(), encoding="utf-8", errors="replace") as file:
+            return file.read().rsplit("\n=== up ", 1)[-1]
+    except FileNotFoundError:
+        return ""
 
 
 def stop(profile):
@@ -283,17 +288,22 @@ def end_strays(profile):
         raise Fail(f"these processes of the sandbox did not end: {', '.join(map(str, left))}")
 
 
+# The FUSE folders D-Bus services mount in the sandbox's runtime folder: the document portal's, and gvfs's where
+# GNOME's gvfs is installed (Ubuntu).
+FUSE_FOLDERS = ("doc", "gvfs")
+
+
 def unmount_portal(profile):
-    """The document portal mounts a FUSE folder in the sandbox's runtime folder. Once the portal is gone, the mount
-    stays and blocks deleting the sandbox, so take it down (lazily: it may already be broken)."""
-    folder = profile.path("run", "doc")
-    if not os.path.lexists(folder):
+    """Once their services are gone, the FUSE mounts in the runtime folder stay and block deleting the sandbox, so
+    take them down (lazily: they may already be broken)."""
+    tool = next((tool for tool in ("fusermount3", "fusermount") if shutil.which(tool)), None)
+    if not tool:
         return
-    for tool in ("fusermount3", "fusermount"):
-        if shutil.which(tool):
-            subprocess.run([tool, "-u", "-z", folder], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                           check=False)
-            return
+    for name in FUSE_FOLDERS:
+        # No exists check: a dead FUSE mount fails `lstat` (ENOTCONN), so it looks absent. fusermount refuses quietly
+        # where nothing is mounted.
+        subprocess.run([tool, "-u", "-z", profile.path("run", name)], stdout=subprocess.DEVNULL,
+                       stderr=subprocess.DEVNULL, check=False)
 
 
 def existing(name):
@@ -314,23 +324,23 @@ def running(name):
 
 
 def cmd_up(args):
-    require_linux()
+    kind = require_linux(args.screen, args.window)
     profile = Profile(args.name)
     app = os.path.realpath(os.path.expanduser(args.app or DEV_BUILD))
     if not os.access(app, os.X_OK):
         raise Fail(f"{app} is not an executable app build. Build one (cargo build --profile fast -p "
                    "nexus-desktop-gpui) and pass --app target/fast/nexus-desktop-gpui.")
-    width, _, height = args.size.partition("x")
-    if not (width.isdigit() and height.isdigit()):
-        raise Fail(f"--size {args.size}: give WIDTHxHEIGHT, such as 1440x900.")
+    screen.parse_size(args.size)
+    extra = parse_env(args.env)
     with locked(profile):
         if alive(profile.meta()):
             raise Fail(f"sandbox {args.name} already runs. Stop it first, or use it as it is.")
         summary = prepare(profile, Source(), sign_in=not args.no_sign_in)
-        meta = {"name": args.name, "app": app, "window": args.window, "size": args.size}
+        meta = {"name": args.name, "app": app, "window": args.window, "size": args.size, "screen": kind,
+                "env": extra, "signedIn": summary["signedIn"]}
         start(profile, meta)
     added = [add_project(profile, path, trust=not args.untrusted) for path in args.project]
-    report = {"sandbox": args.name, "app": app, "mode": "window" if args.window else "headless",
+    report = {"sandbox": args.name, "app": app, "mode": "window" if args.window else "headless", "screen": kind,
               "signedIn": summary["signedIn"], "accounts": summary["accounts"], "projects": added,
               "folder": profile.dir, "env": profile.cli_env()}
     print(json.dumps(report, indent=2))
@@ -372,18 +382,20 @@ def purge(profile):
             return
         except OSError:
             time.sleep(0.5)
-    raise Fail(f"could not delete {profile.dir}: a mount in run/ stays busy. Run `fusermount3 -uz "
-               f"{profile.path('run', 'doc')}`, then delete the folder.")
+    raise Fail(f"could not delete {profile.dir}: a mount in run/ stays busy. Run `fusermount3 -uz` on each of "
+               f"{', '.join(profile.path('run', name) for name in FUSE_FOLDERS)}, then delete the folder.")
 
 
 def cmd_restart(args, window=None):
-    require_linux()
     profile = existing(args.name)
+    meta = profile.meta()
+    if window is not None:
+        meta["window"] = window
+    require_linux(screen.kind_of(meta), meta["window"])
     with locked(profile):
         stop(profile)
-        meta = profile.meta()
-        if window is not None:
-            meta["window"] = window
+        # `stop` saved the cleared pid: keep it, with the new window choice.
+        meta = dict(profile.meta(), window=meta["window"])
         start(profile, meta)
     print(f"{args.name}: running again ({'window' if meta['window'] else 'headless'})")
 
@@ -397,7 +409,7 @@ def cmd_list(_args):
             continue
         state = "running" if alive(meta) else "stopped"
         mode = "window" if meta.get("window") else "headless"
-        print(f"{name:<24} {state:<8} {mode:<8} {meta.get('app', '')}")
+        print(f"{name:<24} {state:<8} {mode:<8} {screen.kind_of(meta):<5} {meta.get('app', '')}")
     if not names:
         print(f"no sandboxes in {base}")
 
@@ -435,26 +447,36 @@ def cmd_project(args):
 
 def cmd_shot(args):
     profile = running(args.name)
-    if not shutil.which("spectacle"):
-        raise Fail("screenshots need spectacle (KDE's screenshot tool).")
+    meta = profile.meta()
+    kind = screen.kind_of(meta)
+    tool, package = screen.SHOT_TOOLS[kind]
+    if not shutil.which(tool):
+        raise Fail(f"screenshots need {package}.")
     out = os.path.abspath(args.out or profile.path("shots", time.strftime("%Y%m%d-%H%M%S") + ".png"))
     os.makedirs(os.path.dirname(out), exist_ok=True)
-    with open(profile.path("run", "bus.addr"), encoding="utf-8") as file:
-        bus = file.read().strip()
-    env = app_env(profile)
-    env.update(WAYLAND_DISPLAY="wayland-sandbox", DBUS_SESSION_BUS_ADDRESS=bus)
-    subprocess.run(["spectacle", "--background", "--nonotify", "--fullscreen", "--output", out], env=env,
-                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=30, check=False)
+    if os.path.exists(out):
+        os.unlink(out)
+    env = app_env(profile, meta)
+    env.update(screen.shot_env(kind, read_run_file(profile, "bus.addr").strip(),
+                               read_run_file(profile, screen.DISPLAY_FILE) if kind == screen.XVFB else None))
+    subprocess.run(screen.shot_command(kind, out), env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                   timeout=30, check=False)
     if not os.path.exists(out):
-        raise Fail("spectacle saved no screenshot. See: nexus-sandbox logs " + args.name)
+        raise Fail(f"{tool} saved no screenshot. See: nexus-sandbox logs {args.name}")
     print(out)
 
 
+def read_run_file(profile, name):
+    try:
+        with open(profile.path("run", name), encoding="utf-8") as file:
+            return file.read()
+    except FileNotFoundError as error:
+        raise Fail(f"the sandbox's screen has not started yet (no run/{name}). See: nexus-sandbox logs "
+                   f"{profile.name}") from error
+
+
 def driver_port(profile):
-    with open(profile.log(), encoding="utf-8", errors="replace") as file:
-        text = file.read()
-    # Only the latest start counts: an earlier run's port is gone.
-    port = client.driver_port(text.rsplit("\n=== up ", 1)[-1])
+    port = client.driver_port(latest_start(profile))
     if port is None:
         raise Fail("this build has no debug driver: it is in debug builds only (cargo build -p nexus-desktop-gpui, "
                    "no --profile).")

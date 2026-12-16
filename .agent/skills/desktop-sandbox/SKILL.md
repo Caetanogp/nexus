@@ -1,6 +1,6 @@
 ---
 name: desktop-sandbox
-description: Run a Nexus desktop build in a sandbox of its own and test it end to end without the person's mouse, keyboard or app. The sandbox has its own store, settings and sockets, a headless KWin screen, and the person's Nexus sign-in and plan accounts, so nobody signs in again. Agents start sessions, message them, call outside-access tools, take screenshots and read the accessibility tree; many agents share one sandbox or each use their own; the person can open any sandbox in a window and use it by hand. Use when the user says "test it in a sandbox", "e2e test the app", "spawn a sandbox", "screenshot the app", "check it in the running app", "open your sandbox", or runs /desktop-sandbox [up|down|view|shot|call|...] [args]. Linux with KWin (Plasma 6) only.
+description: Run a Nexus desktop build in a sandbox of its own and test it end to end without the person's mouse, keyboard or app. The sandbox has its own store, settings and sockets, a headless screen (KWin, or Xvfb on a machine with no display), and the person's Nexus sign-in and plan accounts, so nobody signs in again. Agents start sessions, message them, call outside-access tools, take screenshots and read the accessibility tree; many agents share one sandbox or each use their own; the person can open any sandbox in a window and use it by hand. Use when the user says "test it in a sandbox", "e2e test the app", "spawn a sandbox", "screenshot the app", "check it in the running app", "open your sandbox", or runs /desktop-sandbox [up|down|view|shot|call|...] [args]. Linux only: KWin (Plasma 6), or Xvfb on a headless machine such as a Nexus cloud machine.
 ---
 
 # Desktop sandbox
@@ -18,6 +18,7 @@ examples below call it `nexus-sandbox`.
 nexus-sandbox up inbox-e2e --project ~/code/nexus             # the dev build, headless
 nexus-sandbox up p4 --app target/fast/nexus-desktop-gpui      # your worktree's build
 nexus-sandbox up demo --window                                # in a window the person can use
+nexus-sandbox up ui --screen xvfb --app target/debug/nexus-desktop-gpui  # no display: a cloud machine
 ```
 
 `up` answers JSON: the build, the mode, whether it signed in, the linked accounts, the projects it added and the
@@ -28,6 +29,10 @@ nexus-sandbox up demo --window                                # in a window the 
 - To test your branch, build it (`cargo build --locked --profile fast -p nexus-desktop-gpui`) and pass `--app`.
   For `tree`, `action`, `keys`, `type` and `click`, build without `--profile`: only debug builds have the debug
   driver.
+- `--screen xvfb` runs the app on a virtual X display. Use it on a machine with no desktop, such as a Nexus
+  cloud machine. Without `--screen`, `up` takes KWin where `kwin_wayland` is installed, else Xvfb.
+- `--env KEY=VALUE` sets a variable for the app. `restart` keeps it. For example, `NEXUS_OPEN_PAGE=code/new` opens
+  a view at start (see `open_page` in `crates/nexus-desktop-services/src/config.rs`).
 - `--project` needs a build with the `add_project` outside tool (#1031). Without it, add the project in a window.
 - `--project` and `project` also trust the project in the sandbox's store. Without trust, sessions there cannot
   message each other or start subsessions (`project_untrusted`). Pass `--untrusted` to test that refusal.
@@ -89,6 +94,22 @@ it rather than wait on a screenshot.
 
 Screenshots for the person go in `.nexus/artifacts/` of the project: `nexus-sandbox shot NAME .nexus/artifacts/x.png`.
 
+## Screenshot a view on a machine with no display
+
+A Nexus cloud machine has no desktop and no Nexus sign-in for the app. This is how to check a UI change there.
+
+1. Install the tools once: `sudo apt-get install xvfb xauth dbus imagemagick mesa-vulkan-drivers`. Mesa's
+   lavapipe draws the app on the CPU.
+2. Build a debug app: `cargo build --locked -p nexus-desktop-gpui`. Only debug builds have the driver.
+3. Start it signed out, with the local workspace offered:
+   `nexus-sandbox up ui --screen xvfb --no-sign-in --app target/debug/nexus-desktop-gpui --env NEXUS_BYO_PROVIDERS=1`.
+   Signed out, `up` returns at the app's first frame.
+4. Take a `shot`, then `click` "Continue without an account". `tree` names the buttons but gives no bounds, so take
+   the point from the shot. Subtract the window's top-left corner: the window does not fill the screen.
+5. Go to the view with `action`, `keys` and `click`, then `nexus-sandbox shot ui .nexus/artifacts/view.png`.
+   Open the PNG and look at it before you claim a result.
+6. `nexus-sandbox down ui --purge`.
+
 ## Share one or use many
 
 - Many agents can use one sandbox at once. `call`, `exec`, `shot` and `tree` need no lock. `up`, `down` and
@@ -100,7 +121,10 @@ Screenshots for the person go in `.nexus/artifacts/` of the project: `nexus-sand
 
 ## Limits
 
-- Linux with KWin 6 (`kwin_wayland`) and `dbus-run-session` only. `shot` needs `spectacle`.
+- Linux only, with `dbus-run-session`. A KWin screen needs KWin 6 (`kwin_wayland`), and its `shot` needs
+  `spectacle`. An Xvfb screen needs `xvfb-run`, `Xvfb` and `xauth`, and its `shot` needs ImageMagick's `import`.
+- An Xvfb screen is headless only: `--window` and `view` need KWin. It has no window manager, so the app's window
+  keeps the size it asks for and may not fill the screen.
 - `keys`, `type` and `click` go through the app's own event dispatch, never the system's input devices: they reach
   only the sandbox's app, even while the person types in theirs. They need a debug build. `click` takes window
   coordinates; a `shot` shows the whole screen, so subtract the window's top-left corner.

@@ -14,6 +14,10 @@ import socket
 from sandbox_profile import Fail
 
 DRIVER_LINE = re.compile(r"debug driver listening on 127\.0\.0\.1:(\d+)")
+# The app's own log filter (crates/nexus-desktop-services/src/logging.rs) keeps only warnings from other crates. The
+# driver's port line is an info line of nexus_desktop_services, so the sandbox keeps it too.
+LOG_FILTER = "warn,nexus_desktop_gpui=info,nexus_desktop_services::debug_driver=info"
+FIRST_FRAME = "first frame on screen"
 
 
 def exchange(connection, request, timeout):
@@ -69,6 +73,14 @@ def driver_port(log_text):
     """The debug driver's port from the app's log; None when the build has no driver."""
     found = DRIVER_LINE.findall(log_text or "")
     return int(found[-1]) if found else None
+
+
+def started(log_text, socket_exists, signed_in):
+    """Whether `up` can stop waiting. Signed in, the app opens its outside-access socket, which `--project` needs.
+    Signed out, it opens none: its first frame is the sign, as is the driver's port line."""
+    if socket_exists:
+        return True
+    return not signed_in and (FIRST_FRAME in (log_text or "") or driver_port(log_text) is not None)
 
 
 def driver(port, request, timeout=60.0):

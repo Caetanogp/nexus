@@ -256,6 +256,20 @@ def prepare(profile, source, sign_in=True):
     return summary
 
 
+ENV_KEY = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+
+
+def parse_env(pairs):
+    """`KEY=VALUE` texts from `up --env` as a map. A later pair for the same key wins."""
+    env = {}
+    for pair in pairs:
+        key, sep, value = pair.partition("=")
+        if not sep or not ENV_KEY.match(key):
+            raise Fail(f"--env {pair}: give KEY=VALUE, such as NEXUS_OPEN_PAGE=code/new.")
+        env[key] = value
+    return env
+
+
 def saved_token(profile):
     return ((read_json(profile.path("cli", "desktop-access.json")) or {}).get("tokens") or {}).get(CLI_CLIENT)
 
