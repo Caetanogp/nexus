@@ -294,6 +294,7 @@ fn first_message(attachments: &Draft) -> Option<Message> {
     Some(Message {
         id: 0,
         text: String::new(),
+        queued: false,
         attachments: attachments.clone(),
     })
 }
@@ -301,9 +302,10 @@ fn first_message(attachments: &Draft) -> Option<Message> {
 /// Sends the start's files before the messages that waited: Gateway's start takes the text only. Each goes once, and
 /// an answer that was lost is not sent again ([`send_each`]).
 async fn send_first(machines: &Machines, machine: &str, id: &str, files: &Waiting) -> Result<(), String> {
-    send_each(files, |message| async move {
-        send(machines, machine, id, &message.text, &message.attachments).await
-    })
+    send_each(
+        files,
+        |message| async move { send(machines, machine, id, message).await },
+    )
     .await
 }
 

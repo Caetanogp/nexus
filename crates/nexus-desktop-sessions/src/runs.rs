@@ -474,17 +474,6 @@ impl Runs {
         }
     }
 
-    pub fn queue_edit(&self, thread_id: String, seq: i64, text: String) {
-        match self {
-            Runs::Here(runner) => runner.queue_edit(thread_id, seq, text),
-            Runs::There(relay) => relay.run(
-                "wb_queue_edit",
-                json!({ "threadId": thread_id, "seq": seq, "text": text }),
-                |_| None,
-            ),
-        }
-    }
-
     pub fn queue_move(&self, thread_id: String, seq: i64, before: Option<i64>) {
         match self {
             Runs::Here(runner) => runner.queue_move(thread_id, seq, before),

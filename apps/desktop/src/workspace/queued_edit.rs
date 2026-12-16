@@ -8,8 +8,8 @@
 //! (`drafts.rs`). A `draft-` key stays in memory and never reaches the disk. A place with no store keeps the draft in
 //! the edit itself.
 //!
-//! - Save (Enter, the Save pill): words only go in one call that rewrites the message and lets the queue go
-//!   ([`QueueHold::save`]). Files and images go with `wb_queue_edit` once uploaded, as a sent message's do.
+//! - Save (Enter, the Save pill): keep the editor and hold until the runner accepts the rewrite.
+//!   A refusal leaves the proposed text in place for retry or cancellation.
 //! - Cancel (Esc, ✕ on the head or the row): the message and the queue go on as they were.
 //! - The message left the queue another way (sent now, taken back, from another device): the edit stays as the
 //!   session's draft, in front of the parked one, with a note.
@@ -36,9 +36,7 @@ pub(super) use nexus_desktop_composer::parked_draft::carried;
 enum Outcome {
     /// Nothing changes: the hold goes and the queue goes on.
     Cancel,
-    /// New words: one call rewrites the message and lets the queue go.
-    Save(String),
-    /// A `wb_queue_edit` with files or images already rewrote it and let the queue go.
+    /// The runner rewrote the message and let the queue go.
     Saved,
 }
 
@@ -144,10 +142,6 @@ impl Workspace {
             self.end_queued_edit(Outcome::Cancel, window, cx);
             return true;
         }
-        if self.draft.is_empty() {
-            self.end_queued_edit(Outcome::Save(text), window, cx);
-            return true;
-        }
         let View::Code(view) = &self.view else {
             return true;
         };
@@ -208,6 +202,7 @@ impl Workspace {
     /// Close the edit: its draft empties, the hold goes as `outcome` says, and the person's draft comes back.
     fn end_queued_edit(&mut self, outcome: Outcome, window: &mut Window, cx: &mut Context<Self>) {
         // Nothing of the edit stays under its key.
+        self.composer.set_note(None, cx);
         self.replace_draft(ParkedDraft::default(), window, cx);
         let View::Code(view) = &mut self.view else {
             return;
@@ -216,18 +211,8 @@ impl Workspace {
             return;
         };
         let seq = edit.seq();
-        let saved = match outcome {
-            Outcome::Cancel => false,
-            Outcome::Save(text) => {
-                edit.hold.save(text);
-                true
-            }
-            Outcome::Saved => {
-                edit.hold.edited();
-                true
-            }
-        };
-        if saved {
+        if let Outcome::Saved = outcome {
+            edit.hold.edited();
             view.dock.fresh = Some(seq);
         }
         // Back to the session's key: the store gives its parked draft back.

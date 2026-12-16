@@ -126,7 +126,7 @@ impl Loops {
 pub enum CodeEvent {
     /// A session, its events or the projects changed: read the store again.
     Changed,
-    /// Session `0`, on another machine, took the message sent to it.
+    /// The runner for session `0` accepted its next message.
     Sent(String),
     /// The session that draft view `draft` (`draft-N`) asked for was made: that view, if open, takes `id`.
     Created { draft: String, id: String },
@@ -1533,7 +1533,7 @@ impl CodeRunner {
                 api.send_files_as(&thread_id, &text, images, files, queued).await
             };
             let event = match sent.await {
-                Ok(()) => CodeEvent::Changed,
+                Ok(()) => CodeEvent::Sent(thread_id),
                 Err(error) => CodeEvent::Unsent {
                     thread_id,
                     text,
@@ -1727,11 +1727,6 @@ impl CodeRunner {
     /// Take back a message queued behind the running turn (`seq`: its event) before the agent reads it.
     pub fn queue_cancel(&self, thread_id: String, seq: i64) {
         self.run(move |api| async move { api.queue_cancel(thread_id, seq).await.map(|()| None) });
-    }
-
-    /// Rewrite a queued message before the agent reads it.
-    pub fn queue_edit(&self, thread_id: String, seq: i64, text: String) {
-        self.run(move |api| async move { api.queue_edit(thread_id, seq, text).await.map(|()| None) });
     }
 
     /// Move a queued message just before the queued message `before`, or last when `before` is None.

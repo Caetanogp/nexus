@@ -60,7 +60,7 @@ fn turn(phase: TurnPhase) -> Turn {
         notice: false,
         watch_turn: false,
         spontaneous: false,
-        parked_for_notice: false,
+        queue_parked: false,
     }
 }
 

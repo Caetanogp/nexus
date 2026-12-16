@@ -103,7 +103,10 @@ impl Workspace {
     /// The "/" word at the caret and the rows for it. Inside a message the rows are the agent's commands only, and none
     /// is refused: the word goes to the agent as text, not as a command.
     fn slash_rows(&self, cx: &App) -> Option<(SlashAt, Vec<SlashCommand>)> {
-        if !self.composer.state(cx).focused || !matches!(self.view, View::Code(_) | View::NewCode) {
+        if self.queued_editing()
+            || !self.composer.state(cx).focused
+            || !matches!(self.view, View::Code(_) | View::NewCode)
+        {
             return None;
         }
         let composer = self.composer.text.read(cx);

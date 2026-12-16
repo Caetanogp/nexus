@@ -1588,6 +1588,49 @@ async fn relays_codex_approvals() {
     let _ = std::fs::remove_dir_all(&s.root);
 }
 
+#[tokio::test]
+async fn codex_keeps_queued_messages_visible_during_an_edit_and_runs_them_after_cancel() {
+    let s = setup("queue-edit-cancel", &[]);
+    let id = create(&s, "slow work", None).await;
+    wait_for(&s.workbench, &id, |events| {
+        events.iter().any(|event| event.event == WbEvent::Read { seq: 1 })
+    })
+    .await;
+    let send = |text| s.workbench.send_message_as(&id, text, vec![], "", true);
+    send("first followup").await.expect("queue");
+    let rows = s.workbench.events(&id, 0).expect("events");
+    let first = rows
+        .iter()
+        .find(|row| matches!(&row.event, WbEvent::User { text, .. } if text == "first followup"))
+        .expect("queued row")
+        .seq;
+    s.workbench.queue_hold(&id, first, true).expect("hold");
+    s.workbench.interrupt(&id).expect("interrupt");
+    wait_for(&s.workbench, &id, |events| turn_ends(events).len() == 1).await;
+    send("next followup").await.expect("queue during the pause");
+    let mut queue = nexus_workbench::queued_delivery::Queue::default();
+    for row in s.workbench.events(&id, 0).expect("events") {
+        queue.apply(row.seq, row.at, &row.event);
+    }
+    assert_eq!(
+        queue.waiting.iter().map(|(_, text)| text.as_str()).collect::<Vec<_>>(),
+        ["first followup", "next followup"]
+    );
+    assert!(queue.sending.is_empty());
+    s.workbench.queue_hold(&id, first, false).expect("cancel edit");
+    let events = wait_for(&s.workbench, &id, |events| turn_ends(events).len() == 3).await;
+    let read: Vec<_> = events
+        .iter()
+        .filter_map(|row| match &row.event {
+            WbEvent::Read { seq } if *seq >= first => Some(*seq),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(read, [first, queue.waiting[1].0]);
+    s.workbench.shutdown().await;
+    let _ = std::fs::remove_dir_all(&s.root);
+}
+
 /// The person queues two messages during a Codex turn and presses Stop: only the turn under way stops, and the first
 /// queued message runs as the next turn. Stop again stops that turn too, and the last queued message then runs to its
 /// end.

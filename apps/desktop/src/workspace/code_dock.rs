@@ -797,7 +797,8 @@ impl Workspace {
                     cx.listener(move |this, _, _, cx| {
                         // As the Nexus app's Continue: the composer's draft stays where it is.
                         if let Some(runs) = this.runs(&now) {
-                            runs.send(
+                            this.send_to_session(
+                                runs,
                                 now.clone(),
                                 nexus_workbench::CONTINUE.to_string(),
                                 Default::default(),
@@ -828,13 +829,8 @@ impl Workspace {
                 _ => None,
             })
             .collect();
-        // Messages on their way to the session's machine while it is asleep, starting or reconnecting
-        // (`cloud_outgoing.rs`): first, as the oldest of what waits.
-        let outgoing: Vec<&str> = if self.cloud_delivering(&view.id) {
-            self.cloud_ui.outgoing.waiting(&view.id).collect()
-        } else {
-            Vec::new()
-        };
+        let waking = self.cloud_delivering(&view.id);
+        let outgoing: Vec<&str> = self.cloud_ui.outgoing.waiting(&view.id).collect();
         if sent.is_empty() && queued.is_empty() && outgoing.is_empty() && view.dock.commands.is_empty() {
             return None;
         }
@@ -855,14 +851,20 @@ impl Workspace {
                             .text_size(px(12.))
                             .text_color(palette.muted)
                             .whitespace_nowrap()
-                            .child(tr("Waiting for the machine")),
+                            .child(if waking {
+                                tr("Waiting for the machine")
+                            } else {
+                                tr("Sending")
+                            }),
                     ),
                 )
-                .tooltip(|window, cx| {
-                    gpui_kit::component::tooltip::Tooltip::new(tr(
-                        "The machine is starting. The message goes to the session once it is up.",
-                    ))
-                    .build(window, cx)
+                .when(waking, |row| {
+                    row.tooltip(|window, cx| {
+                        gpui_kit::component::tooltip::Tooltip::new(tr(
+                            "The machine is starting. The message goes to the session once it is up.",
+                        ))
+                        .build(window, cx)
+                    })
                 })
                 .into_any_element()
             })
@@ -1073,9 +1075,9 @@ impl Workspace {
                         .w_full()
                         .max_h(px(cap))
                         .overflow_y_scroll()
-                        .children(outgoing_rows)
                         .children(sent_rows)
                         .children(queued_rows)
+                        .children(outgoing_rows)
                         .children(command_rows),
                 )
                 .child(motion::reveal("code-on-queue-held", held.is_some(), held))

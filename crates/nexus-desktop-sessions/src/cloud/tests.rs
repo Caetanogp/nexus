@@ -744,6 +744,7 @@ fn typed(text: &str) -> Message {
     Message {
         id: 0,
         text: text.into(),
+        queued: true,
         attachments: Default::default(),
     }
 }
@@ -757,9 +758,12 @@ async fn messages_typed_while_it_starts_follow_the_first_in_order_once() {
     let sent = || host.host.lock().map(|host| host.sent.clone()).unwrap_or_default();
 
     let start = start(SESSION_6);
-    for text in ["And the docs", "And the changelog"] {
-        assert!(matches!(start.waiting.push(typed(text)), Push::Queued));
-    }
+    assert!(matches!(start.waiting.push(typed("And the docs")), Push::Queued));
+    let now = Message {
+        queued: false,
+        ..typed("And the changelog")
+    };
+    assert!(matches!(start.waiting.push(now), Push::Queued));
     let made = project_start::start(&machines, &cloud, &settings, &start).await;
     assert_eq!(
         made.as_ref().ok().cloned(),
@@ -768,6 +772,7 @@ async fn messages_typed_while_it_starts_follow_the_first_in_order_once() {
     );
     // The first message made the session; the others followed it, in order.
     assert_eq!(sent(), ["And the docs", "And the changelog"]);
+    assert_eq!(host.host.lock().expect("host").queued_flags, [true, false]);
     assert!(!start.waiting.is_open());
 
     // A retry sends none of them again, and a message after the start comes back to be sent as any message is.

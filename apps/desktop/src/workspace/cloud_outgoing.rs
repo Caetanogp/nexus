@@ -1,11 +1,22 @@
-//! Messages sent to a session on a cloud machine or a server that the machine has not taken yet. A send to a machine
-//! that is asleep, starting or reconnecting waits for it (up to the wake's deadline), and the composer is already
-//! empty: without these rows the message would show nowhere meanwhile. The queue shows them, in order, under the
-//! messages the agent has (`code_dock.rs`), until the machine takes each one (`CodeEvent::Sent`) or refuses it
-//! (`CodeEvent::Unsent`, which puts it back in the composer). Sends to one session go out in order (`outbox`), so
-//! the oldest is the one answered.
+//! Keep a pending row between clearing the composer and acceptance by the local runner or remote host.
+//! The outbox delivers sends in order per session. Sent and Unsent each retire one row.
 
 use std::collections::{HashMap, VecDeque};
+
+impl super::Workspace {
+    /// Register every send before dispatch so one reply cannot consume a later message's row.
+    pub(super) fn send_to_session(
+        &mut self,
+        runs: super::runs::Runs,
+        id: String,
+        text: String,
+        draft: crate::attachments::Draft,
+        queued: bool,
+    ) {
+        self.cloud_ui.outgoing.sent(&id, text.clone());
+        runs.send(id, text, draft, queued);
+    }
+}
 
 /// The messages on their way, by session, oldest first.
 #[derive(Default)]

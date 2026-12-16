@@ -29,14 +29,7 @@ impl QueueHold {
         self.seq
     }
 
-    /// Save the rewrite: the engine takes the new text and lets the queue go in one call. A second call to let go
-    /// could race it and start the old text first.
-    pub fn save(mut self, text: String) {
-        self.saved = true;
-        self.runs.queue_edit(self.thread.clone(), self.seq, text);
-    }
-
-    /// The rewrite was saved another way (a side chat's own `wb_queue_edit`), which let the queue go already.
+    /// The runner accepted the rewrite or the message already left the queue.
     pub fn edited(mut self) {
         self.saved = true;
     }

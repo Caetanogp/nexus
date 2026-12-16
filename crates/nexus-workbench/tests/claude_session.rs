@@ -3658,6 +3658,16 @@ async fn a_queue_held_for_a_rewrite_waits_and_goes_on_once_it_is_saved() {
         ThreadStatus::Idle,
         "a paused queue reads as idle"
     );
+    // Replay the same events the composer sees. Neither message has left the queue.
+    let mut queue = nexus_workbench::queued_delivery::Queue::default();
+    for row in &events {
+        queue.apply(row.seq, row.at, &row.event);
+    }
+    assert_eq!(
+        queue.waiting,
+        [(seqs[0], "first recall".into()), (seqs[1], "second recall".into())]
+    );
+    assert!(queue.sending.is_empty());
     // Still waiting: it can be rewritten, and the save lets the queue go on.
     s.workbench
         .queue_edit(&id, seqs[1], "rewritten recall")

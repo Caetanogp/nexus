@@ -54,9 +54,14 @@ fn workspace(store: bool, cx: &mut TestAppContext) -> (Entity<Workspace>, &mut V
         let runs = Runs::deferred(
             "test-machine",
             Arc::new(move |command, args| {
+                let result = if command == "wb_queue_edit" && args["text"] == "/compact" {
+                    Err("Run slash commands from the composer.".into())
+                } else {
+                    Ok(Value::Null)
+                };
                 sent.lock().unwrap().push((command, args));
                 let (send, receive) = futures::channel::oneshot::channel();
-                let _ = send.send(Ok(Value::Null));
+                let _ = send.send(result);
                 receive
             }),
         );
@@ -376,4 +381,22 @@ fn an_image_added_in_the_edit_goes_with_the_rewrite(cx: &mut TestAppContext) {
     assert_eq!(fresh(&workspace, cx), Some(7));
     assert_eq!(shown(&workspace, cx), MINE);
     assert!(!calls.lock().unwrap().contains(&hold(7, false)));
+}
+
+#[gpui_kit::test]
+fn a_refused_rewrite_keeps_the_editor_and_cancel_releases_the_queue(cx: &mut TestAppContext) {
+    let (workspace, cx, calls) = workspace(true, cx);
+    pencil(&workspace, 7, "the old words", cx);
+    type_in(&workspace, "/compact", cx);
+    keys("enter", cx);
+    assert_eq!(editing(&workspace, cx), Some(7));
+    assert_eq!(shown(&workspace, cx), "/compact");
+    assert_eq!(
+        note(&workspace, cx).as_deref(),
+        Some("Run slash commands from the composer.")
+    );
+    assert_eq!(fresh(&workspace, cx), None);
+    keys("escape", cx);
+    after(&calls, &[hold(7, true), hold(7, false)], cx);
+    assert_eq!(shown(&workspace, cx), MINE);
 }

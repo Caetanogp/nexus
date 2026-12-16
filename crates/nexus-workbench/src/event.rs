@@ -1241,7 +1241,7 @@ pub enum WbEvent {
     QueueSteer {
         seq: i64,
     },
-    /// A queued message waits for an outstanding notice, or is released when its turn starts.
+    /// A queued message waits for an edit or an outstanding notice, or is released when its turn starts.
     QueueNoticeHold {
         seq: i64,
         held: bool,

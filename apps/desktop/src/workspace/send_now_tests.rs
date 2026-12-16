@@ -159,3 +159,18 @@ fn send_now_with_nothing_typed_sends_the_first_queued_message(cx: &mut TestAppCo
     let asked = press(&workspace, cx, &calls, "", force, "wb_queue_steer");
     assert_eq!(asked, json!({ "threadId": "keys", "seq": 7 }));
 }
+
+#[gpui_kit::test]
+fn enter_shows_a_pending_row_until_the_runner_accepts_the_message(cx: &mut TestAppContext) {
+    let (workspace, cx, calls) = workspace(cx);
+    let sent = press(&workspace, cx, &calls, "after this turn", "enter", "wb_send");
+    assert_eq!(sent["queued"], true);
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    assert!(cx.debug_bounds("on-queue-outgoing-0").is_some());
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.on_code_events(vec![crate::code_run::CodeEvent::Sent("keys".into())], window, cx);
+    });
+    cx.run_until_parked();
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    assert!(cx.debug_bounds("on-queue-outgoing-0").is_none());
+}

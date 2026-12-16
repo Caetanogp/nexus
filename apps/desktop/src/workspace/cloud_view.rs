@@ -976,7 +976,7 @@ impl Workspace {
 
     /// A message sent in a cloud session that is still starting: it waits behind the first, and goes once the session
     /// is made. Made already (its first events not read yet), it goes now.
-    pub(super) fn send_while_starting(&mut self, prompt: String, cx: &mut App) {
+    pub(super) fn send_while_starting(&mut self, prompt: String, queued: bool, cx: &mut App) {
         let Some(start) = self.starting_cloud() else {
             return;
         };
@@ -985,6 +985,7 @@ impl Workspace {
         let message = Message {
             id: 0,
             text: attachments.take_artifacts(&prompt, self.gateway.url()),
+            queued,
             attachments,
         };
         match waiting.push(message) {
@@ -992,7 +993,7 @@ impl Workspace {
                 if let Some(thread) = thread
                     && let Some(runs) = self.runs(&thread)
                 {
-                    runs.send(thread, message.text, message.attachments, false);
+                    self.send_to_session(runs, thread, message.text, message.attachments, message.queued);
                 }
             }
             // `submit_code` stops a full queue before the composer is cleared; this is its backstop.

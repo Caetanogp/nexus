@@ -900,8 +900,8 @@ struct Turn {
     watch_turn: bool,
     /// An agent opened the turn without an explicit prompt.
     spontaneous: bool,
-    /// This input waits while a steered notice can still open a turn.
-    parked_for_notice: bool,
+    /// The log shows this input waiting across a turn boundary for an edit or a notice.
+    queue_parked: bool,
 }
 
 impl LiveState {
@@ -5413,7 +5413,7 @@ impl Workbench {
                         notice,
                         watch_turn,
                         spontaneous: matches!(cause, TurnCause::Own),
-                        parked_for_notice: park_message,
+                        queue_parked: park_message,
                     };
                     if first {
                         state.paused = false;
@@ -7197,8 +7197,9 @@ impl Workbench {
                     // The person is rewriting a queued message: the queue waits for it (`queue_hold.rs`).
                     let parks = queue_hold::parks(&state);
                     state.paused = parks;
-                    let parked = if parks && state.steered_notices.holds() {
-                        queue_hold::mark_notice_hold(&mut state)
+                    // The composer must keep these rows queued across TurnEnd until their actual TurnStart.
+                    let parked = if parks {
+                        queue_hold::mark_parked(&mut state)
                     } else {
                         Vec::new()
                     };
@@ -7208,7 +7209,7 @@ impl Workbench {
                         state
                             .turns
                             .front_mut()
-                            .map(|t| (t.id.clone(), t.seq, t.held.take(), t.parked_for_notice))
+                            .map(|t| (t.id.clone(), t.seq, t.held.take(), t.queue_parked))
                     };
                     // The person's message queued behind it begins: an Interrupt since it was sent holds no longer. Not
                     // when the run is stopping: that message never runs, and a Stop's halt must hold.
@@ -7656,7 +7657,7 @@ impl Workbench {
                     .filter_map(|(seq, _)| seq),
             );
             let lined = unread.len();
-            let parked = state.paused && state.turns.front().is_some_and(|turn| turn.parked_for_notice);
+            let parked = state.paused && state.turns.front().is_some_and(|turn| turn.queue_parked);
             (
                 state.turns.drain(..).collect::<Vec<_>>(),
                 parked,

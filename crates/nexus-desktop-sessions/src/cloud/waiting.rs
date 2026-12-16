@@ -17,6 +17,8 @@ pub struct Message {
     /// Names it while it waits ([`Waiting::push`] sets it): a position moves when the front goes out to send.
     pub id: u64,
     pub text: String,
+    /// Enter waits for the current turn. Send now joins it.
+    pub queued: bool,
     pub attachments: Draft,
 }
 
@@ -174,6 +176,7 @@ mod tests {
         Message {
             id: 0,
             text: text.into(),
+            queued: true,
             attachments: Draft::default(),
         }
     }

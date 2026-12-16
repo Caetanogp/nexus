@@ -300,14 +300,6 @@ impl SideChat {
             effect,
             async move {
                 permit.check()?;
-                if draft.is_empty() {
-                    return runs
-                        .call("wb_queue_edit", json!({"threadId":thread,"seq":seq,"text":text}))
-                        .await
-                        .unwrap_or_else(|_| {
-                            Err("The queue edit answer was lost. Read the queue before retrying.".into())
-                        });
-                }
                 nexus_desktop_composer::message_editor::save_with(runs, thread, seq, text, draft)
                     .await
                     .map(|()| Value::Null)

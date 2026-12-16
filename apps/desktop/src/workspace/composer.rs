@@ -687,6 +687,14 @@ impl Workspace {
                         return;
                     }
                 }
+                // A rejected save keeps this draft open. Consume Enter before the textarea inserts a newline.
+                if !action.shift && matches!(this.view, View::Code(_)) && this.queued_editing() {
+                    if action.secondary || !this.mention_pick_active(false, window, cx) {
+                        this.submit_now(action.secondary, window, cx);
+                    }
+                    cx.stop_propagation();
+                    return;
+                }
                 if !action.shift
                     && !action.secondary
                     && (this.chat_skill_complete(window, cx)

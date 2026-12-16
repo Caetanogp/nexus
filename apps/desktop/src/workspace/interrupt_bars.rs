@@ -66,7 +66,8 @@ impl Workspace {
                         move |this, _, _, cx| {
                             // As the Nexus app's Continue: the composer's draft stays where it is.
                             if let Some(runs) = this.runs(&id) {
-                                runs.send(
+                                this.send_to_session(
+                                    runs,
                                     id.clone(),
                                     nexus_workbench::CONTINUE.to_string(),
                                     Default::default(),

@@ -19,6 +19,7 @@ pub struct Host {
     pub threads: Vec<Value>,
     /// The texts `wb_send` took, in order.
     pub sent: Vec<String>,
+    pub queued_flags: Vec<bool>,
     /// The arguments each `wb_send_files` took, in order: a message with files.
     pub files_sent: Vec<Value>,
     /// The next send is refused by the host (and not taken), after `n` of them are taken.
@@ -203,6 +204,7 @@ fn answer(fake: &Fake, call: &str, args: &Value) -> Result<Value, String> {
         }
         "wb_send" | "wb_send_files" if refuses(&mut host) => Err("The host refused the message.".into()),
         "wb_send" => {
+            host.queued_flags.push(args["queued"].as_bool().unwrap_or(false));
             host.sent.push(args["text"].as_str().unwrap_or_default().to_string());
             Ok(Value::Null)
         }

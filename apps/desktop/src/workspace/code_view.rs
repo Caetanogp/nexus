@@ -338,7 +338,7 @@ impl Workspace {
                 return;
             }
             self.cancel_dictation();
-            self.send_while_starting(prompt, cx);
+            self.send_while_starting(prompt, queued, cx);
             if let View::Code(view) = &self.view {
                 let id = view.id.clone();
                 self.replies_sent(&id);
@@ -393,11 +393,7 @@ impl Workspace {
                     // Referenced artifacts go as a block in the text: the agent reads them with the `nexus` CLI.
                     let prompt = draft.take_artifacts(&prompt, self.gateway.url());
                     self.begin_upload(&mut draft, &prompt, window, cx);
-                    // On a server or cloud machine, the message shows in the queue until the machine takes it.
-                    if matches!(runs, super::runs::Runs::There(_)) {
-                        self.cloud_ui.outgoing.sent(&id, prompt.clone());
-                    }
-                    runs.send(id.clone(), prompt, draft, queued);
+                    self.send_to_session(runs, id.clone(), prompt, draft, queued);
                     self.code_state.diff_comments.remove(&id);
                     self.save_diff_comments(cx);
                     self.replies_sent(&id);
@@ -2036,7 +2032,7 @@ impl Workspace {
         let View::Code(view) = &self.view else { return };
         let id = view.id.clone();
         match self.runs(&id) {
-            Some(runs) => runs.send(id, message, Default::default(), true),
+            Some(runs) => self.send_to_session(runs, id, message, Default::default(), true),
             None => self.composer.set_note(Some(self.read_only_note()), cx),
         }
         cx.notify();
