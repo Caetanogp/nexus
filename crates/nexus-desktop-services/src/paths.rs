@@ -366,6 +366,26 @@ pub fn save_sidebar_width(width: f32) {
     });
 }
 
+/// Only remember the dismissed prompt. Link status always comes from the board.
+pub fn slack_intro_dismissed(key: &str) -> bool {
+    stored_setting("dismissedSlackIntros").is_some_and(|value| value.get(key) == Some(&Value::Bool(true)))
+}
+
+pub fn dismiss_slack_intro(key: &str) {
+    #[cfg(any(test, feature = "test-support"))]
+    if !app_settings_isolated() {
+        return;
+    }
+    update_app_settings(|stored| {
+        let entries = stored
+            .entry("dismissedSlackIntros")
+            .or_insert_with(|| serde_json::json!({}));
+        if let Some(entries) = entries.as_object_mut() {
+            entries.insert(key.into(), Value::Bool(true));
+        }
+    });
+}
+
 /// The sidebar's folds as the person last left them (`sidebarFolds`, `workspace/sidebar_folds.rs`). A test keeps them
 /// only in settings it isolated (`IsolatedAppSettings`), so no test starts with another's folds.
 pub fn sidebar_folds() -> Option<Value> {

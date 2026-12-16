@@ -2,18 +2,36 @@
 //! navigation drops its receiver, preventing a late read from changing another channel.
 use super::Destination;
 use futures::StreamExt;
-use nexus_board_client::{Board, Channel, Error, Message, Result, SlackChannels, ThreadSummary};
+use nexus_board_client::{Board, Channel, DirectMessage, Error, Message, Result, SlackChannels, ThreadSummary};
 use std::{collections::BTreeMap, time::Duration};
 use tokio::sync::mpsc::Sender;
 
 #[derive(Default)]
 pub(super) struct Directory {
     pub channels: Vec<Channel>,
+    pub rooms: Option<BTreeMap<String, DirectMessage>>,
     pub slack: Option<SlackChannels>,
     pub emoji: BTreeMap<String, String>,
 }
 
 impl Directory {
+    pub fn include(&mut self, room: DirectMessage) {
+        if !self.channels.iter().any(|c| c.path == room.path) {
+            self.channels.push(Channel {
+                path: room.path.clone(),
+                threads: None,
+                messages: None,
+            });
+        }
+        self.rooms
+            .get_or_insert_with(BTreeMap::new)
+            .insert(room.path.clone(), room);
+    }
+
+    pub fn room(&self, path: &str) -> Option<&DirectMessage> {
+        self.rooms.as_ref()?.get(path)
+    }
+
     pub fn name<'a>(&'a self, path: &'a str) -> &'a str {
         self.slack
             .as_ref()
@@ -28,7 +46,7 @@ pub(super) enum Load {
 }
 
 pub(super) enum Update {
-    Directory(Vec<Channel>, Destination),
+    Directory(Directory, Destination),
     Snapshot(Vec<ThreadSummary>, Vec<Message>),
     Failed(Error),
 }
@@ -60,9 +78,25 @@ fn choose(channels: &[Channel], preferred: Destination) -> Destination {
 async fn watch(board: Board, load: Load, tx: &Sender<Update>) -> Result<()> {
     let Destination { path, root } = match load {
         Load::Directory(preferred) => {
-            let channels = directory(&board).await?;
-            let selected = choose(&channels, preferred);
-            if tx.send(Update::Directory(channels, selected.clone())).await.is_err() {
+            let (channels, rooms) = tokio::join!(directory(&board), board.direct_messages());
+            let mut list = Directory {
+                channels: channels?,
+                ..Default::default()
+            };
+            // Only the private directory establishes a DM's audience. A public path can have any name.
+            list.channels.retain(|c| !c.path.starts_with("dm/"));
+            match rooms {
+                Ok(rooms) => {
+                    list.rooms = Some(BTreeMap::new());
+                    for room in rooms {
+                        list.include(room);
+                    }
+                }
+                Err(Error::NotFound(_)) => {} // A board without the private conversation extension.
+                Err(error) => return Err(error),
+            }
+            let selected = choose(&list.channels, preferred);
+            if tx.send(Update::Directory(list, selected.clone())).await.is_err() {
                 return Ok(());
             }
             selected

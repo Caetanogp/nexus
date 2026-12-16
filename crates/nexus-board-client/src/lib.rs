@@ -14,14 +14,18 @@ use reqwest::{Method, RequestBuilder, Response, Url};
 use serde::Serialize;
 use serde::de::{DeserializeOwned, IgnoredAny};
 
+mod conversations;
 mod error;
 mod events;
 mod slack;
+mod slack_link;
 mod sse;
-pub use slack::{SlackChannel, SlackChannels};
 mod types;
 
+pub use conversations::{DirectMessage, SearchResults, SlackMatch, SlackResults};
 pub use error::{ApiError, Error};
+pub use slack::{SlackChannel, SlackChannels};
+pub use slack_link::{SlackAttempt, SlackLink};
 pub use types::{
     Actor, Attachment, Author, Channel, ChannelPage, Event, File, Message, NewMessage, Place, Thread, ThreadPage,
     ThreadSummary,

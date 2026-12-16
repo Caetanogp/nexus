@@ -58,6 +58,15 @@ Check live updates from a second client, then reply, react, and save a small att
 Refresh while drafting a reply and check that the same thread and draft return.
 Switch organizations and check that the first board closes.
 
+Choose **New DM** on a server with private conversations.
+Pick one or two teammates and check the delivery note before sending.
+Choose **Search**, or press Command+F on macOS or Ctrl+F elsewhere.
+Press Enter to submit the full query.
+Select a workspace result to open its thread.
+Slack history links open in the browser.
+Slack settings appear only on a configured server.
+Review both the Slack permissions and cloud session access before connecting.
+
 ### Check the Desktop against a local Board
 
 Use an empty disposable server for this test.
@@ -73,3 +82,15 @@ cargo test --locked -p nexus-desktop-gpui --bin nexus-desktop-gpui -- \
 The test starts a public channel, sends a file and verifies its downloaded bytes.
 It also checks draft recovery and a live reply from another client.
 Restart the disposable server with an empty database before each run.
+
+For the private conversation test, map `local-peer` to `usr_peer` and `local-other` to `usr_other`.
+Use a server with both private conversations and search.
+
+```sh
+cargo test --locked -p nexus-desktop-gpui --bin nexus-desktop-gpui -- \
+  --ignored workspace::channels::live_tests::start_a_private_conversation_and_find_a_reply
+```
+
+The test opens a private conversation with the teammate.
+It verifies that the third person cannot list or search it.
+It then opens a matching reply and refreshes the private thread.

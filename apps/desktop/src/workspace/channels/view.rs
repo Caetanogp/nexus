@@ -2,7 +2,7 @@ use super::*;
 use crate::{palette::Palette, workspace::glass::FloatingGround};
 use gpui_kit::component::{h_flex, input::Textarea, v_flex};
 
-fn button(id: impl Into<SharedString>, text: impl Into<SharedString>) -> Stateful<Div> {
+pub(super) fn button(id: impl Into<SharedString>, text: impl Into<SharedString>) -> Stateful<Div> {
     div()
         .id(id.into())
         .cursor_pointer()
@@ -13,11 +13,11 @@ fn button(id: impl Into<SharedString>, text: impl Into<SharedString>) -> Statefu
         .child(text.into())
 }
 
-fn action(id: impl Into<SharedString>, text: impl Into<SharedString>, p: Palette) -> Stateful<Div> {
+pub(super) fn action(id: impl Into<SharedString>, text: impl Into<SharedString>, p: Palette) -> Stateful<Div> {
     button(id, text).text_color(p.secondary).hover(move |s| s.bg(p.hover))
 }
 
-fn title(text: impl Into<SharedString>, p: Palette) -> Div {
+pub(super) fn title(text: impl Into<SharedString>, p: Palette) -> Div {
     div()
         .text_color(p.strong)
         .font_weight(FontWeight::SEMIBOLD)
@@ -85,12 +85,7 @@ impl Channels {
                             };
                             let path = this.directory.channels.get(index)?.path.clone();
                             let selected = this.destination.path.as_ref() == Some(&path);
-                            let name = this.directory.name(&path);
-                            let label = if path.starts_with("dm/") {
-                                format!("@ {name}")
-                            } else {
-                                format!("# {name}")
-                            };
+                            let label = this.path_label(&path);
                             Some(
                                 action(format!("path-{i}"), label, p)
                                     .w_full()
@@ -114,7 +109,7 @@ impl Channels {
             },
         );
         v_flex()
-            .w(px(200.))
+            .w(px(crate::tokens::SIDEBAR))
             .h_full()
             .p(px(10.))
             .gap(px(8.))
@@ -124,6 +119,7 @@ impl Channels {
                 self.session.as_ref().map(|s| s.name.clone()).unwrap_or_default(),
                 p,
             ))
+            .child(self.conversation_actions(p, cx))
             .child(
                 h_flex().justify_between().child("Channels").child(
                     action("refresh-board", "Refresh", p)
@@ -287,7 +283,7 @@ impl Channels {
         let name = if thread {
             "Thread".to_string()
         } else {
-            format!("# {}", self.directory.name(path))
+            self.path_label(path)
         };
         let history = self
             .directory
@@ -323,12 +319,30 @@ impl Channels {
                         )
                     }),
             )
+            .when(!thread, |column| {
+                column.children(self.directory.room(path).map(|room| {
+                    let note = if room.synced {
+                        "Direct message synced with Slack"
+                    } else {
+                        room.note
+                            .as_deref()
+                            .unwrap_or("Only the participants can see this conversation in Nexus.")
+                    };
+                    div()
+                        .px_3()
+                        .py_1()
+                        .text_xs()
+                        .text_color(p.secondary)
+                        .child(note.to_string())
+                }))
+            })
             .children(history.map(|url| {
                 action("history", "Open earlier messages in Slack ↗", p).on_click(move |_, _, cx| cx.open_url(&url))
             }))
-            .when(!thread && !self.loading && self.roots.is_empty(), |s| {
-                s.child(div().p(px(16.)).text_color(p.muted).child("No messages yet."))
-            })
+            .when(
+                !thread && !self.loading && self.roots.is_empty() && self.problem.is_none(),
+                |s| s.child(div().p(px(16.)).text_color(p.muted).child("No messages yet.")),
+            )
             .child(self.messages(thread, p, cx))
             .when(thread == self.destination.root.is_some(), |s| {
                 s.child(self.composer(p, cx))
@@ -504,16 +518,30 @@ impl Render for Channels {
             );
         let panel = if self.session.is_none() {
             panel.child("Sign in and check the configured Board URL.")
+        } else if self.link.expanded {
+            panel.child(self.slack_settings(p, cx))
         } else {
-            panel.child(
+            panel.children(self.slack_banner(p, cx)).child(
                 h_flex()
                     .flex_1()
                     .min_h(px(0.))
                     .child(self.sidebar(p, cx))
-                    .when(self.destination.path.is_some(), |s| s.child(self.panel(false, p, cx)))
-                    .when(self.destination.root.is_some(), |s| s.child(self.panel(true, p, cx)))
+                    .when(self.conversations.mode.is_some(), |s| {
+                        s.child(self.conversation_panel(p, cx))
+                    })
                     .when(
-                        self.destination.path.is_none() && !self.loading && self.problem.is_none(),
+                        self.conversations.mode.is_none() && self.destination.path.is_some(),
+                        |s| s.child(self.panel(false, p, cx)),
+                    )
+                    .when(
+                        self.conversations.mode.is_none() && self.destination.root.is_some(),
+                        |s| s.child(self.panel(true, p, cx)),
+                    )
+                    .when(
+                        self.conversations.mode.is_none()
+                            && self.destination.path.is_none()
+                            && !self.loading
+                            && self.problem.is_none(),
                         |s| {
                             s.child(
                                 action("start-general", "Start #general with a public message", p)

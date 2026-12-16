@@ -34,9 +34,7 @@ fn type_text(cx: &mut VisualTestContext, view: &Entity<Channels>, text: &str) {
     view.read_with(cx, |view, cx| assert_eq!(view.input.read(cx).value().to_string(), text));
 }
 
-#[gpui_kit::test]
-#[ignore = "needs an empty disposable Board on BOARD_TEST_PORT"]
-fn send_save_and_follow_a_thread(cx: &mut TestAppContext) {
+fn board_window(cx: &mut TestAppContext) -> (Entity<Channels>, &mut VisualTestContext, String) {
     // The network tasks wake the UI from the app's Tokio runtime.
     cx.executor().allow_parking();
     let port: u16 = std::env::var("BOARD_TEST_PORT")
@@ -44,17 +42,28 @@ fn send_save_and_follow_a_thread(cx: &mut TestAppContext) {
         .parse()
         .expect("port");
     let url = format!("http://127.0.0.1:{port}/w/ten_local");
-    let peer = Board::new(&url, "local-fixture").expect("local board");
     let session = Session {
         gateway: AccountGateway::fixture(Arc::new(crate::gateway::Gateway::start().0)),
         board: Board::new(&url, "local-fixture").expect("local board"),
         name: "Test".into(),
+        intro_key: "test board".into(),
+        people: [("usr_peer".into(), "Teammate".into())].into(),
         actor: "nexus:user:usr_desktop".into(),
     };
     super::init_test_window(cx);
     let (view, cx) = cx.add_window_view(|window, cx| Channels::new(Some(session), window, cx));
     cx.simulate_resize(size(px(1320.), px(840.)));
-    wait_for(cx, "empty directory", |cx| view.read_with(cx, |v, _| !v.loading));
+    wait_for(cx, "directory and account settings", |cx| {
+        view.read_with(cx, |v, _| !v.loading && !v.link.expanded)
+    });
+    (view, cx, url)
+}
+
+#[gpui_kit::test]
+#[ignore = "needs an empty disposable Board on BOARD_TEST_PORT"]
+fn send_save_and_follow_a_thread(cx: &mut TestAppContext) {
+    let (view, cx, url) = board_window(cx);
+    let peer = Board::new(&url, "local-fixture").expect("local board");
     view.read_with(cx, |v, _| {
         assert_eq!(v.problem, None);
         assert!(v.directory.channels.is_empty(), "use a fresh test board")
@@ -106,5 +115,70 @@ fn send_save_and_follow_a_thread(cx: &mut TestAppContext) {
         assert_eq!(v.thread[1].text, "My reply");
         assert_eq!(v.thread[2].text, "Second client");
         assert!(v.input.read(cx).value().is_empty());
+    });
+}
+
+#[gpui_kit::test]
+#[ignore = "needs a local Board with private conversations and search on BOARD_TEST_PORT"]
+fn start_a_private_conversation_and_find_a_reply(cx: &mut TestAppContext) {
+    let (view, cx, url) = board_window(cx);
+    let peer = Board::new(&url, "local-peer").expect("teammate");
+    let other = Board::new(&url, "local-other").expect("non-participant");
+    click(cx, "board-new-dm");
+    click(cx, "board-peer");
+    click(cx, "board-submit-panel");
+    wait_for(cx, "private room", |cx| {
+        view.read_with(cx, |v, _| {
+            !v.loading && v.destination.path.as_deref().is_some_and(|p| p.starts_with("dm/"))
+        })
+    });
+    let path = view.read_with(cx, |v, _| {
+        let path = v.destination.path.as_deref().expect("private path");
+        assert_eq!(v.path_label(path), "@ Teammate");
+        assert!(!v.directory.room(path).expect("private room").synced);
+        path.to_owned()
+    });
+    type_text(cx, &view, "For our project");
+    click(cx, "board-send");
+    wait_for(cx, "a DM", |cx| view.read_with(cx, |v, _| v.roots.len() == 1));
+    let root = view.read_with(cx, |v, _| v.roots[0].message.id.clone());
+    runtime().block_on(async {
+        let rooms = peer.direct_messages().await.expect("the teammate's rooms");
+        assert!(rooms.iter().any(|r| r.path == path));
+        peer.post(&NewMessage::reply(&root, "violet itinerary"))
+            .await
+            .expect("private reply");
+        assert!(other.direct_messages().await.expect("other rooms").is_empty());
+        assert!(
+            other
+                .search("violet")
+                .await
+                .expect("outside search")
+                .messages
+                .is_empty()
+        );
+    });
+    click(cx, "board-search");
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    cx.simulate_input("itinerary");
+    cx.run_until_parked();
+    click(cx, "board-submit-panel");
+    wait_for(cx, "private match", |cx| {
+        view.read_with(cx, |v, _| {
+            v.conversations.results.as_ref().is_some_and(|r| r.messages.len() == 1)
+        })
+    });
+    click(cx, "board-match");
+    wait_for(cx, "matching thread", |cx| {
+        view.read_with(cx, |v, _| v.thread.len() == 2)
+    });
+    click(cx, "board-refresh");
+    wait_for(cx, "refreshed DM", |cx| {
+        view.read_with(cx, |v, _| !v.loading && v.thread.len() == 2)
+    });
+    view.read_with(cx, |v, _| {
+        assert_eq!(v.destination.path.as_deref(), Some(path.as_str()));
+        assert_eq!(v.destination.root.as_deref(), Some(root.as_str()));
+        assert_eq!(v.thread[1].text, "violet itinerary");
     });
 }

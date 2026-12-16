@@ -2530,6 +2530,14 @@ impl Workspace {
     /// Esc and Tab, before the composer sees them: Esc closes the model menu or stops the answer, and Tab in an empty
     /// composer takes the suggestion. Otherwise the keys go on to the composer as usual.
     fn on_keystroke(&mut self, keystroke: &Keystroke, window: &mut Window, cx: &mut Context<Self>) {
+        if self
+            .overlay
+            .channels()
+            .is_some_and(|board| board.key(keystroke, window, cx))
+        {
+            cx.stop_propagation();
+            return;
+        }
         // Esc during a session or project drag cancels it, before anything else takes the key (`session_drag.rs`,
         // `project_drag.rs`).
         if keystroke.key == "escape" && (self.cancel_session_drag(window, cx) || self.cancel_project_drag(window, cx)) {

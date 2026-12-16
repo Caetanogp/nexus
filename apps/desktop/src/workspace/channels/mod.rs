@@ -1,7 +1,9 @@
 //! A signed-in board, scoped to the open account and the lifetime of the view.
 mod composer;
+mod conversations;
 mod download;
 mod feed;
+mod link;
 mod view;
 
 #[cfg(test)]
@@ -31,6 +33,8 @@ struct Session {
     board: Board,
     name: String,
     actor: String,
+    intro_key: String,
+    people: std::collections::BTreeMap<String, String>,
 }
 
 impl ChannelsOpen {
@@ -95,6 +99,17 @@ impl ChannelsOpen {
                 gateway,
                 board,
                 name: account.org_name.clone(),
+                intro_key: format!("{url} {actor}"),
+                people: workspace
+                    .team_live(cx)
+                    .members
+                    .into_iter()
+                    .filter(|person| Some(&person.user_id) != account.user_id.as_ref())
+                    .map(|person| {
+                        let label = person.name.or(person.email).unwrap_or_else(|| person.user_id.clone());
+                        (person.user_id, label)
+                    })
+                    .collect(),
                 actor,
             })
         })();
@@ -115,6 +130,8 @@ struct Destination {
 
 struct Channels {
     session: Option<Session>,
+    link: link::Settings,
+    conversations: conversations::Panel,
     directory: feed::Directory,
     destination: Destination,
     roots: Vec<ThreadSummary>,
@@ -147,6 +164,8 @@ impl Channels {
             }
         });
         let mut this = Self {
+            link: link::Settings::default(),
+            conversations: conversations::Panel::new(window, cx),
             session,
             directory: Default::default(),
             destination: Default::default(),
@@ -165,25 +184,29 @@ impl Channels {
             writing: None,
             download: None,
         };
-        if let Some(session) = &this.session {
-            let board = session.board.clone();
-            let metadata = runtime().spawn(async move { tokio::join!(board.slack_channels(), board.slack_emoji()) });
-            this._metadata = Some(cx.spawn(async move |this, cx| {
-                let Ok((channels, emoji)) = metadata.await else { return };
-                if this
-                    .update(cx, |this, cx| {
-                        this.directory.slack = channels.ok();
-                        this.directory.emoji = emoji.unwrap_or_default();
-                        cx.notify();
-                    })
-                    .is_err()
-                {
-                    log::debug!("Board closed during metadata load");
-                }
-            }));
+        if let Some(board) = this.board() {
+            this.metadata(board, cx);
+            this.link_action(link::Action::Inspect, window, cx);
             this.reload_directory(window, cx);
         }
         this
+    }
+
+    fn metadata(&mut self, board: Board, cx: &mut Context<Self>) {
+        let metadata = runtime().spawn(async move { tokio::join!(board.slack_channels(), board.slack_emoji()) });
+        self._metadata = Some(cx.spawn(async move |this, cx| {
+            let Ok((channels, emoji)) = metadata.await else { return };
+            if this
+                .update(cx, |this, cx| {
+                    this.directory.slack = channels.ok();
+                    this.directory.emoji = emoji.unwrap_or_default();
+                    cx.notify();
+                })
+                .is_err()
+            {
+                log::debug!("Board closed during metadata load");
+            }
+        }));
     }
 
     fn board(&self) -> Option<Board> {
@@ -194,6 +217,7 @@ impl Channels {
     }
 
     fn navigate(&mut self, destination: Destination, window: &mut Window, cx: &mut Context<Self>) {
+        self.change_panel(None, window, cx);
         if self.writing.is_some() || destination == self.destination {
             return;
         }
@@ -217,6 +241,7 @@ impl Channels {
         if self.writing.is_some() {
             return;
         }
+        self.change_panel(None, window, cx);
         let preferred = self.destination.clone();
         self.select(Destination::default(), window, cx);
         self.load(feed::Load::Directory(preferred), window, cx);
@@ -224,12 +249,13 @@ impl Channels {
 
     fn set_directory(
         &mut self,
-        channels: Vec<nexus_board_client::Channel>,
+        list: feed::Directory,
         selected: Destination,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.directory.channels = channels;
+        self.directory.channels = list.channels;
+        self.directory.rooms = list.rooms;
         self.select(selected, window, cx);
         self.loading = self.destination.path.is_some();
     }
@@ -335,7 +361,15 @@ mod tests {
                 messages: None,
                 threads: None,
             }];
-            board.set_directory(channels, thread, window, cx);
+            board.set_directory(
+                super::feed::Directory {
+                    channels,
+                    ..Default::default()
+                },
+                thread,
+                window,
+                cx,
+            );
             assert_eq!(board.input.read(cx).value().to_string(), "reply");
             board.navigate(channel, window, cx);
             assert_eq!(board.input.read(cx).value().to_string(), "post");
