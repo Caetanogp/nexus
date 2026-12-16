@@ -70,8 +70,7 @@ pub(crate) struct PendingSteer {
 
 impl LiveState {
     pub(crate) fn linked_steer_current(&self, seq: i64) -> bool {
-        !self.done
-            && self.stop.is_none()
+        self.can_send_input()
             && !self.paused
             && !self.blocks_linked_steer()
             && !self.steered_notices.holds()
@@ -170,7 +169,7 @@ impl Workbench {
     pub(super) fn busy_state(&self, thread_id: &str) -> Result<BusyState, OrchError> {
         if let Some(live) = self.live(thread_id) {
             let state = live.state();
-            if state.done || state.stop.is_some() || state.blocks_linked_steer() {
+            if !state.can_send_input() || state.blocks_linked_steer() {
                 return Ok(BusyState::Unavailable);
             }
             if state.steered_notices.holds() {
@@ -221,7 +220,11 @@ impl Workbench {
         let Some(live) = self.live(child_id) else {
             return Ok(None);
         };
-        if !admits_timing(&live.state(), timing)
+        let admits = {
+            let state = live.state();
+            state.can_send_input() && admits_timing(&state, timing)
+        };
+        if !admits
             || self
                 .store()
                 .inbox_has_older_pending(child_id, &parent.summary.id, inbox_id.0)?

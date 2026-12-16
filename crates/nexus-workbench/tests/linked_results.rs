@@ -208,6 +208,7 @@ async fn f5_an_interrupted_childs_result_resumes_the_reaped_parent() {
     for agent in [SessionAgent::Claude, SessionAgent::Codex] {
         let s = setup_with(&format!("f5-{agent:?}"), bounded(), true, |config| Config {
             idle_after: Duration::from_millis(1),
+            interrupt_grace: Duration::from_secs(60),
             ..config
         });
         let lead = root(
@@ -226,6 +227,16 @@ async fn f5_an_interrupted_childs_result_resumes_the_reaped_parent() {
             !s.workbench.is_live(&lead.id)
         })
         .await;
+        // The parent's next launch starts a fresh conversation with its saved context.
+        let seed = "Context from the old conversation.";
+        if agent == SessionAgent::Claude {
+            let store = Store::open(&s.root.join("workbench.sqlite3")).expect("store");
+            let mut record = store.thread(&lead.id).expect("read lead").expect("lead");
+            record.native_started = false;
+            record.native_id = uuid::Uuid::new_v4().to_string();
+            record.seed = Some(format!("{seed}\n\n"));
+            store.save_thread(&record).expect("save the seed");
+        }
         assert!(s.workbench.is_live(&c.id), "a child in a turn is not idle");
         s.workbench.interrupt(&c.id).unwrap_or_else(|e| panic!("{e}"));
         wait_for(&s.workbench, &c.id, |e| turn_ends(e) == [TurnStatus::Interrupted]).await;
@@ -236,7 +247,18 @@ async fn f5_an_interrupted_childs_result_resumes_the_reaped_parent() {
         assert!(rows[1].0.starts_with(RESULTS_HEADER) && rows[1].0.contains("status=\"stopped\""));
         assert_eq!(rows[1].1, from(&c.id, "Builder"));
         until("the result is read", || !has_result(&s.workbench, &lead.id, &c.id)).await;
-        assert_eq!(launches_of(&s, &lead.id).len(), 2);
+        let launches = launches_of(&s, &lead.id);
+        assert_eq!(launches.len(), 2);
+        if agent == SessionAgent::Claude {
+            let native = launches[1]
+                .args
+                .windows(2)
+                .find(|arg| arg[0] == "--session-id")
+                .expect("fresh ID");
+            let prompts =
+                std::fs::read_to_string(s.host.memory.join(format!("{}.prompts", native[1]))).expect("agent prompts");
+            assert_eq!(prompts.matches(seed).count(), 1, "{prompts}");
+        }
         s.workbench.shutdown().await;
         let _ = std::fs::remove_dir_all(&s.root);
     }

@@ -208,6 +208,10 @@ struct Setup {
 }
 
 fn setup(name: &str) -> Setup {
+    setup_with_interrupt_grace(name, Config::default().interrupt_grace)
+}
+
+fn setup_with_interrupt_grace(name: &str, interrupt_grace: Duration) -> Setup {
     let root = std::env::temp_dir().join(format!("nexus-workbench-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
     let repo = root.join("repo");
@@ -219,7 +223,7 @@ fn setup(name: &str) -> Setup {
         memory,
         ..TestHost::default()
     });
-    let workbench = open(&host, &db);
+    let workbench = open_with_interrupt_grace(&host, &db, interrupt_grace);
     let project = workbench.add_project(&repo).map(|p| p.id).unwrap_or_default();
     Setup {
         host,
@@ -231,10 +235,14 @@ fn setup(name: &str) -> Setup {
 }
 
 fn open(host: &Arc<TestHost>, db: &std::path::Path) -> Workbench {
+    open_with_interrupt_grace(host, db, Config::default().interrupt_grace)
+}
+
+fn open_with_interrupt_grace(host: &Arc<TestHost>, db: &std::path::Path, interrupt_grace: Duration) -> Workbench {
     let store = Store::open(db).unwrap_or_else(|e| panic!("{e}"));
     let config = Config {
         scope: "gw|org".into(),
-        interrupt_grace: Duration::from_secs(5),
+        interrupt_grace,
         shell: nexus_workbench::process::Shell::sh(),
         transcripts: db.parent().map(|dir| dir.join("transcripts")),
         ..Config::default()
@@ -2315,6 +2323,67 @@ async fn a_resume_claude_code_cannot_open_continues_from_nexuss_copy() {
 }
 
 #[tokio::test]
+async fn a_failed_resume_resends_its_checkpoint_held_message_without_an_unread_notice() {
+    let s = setup("unresumed-checkpoint");
+    let (hold, holding) = hold_checkpoints(&s);
+    let id = s
+        .workbench
+        .create_thread(new_thread(&s.project, "relay"))
+        .await
+        .expect("create")
+        .id;
+    std::fs::write(&hold, "").expect("hold checkpoint");
+    finish_relay_turn(&s);
+    wait_for(&s.workbench, &id, |events| {
+        holding.exists() && turn_ends(events) == [TurnStatus::Completed]
+    })
+    .await;
+    s.workbench.restart(&id).expect("end the first process");
+    until_stopped(&s.workbench, &id).await;
+    let native = launch_arg(&s.host.launches.lock().expect("launches")[0], "--session-id").expect("native ID");
+    std::fs::remove_file(s.host.memory.join(native)).expect("lose the saved conversation");
+
+    s.workbench.send(&id, "go on").await.expect("resume");
+    let events = wait_for(&s.workbench, &id, |events| {
+        notices(events)
+            .iter()
+            .any(|text| text == nexus_workbench::resume_recovery::UNRESUMED)
+    })
+    .await;
+    std::fs::remove_file(hold).expect("release the checkpoint");
+    assert!(
+        notices(&events)
+            .iter()
+            .all(|text| !text.contains("stopped before it read"))
+    );
+    assert_eq!(turn_ends(&events), [TurnStatus::Completed, TurnStatus::Interrupted]);
+
+    let events = wait_for(&s.workbench, &id, |events| {
+        events.iter().any(|e| matches!(e.event, WbEvent::Approval { .. }))
+    })
+    .await;
+    let request = events
+        .iter()
+        .find_map(|e| match &e.event {
+            WbEvent::Approval { request_id, .. } => Some(request_id),
+            _ => None,
+        })
+        .expect("approval request");
+    s.workbench
+        .approve(&id, request, Decision::Allow, None, None, None)
+        .expect("approve the fake command");
+    finish_relay_turn(&s);
+    let events = wait_for(&s.workbench, &id, |events| turn_ends(events).len() == 3).await;
+    assert_eq!(
+        turn_ends(&events),
+        [TurnStatus::Completed, TurnStatus::Interrupted, TurnStatus::Completed]
+    );
+    assert_turns_nest(&events);
+    s.workbench.shutdown().await;
+    let _ = std::fs::remove_dir_all(&s.root);
+}
+
+#[tokio::test]
 async fn a_fresh_start_after_a_failed_resume_is_not_retried() {
     let s = setup("unresumed-twice");
     let id = session_claude_code_lost(&s).await;
@@ -2942,9 +3011,13 @@ fn user_seq(events: &[StoredEvent], text: &str) -> i64 {
 
 /// A session working on a `slow` turn, with `queued` sent behind it; and each queued message's number.
 async fn busy_with_queue(s: &Setup, queued: &[&str]) -> (String, Vec<i64>) {
+    start_with_queue(s, "slow", queued).await
+}
+
+async fn start_with_queue(s: &Setup, prompt: &str, queued: &[&str]) -> (String, Vec<i64>) {
     let id = s
         .workbench
-        .create_thread(new_thread(&s.project, "slow"))
+        .create_thread(new_thread(&s.project, prompt))
         .await
         .map(|t| t.id)
         .unwrap_or_else(|e| panic!("{e}"));
@@ -3419,7 +3492,7 @@ async fn a_halted_session_refuses_a_nexus_notice_and_an_idle_one_takes_it() {
 /// the Claude Code extension in VS Code does.
 #[tokio::test]
 async fn a_message_queued_before_stop_runs_as_the_next_turn() {
-    let s = setup("stop-keeps-queued");
+    let s = setup_with_interrupt_grace("stop-keeps-queued", QUEUE_INTERRUPT_GRACE);
     let (id, seqs) = busy_with_queue(&s, &["go on then"]).await;
     s.workbench.interrupt(&id).expect("interrupt");
     let events = wait_for(&s.workbench, &id, |events| turn_ends(events).len() == 2).await;
@@ -3442,7 +3515,7 @@ async fn a_message_queued_before_stop_runs_as_the_next_turn() {
 /// interrupted, and the agent keeps the conversation.
 #[tokio::test]
 async fn stop_pressed_twice_stops_the_queued_turn_too() {
-    let s = setup("stop-twice");
+    let s = setup_with_interrupt_grace("stop-twice", QUEUE_INTERRUPT_GRACE);
     let (id, seqs) = busy_with_queue(&s, &["slow second"]).await;
     s.workbench.interrupt(&id).expect("first interrupt");
     // The agent has read the queued message: its turn is under way.
@@ -3487,6 +3560,12 @@ fn hold_checkpoints(s: &Setup) -> (PathBuf, PathBuf) {
     (hold, holding)
 }
 
+fn finish_relay_turn(s: &Setup) {
+    let staged = s.host.memory.join("relay.tmp");
+    std::fs::write(&staged, "END").expect("write relay command");
+    std::fs::rename(&staged, s.host.memory.join("relay")).expect("publish relay command");
+}
+
 /// A turn ends while the person's queued message waits for that turn's checkpoint, and the person presses Stop then:
 /// the Stop goes to the turn before, which has ended, and the queued message runs. Its turn is not interrupted the
 /// moment the agent reads it, and is not stopped at the escalation either.
@@ -3513,9 +3592,7 @@ async fn a_message_held_for_the_checkpoint_runs_when_stop_arrives() {
     .await;
     s.workbench.queue(&id, "slow second").await.expect("queue");
     std::fs::write(&hold, "").unwrap_or_else(|e| panic!("{e}"));
-    let staged = s.host.memory.join("relay.tmp");
-    std::fs::write(&staged, "END").unwrap_or_else(|e| panic!("{e}"));
-    std::fs::rename(&staged, s.host.memory.join("relay")).unwrap_or_else(|e| panic!("{e}"));
+    finish_relay_turn(&s);
     for _ in 0..400 {
         if holding.exists() {
             break;
@@ -3545,9 +3622,12 @@ async fn a_message_held_for_the_checkpoint_runs_when_stop_arrives() {
     let _ = std::fs::remove_dir_all(&s.root);
 }
 
+// Give the fake agent longer to acknowledge Interrupt than the tests wait for a result.
+const QUEUE_INTERRUPT_GRACE: Duration = Duration::from_secs(60);
+
 #[tokio::test]
 async fn a_queued_message_can_be_taken_back_or_rewritten_before_the_agent_reads_it() {
-    let s = setup("queue-edit");
+    let s = setup_with_interrupt_grace("queue-edit", QUEUE_INTERRUPT_GRACE);
     let (id, seqs) = busy_with_queue(&s, &["first recall", "second recall"]).await;
     s.workbench.queue_cancel(&id, seqs[0]).unwrap_or_else(|e| panic!("{e}"));
     s.workbench
@@ -3609,7 +3689,7 @@ async fn a_queued_rewrite_that_adds_an_image_may_have_no_words() {
 
 #[tokio::test]
 async fn a_queued_message_moved_in_the_queue_reaches_the_agent_in_its_new_order() {
-    let s = setup("queue-move");
+    let s = setup_with_interrupt_grace("queue-move", QUEUE_INTERRUPT_GRACE);
     // The fake agent repeats a message that asks it to recall.
     let (id, seqs) = busy_with_queue(&s, &["one recall", "two recall", "three recall"]).await;
     s.workbench
@@ -3638,7 +3718,7 @@ async fn a_queued_message_moved_in_the_queue_reaches_the_agent_in_its_new_order(
 
 #[tokio::test]
 async fn a_queue_held_for_a_rewrite_waits_and_goes_on_once_it_is_saved() {
-    let s = setup("queue-hold");
+    let s = setup_with_interrupt_grace("queue-hold", QUEUE_INTERRUPT_GRACE);
     let (id, seqs) = busy_with_queue(&s, &["first recall", "second recall"]).await;
     // The person starts rewriting the second message: the queue holds, even for the first.
     s.workbench
@@ -3675,40 +3755,147 @@ async fn a_queue_held_for_a_rewrite_waits_and_goes_on_once_it_is_saved() {
 
 #[tokio::test]
 async fn a_paused_queue_sends_a_message_sent_now_and_holds_again_after_it() {
-    let s = setup("queue-hold-steer");
+    let s = setup_with_interrupt_grace("queue-hold-steer", QUEUE_INTERRUPT_GRACE);
     let (id, seqs) = busy_with_queue(&s, &["first recall", "second recall"]).await;
     s.workbench
         .queue_hold(&id, seqs[0], true)
-        .unwrap_or_else(|e| panic!("{e}"));
-    s.workbench.interrupt(&id).unwrap_or_else(|e| panic!("{e}"));
-    wait_for(&s.workbench, &id, |e| turn_ends(e).len() == 1).await;
-    tokio::time::sleep(Duration::from_millis(300)).await;
+        .expect("hold the first message");
+
+    s.workbench.interrupt(&id).expect("interrupt the first turn");
+    until_idle(&s.workbench, &id).await;
+    let events = s.workbench.events(&id, 0).expect("events");
+    assert_eq!(turn_ends(&events), [TurnStatus::Interrupted]);
+    assert!(s.workbench.halt(&id).expect("halt").is_some());
+
     // Send now on the second: it starts although the first is still being rewritten.
-    s.workbench.queue_steer(&id, seqs[1]).unwrap_or_else(|e| panic!("{e}"));
-    let events = wait_for(&s.workbench, &id, |e| turn_ends(e).len() == 2).await;
+    s.workbench
+        .queue_steer(&id, seqs[1])
+        .expect("send the second message now");
+    until_idle(&s.workbench, &id).await;
+    let events = s.workbench.events(&id, 0).expect("events");
+    assert_eq!(
+        turn_ends(&events),
+        [TurnStatus::Interrupted, TurnStatus::Completed],
+        "the first still waits for its rewrite"
+    );
     assert!(
         texts(&events)
             .last()
             .is_some_and(|t| t.ends_with("Heard: second recall"))
     );
-    tokio::time::sleep(Duration::from_millis(300)).await;
-    assert_eq!(
-        turn_ends(&s.workbench.events(&id, 0).unwrap_or_default()).len(),
-        2,
-        "the first still waits for its rewrite"
-    );
+
+    assert_eq!(s.workbench.halt(&id).expect("halt"), None);
+
     // Cancel the rewrite: the first goes as it was.
-    s.workbench
-        .queue_hold(&id, seqs[0], false)
-        .unwrap_or_else(|e| panic!("{e}"));
-    let events = wait_for(&s.workbench, &id, |e| turn_ends(e).len() == 3).await;
+    s.workbench.queue_hold(&id, seqs[0], false).expect("cancel the rewrite");
+    until_idle(&s.workbench, &id).await;
+    let events = s.workbench.events(&id, 0).expect("events");
+    assert_eq!(
+        turn_ends(&events),
+        [TurnStatus::Interrupted, TurnStatus::Completed, TurnStatus::Completed]
+    );
     assert!(
         texts(&events)
             .last()
             .is_some_and(|t| t.ends_with("Heard: first recall"))
     );
     assert_eq!(thread(&s.workbench, &id).status, ThreadStatus::Idle);
+    assert_turns_nest(&events);
     s.workbench.shutdown().await;
+    let _ = std::fs::remove_dir_all(&s.root);
+}
+
+#[tokio::test]
+async fn interrupt_escalation_leaves_queued_messages_unread() {
+    let s = setup_with_interrupt_grace("queue-escalation", Duration::ZERO);
+    let (id, seqs) = start_with_queue(&s, "slow deaf", &["first recall", "second recall"]).await;
+    // The stand-in ignores Interrupt and returns a result when escalation closes stdin.
+    s.workbench.interrupt(&id).expect("interrupt the running turn");
+    until_stopped(&s.workbench, &id).await;
+    let events = s.workbench.events(&id, 0).expect("events");
+    assert_eq!(turn_ends(&events), [TurnStatus::Interrupted]);
+    assert_eq!(
+        events
+            .iter()
+            .filter(|e| matches!(e.event, WbEvent::TurnStart { .. }))
+            .count(),
+        1
+    );
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e.event, WbEvent::TurnEnd { cost_usd: Some(_), .. }))
+    );
+    assert!(
+        seqs.iter()
+            .all(|&seq| !events.iter().any(|e| e.event == WbEvent::Read { seq }))
+    );
+    assert_eq!(
+        notices(&events),
+        ["The agent stopped before it read your last 2 messages. Send them again to continue."]
+    );
+    assert_eq!(thread(&s.workbench, &id).status, ThreadStatus::Interrupted);
+    assert!(s.workbench.halt(&id).expect("halt").is_some());
+    assert_turns_nest(&events);
+    s.workbench.shutdown().await;
+    let _ = std::fs::remove_dir_all(&s.root);
+}
+
+#[tokio::test]
+async fn quitting_with_a_paused_queue_leaves_its_message_unread() {
+    let s = setup("queue-hold-quit");
+    let (id, seqs) = start_with_queue(&s, "relay", &["first recall"]).await;
+    s.workbench
+        .queue_hold(&id, seqs[0], true)
+        .expect("hold the first message");
+
+    finish_relay_turn(&s);
+    until_idle(&s.workbench, &id).await;
+    assert!(s.workbench.is_live(&id), "the queue is paused in a live run");
+
+    s.workbench.shutdown().await;
+    assert!(!s.workbench.is_live(&id));
+    let events = s.workbench.events(&id, 0).expect("events");
+    assert_eq!(turn_ends(&events), [TurnStatus::Completed]);
+    assert!(!events.iter().any(|e| e.event == WbEvent::Read { seq: seqs[0] }));
+    assert_eq!(
+        notices(&events),
+        ["The agent stopped before it read your last message. Send it again to continue."]
+    );
+    assert_eq!(thread(&s.workbench, &id).status, ThreadStatus::Idle);
+    assert_turns_nest(&events);
+    let _ = std::fs::remove_dir_all(&s.root);
+}
+
+#[tokio::test]
+async fn quitting_before_a_checkpoint_releases_its_message_counts_it_unread() {
+    let s = setup("queue-checkpoint-quit");
+    let (hold, holding) = hold_checkpoints(&s);
+    let (id, seqs) = start_with_queue(&s, "relay", &["first recall"]).await;
+    std::fs::write(&hold, "").expect("hold the checkpoint");
+    finish_relay_turn(&s);
+    wait_for(&s.workbench, &id, |events| {
+        holding.exists()
+            && events
+                .iter()
+                .filter(|e| matches!(e.event, WbEvent::TurnStart { .. }))
+                .count()
+                == 2
+    })
+    .await;
+
+    s.workbench.shutdown().await;
+    std::fs::remove_file(&hold).expect("release the checkpoint");
+    assert!(!s.workbench.is_live(&id));
+    let events = s.workbench.events(&id, 0).expect("events");
+    assert_eq!(turn_ends(&events), [TurnStatus::Completed, TurnStatus::Interrupted]);
+    assert!(!events.iter().any(|e| e.event == WbEvent::Read { seq: seqs[0] }));
+    assert_eq!(
+        notices(&events),
+        ["The agent stopped before it read your last message. Send it again to continue."]
+    );
+    assert_eq!(thread(&s.workbench, &id).status, ThreadStatus::Idle);
+    assert_turns_nest(&events);
     let _ = std::fs::remove_dir_all(&s.root);
 }
 
@@ -3944,7 +4131,7 @@ fn hold_interrupted_turn(host: &TestHost) -> (HeldEmit, tokio::sync::oneshot::Re
 /// one now. It must still reach the agent after the first, which left the queue before it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn send_now_as_a_turn_ends_does_not_overtake_the_message_already_on_its_way() {
-    let s = setup("queue-steer-turn-end");
+    let s = setup_with_interrupt_grace("queue-steer-turn-end", QUEUE_INTERRUPT_GRACE);
     let (id, seqs) = busy_with_queue(&s, &["first recall", "second recall"]).await;
     let (held, arrived) = hold_interrupted_turn(&s.host);
     s.workbench.interrupt(&id).unwrap_or_else(|e| panic!("{e}"));
@@ -3977,7 +4164,7 @@ async fn send_now_as_a_turn_ends_does_not_overtake_the_message_already_on_its_wa
 /// and the session says so for the one sent now rather than drop it without a word.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_stop_names_a_send_now_message_the_agent_never_read() {
-    let s = setup("queue-steer-stop");
+    let s = setup_with_interrupt_grace("queue-steer-stop", QUEUE_INTERRUPT_GRACE);
     let (id, seqs) = busy_with_queue(&s, &["first recall", "second recall"]).await;
     let (held, arrived) = hold_interrupted_turn(&s.host);
     s.workbench.interrupt(&id).unwrap_or_else(|e| panic!("{e}"));
@@ -5883,6 +6070,7 @@ fn assert_turns_nest(events: &[StoredEvent]) {
             _ => {}
         }
     }
+    assert_eq!(open, None, "the final turn did not end: {events:#?}");
 }
 
 fn is_user(e: &StoredEvent, text: &str) -> bool {

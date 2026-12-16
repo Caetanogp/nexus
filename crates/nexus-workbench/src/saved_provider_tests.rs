@@ -180,6 +180,7 @@ async fn assert_launches_refused(wb: &Workbench, api: &api::Api, id: &str, reaso
             },
             1,
             StartTurn::Person,
+            0,
             None,
         )
         .await,

@@ -59,7 +59,7 @@ pub(super) struct Admission {
 pub(super) fn admission(state: &crate::LiveState, person_message: bool, cause: TurnCause<'_>) -> Admission {
     let notice_holds = state.steered_notices.holds();
     let park_message = person_message && notice_holds;
-    let has_open_turn = !state.turns.is_empty() && !state.paused;
+    let has_open_turn = state.has_open_turn();
     let continues_notice = matches!(cause, TurnCause::Notice(_)) && notice_holds && !has_open_turn;
     let automatic = matches!(cause, TurnCause::Own | TurnCause::QueuedNotice(_));
     Admission {

@@ -1486,13 +1486,10 @@ impl Workbench {
             ready.extend(self.pending_of(&view)?);
         }
         if let Some(mut batch) = self.reserve_result_turn(&parent, ready)? {
-            let mut say = batch.log()?;
-            if let (Some(seed), Say::User { text, .. }) = (&parent.seed, &mut say)
-                && !parent.native_started
-            {
-                *text = format!("{seed}{text}");
-            }
-            batch.begun = self.start(parent, say, batch.row, StartTurn::IdleResult, None).await?;
+            let say = batch.log()?;
+            batch.begun = self
+                .start(parent, say, batch.row, StartTurn::IdleResult, 0, None)
+                .await?;
         }
         Ok(())
     }
