@@ -3,7 +3,7 @@ use super::{BackendProbe, Place, SettingsSection, View, Workspace, fixture};
 use crate::pages::PageExt as _;
 use crate::pages::PageId;
 use gpui_kit::{
-    Modifiers, ScrollDelta, ScrollSource, ScrollWheelEvent, TestAppContext, TouchPhase, VisualTestContext, point, px,
+    Modifiers, ScrollDelta, ScrollEvent, ScrollSource, TestAppContext, TouchPhase, VisualTestContext, point, px,
 };
 use std::time::Duration;
 pub(super) fn draw(cx: &mut VisualTestContext) {
@@ -114,7 +114,7 @@ fn old_frame_never_consumes_new_ticket_and_native_wheel_or_query_cancels_restore
         assert_eq!(ticket.epoch, workspace.journal.epoch);
     });
     let bounds = cx.debug_bounds("settings").expect("native Settings scroll area");
-    cx.simulate_event(ScrollWheelEvent {
+    cx.simulate_event(ScrollEvent {
         position: bounds.center(),
         delta: ScrollDelta::Pixels(point(px(0.), px(-40.))),
         modifiers: Modifiers::none(),

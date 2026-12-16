@@ -935,7 +935,7 @@ impl Workspace {
                     .min_w(px(0.))
                     .overflow_y_scroll()
                     .track_scroll(&self.settings.scroll)
-                    .on_scroll_wheel(cx.listener(|this, _, _, _| this.cancel_navigation_restore()))
+                    .on_scroll(cx.listener(|this, _, _, _| this.cancel_navigation_restore()))
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(|this, _, _, _| this.cancel_navigation_restore()),
