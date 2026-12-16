@@ -326,6 +326,11 @@ impl Files {
             .is_some_and(|filter| filter.read(cx).focus_handle(cx).is_focused(window))
     }
 
+    /// Whether the last read failed and no file is open: there is nothing to show.
+    pub fn failed(&self) -> bool {
+        self.error.is_some() && self.tabs.current().is_none()
+    }
+
     /// List the files and their git status again, off the UI thread.
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
         if !self.is_current() {

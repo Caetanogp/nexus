@@ -1017,3 +1017,24 @@ _version: 2
 "Keep off":
   es: "Mantener desactivadas"
   pt-BR: "Manter desativadas"
+"Wake":
+  es: "Despertar"
+  pt-BR: "Acordar"
+"Asleep · a message wakes it":
+  es: "Dormida · un mensaje la despierta"
+  pt-BR: "Dormindo · uma mensagem a acorda"
+"The machine is asleep. Changes show once it wakes.":
+  es: "La máquina está dormida. Los cambios se muestran cuando despierte."
+  pt-BR: "A máquina está dormindo. As mudanças aparecem quando ela acordar."
+"The machine is asleep. Files show once it wakes.":
+  es: "La máquina está dormida. Los archivos se muestran cuando despierte."
+  pt-BR: "A máquina está dormindo. Os arquivos aparecem quando ela acordar."
+"The machine is asleep. The page shows once it wakes.":
+  es: "La máquina está dormida. La página se muestra cuando despierte."
+  pt-BR: "A máquina está dormindo. A página aparece quando ela acordar."
+"The machine is asleep. Commands show once it wakes.":
+  es: "La máquina está dormida. Los comandos se muestran cuando despierte."
+  pt-BR: "A máquina está dormindo. Os comandos aparecem quando ela acordar."
+"The machine is asleep. Wake it to open a terminal.":
+  es: "La máquina está dormida. Despiértala para abrir una terminal."
+  pt-BR: "A máquina está dormindo. Acorde-a para abrir um terminal."

@@ -526,6 +526,11 @@ impl Changes {
         self.show_filtered(cx);
     }
 
+    /// Whether the last read failed, so there is no diff to show.
+    pub fn failed(&self) -> bool {
+        self.error.is_some()
+    }
+
     /// Read the diff again, off the UI thread, with the turns and the picker's base branch and commits.
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
         let (thread_id, source) = (self.thread_id.clone(), self.source.clone());

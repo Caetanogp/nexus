@@ -85,8 +85,8 @@ pub fn queue_line(queued_until: Option<i64>, now: i64) -> String {
     }
 }
 
-/// Whether the machine is asleep or going to sleep. Opening one of its sessions does not wake it; typing in its
-/// composer or sending a message does (`workspace/cloud_view.rs`).
+/// Whether the machine is asleep or going to sleep. Opening one of its sessions or their tabs, or typing in the
+/// composer, does not wake it. Sending a message or Wake does (`workspace/cloud_asleep.rs`).
 pub fn is_asleep(info: &CloudInfo) -> bool {
     matches!(info.state, CloudState::Sleeping | CloudState::Stopping)
 }
