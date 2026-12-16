@@ -1450,6 +1450,8 @@ struct Inner {
     session_sync_wake: tokio::sync::Notify,
     /// A CLI run logged a notice or an approval: the next upload pass waits for no thread's `UPLOAD_GAP`.
     session_sync_urgent: std::sync::atomic::AtomicBool,
+    /// Forwarding's queue, apart from the upload pass's lock (`session_sync::forwarding`).
+    session_forwarding: tokio::sync::Mutex<session_sync::Forwarding>,
     /// The last content policy Phone control read, for whom, and when: a brief read failure keeps it.
     control_policy: Mutex<Option<session_sync::control_loop::ReadPolicy>>,
     /// The live command streams open here that stayed open [`session_sync::STREAM_SETTLED`]: while any is, the
@@ -2317,6 +2319,7 @@ impl Workbench {
                 session_sync_stop: watch::channel(false).0,
                 session_sync_wake: tokio::sync::Notify::new(),
                 session_sync_urgent: std::sync::atomic::AtomicBool::new(false),
+                session_forwarding: tokio::sync::Mutex::new(session_sync::Forwarding::default()),
                 control_policy: Mutex::new(None),
                 control_streams: std::sync::atomic::AtomicUsize::new(0),
                 computer_presence: Mutex::new(None),

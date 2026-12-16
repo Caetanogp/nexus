@@ -14,7 +14,7 @@ use super::org_key::OrgKey;
 use super::trust::{Holder, Keys, Memory};
 
 mod provenance;
-pub(crate) use provenance::{Audience, Recipient};
+pub(crate) use provenance::{Audience, Recipient, outlives_revocations};
 mod trust_pin;
 
 const SCHEMA: &str = "
@@ -192,6 +192,7 @@ impl KeyStore {
         let tx = check(db.transaction_with_behavior(TransactionBehavior::Immediate))?;
         check(tx.execute("delete from sync_key_recipients_v2 where sync_id = ?1", [sync_id]))?;
         check(tx.execute("delete from sync_write_origins_v2 where sync_id = ?1", [sync_id]))?;
+        check(tx.execute("delete from sync_write_revocations_v1 where sync_id = ?1", [sync_id]))?;
         check(tx.execute("delete from sync_keys where sync_id = ?1", [sync_id]))?;
         check(tx.commit())
     }

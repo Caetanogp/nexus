@@ -12,7 +12,7 @@ use nexus_client::e2e::{self, DeviceKey};
 use nexus_client::{Client, Error as ClientError};
 use serde_json::{Value, json};
 
-use super::keystore::{Audience, KeyStore, Recipient, StoredKey};
+use super::keystore::{self, Audience, KeyStore, Recipient, StoredKey};
 use super::org_key;
 use super::trust::{self, Holder, Keys, Listed, Trusted};
 use super::{
@@ -27,6 +27,9 @@ mod approval_tests;
 mod cache;
 mod computer;
 mod control;
+mod forward;
+#[cfg(test)]
+mod forward_tests;
 #[cfg(test)]
 mod inbox_tests;
 mod link;
@@ -82,6 +85,10 @@ pub struct GatewayBackend {
     /// `GET /v1/devices` and `GET /v1/orgs/settings`, as last read: no pass reads them again (LINK.md, What stays on
     /// Gateway).
     cache: cache::Cache,
+    /// The forwarding [`Backend::forwardable`] planned last.
+    forwarding: std::sync::Mutex<Option<forward::Plan>>,
+    /// Whether this device forwards other devices' keys ([`super::forwarding_by_env`]).
+    forwards: bool,
 }
 
 /// The trusted devices a verified directory named.
@@ -266,6 +273,45 @@ fn archive_page(page: &Value) -> std::result::Result<Option<ArchivePage>, &'stat
     Ok(Some((read, next)))
 }
 
+/// One of this device's copies of `thread`'s key as Gateway answers it: its epoch, its locked bytes, and whether a
+/// device in `trusted` signed it.
+pub(super) fn read_copy(
+    copy: &Value,
+    thread: &str,
+    trusted: &Trusted,
+) -> std::result::Result<(u64, Vec<u8>, bool), &'static str> {
+    let text = |name: &str| copy.get(name).and_then(Value::as_str).ok_or(INVALID_ANSWER);
+    let epoch = copy
+        .get("keyVersion")
+        .and_then(Value::as_i64)
+        .and_then(|version| i32::try_from(version).ok())
+        .and_then(e2e::epoch_of)
+        .ok_or(INVALID_ANSWER)?;
+    if text("deviceId")? != trusted.me.id {
+        return Err(INVALID_ANSWER);
+    }
+    let decode = |name: &str| {
+        base64::engine::general_purpose::URL_SAFE_NO_PAD
+            .decode(text(name)?)
+            .map_err(|_| INVALID_ANSWER)
+    };
+    let (locked, signature) = (decode("lockedKey")?, decode("signature")?);
+    let sender = text("senderDeviceId")?;
+    let signed = trusted
+        .holders
+        .iter()
+        .find(|holder| holder.id == sender)
+        .is_some_and(|holder| {
+            e2e::thread_key_message(thread, epoch, &trusted.me.id, &locked).is_ok_and(|message| {
+                holder
+                    .keys
+                    .signing
+                    .is_some_and(|signing| e2e::verify(&signing, &message, &signature))
+            })
+        });
+    Ok((epoch, locked, signed))
+}
+
 /// Gateway's `lastSeq`: the highest stored event number, or none for an empty thread.
 fn last_seq(answer: &Value) -> std::result::Result<Option<u64>, &'static str> {
     match answer.get("lastSeq") {
@@ -279,6 +325,11 @@ impl GatewayBackend {
     pub(super) fn with_team_policy_file(mut self, path: std::path::PathBuf) -> Self {
         self.team_policy_path = path;
         self
+    }
+
+    #[cfg(test)]
+    pub(super) fn set_forwarding(&mut self, on: bool) {
+        self.forwards = on;
     }
 
     /// Reads who the credential is (`GET /v1/auth/whoami`): only a person's own credential syncs. `client` must hold
@@ -331,6 +382,8 @@ impl GatewayBackend {
             hindrance: std::sync::Mutex::new(None),
             holders: std::sync::Mutex::new(Holders::default()),
             cache: cache::Cache::default(),
+            forwarding: std::sync::Mutex::new(None),
+            forwards: super::forwarding_by_env(),
         };
         // The device list's trust, read now so the Remote control default is right before the first sync. An
         // unanswered read leaves approvals, and the next read of the list sets it.
@@ -562,35 +615,7 @@ impl GatewayBackend {
             Err(error) if not_found(&error) => return Ok(None),
             Err(error) => return Err(refusal(&error)),
         };
-        let text = |name: &str| copy.get(name).and_then(Value::as_str).ok_or(INVALID_ANSWER);
-        let epoch = copy
-            .get("keyVersion")
-            .and_then(Value::as_i64)
-            .and_then(|version| i32::try_from(version).ok())
-            .and_then(e2e::epoch_of)
-            .ok_or(INVALID_ANSWER)?;
-        if text("deviceId")? != trusted.me.id {
-            return Err(INVALID_ANSWER.to_string());
-        }
-        let decode = |name: &str| {
-            base64::engine::general_purpose::URL_SAFE_NO_PAD
-                .decode(text(name)?)
-                .map_err(|_| INVALID_ANSWER)
-        };
-        let (locked, signature) = (decode("lockedKey")?, decode("signature")?);
-        let sender = text("senderDeviceId")?;
-        let signed = trusted
-            .holders
-            .iter()
-            .find(|holder| holder.id == sender)
-            .is_some_and(|holder| {
-                e2e::thread_key_message(thread, epoch, &trusted.me.id, &locked).is_ok_and(|message| {
-                    holder
-                        .keys
-                        .signing
-                        .is_some_and(|signing| e2e::verify(&signing, &message, &signature))
-                })
-            });
+        let (epoch, locked, signed) = read_copy(&copy, thread, trusted)?;
         Ok(Some((epoch, signed.then_some(locked))))
     }
 
@@ -666,9 +691,17 @@ impl GatewayBackend {
                         .all(|id| recipients.iter().any(|recipient| &recipient.holder.id == id))
                 })
         });
+        // A device revoked since this epoch was made may hold a copy another device forwarded to it.
+        let outlives = match current.as_ref() {
+            Some((_, stored)) => {
+                keystore::outlives_revocations(self.keys.revoked_at_make(thread, stored.epoch)?.as_ref(), &revoked)
+            }
+            None => true,
+        };
         let usable = current.filter(|(key, stored)| {
             let holders = &stored.holders;
             Some(key.epoch()) == newest_known
+                && outlives
                 && !holders.iter().any(|holder| revoked.contains(holder))
                 && verified_history
                 && team.keeps(holders)
@@ -691,6 +724,7 @@ impl GatewayBackend {
                         holders: BTreeSet::new(),
                     },
                     me,
+                    &revoked,
                 )?;
                 key
             }
@@ -737,6 +771,34 @@ impl GatewayBackend {
             .map_err(|_| CRYPTO)
     }
 
+    /// The body of `PUT /v1/threads/{threadId}/keys`: `key` locked for each of `holders` and signed by this device.
+    fn copies(
+        &self,
+        thread: &str,
+        key: &e2e::ContentKey,
+        me: &Holder,
+        holders: &[&Holder],
+    ) -> std::result::Result<Value, &'static str> {
+        let epoch = key.epoch();
+        let mut copies = Vec::with_capacity(holders.len());
+        for holder in holders {
+            let locked = key
+                .lock_for(thread, &holder.id, &holder.keys.encryption)
+                .map_err(|_| CRYPTO)?;
+            let message = e2e::thread_key_message(thread, epoch, &holder.id, &locked).map_err(|_| CRYPTO)?;
+            copies.push(json!({
+                "deviceId": holder.id,
+                "lockedKey": e2e::b64u(&locked),
+                "signature": e2e::b64u(&self.device.sign(&message)),
+            }));
+        }
+        Ok(json!({
+            "keyVersion": e2e::key_version(epoch).map_err(|_| CRYPTO)?,
+            "senderDeviceId": me.id,
+            "keys": copies,
+        }))
+    }
+
     /// Locks `key` for `holders`, signs each copy, and stores them in Gateway (`PUT /v1/threads/{threadId}/keys`).
     async fn publish(
         &self,
@@ -747,23 +809,7 @@ impl GatewayBackend {
     ) -> std::result::Result<(), String> {
         let epoch = key.epoch();
         for chunk in holders.chunks(MAX_COPIES) {
-            let mut copies = Vec::with_capacity(chunk.len());
-            for holder in chunk {
-                let locked = key
-                    .lock_for(thread, &holder.id, &holder.keys.encryption)
-                    .map_err(|_| CRYPTO)?;
-                let message = e2e::thread_key_message(thread, epoch, &holder.id, &locked).map_err(|_| CRYPTO)?;
-                copies.push(json!({
-                    "deviceId": holder.id,
-                    "lockedKey": e2e::b64u(&locked),
-                    "signature": e2e::b64u(&self.device.sign(&message)),
-                }));
-            }
-            let body = json!({
-                "keyVersion": e2e::key_version(epoch).map_err(|_| CRYPTO)?,
-                "senderDeviceId": me.id,
-                "keys": copies,
-            });
+            let body = self.copies(thread, key, me, chunk)?;
             let recipients: Vec<_> = chunk.iter().map(|holder| Recipient::personal(holder)).collect();
             self.keys.record_recipients(thread, epoch, &recipients)?;
             self.client
@@ -901,6 +947,14 @@ impl Backend for GatewayBackend {
 
     fn link_peers(&self, linked: bool) {
         self.cache.linked(linked);
+    }
+
+    fn forwardable(&self) -> BoxFuture<'_, Result<Vec<String>>> {
+        Box::pin(async move { self.plan_forwarding().await })
+    }
+
+    fn forward_keys<'a>(&'a self, threads: &'a [String]) -> BoxFuture<'a, Result<Vec<String>>> {
+        Box::pin(async move { self.forward(threads).await })
     }
 
     fn approval_keys<'a>(

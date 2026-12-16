@@ -228,9 +228,19 @@ pub trait Backend: Send + Sync {
     /// Says whether a phone is linked now. The directory is then read again at least once a minute, so a phone revoked
     /// elsewhere is dropped within a minute.
     fn link_peers(&self, _linked: bool) {}
+    /// Forwarding's plan (README, Forwarding): the synced threads (ids) whose keys this device holds only as its copies
+    /// in Gateway, and that a device it trusts lacks, the newest first. Empty while forwarding is off.
+    fn forwardable(&self) -> BoxFuture<'_, Result<Vec<String>>> {
+        Box::pin(async { Ok(Vec::new()) })
+    }
+    /// Seals the planned copies of `threads` for the trusted devices that lack them. Answers the threads to try again:
+    /// a Gateway call failed for them.
+    fn forward_keys<'a>(&'a self, _threads: &'a [String]) -> BoxFuture<'a, Result<Vec<String>>> {
+        Box::pin(async { Ok(Vec::new()) })
+    }
     /// The copies of the approval of `device` (`POST /v1/devices/{id}/approve`'s `keys`): every version of `order`'s
-    /// threads in this device's key store, in that order, at most [`APPROVAL_KEYS`]. The rest goes through the backfill
-    /// once the device is trusted.
+    /// threads in this device's key store, in that order, then forwarded copies when forwarding is on, at most
+    /// [`APPROVAL_KEYS`]. The rest goes through the backfill once the device is trusted.
     fn approval_keys<'a>(
         &'a self,
         _device: &'a ApprovalDevice,

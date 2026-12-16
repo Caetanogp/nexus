@@ -76,6 +76,15 @@ struct FakeBackend {
     /// Each thread made private, with how many uploads were tried before it, and whether the next one fails.
     private_calls: Mutex<Vec<(String, usize)>>,
     private_failure: AtomicBool,
+    /// Forwarding: the plan, each `forward_keys` batch, the threads the next batch fails for, and a gate that holds a
+    /// batch until it opens.
+    forwardable: Mutex<Vec<String>>,
+    plans: AtomicUsize,
+    forwarded: Mutex<Vec<Vec<String>>>,
+    forward_fails: Mutex<Vec<String>>,
+    forward_gate: AtomicBool,
+    forward_entered: tokio::sync::Notify,
+    forward_resume: tokio::sync::Notify,
     /// Approvals: the order each was asked in, and the versions each one that stood carried.
     approval_orders: Mutex<Vec<Vec<String>>>,
     approvals: Mutex<Vec<(String, Versions)>>,
@@ -121,6 +130,13 @@ impl FakeBackend {
             archive_failure: AtomicBool::new(false),
             private_calls: Mutex::new(Vec::new()),
             private_failure: AtomicBool::new(false),
+            forwardable: Mutex::new(Vec::new()),
+            plans: AtomicUsize::new(0),
+            forwarded: Mutex::new(Vec::new()),
+            forward_fails: Mutex::new(Vec::new()),
+            forward_gate: AtomicBool::new(false),
+            forward_entered: tokio::sync::Notify::new(),
+            forward_resume: tokio::sync::Notify::new(),
             approval_orders: Mutex::new(Vec::new()),
             approvals: Mutex::new(Vec::new()),
         })
@@ -331,6 +347,26 @@ impl Backend for FakeBackend {
         server.deleted.push(thread.to_string());
         Box::pin(async { Ok(()) })
     }
+    fn forwardable(&self) -> BoxFuture<'_, Result<Vec<String>>> {
+        self.plans.fetch_add(1, Ordering::SeqCst);
+        let threads = self.forwardable.lock().expect("plan").clone();
+        Box::pin(async { Ok(threads) })
+    }
+    fn forward_keys<'a>(&'a self, threads: &'a [String]) -> BoxFuture<'a, Result<Vec<String>>> {
+        Box::pin(async move {
+            if self.forward_gate.load(Ordering::SeqCst) {
+                self.forward_entered.notify_one();
+                self.forward_resume.notified().await;
+            }
+            self.forwarded.lock().expect("forwarded").push(threads.to_vec());
+            let fails = std::mem::take(&mut *self.forward_fails.lock().expect("fails"));
+            Ok(threads
+                .iter()
+                .filter(|thread| fails.contains(thread))
+                .cloned()
+                .collect())
+        })
+    }
     fn approval_keys<'a>(
         &'a self,
         device: &'a ApprovalDevice,
@@ -410,6 +446,8 @@ fn open(thread: &str, event: &Event) -> Result<Plaintext> {
 mod approval;
 #[path = "tests/archive.rs"]
 mod archive;
+#[path = "tests/forwarding.rs"]
+mod forwarding;
 #[path = "tests/gateway_trust.rs"]
 mod gateway_trust;
 #[path = "tests/policy_grace.rs"]

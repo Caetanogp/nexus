@@ -6,7 +6,7 @@ use crate::session_sync::{APPROVAL_KEYS, SealedApproval};
 
 impl GatewayBackend {
     /// One copy of an approval's `keys`: `key` locked for `recipient` and signed by this device.
-    fn approval_copy(
+    pub(super) fn approval_copy(
         &self,
         thread: &str,
         key: &e2e::ContentKey,
@@ -25,7 +25,8 @@ impl GatewayBackend {
     }
 
     /// The contract's `approval_keys`: every version of `order`'s threads in this device's key store, a whole thread at
-    /// a time, at most [`APPROVAL_KEYS`] copies, each recorded as given to `recipient` before the approval goes.
+    /// a time, at most [`APPROVAL_KEYS`] copies, each recorded as given to `recipient` before the approval goes. Then,
+    /// while forwarding is on, the copies [`GatewayBackend::forwarded_approval`] adds.
     pub(super) async fn seal_approval(
         &self,
         recipient: &Holder,
@@ -58,6 +59,16 @@ impl GatewayBackend {
                 sealed.sent.push((thread.clone(), key.epoch));
             }
             sealed.keys.extend(copies);
+        }
+        // This device's own keys stay in the approval when forwarding fails: forwarding sends the rest later.
+        if self.forwards
+            && sealed.keys.len() < APPROVAL_KEYS
+            && let Err(error) = self.forwarded_approval(recipient, trusted, &mut sealed).await
+        {
+            eprintln!(
+                "nexus-workbench: the approval of {} goes without forwarded keys ({error}); forwarding sends them later",
+                recipient.id
+            );
         }
         Ok(sealed)
     }

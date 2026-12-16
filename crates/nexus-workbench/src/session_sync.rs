@@ -55,6 +55,9 @@ pub mod control;
 pub mod control_loop;
 pub mod control_records;
 mod explain;
+mod forwarding;
+pub(crate) use forwarding::Forwarding;
+pub use forwarding::forwarding_by_env;
 mod gateway;
 mod keystore;
 pub mod org_key;
@@ -518,6 +521,18 @@ impl Workbench {
                 self.sync_archives_once().await;
             }
         };
+        // Forwarding runs beside the uploads, never inside their pass (`forwarding.rs`).
+        let forwards = async {
+            if !control {
+                return std::future::pending::<()>().await;
+            }
+            let mut ticks = tokio::time::interval(forwarding::TICK);
+            ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            loop {
+                ticks.tick().await;
+                self.forward_keys_once().await;
+            }
+        };
         // Each worker keeps progressing when another's Gateway request is slow. Dropping the futures on
         // shutdown cancels in-flight requests; durable outboxes and command receipts survive the next launch.
         tokio::select! {
@@ -526,6 +541,7 @@ impl Workbench {
             _ = uploads => {},
             _ = leases => {},
             _ = archives => {},
+            _ = forwards => {},
             _ = controls => {},
             _ = local_children => {},
             () = self.watch_control(wakes.clone()) => {},
