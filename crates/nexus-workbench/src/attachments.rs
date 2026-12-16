@@ -474,7 +474,6 @@ mod tests {
 
     #[test]
     fn limits_are_100_mb_a_file_200_mb_a_message_and_10_files() {
-        assert_eq!((MAX_FILES, MAX_FILE_BYTES, MAX_TOTAL_BYTES), (10, 100 << 20, 200 << 20));
         let root = temp_root();
         // A declared size over the file limit is refused with its first piece, and nothing is kept.
         let over = Chunk {

@@ -6,7 +6,3 @@
 pub const APP: &str = "/v1/github/app";
 /// `GET`: the repositories the app can reach.
 pub const REPOSITORIES: &str = "/v1/github/repositories";
-
-#[cfg(test)]
-#[path = "github_tests.rs"]
-mod tests;

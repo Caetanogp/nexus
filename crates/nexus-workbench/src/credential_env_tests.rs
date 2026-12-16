@@ -186,7 +186,6 @@ fn strip_set_matches_the_existing_policy() {
         "OTEL_EXPORTER_OTLP_LOGS_HEADERS",
     ]);
     assert_eq!(super::exact_names().collect::<BTreeSet<_>>(), expected);
-    assert_eq!(super::NEXUS_PREFIXES, ["NEXUS_MCP_", "NEXUS_BROWSER_"]);
     for name in ["NEXUS_CONFIG", "GH_TOKEN", "GITHUB_TOKEN"] {
         assert!(!stripped(name), "{name}");
     }

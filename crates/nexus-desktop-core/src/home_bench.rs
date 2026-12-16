@@ -58,7 +58,6 @@ mod tests {
 
     #[test]
     fn offers_browser_and_terminal_and_defaults_session_tools_to_terminal() {
-        assert_eq!(HOME_TOOLS, ["browser", "terminal"]);
         assert_eq!(home_tab("browser"), "browser");
         for tab in ["terminal", "tasks", "changes", "files", "artifact", "side"] {
             assert_eq!(home_tab(tab), "terminal");

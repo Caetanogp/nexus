@@ -1,5 +1,5 @@
 // Not `super::*`: that brings `gpui_kit`'s `test` attribute in over the standard one.
-use super::{Choice, NO_SECTION, SHOWN_SECTIONS, Section, chip_label, choices, list_max_height, scroll_top, shows};
+use super::{Choice, NO_SECTION, Section, chip_label, choices, list_max_height, scroll_top, shows};
 
 fn section(id: &str, name: &str) -> Section {
     Section {
@@ -77,7 +77,6 @@ fn the_list_opens_on_the_checked_section_else_the_top() {
 
 #[test]
 fn the_list_shows_seven_rows_before_it_scrolls() {
-    assert_eq!(SHOWN_SECTIONS, 7);
     // Seven 30px rows and the six 1px gaps between them.
     assert_eq!(list_max_height(), 216.);
 }

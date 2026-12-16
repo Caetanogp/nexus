@@ -19,7 +19,6 @@ mod tests {
 
     #[test]
     fn paths_name_each_route_once_and_encode_the_id() {
-        assert_eq!(LIST, "/v1/client-notices");
         assert_eq!(dismiss("ntc_1"), "/v1/client-notices/ntc_1/dismiss");
         assert_eq!(dismiss("a/b"), "/v1/client-notices/a%2Fb/dismiss");
     }

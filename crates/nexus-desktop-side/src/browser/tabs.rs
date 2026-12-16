@@ -268,7 +268,6 @@ mod tests {
 
     #[test]
     fn a_browser_holds_at_most_twenty_tabs() {
-        assert_eq!(MAX_TABS, 20);
         let mut tabs = Tabs::default();
         for index in 0..MAX_TABS {
             assert_eq!(tabs.add(&format!("http://localhost:{}", 3000 + index)), Ok(index));

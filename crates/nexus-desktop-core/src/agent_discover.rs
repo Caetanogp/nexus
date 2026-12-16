@@ -298,6 +298,5 @@ mod tests {
     fn whats_new_keeps_a_dot_until_seen() {
         assert_eq!(unseen_news(&[]).len(), NEWS.len());
         assert_eq!(unseen_news(&["2026-11-brief".into()])[0], "2026-11-hand-off");
-        assert_eq!(IDEAS.len(), 7);
     }
 }

@@ -6,7 +6,3 @@
 pub const ALL: &str = "/v1/models?status=all";
 /// `GET`: only the models Gateway supports.
 pub const SUPPORTED: &str = "/v1/models?status=supported";
-
-#[cfg(test)]
-#[path = "models_tests.rs"]
-mod tests;

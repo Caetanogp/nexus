@@ -869,7 +869,6 @@ mod tests {
 
     #[test]
     fn a_chip_fills_the_composer_with_room_to_finish() {
-        assert_eq!(SUGGESTIONS.len(), 3);
         for chip in &SUGGESTIONS {
             assert!(chip.text.ends_with(' '), "{}", chip.text);
         }

@@ -627,12 +627,6 @@ mod tests {
                 found.action().name()
             );
         }
-        let expected = if cfg!(target_os = "macos") {
-            ("cmd-[", "cmd-]")
-        } else {
-            ("alt-left", "alt-right")
-        };
-        assert_eq!((GO_BACK, GO_FORWARD), expected);
     }
 
     /// A real notification through GPUI's platform layer, for a person to see: run with

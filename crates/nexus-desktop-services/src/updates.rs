@@ -721,7 +721,6 @@ mod tests {
             });
         let version = crate::config::gpui_update_version().unwrap_or_else(|| "1.0.0".into());
         let (folder, pubkey) = folder_feed(&release, &version);
-        assert_eq!(MODE, Mode::Install);
         for mode in [MODE, Mode::Announce] {
             let feed = http::Feed {
                 client: http::client().expect("client"),

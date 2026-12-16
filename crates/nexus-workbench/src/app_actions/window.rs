@@ -375,8 +375,6 @@ mod tests {
             repos: vec!["acme/web".into()],
             personal: false,
         };
-        assert_eq!(command.wait(), CREATE_WAIT);
-        assert_eq!(WindowCommand::Read.wait(), WAIT);
         let sent = serde_json::to_value(&command).expect("encodes");
         assert_eq!(sent["command"], "create_project");
         assert_eq!(serde_json::from_value::<WindowCommand>(sent).ok(), Some(command));

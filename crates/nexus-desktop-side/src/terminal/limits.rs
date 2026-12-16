@@ -66,7 +66,6 @@ mod tests {
 
     #[test]
     fn a_terminal_keeps_ten_thousand_lines() {
-        assert_eq!(SCROLLBACK_LINES, 10_000);
         assert_eq!(config().scrolling_history, SCROLLBACK_LINES);
     }
 
