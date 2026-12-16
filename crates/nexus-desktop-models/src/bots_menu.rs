@@ -112,8 +112,8 @@ pub fn confirm_title(name: &str) -> String {
 
 /// The confirm page's text: what Delete does to `bot`, given its newest run's status.
 ///
-/// Gateway's delete stops the bot's schedules and triggers and holds back its queued runs, but a run in progress goes
-/// on until it ends. The bot is gone for every route, and no route brings it back. `org`: the organization's name, for
+/// Gateway's delete stops the bot's schedules and triggers, holds back its queued runs and stops a run in progress
+/// with its session. The bot is gone for every route, and no route brings it back. `org`: the organization's name, for
 /// a company bot.
 pub fn confirm_text(bot: &Bot, newest: Option<BotRunStatus>, org: Option<&str>) -> String {
     let company = bot.owner_kind == BotOwnerKind::Company;
@@ -123,9 +123,7 @@ pub fn confirm_text(bot: &Bot, newest: Option<BotRunStatus>, org: Option<&str>) 
         String::new()
     };
     let stop = match newest {
-        Some(BotRunStatus::Running) => {
-            "Its schedules and triggers stop, but the run in progress goes on until it ends."
-        }
+        Some(BotRunStatus::Running) => "Its schedules and triggers stop, and its run in progress stops now.",
         Some(BotRunStatus::Queued) => "Its schedules and triggers stop, and its queued run won\u{2019}t start.",
         _ if company => "Its schedules and triggers stop, and nobody can open its chat, runs or memory.",
         _ => "Its schedules and triggers stop.",

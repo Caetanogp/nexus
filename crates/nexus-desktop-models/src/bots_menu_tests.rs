@@ -96,9 +96,7 @@ fn the_confirm_says_truthfully_what_happens_to_a_run() {
         confirm_text(&mine, Some(BotRunStatus::Done), None),
         confirm_text(&mine, None, None)
     );
-    assert!(
-        confirm_text(&mine, Some(BotRunStatus::Running), None).contains("the run in progress goes on until it ends")
-    );
+    assert!(confirm_text(&mine, Some(BotRunStatus::Running), None).contains("its run in progress stops now."));
     assert!(confirm_text(&mine, Some(BotRunStatus::Queued), None).contains("its queued run won\u{2019}t start"));
 
     let company = bot(BotOwnerKind::Company);
@@ -109,5 +107,5 @@ fn the_confirm_says_truthfully_what_happens_to_a_run() {
     );
     let running = confirm_text(&company, Some(BotRunStatus::Running), None);
     assert!(running.starts_with("Everyone in your organization loses this bot."));
-    assert!(running.contains("goes on until it ends. Nobody can open"));
+    assert!(running.contains("its run in progress stops now. Nobody can open"));
 }
