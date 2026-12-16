@@ -221,6 +221,76 @@ async fn changing_the_memory_enable_interval_during_lookup_revokes_the_grant() {
 }
 
 #[tokio::test]
+async fn recall_is_withheld_when_memory_enable_interval_changes_during_delivery() {
+    change_memory_interval_during_delivery(false).await;
+}
+
+#[tokio::test]
+async fn committed_write_is_withheld_when_memory_enable_interval_changes_during_delivery() {
+    change_memory_interval_during_delivery(true).await;
+}
+
+async fn change_memory_interval_during_delivery(write: bool) {
+    let fixture = fixture(true);
+    fixture.approve_profile(false, request(true, &["memory"]));
+    let (wb, project) = desktop(&fixture);
+    let (bound, _, _stop) = activate(&fixture, &wb, &project);
+    let store = wb.config().memory.expect("fixture memory");
+    store
+        .remember(
+            nexus_agent_memory::Scope::Shared,
+            nexus_agent_memory::Source::Person,
+            "note from the original enable interval",
+        )
+        .expect("seed the original note");
+
+    let command = if write {
+        tool("remember", json!({"text": "admitted before delivery"}))
+    } else {
+        tool("recall", json!({}))
+    };
+    let mut request = command.as_object().expect("tool call").clone();
+    request.insert("jsonrpc".into(), json!("2.0"));
+    request.insert("id".into(), json!(1));
+
+    let capability = bound.test_capability();
+    let (entered, paused) = tokio::sync::oneshot::channel();
+    let (resume, proceed) = std::sync::mpsc::channel();
+    let delivery = if write { 3 } else { 2 };
+    capability.test_stall_project_check(delivery, move || {
+        entered.send(()).expect("pause the delivery project check");
+        proceed
+            .recv_timeout(Duration::from_secs(3))
+            .expect("resume the delivery check");
+    });
+    let in_flight = capability.clone();
+    let work = tokio::task::spawn_blocking(move || in_flight.answer(request));
+    timeout(Duration::from_secs(2), paused)
+        .await
+        .expect("reach the delivery check")
+        .expect("signal the delivery checkpoint");
+    let notes = store.entries(None).expect("read notes before changing policy");
+    assert_eq!(notes.len(), if write { 2 } else { 1 });
+    store.set_enabled(false).expect("disable global memory");
+    store.set_enabled(true).expect("start a new enable interval");
+    resume.send(()).expect("continue delivery");
+
+    let answer = timeout(Duration::from_secs(2), work)
+        .await
+        .expect("finish the request")
+        .expect("join request");
+    assert!(
+        matches!(answer, tool_grant::Answer::Withheld),
+        "delivery must withhold a result from the old interval"
+    );
+    assert!(matches!(
+        capability.authorized(|| panic!("the old grant must stay revoked")),
+        tool_grant::Answer::Revoked
+    ));
+    assert_eq!(store.entries(None).expect("check committed notes"), notes);
+}
+
+#[tokio::test]
 async fn a_delayed_project_query_allows_owner_transition_at_every_grant_checkpoint() {
     use std::sync::atomic::Ordering;
 

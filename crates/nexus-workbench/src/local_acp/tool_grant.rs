@@ -404,10 +404,8 @@ impl Capability {
         let Ok(approval) = self.run.approval.open() else {
             return Access::Busy;
         };
-        match self.run.memory.store.enable_generation() {
-            Ok(Some(generation)) if generation == self.run.generation => (),
-            Ok(_) => return Access::Revoked,
-            Err(_) => return Access::Busy,
+        if let Err(access) = self.check_memory_interval() {
+            return access;
         }
 
         // Both database reservations refuse contention. Release them outside the owner callback.
@@ -431,11 +429,24 @@ impl Capability {
                 Ok(false) => Access::Revoked,
                 Err(_) => Access::Busy,
             };
+            // The project checks can outlast a disable and re-enable. Read the marker again
+            // before the final owner check, outside the global account locks.
+            if let Err(access) = self.check_memory_interval() {
+                return access;
+            }
             self.check_owner(&wb, decision)
         }) {
             Ok(access) => access,
             Err(ApprovalCheck::Revoked) => Access::Revoked,
             Err(ApprovalCheck::Unavailable) => Access::Busy,
+        }
+    }
+
+    fn check_memory_interval(&self) -> std::result::Result<(), Access> {
+        match self.run.memory.store.enable_generation() {
+            Ok(Some(generation)) if generation == self.run.generation => Ok(()),
+            Ok(_) => Err(Access::Revoked),
+            Err(_) => Err(Access::Busy),
         }
     }
 
