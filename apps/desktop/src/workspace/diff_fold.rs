@@ -33,11 +33,9 @@ pub fn fold_key(call: &str, index: usize) -> String {
 pub enum FoldAction {
     ShowDiff,
     HideDiff,
-    OpenInChanges,
 }
 
-/// Move diff `key`'s state: folded (absent) -> expanded (present) on Show diff, back on Hide diff. Open in Changes
-/// opens the Changes tool and leaves the diff as it was.
+/// Move diff `key`'s state: folded (absent) -> expanded (present) on Show diff, back on Hide diff.
 pub fn apply(shown: &mut HashSet<String>, key: &str, action: FoldAction) {
     match action {
         FoldAction::ShowDiff => {
@@ -46,7 +44,6 @@ pub fn apply(shown: &mut HashSet<String>, key: &str, action: FoldAction) {
         FoldAction::HideDiff => {
             shown.remove(key);
         }
-        FoldAction::OpenInChanges => {}
     }
 }
 
@@ -115,16 +112,6 @@ mod tests {
         let mut shown = HashSet::from(["a#0".to_string()]);
         apply(&mut shown, "a#0", FoldAction::HideDiff);
         assert!(!shown.contains("a#0"));
-    }
-
-    #[test]
-    fn open_in_changes_leaves_the_fold_as_it_was() {
-        let mut folded = HashSet::new();
-        apply(&mut folded, "a#0", FoldAction::OpenInChanges);
-        assert!(folded.is_empty());
-        let mut expanded = HashSet::from(["a#0".to_string()]);
-        apply(&mut expanded, "a#0", FoldAction::OpenInChanges);
-        assert!(expanded.contains("a#0"));
     }
 
     #[test]

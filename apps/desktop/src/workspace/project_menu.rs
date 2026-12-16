@@ -398,6 +398,7 @@ impl Workspace {
     }
 
     /// The project menu's rows in the order it draws them, for Up, Down and Enter from its search.
+    #[cfg(test)]
     pub(super) fn project_picks(&self, cx: &App) -> Vec<ProjectPick> {
         self.project_rows(cx).picks()
     }

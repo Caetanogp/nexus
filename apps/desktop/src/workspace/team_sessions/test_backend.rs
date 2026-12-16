@@ -12,11 +12,13 @@ use std::sync::{
 pub(super) struct Pending {
     pub verb: Verb,
     pub path: String,
+    #[allow(dead_code)]
     pub body: Option<Value>,
     /// A keyed write's `Idempotency-Key` (`Backend::write_keyed`).
     #[allow(dead_code)]
     pub key: Option<String>,
     pub answer: oneshot::Sender<nexus_client::Result<Value>>,
+    #[allow(dead_code)]
     pub consumed: Arc<AtomicBool>,
 }
 
@@ -54,6 +56,7 @@ impl BackendFixture {
             .unwrap()
             .insert((marker, path.to_string()), (value, at));
     }
+    #[allow(dead_code)]
     pub fn take(&self, path: &str) -> Pending {
         let mut pending = self.pending.lock().unwrap();
         let index = pending

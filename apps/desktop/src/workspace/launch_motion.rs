@@ -109,12 +109,11 @@ struct Flight {
     setup_line: bool,
 }
 
-/// The first message, the working line under it, or the session's chrome around the composer (who pays under it).
+/// The first message, or the working line under it.
 #[derive(Clone, Copy)]
 pub(super) enum Part {
     Message,
     Working,
-    Chrome,
 }
 
 fn launching(view: &View, empty_chat: bool) -> bool {
@@ -167,8 +166,6 @@ impl Workspace {
         let (opacity, rise) = match part {
             Part::Message => (frame.message, MESSAGE_RISE),
             Part::Working => (frame.working, WORKING_RISE),
-            // With the session's toolbar chips: the composer lands without it, then it fades in under the box.
-            Part::Chrome => (frame.arriving, 0.),
         };
         div()
             .w_full()

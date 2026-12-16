@@ -529,36 +529,6 @@ impl Workspace {
         div().w_full().child(item).into_any_element()
     }
 
-    /// The round arrow over the transcript's foot when the reader scrolled up: back to the latest.
-    pub(super) fn render_jump(&self, palette: Palette, cx: &mut Context<Self>) -> impl IntoElement {
-        let button = div()
-            .id("jump-to-latest")
-            .size(px(32.))
-            .rounded_full()
-            .flex()
-            .items_center()
-            .justify_center()
-            .bg(palette.pop)
-            .border_1()
-            .border_color(palette.border)
-            .shadow_md()
-            .cursor_pointer()
-            .hover(|style| style.bg(palette.hover))
-            .active(|style| style.opacity(0.8))
-            .on_click(cx.listener(|this, _, _, cx| {
-                this.scroll.scroll_to_bottom();
-                cx.notify();
-            }))
-            .child(glyph(IconName::ArrowDown, palette.foreground));
-        h_flex()
-            .absolute()
-            .bottom(px(12.))
-            .left_0()
-            .right_0()
-            .justify_center()
-            .child(motion::fade_in(button, "jump-to-latest-in"))
-    }
-
     /// What a link in an answer does: a Nexus page opens in the Workbench's Artifacts tab, as in a Code session; any
     /// other link opens in the browser.
     fn link_opener(

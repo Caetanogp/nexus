@@ -312,6 +312,7 @@ impl NoticeHost {
     }
 
     /// The notice on screen, if any.
+    #[cfg(test)]
     pub(super) fn current(&self) -> Option<&Notice<NoticeDo>> {
         self.list.current()
     }

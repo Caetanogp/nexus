@@ -15,17 +15,6 @@ use crate::pages::PageExt as _;
 use crate::pages::PageId;
 use crate::pages::assistant_views::Part as AssistantPart;
 
-/// Where a setting is kept, as the Nexus app labels it (`SettingsScope`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum Scope {
-    /// This computer only.
-    Device,
-    /// The person, on every computer.
-    You,
-    /// The organization.
-    Org,
-}
-
 /// A group of the nav (`SettingsGroupId`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Group {
@@ -193,7 +182,6 @@ pub(super) struct Field {
     pub description: &'static str,
     pub anchor: &'static str,
     pub keywords: &'static [&'static str],
-    pub scope: Option<Scope>,
     /// The section here that draws it; None for a browser destination.
     pub section: Option<SettingsSection>,
 }
@@ -211,7 +199,6 @@ const fn field(
         description,
         anchor,
         keywords,
-        scope: None,
         section: Some(section),
     }
 }
@@ -226,13 +213,6 @@ const fn account_field(
     Field {
         account: Some(control),
         ..field(label, description, control.0, keywords, section)
-    }
-}
-
-const fn yours(field: Field) -> Field {
-    Field {
-        scope: Some(Scope::You),
-        ..field
     }
 }
 
@@ -403,26 +383,6 @@ impl Dest {
             Dest::Integrations | Dest::ConnectorRules | Dest::Skills | Dest::Repositories | Dest::Slack => Group::Tools,
             Dest::Usage | Dest::Audit => Group::Activity,
             Dest::General | Dest::Design | Dest::Billing | Dest::Data | Dest::CloudPolicy => Group::Admin,
-        }
-    }
-
-    pub fn scope(self) -> Scope {
-        match self {
-            Dest::Preferences | Dest::Computer | Dest::KeepAwake | Dest::Privacy | Dest::LocalProviders => {
-                Scope::Device
-            }
-            Dest::Subscriptions
-            | Dest::ApiKeys
-            | Dest::Developer
-            | Dest::Devices
-            | Dest::Referrals
-            | Dest::Integrations
-            | Dest::Skills
-            | Dest::CloudMachines
-            | Dest::Installed
-            | Dest::Account
-            | Dest::Assistant => Scope::You,
-            _ => Scope::Org,
         }
     }
 
@@ -800,20 +760,20 @@ impl Dest {
                 fields
             }
             Dest::CloudMachines => vec![
-                yours(field(
+                field(
                     "Servers",
                     "Run coding sessions on your own Linux machines.",
                     "servers",
                     &["ssh", "host", "remote"],
                     S::Page(PageId::Servers),
-                )),
-                yours(field(
+                ),
+                field(
                     "Cloud",
                     "Run sessions on a cloud machine that keeps going when your laptop sleeps.",
                     "cloud",
                     &["cloud machine", "sandbox", "remote", "sleep", "github"],
                     S::Page(PageId::Cloud),
-                )),
+                ),
             ],
             Dest::Computer => {
                 let mut fields = vec![
@@ -888,13 +848,13 @@ impl Dest {
                         &["watch", "wake", "notices"],
                         S::Page(PageId::Subsessions),
                     ),
-                    yours(field(
+                    field(
                         "Project setup scripts",
                         "Commands to run before a coding session starts.",
                         "setup-scripts",
                         &["install", "initialization", "setup"],
                         worktrees,
-                    )),
+                    ),
                     field(
                         "Global shortcut",
                         "Open Nexus from any app.",
@@ -1240,7 +1200,6 @@ impl Dest {
                     description: part.description(),
                     anchor: part.anchor(),
                     keywords: part.keywords(),
-                    scope: Some(Scope::You),
                     section: Some(S::AssistantView(part)),
                 })
                 .collect(),
@@ -1363,15 +1322,6 @@ impl SettingsSection {
             S::Page(PageId::ConnectorRules) => "Integrations",
             S::Page(PageId::Agents) => "Coding agents",
             other => other.label(),
-        }
-    }
-
-    /// Where it is kept, when that differs from its page (the Nexus app's field scopes).
-    pub(super) fn scope(self) -> Scope {
-        match self {
-            S::Page(PageId::Servers) | S::Page(PageId::Cloud) => Scope::You,
-            S::Page(PageId::Subscriptions) | S::Page(PageId::Mcp) => Scope::Device,
-            other => other.dest().scope(),
         }
     }
 }
@@ -1973,7 +1923,6 @@ mod tests {
     fn subsessions_is_a_section_of_this_computer() {
         let section = S::Page(PageId::Subsessions);
         assert_eq!(section.dest(), Dest::Computer);
-        assert_eq!(section.scope(), Scope::Device);
         assert_eq!(section.anchor(), "subsessions");
         let sections = Dest::Computer.nav_sections(&Visibility::all());
         let hooks = sections.iter().position(|s| *s == S::Page(PageId::Hooks)).unwrap();
@@ -2221,7 +2170,6 @@ mod tests {
     #[test]
     fn the_assistant_page_and_its_views_open_inside_settings() {
         assert_eq!(Dest::Assistant.group(), Group::Account);
-        assert_eq!(Dest::Assistant.scope(), Scope::You);
         assert_eq!(Dest::Assistant.sections(), &[S::Assistant]);
         assert_eq!(
             Dest::Assistant.first_for(&Visibility::signed_out(false)),

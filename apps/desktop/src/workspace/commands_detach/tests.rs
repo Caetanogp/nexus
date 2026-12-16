@@ -21,7 +21,6 @@ struct SourceStore {
     data: PathBuf,
     scope: String,
     project: String,
-    folder: PathBuf,
 }
 impl SourceStore {
     fn new(probe: &Probe) -> Self {
@@ -39,12 +38,7 @@ impl SourceStore {
             .add_project(&folder, nexus_workbench::now_ms())
             .expect("actual project")
             .id;
-        let source = Self {
-            data,
-            scope,
-            project,
-            folder,
-        };
+        let source = Self { data, scope, project };
         source.insert(THREAD);
         source.insert(OTHER);
         source

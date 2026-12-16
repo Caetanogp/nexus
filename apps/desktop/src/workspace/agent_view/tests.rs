@@ -173,11 +173,6 @@ fn the_dock_sends_a_sub_agents_message_to_the_lead() {
     let mut shell = controls(on(), None);
     shell.message = off("A command takes no messages.");
     assert_eq!(dock(&shell, true), Dock::Note("A command takes no messages."));
-    assert_eq!(
-        about("Review code", " look at main.rs "),
-        "About the sub-agent \"Review code\": look at main.rs"
-    );
-    assert_eq!(about("Review code", "  "), "");
 }
 
 #[test]

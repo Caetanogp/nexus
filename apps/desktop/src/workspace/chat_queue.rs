@@ -82,6 +82,7 @@ impl Workspace {
     }
 
     /// Queue what the composer holds behind the answer; `now`: and send it next at once, stopping the answer.
+    #[cfg(test)]
     pub(super) fn enqueue_chat(
         &mut self,
         prompt: String,

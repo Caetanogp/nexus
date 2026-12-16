@@ -205,10 +205,6 @@ impl ShortcutsPage {
         }
     }
 
-    pub fn recording(&self) -> bool {
-        self.recorder.is_some()
-    }
-
     /// Wait for `id`'s new keys in `window`; a second click on the same key stops waiting.
     fn listen(&mut self, id: &'static str, window: &Window, cx: &mut Context<Self>) {
         let same = self.listening.is_some_and(|(open, _)| open == id);

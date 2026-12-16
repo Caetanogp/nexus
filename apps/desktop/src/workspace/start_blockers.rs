@@ -29,7 +29,6 @@ enum Fix {
     Gateway,
     /// The organization's API for this one session: Auto found no room on the plan.
     ApiOnce,
-    Plan,
     Recheck,
     LocalProviders,
     Copy(String),
@@ -685,7 +684,6 @@ impl Workspace {
             Fix::Here => self.run_on(None, window, cx),
             Fix::Gateway => self.code_form.set_via(Some(Via::Nexus)),
             Fix::ApiOnce => self.code_form.api_once = true,
-            Fix::Plan => self.code_form.set_via(Some(Via::Subscription)),
             Fix::LocalProviders => self.open_settings(super::SettingsSection::LocalProviders, window, cx),
             Fix::Recheck => {
                 self.plan_probe.forget();
@@ -813,7 +811,7 @@ mod tests {
             assert!(!workspace.code_form.api_once);
             // Picking the plan again replaces the one-session API choice.
             workspace.fix_start(Fix::ApiOnce, window, cx);
-            workspace.fix_start(Fix::Plan, window, cx);
+            workspace.code_form.set_via(Some(Via::Subscription));
             assert!(!workspace.code_form.api_once);
             assert_eq!(workspace.code_form.effective_via(), Via::Subscription);
             // Leaving the organization drops the old sign-in's preview.

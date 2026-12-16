@@ -167,15 +167,6 @@ pub(in crate::workspace) fn ending(node: &AgentNode) -> Option<(&'static str, St
     Some((heading, text))
 }
 
-/// What the lead reads when a message is written in a sub-agent's view.
-pub(in crate::workspace) fn about(title: &str, text: &str) -> String {
-    let text = text.trim();
-    if text.is_empty() {
-        return String::new();
-    }
-    format!("About the sub-agent \"{title}\": {text}")
-}
-
 #[cfg(test)]
 #[path = "tests.rs"]
 mod tests;
