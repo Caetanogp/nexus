@@ -217,7 +217,7 @@ impl Workspace {
         let hover = ROW_HOVER + id;
         let hovered = view.hovered_message == Some(hover) || view.copied == Some(hover);
         let Sender::Session { thread_id, title } = &message.from;
-        let agent = self.session_by_id(thread_id).map(|session| session.agent);
+        let agent = self.sender_agent(message);
         let state = inbox_rows::state_words(message, shared.wait, clock);
         let aria = inbox_rows::row_aria(
             title,
@@ -239,11 +239,14 @@ impl Workspace {
             .when(single, |head| {
                 head.child(label("Message from".into(), group.clone(), palette))
             })
-            .children(agent.map(|agent| {
-                // A box under 600 px moves the relation tag into the logo's tooltip.
-                let relation = (!shared.parts.relation).then(|| inbox_rows::relation_word(message.relation));
-                sender_mark(id, agent, relation, shared.logos, palette)
-            }))
+            // A box under 600 px moves the relation tag into the logo's tooltip.
+            .child(sender_mark(
+                id,
+                agent,
+                (!shared.parts.relation).then(|| inbox_rows::relation_word(message.relation)),
+                shared.logos,
+                palette,
+            ))
             .child(session_title(title, palette).max_w(px(220.)))
             .when(shared.parts.relation, |head| {
                 head.child(tag(inbox_rows::relation_word(message.relation), palette))
@@ -303,11 +306,8 @@ impl Workspace {
         let senders: Vec<(String, Option<SessionAgent>)> = messages
             .iter()
             .map(|message| {
-                let Sender::Session { thread_id, title } = &message.from;
-                (
-                    title.clone(),
-                    self.session_by_id(thread_id).map(|session| session.agent),
-                )
+                let Sender::Session { title, .. } = &message.from;
+                (title.clone(), self.sender_agent(message))
             })
             .collect();
         // One disc per distinct agent: three messages from one sender draw one logo.
@@ -339,9 +339,7 @@ impl Workspace {
                         palette.background
                     })
                     .when(!palette.dark, |disc| disc.border_1().border_color(palette.border))
-                    .children(agent.map(|agent| {
-                        super::super::model_menu::maker_mark(super::super::new_code::agent_maker(agent), 12., palette)
-                    }));
+                    .child(agent_logo(*agent, palette));
                 if newest_joins && more == 0 && index + 1 == last && Some(*agent) == newest {
                     // `fade_in` gives an element that is no longer a `Stateful<Div>`: wrap it in one.
                     div()
@@ -383,6 +381,15 @@ impl Workspace {
             .into_any_element()
     }
 
+    /// The agent that wrote `message`: the one it recorded, else the one its sender's session runs now. None for an
+    /// older message whose sender is no longer listed.
+    fn sender_agent(&self, message: &InboxMessage) -> Option<SessionAgent> {
+        let Sender::Session { thread_id, .. } = &message.from;
+        message
+            .agent
+            .or_else(|| self.session_by_id(thread_id).map(|session| session.agent))
+    }
+
     /// Open or fold a group (`id` None) or one message in it, then measure its list row again.
     fn toggle_agent_message(&mut self, row: usize, key: i64, id: Option<i64>, cx: &mut Context<Self>) {
         if let View::Code(view) = &mut self.view {
@@ -396,16 +403,28 @@ impl Workspace {
     }
 }
 
+/// An agent's 12 px logo, or a neutral agent glyph when nothing says which agent it was.
+fn agent_logo(agent: Option<SessionAgent>, palette: Palette) -> AnyElement {
+    match agent {
+        Some(agent) => super::super::model_menu::maker_mark(super::super::new_code::agent_maker(agent), 12., palette),
+        None => Icon::new(Lucide::Bot)
+            .size(px(12.))
+            .text_color(palette.muted)
+            .into_any_element(),
+    }
+}
+
 /// The sender's agent: its logo with its name as tooltip and label, or its name tag when Settings › Agent logos is
-/// off. The logo never goes without a name. `relation`: the relation word, when the row has no room for its tag.
+/// off. The logo never goes without a name: an unknown agent is "Agent". `relation`: the relation
+/// word, when the row has no room for its tag.
 fn sender_mark(
     id: i64,
-    agent: SessionAgent,
+    agent: Option<SessionAgent>,
     relation: Option<&'static str>,
     logos: bool,
     palette: Palette,
 ) -> AnyElement {
-    let name = crate::agents::ui(agent).short_name();
+    let name = agent.map_or("Agent", |agent| crate::agents::ui(agent).short_name());
     let tip: SharedString = match relation {
         Some(relation) => format!("{name} · {relation}").into(),
         None => name.into(),
@@ -424,11 +443,7 @@ fn sender_mark(
         .role(Role::Image)
         .aria_label(name)
         .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
-        .child(super::super::model_menu::maker_mark(
-            super::super::new_code::agent_maker(agent),
-            12.,
-            palette,
-        ))
+        .child(agent_logo(agent, palette))
         .into_any_element()
 }
 

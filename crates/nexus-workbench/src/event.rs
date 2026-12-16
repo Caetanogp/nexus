@@ -1042,6 +1042,14 @@ pub enum WbEvent {
         relation: InboxRelation,
         text: String,
         at: i64,
+        /// The agent the sender ran when it wrote: the message keeps its logo once that session is deleted. None in
+        /// a message an older workbench logged, and for an agent with no id on the wire.
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "inbox::known_agent"
+        )]
+        agent: Option<SessionAgent>,
     },
     /// The sender rewrote inbox message `inbox_id` while it waited: the agent gets `text`.
     InboxEdited {

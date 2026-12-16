@@ -22,7 +22,7 @@ mod steer_claim;
 use serde::Serialize;
 
 use super::{Halt, OrchCode, OrchError, refuse};
-use crate::event::{InboxRelation, InboxStatus, Sender, StoredEvent, ThreadStatus, WbEvent};
+use crate::event::{InboxRelation, InboxStatus, Sender, SessionAgent, StoredEvent, ThreadStatus, WbEvent};
 use crate::store::{InboxNote, InboxRow, NewInbox, ThreadRecord};
 use crate::{SendContext, Workbench, now_ms};
 
@@ -193,6 +193,14 @@ impl Workbench {
             thread_id: sender_id.into(),
             title: sender_title.into(),
         };
+        // `Acp` has no id on the wire: an event that names it would not save.
+        let agent = self
+            .reader()
+            .thread(sender_id)
+            .ok()
+            .flatten()
+            .map(|sender| sender.summary.agent)
+            .filter(|agent| *agent != SessionAgent::Acp);
         let taken = self.append_atomic(|store| {
             if relation != InboxRelation::Notice {
                 let (mine, all) = store.inbox_pending_counts(sender_id, target_id)?;
@@ -221,6 +229,7 @@ impl Workbench {
                     relation,
                     text: text.into(),
                     at,
+                    agent,
                 },
             )?;
             Ok((Some(InboxId(id)), vec![sent]))

@@ -1038,7 +1038,7 @@ export type WbEvent =
    * Another session's message entered this session's inbox. It is not a `user` row: the agent gets it later, inside
    * a framed `user` row whose `inboxIds` name it. Show it once, as this block, with its latest `inboxState`.
    */
-  | { kind: "inboxSent"; inboxId: number; from: Sender; relation: InboxRelation; text: string; at: number }
+  | { kind: "inboxSent"; inboxId: number; from: Sender; relation: InboxRelation; text: string; at: number; agent?: Agent }
   /** The sender rewrote a waiting inbox message: the agent gets `text`. */
   | { kind: "inboxEdited"; inboxId: number; text: string }
   /** An inbox message changed state. `reason`: why it was cancelled or expired. `deliveredSeq`: the `user` row that carried it. */

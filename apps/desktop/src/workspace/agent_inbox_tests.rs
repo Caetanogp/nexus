@@ -159,6 +159,7 @@ fn busy() -> Vec<(i64, i64, WbEvent)> {
                 relation: InboxRelation::Peer,
                 text: "CI fails on the link check. Please keep the old anchors.".into(),
                 at: 4,
+                agent: None,
             },
         ),
     ]

@@ -9,6 +9,7 @@ fn msg(id: i64, state: InboxStatus, anchor: Option<i64>) -> InboxMessage {
             thread_id: "t_ci".into(),
             title: "Fix CI".into(),
         },
+        agent: None,
         relation: InboxRelation::Peer,
         text: "CI fails on the link check.\nPlease keep the anchors.".into(),
         at: 0,

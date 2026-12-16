@@ -46,11 +46,13 @@ impl InboxFold {
                     relation,
                     text,
                     at: sent,
+                    agent,
                 } => {
                     let sent = if *sent > 0 { *sent } else { *at };
                     let message = InboxMessage {
                         inbox_id: *inbox_id,
                         from: from.clone(),
+                        agent: *agent,
                         relation: *relation,
                         text: text.clone(),
                         at: sent,

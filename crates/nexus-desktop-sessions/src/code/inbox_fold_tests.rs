@@ -1,4 +1,4 @@
-use nexus_workbench::event::{InboxRelation, InboxStatus, Sender, WbEvent};
+use nexus_workbench::event::{InboxRelation, InboxStatus, Sender, SessionAgent, WbEvent};
 
 use crate::code::{Block, Transcript, blocks};
 use crate::models::inbox_message::InboxMessage;
@@ -13,6 +13,7 @@ fn sent(id: i64, text: &str) -> WbEvent {
         relation: InboxRelation::Peer,
         text: text.into(),
         at: 1_000 + id,
+        agent: Some(SessionAgent::Codex),
     }
 }
 
@@ -270,6 +271,12 @@ fn a_delivery_no_turn_took_waits_again() {
     let (ix, message) = inbox(&shown)[0];
     assert!(message.pinned());
     assert_eq!(ix, shown.len() - 1);
+}
+
+#[test]
+fn a_message_keeps_the_agent_that_wrote_it() {
+    let shown = blocks(numbered(vec![sent(1, "Check the anchors.")]));
+    assert_eq!(inbox(&shown)[0].1.agent, Some(SessionAgent::Codex));
 }
 
 #[test]
