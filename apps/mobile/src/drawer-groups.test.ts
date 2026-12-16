@@ -6,7 +6,7 @@ import { EMPTY_DRAWER_ORGANIZATION, moveDrawerSession, organizeDrawerSessions } 
 import { acceptPin, migrateLocalPins, queuePin, visiblePinKeys } from "./session-pin-state";
 import { sessionKey } from "@nexus/kit/session-history";
 import { waitsOnYou, type TitleState } from "./code-sessions";
-import { drawerAgents, drawerGroups, filterDrawerSessions, groupDrawerSessions, loudest, projectComputer, rowState, sessionSections, stateWord } from "./drawer-groups";
+import { activeSession, aheadDue, READ_AHEAD_MS, drawerAgents, drawerEntries, drawerGroups, filterDrawerSessions, groupDrawerSessions, loudest, projectComputer, rowState, sessionSections, stateWord } from "./drawer-groups";
 
 const at = (minutesAgo: number) => new Date(Date.UTC(2026, 10, 13, 12, 0) - minutesAgo * 60_000).toISOString();
 
@@ -109,6 +109,32 @@ describe("the drawer's groups: Projects, then Recent", () => {
     const groups = drawerGroups(sessions, {});
     expect(groups.recent).toHaveLength(8);
     expect(groups.more).toBe(true);
+  });
+
+  it("never cuts a working or needs-you session from Recent: the cap counts sessions at rest", () => {
+    const sessions = [
+      ...Array.from({ length: 10 }, (_, i) => chat(`c${i}`, i)),
+      code("run", "running", 20),
+      code("wait", "running", 21),
+      code("done", "completed", 22),
+    ];
+    const titles = { wait: { state: "open", title: { title: "t", projectName: "" }, waiting: true } as const };
+    const groups = drawerGroups(sessions, titles);
+    expect(groups.recent.map((s) => s.id)).toEqual(["c0", "c1", "c2", "c3", "c4", "c5", "c6", "c7", "run", "wait"]);
+    expect(groups.more).toBe(true);
+    const entries = drawerEntries(sessions, titles, "folder");
+    expect(entries.recent.map((entry) => entry.key)).toEqual(["synced:wait", ...Array.from({ length: 8 }, (_, i) => `chat:c${i}`), "synced:run"]);
+    expect(entries.more).toBe(true);
+  });
+
+  it("loads every session that works by its readable status alone", () => {
+    expect(activeSession(code("a", "running"))).toBe(true);
+    expect([activeSession(code("a", "error")), activeSession(code("a", "completed")), activeSession(chat("c"))]).toEqual([false, false, false]);
+  });
+
+  it("reads ahead for them at most once a minute", () => {
+    expect(aheadDue(-Infinity, 0)).toBe(true);
+    expect([aheadDue(0, 10_000), aheadDue(0, READ_AHEAD_MS - 1), aheadDue(0, READ_AHEAD_MS)]).toEqual([false, false, true]);
   });
 });
 

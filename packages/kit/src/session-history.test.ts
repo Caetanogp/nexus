@@ -68,6 +68,36 @@ describe("one activity-ordered session history", () => {
     expect((await createUnifiedHistory(core).next()).sessions.map(sessionKey)).toEqual(["synced:shared", "chat:chat", "synced:private"]);
   });
 
+  it("reads ahead for running sessions past the window, bounded and without moving the pager", async () => {
+    const running = (id: string, second: number) => ({ ...thread(id, second), status: "running" as const });
+    const activeSyncedThreads = vi.fn<CoreClient["activeSyncedThreads"]>()
+      .mockResolvedValueOnce(activity([thread("new9", 9), thread("new8", 8), running("run7", 7)], "p2"))
+      .mockResolvedValueOnce(activity([thread("old6", 6), thread("old5", 5)], "p3"))
+      .mockResolvedValueOnce(activity([thread("old4", 4), running("run3", 3)], "p4"))
+      .mockResolvedValueOnce(activity([running("run2", 2)]));
+    const pager = createUnifiedHistory({ chatSessions: async () => ({ sessions: [] }), activeSyncedThreads });
+    expect((await pager.next({ limit: 2 })).sessions.map(sessionKey)).toEqual(["synced:new9", "synced:new8"]);
+    const keep = (session: { source: string; thread?: SyncedThread }) => session.source === "synced" && session.thread?.status === "running";
+    // An idle page does not end it: run3 and run2 sit past one.
+    expect((await pager.ahead({ keep })).map(sessionKey)).toEqual(["synced:run7", "synced:run3", "synced:run2"]);
+    expect(activeSyncedThreads.mock.calls.map(([query]) => query?.cursor)).toEqual([undefined, "p2", "p3", "p4"]);
+
+    activeSyncedThreads.mockClear();
+    let n = 0;
+    activeSyncedThreads.mockImplementation(async () => activity([running(`deep${++n}`, 1)], `c${n}`));
+    await pager.ahead({ keep, pages: 2 });
+    expect(activeSyncedThreads).toHaveBeenCalledTimes(2);
+    activeSyncedThreads.mockClear();
+    await pager.ahead({ keep });
+    expect(activeSyncedThreads).toHaveBeenCalledTimes(5);
+
+    activeSyncedThreads.mockClear();
+    activeSyncedThreads.mockResolvedValue(activity([], "p2"));
+    await pager.ahead({ keep });
+    expect(activeSyncedThreads).toHaveBeenCalledTimes(1);
+    expect((await pager.next({ limit: 1 })).sessions.map(sessionKey)).toEqual(["synced:run7"]);
+  });
+
   it("does not let an old refresh clear or consume the new in-flight page", async () => {
     let oldResolve: ((page: ChatSessionsResponse) => void) | undefined;
     let freshResolve: ((page: ChatSessionsResponse) => void) | undefined;

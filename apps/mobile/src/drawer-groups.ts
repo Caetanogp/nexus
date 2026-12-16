@@ -22,6 +22,21 @@ export function rowState(session: UnifiedSession, titles: Record<string, TitleSt
   return title?.state === "open" && title.waiting ? "needsYou" : "working";
 }
 
+const active = (state: RowState) => state === "working" || state === "needsYou";
+
+/** A session that works or waits on you by its readable status alone: the drawer loads every one of them. */
+export const activeSession = (session: UnifiedSession): boolean => active(rowState(session, {}));
+/** How often the list reads ahead for them past its first page, besides when the drawer opens. */
+export const READ_AHEAD_MS = 60_000;
+export const aheadDue = (last: number, now: number): boolean => now - last >= READ_AHEAD_MS;
+
+/** The first `rows` sessions at rest or failed, and every one that works or needs you. */
+function capIdle<T>(items: readonly T[], state: (item: T) => RowState, rows: number): { kept: T[]; more: boolean } {
+  let idle = 0;
+  const kept = items.filter((item) => active(state(item)) || idle++ < rows);
+  return { kept, more: idle > rows };
+}
+
 /** What a row says in place of its age while its session works or waits on you. None at rest or failed. */
 export function stateWord(state: RowState): "Working" | "Needs you" | null {
   return state === "working" ? "Working" : state === "needsYou" ? "Needs you" : null;
@@ -62,12 +77,12 @@ export interface ProjectGroup {
   sessions: UnifiedSession[];
 }
 
-/** How many sessions Recent shows before See all, as the desktop's sidebar does. */
+/** How many sessions at rest Recent shows before See all. Working and needs-you sessions always show. */
 export const RECENT_ROWS = 8;
 
 /**
  * `sessions` (newest first) as Projects and Recent. Projects are in the order of their newest session; Recent keeps
- * the first `recentRows`, and `more` says whether it held more.
+ * every working or needs-you session and the first `recentRows` of the rest, and `more` says whether it held more.
  */
 export function drawerGroups(
   sessions: readonly UnifiedSession[],
@@ -86,7 +101,8 @@ export function drawerGroups(
     if (group) group.sessions.push(session);
     else projects.set(name, { name, sessions: [session] });
   }
-  return { projects: [...projects.values()], recent: recent.slice(0, recentRows), more: recent.length > recentRows };
+  const { kept, more } = capIdle(recent, (session) => rowState(session, titles), recentRows);
+  return { projects: [...projects.values()], recent: kept, more };
 }
 
 function projectOf(session: UnifiedSession, titles: Record<string, TitleState>): string | null {
@@ -216,11 +232,11 @@ export function drawerEntries(
     else recent.push(entry);
   }
   const ordered = needsYouFirst(recent);
-  const cut = grouping === "folder" ? recentRows : ordered.length;
+  const { kept, more } = grouping === "folder" ? capIdle(ordered, (entry) => entry.state, recentRows) : { kept: ordered, more: false };
   return {
     projects: projects.map((group) => ({ ...group, entries: needsYouFirst(group.entries) })),
-    recent: ordered.slice(0, cut),
-    more: base.more || ordered.length > cut,
+    recent: kept,
+    more: base.more || more,
   };
 }
 

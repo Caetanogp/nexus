@@ -30,13 +30,15 @@ const PENDING_POLL_MS = 3000;
 export const EVENTS_PAGE = 100;
 /** How often a list or session with a locked thread asks again for its key copy. */
 export const LOCKED_POLL_MS = 15_000;
-/** Timed reads in a row with no new copy before the timer stops: 10 minutes. */
+/** Timed reads in a row with no new copy before the timer slows to {@link LOCKED_SLOW_POLL_MS}: 10 minutes. */
 const LOCKED_POLL_ROUNDS = 40;
+/** How often a list asks for its locked threads' key copies after the fast rounds. */
+export const LOCKED_SLOW_POLL_MS = 60_000;
 /** A watch the computer does not know yet (`unknown_thread`) is asked for again this often, this many times. */
 export const WATCH_RETRY_MS = 5000;
 export const WATCH_RETRIES = 3;
 /** Titles opened at once on the list. */
-const TITLE_WORKERS = 4;
+const TITLE_WORKERS = 6;
 
 /** What the directory calls this phone until the person renames it. */
 export const DEVICE_NAME = Platform.OS === "android" ? "Android phone" : Platform.OS === "ios" && Platform.isPad ? "iPad" : "iPhone";
@@ -205,7 +207,9 @@ function threadKeys(core: Core, ready: Ready, threadId: string): ThreadKeys {
  * The threads this phone holds a key copy for, every page of `GET /v1/devices/{id}/keys`. Read again when the list
  * shows a thread no read covered, so a session synced since does not read as locked. A computer gives this phone its
  * copies later (after approval, or as it syncs), so while a listed thread is still locked it reads again on focus, back
- * in the foreground, and every {@link LOCKED_POLL_MS}; one read at a time, and none while every thread opens.
+ * in the foreground, and every {@link LOCKED_POLL_MS}, slowing to {@link LOCKED_SLOW_POLL_MS} after
+ * {@link LOCKED_POLL_ROUNDS} reads found nothing new; one read at a time, none in the background or off screen, and
+ * none while every thread opens.
  */
 export function useHeldThreads(core: Core, reader: SyncedReader | undefined, threads: readonly SyncedThread[]): Set<string> | undefined {
   const [state, setState] = useState<{ core: Core; deviceId: string; held: Set<string>; asked: Set<string> }>();
@@ -218,19 +222,23 @@ export function useHeldThreads(core: Core, reader: SyncedReader | undefined, thr
   const lockedNow = useRef(locked);
   lockedNow.current = locked;
   const reading = useRef(false);
-  // Reads in a row that found no new copy: the timer stops after LOCKED_POLL_ROUNDS (a teammate's thread never gets
-  // one); focus and the foreground ask again.
+  // Reads in a row that found no new copy: the timer slows after LOCKED_POLL_ROUNDS (a teammate's thread never gets
+  // one); focus and the foreground make it fast again.
   const idle = useRef(0);
+  const ask = useCallback(() => {
+    if (lockedNow.current && !reading.current && AppState.currentState === "active") setRound((n) => n + 1);
+  }, []);
   useFocusEffect(useCallback(() => {
-    const again = (fresh: boolean) => {
-      if (fresh) idle.current = 0;
-      if (lockedNow.current && !reading.current && idle.current < LOCKED_POLL_ROUNDS && AppState.currentState === "active") setRound((n) => n + 1);
+    let ticks = 0;
+    const tick = () => {
+      if (idle.current < LOCKED_POLL_ROUNDS || ++ticks % (LOCKED_SLOW_POLL_MS / LOCKED_POLL_MS) === 0) ask();
     };
-    again(true);
-    const timer = setInterval(() => again(false), LOCKED_POLL_MS);
-    const listener = AppState.addEventListener("change", (next) => { if (next === "active") again(true); });
+    idle.current = 0;
+    ask();
+    const timer = setInterval(tick, LOCKED_POLL_MS);
+    const listener = AppState.addEventListener("change", (next) => { if (next === "active") { idle.current = 0; ask(); } });
     return () => { clearInterval(timer); listener.remove(); };
-  }, []));
+  }, [ask]));
   useEffect(() => {
     if (!deviceId || (!pending && !round)) return;
     let live = true;
@@ -287,16 +295,35 @@ function titleCacheFor(core: Core, ready?: Ready) {
   if (!cache) { cache = new Map(); devices.set(identity, cache); }
   return cache;
 }
+/** Title reads in flight, by cache and `threadId:lastSeq`: a rerun joins one instead of asking again. */
+const titleReads = new WeakMap<TitleCache, Map<string, Promise<TitleState>>>();
+function readTitle(cache: TitleCache, core: Core, ready: Ready, thread: SyncedThread): Promise<TitleState> {
+  let reads = titleReads.get(cache);
+  if (!reads) { reads = new Map(); titleReads.set(cache, reads); }
+  const key = `${thread.threadId}:${thread.lastSeq}`;
+  let read = reads.get(key);
+  if (!read) {
+    read = openTitle(core, ready, thread).then((value) => {
+      const had = cache.get(thread.threadId);
+      if (value.state !== "failed" && (had?.lastSeq ?? -1) <= (thread.lastSeq ?? -1)) cache.set(thread.threadId, { lastSeq: thread.lastSeq, value });
+      return value;
+    }).finally(() => reads.delete(key));
+    reads.set(key, read);
+  }
+  return read;
+}
 
 /**
- * Opens the title of each thread `sealed` keeps, from its last event (every event carries it), a few at a time, newest
- * first. A title is read again only when its thread has a new last event.
+ * Opens the title of each thread `sealed` keeps, from its last event (every event carries it), a few at a time, running
+ * threads first, then newest first. A title is read again when its thread has a new last event; one that failed to read
+ * is also read again when `retry` changes (each new held set).
  */
-export function useTitles(core: Core, ready: Ready | undefined, threads: readonly SyncedThread[], sealed: (thread: SyncedThread) => boolean): Record<string, TitleState> {
+export function useTitles(core: Core, ready: Ready | undefined, threads: readonly SyncedThread[], sealed: (thread: SyncedThread) => boolean, retry?: unknown): Record<string, TitleState> {
   const titleCache = titleCacheFor(core, ready);
   const [opened, setOpened] = useState<{ owner: typeof titleCache; values: Record<string, TitleState> }>({ owner: titleCache, values: {} });
   const titles = opened.owner === titleCache ? opened.values : {};
-  const wanted = threads.filter(sealed);
+  const sealedThreads = threads.filter(sealed);
+  const wanted = [...sealedThreads.filter((thread) => thread.status === "running"), ...sealedThreads.filter((thread) => thread.status !== "running")];
   const signature = wanted.map((thread) => `${thread.threadId}:${thread.lastSeq}`).join(",");
   useEffect(() => {
     if (!ready) return;
@@ -305,10 +332,10 @@ export function useTitles(core: Core, ready: Ready | undefined, threads: readonl
     const work = async () => {
       for (let thread = queue.shift(); thread && live; thread = queue.shift()) {
         const cached = titleCache.get(thread.threadId);
-        const value = cached?.lastSeq === thread.lastSeq ? cached.value : await openTitle(core, ready, thread);
+        const value = cached?.lastSeq === thread.lastSeq ? cached.value : await readTitle(titleCache, core, ready, thread);
         if (!live) return;
-        if (value.state !== "failed") titleCache.set(thread.threadId, { lastSeq: thread.lastSeq, value });
-        setOpened((current) => ({ owner: titleCache, values: { ...(current.owner === titleCache ? current.values : {}), [thread.threadId]: value } }));
+        const id = thread.threadId;
+        setOpened((current) => current.owner === titleCache && current.values[id] === value ? current : { owner: titleCache, values: { ...(current.owner === titleCache ? current.values : {}), [id]: value } });
       }
     };
     void Promise.all(Array.from({ length: TITLE_WORKERS }, work));
@@ -317,7 +344,7 @@ export function useTitles(core: Core, ready: Ready | undefined, threads: readonl
     };
     // `signature` names the threads and their last events; `wanted` comes from it.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [core, ready, signature]);
+  }, [core, ready, signature, retry]);
   return titles;
 }
 
