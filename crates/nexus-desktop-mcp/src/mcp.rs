@@ -448,6 +448,25 @@ mod tests {
     }
 
     #[test]
+    fn release_secret_listing_requires_a_positive_owner_answer() {
+        let message = json!({"id":1,"method":"tools/list"});
+        for supported in [true, false] {
+            let relay = |request: &Value| {
+                assert_eq!(request["method"], nexus_workbench::secret_files::CAPABILITIES);
+                if supported {
+                    json!({"result":{"release":true}})
+                } else {
+                    json!({"error":{"code":-32601}})
+                }
+            };
+            let list = route(&message, gateway_tools, Some(&relay)).expect("tools");
+            let tools = list["result"]["tools"].as_array().expect("list");
+            assert_eq!(tools.iter().any(|tool| tool["name"] == "release_secret"), supported);
+            assert!(tools.iter().any(|tool| tool["name"] == "request_secret"));
+        }
+    }
+
+    #[test]
     fn without_the_app_socket_the_server_is_the_gateways_alone() {
         let list = route(
             &json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"}),

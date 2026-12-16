@@ -127,7 +127,7 @@ fn builtin_tool_names() -> impl Iterator<Item = &'static str> {
     tool_names()
         .iter()
         .map(String::as_str)
-        .chain([ASK_TOOL_NAME, SECRET_TOOL_NAME])
+        .chain([ASK_TOOL_NAME, SECRET_TOOL_NAME, crate::app_tools::RELEASE_TOOL_NAME])
         .chain(PULL_WATCH_TOOL_NAMES)
         .chain(nexus_agent_memory::tools::NAMES)
 }

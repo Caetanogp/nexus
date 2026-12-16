@@ -211,6 +211,52 @@ fn a_provided_secret_reaches_the_agent_as_a_private_file_only() {
 }
 
 #[test]
+fn release_secret_on_the_in_process_socket_requires_the_same_session() {
+    let (runner, dir, scope) = runner("release", Settings::default());
+    let socket = app_socket(&runner, &scope);
+    let asking = ask_secret(&runner, &socket, &scope);
+    let card = runner.secret_request(SESSION).expect("card");
+    futures::executor::block_on(runner.answer_secret(card.id, Some(VALUE.into())))
+        .expect("answered")
+        .expect("provided");
+    let answer = asking.join().expect("request");
+    let id = answer["result"]["structuredContent"]["grant_id"]
+        .as_str()
+        .expect("grant ID");
+    assert!(text(&answer).contains(id));
+    let path = std::fs::read_dir(dir.join("secret-files").join(SESSION))
+        .expect("session folder")
+        .next()
+        .expect("file")
+        .expect("entry")
+        .path();
+    let call = tool_call(4, "release_secret", json!({"grant_id":id}));
+    let grant = nexus_workbench::app_socket::Grant {
+        thread: SESSION.into(),
+        scope: scope.clone(),
+        run: RUN.into(),
+        sign_in: PERSON.into(),
+    };
+    let forwarded = crate::app_socket::call(
+        &grant,
+        &json!({"tools":nexus_workbench::secret_files::OWNER_TOOLS,"message":call}),
+        &runner.runtime,
+        &runner.secrets,
+    );
+    assert_eq!(forwarded["error"]["code"], -32601);
+    assert!(path.exists());
+    for session in ["other", SESSION, SESSION] {
+        let (address, token) = socket.grant(session, &scope, RUN, PERSON).expect("credential");
+        let released = relay_to_app(&address, &token, &call);
+        assert_eq!(released["result"]["isError"], false);
+        assert_eq!(path.exists(), session != SESSION);
+    }
+    socket.end_run(RUN);
+    drop(runner);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
 fn a_declined_secret_ends_the_request_with_no_file() {
     let (runner, dir, scope) = runner("decline", Settings::default());
     let socket = app_socket(&runner, &scope);

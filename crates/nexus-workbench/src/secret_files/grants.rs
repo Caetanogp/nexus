@@ -12,7 +12,7 @@ pub const REVOKE: &str = "host_revoke_secrets";
 pub const CHANGED: &str = "host:secrets_changed";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct GrantId(String);
+pub struct GrantId(pub(super) String);
 impl GrantId {
     pub fn as_str(&self) -> &str {
         &self.0
@@ -35,6 +35,12 @@ pub struct Revoke {
     pub ids: Vec<GrantId>,
 }
 
+#[derive(Debug, Clone, PartialEq)]
+pub struct Issued {
+    pub path: PathBuf,
+    pub id: GrantId,
+}
+
 struct File {
     owner: Grant,
     active: Active,
@@ -49,14 +55,15 @@ pub struct Grants {
 }
 
 impl Grants {
-    pub fn issue(&self, base: &Path, owner: &Grant, name: &str, value: &str, server: bool) -> Result<PathBuf, String> {
+    pub fn issue(&self, base: &Path, owner: &Grant, name: &str, value: &str, server: bool) -> Result<Issued, String> {
         let mut files = self.files.lock().map_err(|_| "Secret requests are unavailable.")?;
         let write = if server { super::write_for_host } else { super::write };
         let path = write(base, &owner.thread, value)?;
+        let id = GrantId(uuid::Uuid::new_v4().to_string());
         files.push(File {
             owner: owner.clone(),
             active: Active {
-                id: GrantId(uuid::Uuid::new_v4().to_string()),
+                id: id.clone(),
                 name: name.into(),
                 thread: owner.thread.clone(),
                 remaining: SECRET_TTL,
@@ -66,7 +73,7 @@ impl Grants {
             created: Instant::now(),
             server,
         });
-        Ok(path)
+        Ok(Issued { path, id })
     }
 
     pub fn snapshot(&self, scope: &str, identity: &str) -> Vec<Active> {
@@ -108,6 +115,12 @@ impl Grants {
     pub fn discard(&self, path: &Path) -> bool {
         self.revoke_where(|f| f.path == path).unwrap_or(true)
     }
+
+    pub(super) fn release(&self, caller: &Grant, id: Option<&GrantId>) -> Result<(), String> {
+        self.revoke_where(|file| &file.owner == caller && id.is_none_or(|id| id == &file.active.id))
+            .map(|_| ())
+    }
+
     fn revoke_where(&self, matches: impl Fn(&File) -> bool) -> Result<bool, String> {
         let mut changed = false;
         let mut files = self.files.lock().unwrap_or_else(|e| e.into_inner());
@@ -158,6 +171,7 @@ mod tests {
             grants
                 .issue(base.path(), &owner, "key", "fixture", false)
                 .expect("file")
+                .path
         };
         let first = issue();
         let request = Revoke {
@@ -190,6 +204,7 @@ mod tests {
             grants
                 .issue(base.path(), &owner, "key", "fixture", false)
                 .expect("write file")
+                .path
         };
         let first = issue();
         let second = issue();

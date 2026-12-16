@@ -276,6 +276,12 @@ impl AppRelay {
     /// Passes a granted call to the app and waits for its answer, as long as the built-in server waits.
     fn ask(&self, grant: Grant, input: &Value) -> Value {
         let message = &input["message"];
+        if input["tools"] == secret_files::OWNER_TOOLS {
+            let files = self.secret_files.get().map(|_| self.written.as_ref());
+            return secret_files::owner_reply(files, &grant, message, || {
+                self.hub.push(secret_files::CHANGED, &Value::Null)
+            });
+        }
         let memory = input["tools"] == MEMORY_TOOLS;
         if memory
             && let Some(queue) = self.memory.get()
@@ -428,15 +434,15 @@ impl AppRelay {
             FileLocation::Desktop(base) => self.written.issue(base, owner, &name, &value, false),
             FileLocation::Server(path) => self.written.issue(path, owner, &name, &value, true),
         };
-        let path = match result {
-            Ok(path) => path,
+        let issued = match result {
+            Ok(issued) => issued,
             Err(error) => return secret_error(&reply, &error),
         };
         let hub = self.hub.clone();
         hub.push(secret_files::CHANGED, &Value::Null);
         let files = Arc::downgrade(&self.written);
         let expires = tokio::time::Instant::now() + SECRET_TTL;
-        let expired = path.clone();
+        let expired = issued.path.clone();
         runtime.spawn(async move {
             tokio::time::sleep_until(expires).await;
             if let Some(files) = files.upgrade()
@@ -445,7 +451,7 @@ impl AppRelay {
                 hub.push(secret_files::CHANGED, &Value::Null);
             }
         });
-        secret_files::provided(&reply, &name, &path)
+        secret_files::provided(&reply, &name, &issued)
     }
 }
 
@@ -663,6 +669,48 @@ mod tests {
     mod codex_runs;
     use nexus_workbench::app_socket::INVALID;
     use nexus_workbench::mcp_servers::{APP_ADDRESS_VAR, APP_TOKEN_VAR, PULL_REQUEST_TOOLS};
+
+    #[tokio::test]
+    async fn release_secret_reaches_the_authenticated_owner_without_desktop() {
+        use nexus_workbench::mcp_bridge::relay_to_app;
+        let relay = AppRelay::bind(Hub::new(), signed_in("gw|acme", "me")).expect("bind");
+        let token = relay.grant("thr", "gw|acme", "run", "me");
+        let call = |token: &str, message: Value| relay_to_app(&relay.address(), token, &message);
+        let probe = || call(&token, json!({"id":1, "method":secret_files::CAPABILITIES}));
+        let release = |token: &str| {
+            call(
+                token,
+                json!({"id":2,"method":"tools/call",
+            "params":{"name":"release_secret","arguments":{"all":true}}}),
+            )
+        };
+        assert_eq!(probe()["result"]["release"], false);
+        assert_eq!(release(&token)["result"]["isError"], true);
+        let dir = tempfile::tempdir().expect("store");
+        relay.write_secrets_in(FileLocation::Server(dir.path().join("files")));
+        assert_eq!(probe()["result"]["release"], true);
+        let issue = || {
+            relay.deliver(
+                "thr",
+                "run",
+                json!({"id":3,secret_files::VALUE_FIELD:{"name":"key","value":"fixture"}}),
+            )
+        };
+        let rows = || relay.written.snapshot("gw|acme", "me");
+        assert!(issue()["result"]["structuredContent"]["grant_id"].is_string());
+        assert_eq!(relay.hub.clients(), 0);
+        for (thread, run) in [("other", "run"), ("thr", "other")] {
+            let other = relay.grant(thread, "gw|acme", run, "me");
+            assert_eq!(release(&other)["result"]["isError"], false);
+            assert_eq!(rows().len(), 1);
+        }
+        assert_eq!(release(&token)["result"]["isError"], false);
+        assert!(rows().is_empty());
+        issue();
+        let mut events = relay.hub.subscribe();
+        assert_eq!(release(&token)["result"]["isError"], false);
+        assert!(events.try_recv().expect("event").contains(secret_files::CHANGED));
+    }
 
     fn signed_in(scope: &'static str, sign_in: &'static str) -> Current {
         Arc::new(move || (scope.to_string(), sign_in.to_string()))

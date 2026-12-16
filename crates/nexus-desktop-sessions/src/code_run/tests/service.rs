@@ -737,21 +737,44 @@ pub fn the_services_agents_reach_this_builds_tools_through_it() {
         );
         assert_eq!(std::fs::read_to_string(&path).ok().as_deref(), Some("sk_test_value"));
 
-        path
+        let id = answer["result"]["structuredContent"]["grant_id"]
+            .as_str()
+            .expect("grant ID")
+            .to_owned();
+        assert!(text.contains(&id));
+        (path, id)
     };
-    let path = provide();
-    let sibling = provide();
+    let (path, id) = provide();
+    let (sibling, _) = provide();
+    let (headless, released) = provide();
     assert!(wait_for(Duration::from_secs(10), || runner
         .active_secrets(None, &thread)
         .len()
-        == 2));
+        == 3));
     let grant = runner.active_secrets(None, &thread).remove(0);
     assert_eq!(grant.name, "Stripe key");
+    assert_eq!(grant.id.as_str(), id);
     let pid = local.running().expect("running service");
     runner.shutdown();
     drop(runner);
     drop(events);
     assert!(path.is_file(), "the service owns the grant after disconnect");
+    let probe = relay_to_app(
+        &address,
+        &token,
+        &json!({"jsonrpc":"2.0","id":5,"method":nexus_workbench::secret_files::CAPABILITIES}),
+    );
+    assert_eq!(probe["result"]["release"], true);
+    for _ in 0..2 {
+        let reply = relay_to_app(
+            &address,
+            &token,
+            &json!({"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"release_secret","arguments":{"grant_id":released}}}),
+        );
+        assert_eq!(reply["result"]["isError"], false, "{reply}");
+        assert!(!headless.exists());
+        assert!(sibling.exists());
+    }
 
     let (runner, _events) = CodeRunner::start_with(data.clone(), &gateway, &scope, switch(Arc::new(|| true)), |_| {
         Ok(local.clone())

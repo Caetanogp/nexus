@@ -1,9 +1,11 @@
 //! A secret's file, as `request_secret` delivers it: 0600 in a 0700 folder per session, a random name, the agent told
-//! only its path. The desktop apps write it on their own computer; `nexus-host` writes it on a person's own server from
+//! its path and grant ID. The desktop apps write it on their own computer; `nexus-host` writes it on a person's own server from
 //! the value the app hands back in its answer (`app_relay`), so the agent there reads it.
 
 mod grants;
+mod release;
 pub use grants::*;
+pub use release::{CAPABILITIES, OWNER_TOOLS, owner_reply};
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -27,10 +29,10 @@ pub fn take_value(reply: &mut Value) -> Option<(String, String)> {
     Some((name, value))
 }
 
-/// The answer the agent gets once the file is written: `reply` with its text naming the file.
-pub fn provided(reply: &Value, name: &str, path: &Path) -> Value {
+/// Return the path and grant ID after the owner registers the file.
+pub fn provided(reply: &Value, name: &str, issued: &Issued) -> Value {
     serde_json::json!({"jsonrpc": "2.0", "id": reply["id"],
-        "result": {"content": [{"type": "text", "text": provided_text(name, path)}], "isError": false}})
+        "result": {"content": [{"type": "text", "text": provided_text(name, issued)}], "structuredContent":{"grant_id":issued.id}, "isError": false}})
 }
 
 /// A folder that only this user can enter: made with mode 0700, or set to it. Refuses a link in its place.
@@ -198,15 +200,16 @@ pub fn clear_files(base: &Path) {
     }
 }
 
-/// What the agent reads when the person provided the secret: the path and how to use it. Never the value.
-pub fn provided_text(name: &str, path: &Path) -> String {
-    let path = path.display();
+/// Tell the agent how to use and release the file. Never include the value.
+pub fn provided_text(name: &str, issued: &Issued) -> String {
+    let path = issued.path.display();
     format!(
         "The person provided {name}. It is in the file {path}, readable only by this user. It is deleted when this \
          agent run ends, or {} minutes from now. Read it only inside a shell command, for example \
          `VALUE=\"$(cat '{path}')\" the-command`, or pass the path to a --from-file option. Never print it, echo it, \
-         or copy it into files in the repository.",
-        SECRET_TTL.as_secs() / 60
+         or copy it into files in the repository. Grant ID: {}.",
+        SECRET_TTL.as_secs() / 60,
+        issued.id.as_str()
     )
 }
 

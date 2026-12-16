@@ -9,11 +9,13 @@
 //! The process running the agent writes the file and owns its expiration.
 //! A server or a local service with file support receives the answer over the existing private reply channel.
 //! Desktop writes the file for its own runs and for older local services.
-//! The agent receives only the path. Window events, notifications and logs never include the value.
-//! The owner removes the file at run end or after [`TTL`], whichever comes first.
+//! The agent receives the path and grant ID. Window events, notifications and logs never include the value.
+//! The owner removes the file on release, at run end or after [`TTL`], whichever comes first.
 
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+use std::path::Path;
+#[cfg(test)]
+use std::path::PathBuf;
 use std::sync::Mutex;
 use std::time::Instant;
 
@@ -74,7 +76,7 @@ pub struct SecretRequest {
 
 /// What the person did with a card.
 #[derive(Debug, PartialEq)]
-pub enum Outcome<T = PathBuf> {
+pub enum Outcome<T = Issued> {
     Provided(T),
     Declined,
 }
@@ -206,10 +208,10 @@ impl Secrets {
             let _ = reply.send(Outcome::Declined);
             return Ok(());
         };
-        let path = self.grants.issue(base, &open.owner, &open.request.name, value, false)?;
-        if reply.send(Outcome::Provided(path.clone())).is_err() {
+        let issued = self.grants.issue(base, &open.owner, &open.request.name, value, false)?;
+        if reply.send(Outcome::Provided(issued.clone())).is_err() {
             // The call ended in the meantime: nobody gets the path.
-            self.grants.discard(&path);
+            self.grants.discard(&issued.path);
             return Err("The agent stopped waiting for this secret.".into());
         }
         Ok(())
@@ -235,7 +237,7 @@ impl Secrets {
 
 const UNAVAILABLE: &str = "Secret requests are unavailable.";
 
-use nexus_workbench::secret_files::{Grants, provided_text};
+use nexus_workbench::secret_files::{Grants, Issued, provided};
 #[cfg(test)]
 use nexus_workbench::secret_files::{session_dir, write};
 
@@ -291,7 +293,7 @@ pub async fn answer(
     message: &Value,
     current: Current,
 ) -> Value {
-    let (name, path) = match ask(shell, owner, &message["params"]["arguments"], Delivery::Local, current).await {
+    let (name, issued) = match ask(shell, owner, &message["params"]["arguments"], Delivery::Local, current).await {
         Ok(provided) => provided,
         Err(text) => return reply(message, Err(text)),
     };
@@ -304,7 +306,7 @@ pub async fn answer(
             emit(&later);
         }
     }));
-    reply(message, Ok(provided_text(&name, &path)))
+    provided(message, &name, &issued)
 }
 
 /// The server writes the file and replaces the private reply field with its path.
@@ -408,7 +410,7 @@ mod tests {
     }
 
     #[test]
-    fn a_provided_secret_is_a_0600_file_in_a_0700_session_folder_and_the_result_has_only_its_path() {
+    fn a_provided_secret_has_private_permissions_and_returns_its_path_and_id() {
         let dir = base();
         let base = dir.path().join(FOLDER);
         let secrets = Secrets::default();
@@ -427,9 +429,10 @@ mod tests {
         secrets
             .settle(&base, &request.id, Some(&format!("{VALUE}\n")))
             .expect("settle");
-        let Ok(Outcome::Provided(path)) = answer.try_recv() else {
+        let Ok(Outcome::Provided(issued)) = answer.try_recv() else {
             panic!("no path");
         };
+        let path = issued.path.clone();
         assert_eq!(std::fs::read_to_string(&path).expect("read"), VALUE);
         assert!(path.starts_with(base.join("thread-1")));
         #[cfg(unix)]
@@ -438,8 +441,9 @@ mod tests {
             assert_eq!(mode(path.parent().expect("dir")), 0o700);
             assert_eq!(mode(&base), 0o700);
         }
-        let text = provided_text("OpenAI API key", &path);
+        let text = nexus_workbench::secret_files::provided_text("OpenAI API key", &issued);
         assert!(text.contains(&path.display().to_string()));
+        assert!(text.contains(issued.id.as_str()));
         assert!(!text.contains(VALUE));
         assert!(!path.display().to_string().contains(VALUE));
         let call = json!({"content": [{"type": "text", "text": text}]}).to_string();
@@ -455,7 +459,7 @@ mod tests {
         for (thread, run) in [("a", "run-a"), ("b", "run-b")] {
             let (request, mut answer) = secrets.ask(thread, run, "Token", "Why.", Delivery::Local).expect("ask");
             secrets.settle(dir.path(), &request.id, Some(VALUE)).expect("settle");
-            let Ok(Outcome::Provided(path)) = answer.try_recv() else {
+            let Ok(Outcome::Provided(Issued { path, .. })) = answer.try_recv() else {
                 panic!("no path");
             };
             paths.push(path);
@@ -472,7 +476,7 @@ mod tests {
         let secrets = Secrets::default();
         let (request, mut answer) = secrets.ask("a", "run", "Token", "Why.", Delivery::Local).expect("ask");
         secrets.settle(dir.path(), &request.id, Some(VALUE)).expect("settle");
-        let Ok(Outcome::Provided(path)) = answer.try_recv() else {
+        let Ok(Outcome::Provided(Issued { path, .. })) = answer.try_recv() else {
             panic!("no path");
         };
         secrets.grants.expire(Instant::now());

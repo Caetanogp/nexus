@@ -296,7 +296,8 @@ fn a_running_sandbox_reads_only_its_own_secret_files_through_cleanup() {
             "first\n",
             false,
         )
-        .expect("first file");
+        .expect("first file")
+        .path;
     let other = secret_files::write(&base, "other", "other\n").expect("other file");
     let own = secret_files::session_dir(&base, "own");
 

@@ -187,6 +187,15 @@ fn answer(context: &Context, mut stream: TcpStream) -> Result<(), String> {
 /// A granted call on this build's socket, by the tools it names: the session's browser when it names none.
 fn answer_call(context: &Context, grant: &Grant, token: &str, input: &Value) -> Value {
     match input["tools"].as_str() {
+        Some(nexus_workbench::secret_files::OWNER_TOOLS) => {
+            use nexus_desktop_mcp::secret_request::{Shell, emit};
+            nexus_workbench::secret_files::owner_reply(
+                context.secrets.secrets().map(|s| s.grants()),
+                grant,
+                &input["message"],
+                || emit(&context.secrets),
+            )
+        }
         Some(nexus_desktop_mcp::secret_request::TOOLS) => {
             let (grants, current, token) = (context.grants.clone(), context.current.clone(), token.to_owned());
             let valid = Box::new(move || {

@@ -99,3 +99,15 @@ pub fn secret_tool_definition() -> Value {
         }, "required": ["name", "reason"], "additionalProperties": false},
         "annotations": {"readOnlyHint": false, "destructiveHint": false, "idempotentHint": false, "openWorldHint": false}})
 }
+
+pub const RELEASE_TOOL_NAME: &str = "release_secret";
+
+pub fn release_tool_definition() -> Value {
+    json!({"name":RELEASE_TOOL_NAME,
+        "description":"Release a secret file as soon as you finish using it. Pass the grant_id from request_secret. Use all: true only when finished with every secret in this run. Repeating a release is safe.",
+        "inputSchema":{"type":"object","additionalProperties":false,"properties":{
+            "grant_id":{"type":"string","minLength":1,"description":"The grant ID returned by request_secret."},
+            "all":{"type":"boolean","description":"Set true to release all secrets in this run."}
+        }},
+        "annotations":{"readOnlyHint":false,"destructiveHint":true,"idempotentHint":true,"openWorldHint":false}})
+}
