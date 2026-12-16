@@ -208,7 +208,7 @@ script="$(base64 < "$here/cloud-image-install.sh" | tr -d '\n')"
 # One command per stage: boat ends a command after 10 minutes.
 cli_env="NEXUS_CLI_VERSION=$(sq "$nexus_cli_version") NEXUS_CLI_SHA256=$(sq "$nexus_cli_sha256")"
 [ -z "${NEXUS_CLI_URL:-}" ] || cli_env="$cli_env NEXUS_CLI_URL=$(sq "$NEXUS_CLI_URL")"
-for stage in host agents browser finish; do
+for stage in host agents browser build finish; do
   past_deadline
   say "stage $stage"
   run_on_builder "printf %s '$script' | base64 -d | STAGE=$stage $host_env $cli_env CLAUDE_CODE_VERSION=$(sq "$claude_version") CODEX_VERSION=$(sq "$codex_version") OPENCODE_VERSION=$(sq "$opencode_version") PLAYWRIGHT_MCP=$(sq "$playwright") UV_VERSION=$(sq "$uv_version") sh -s" 600 \
