@@ -907,9 +907,27 @@ fn this_computer_offers_to_set_up_a_project_with_no_copy_here(cx: &mut TestAppCo
         workspace.projects = vec![folder("other", Some("git@github.com:acme/web.git"))]
     });
     gateway(&workspace, &backend, "acme", cx);
-    open(&workspace, "gw:web", Tab::Computer, cx);
+    workspace.update(cx, |workspace, cx| {
+        workspace.open_overlay(super::overlay::Overlay::ProjectMenu("gw:web".into()));
+        cx.notify();
+    });
+    assert!(drawn(cx, "project-folder-trust"));
+    let action = cx.debug_bounds("project-folder-trust").unwrap();
+    cx.simulate_click(action.center(), gpui_kit::Modifiers::none());
+    cx.run_until_parked();
     assert!(drawn(cx, "project-here-none"));
     assert!(drawn(cx, "project-here-set-up"));
+    assert!(
+        drawn(cx, "project-here-existing"),
+        "an existing clone can become this project's folder"
+    );
+    workspace.read_with(cx, |workspace, _| {
+        assert!(
+            workspace.claude_trust.saving.is_empty(),
+            "association does not grant trust"
+        );
+        assert_eq!(workspace.groups.groups.gateway_link("other"), None);
+    });
     assert!(drawn(cx, "project-here-pin-row") && drawn(cx, "project-here-hide-row"));
     assert!(!drawn(cx, "project-here-trust-row"), "no folder: nothing to trust");
 }
@@ -1020,5 +1038,73 @@ fn local_mode_shows_the_page_with_no_project_call_and_no_write(cx: &mut TestAppC
     for (verb, path) in &backend.sent()[from..] {
         assert!(!path.starts_with(PROBE_PATH), "the page sent {verb:?} {path}");
         assert_eq!(*verb, Verb::Get, "the page sent a write: {verb:?} {path}");
+    }
+}
+
+#[gpui_kit::test]
+fn folder_trust_can_be_retried_granted_and_revoked_later(cx: &mut TestAppContext) {
+    use super::runs::{Runs, Source};
+    use futures::channel::oneshot;
+    use nexus_workbench::claude_trust::ClaudeTrust;
+    use std::sync::{Arc, Mutex};
+    let (workspace, backend, cx) = fixture(cx);
+    workspace.update(cx, |workspace, _| workspace.projects = vec![folder("web", None)]);
+    read(&workspace, account("acme", "p1"), cx);
+    answer(&backend, PROBE_PATH, refused(404, "not_found"), cx);
+    let state = Arc::new(Mutex::new((None::<bool>, true)));
+    let calls = state.clone();
+    let runs = Runs::deferred_source(
+        Source::Local {
+            data: "fixture-store".into(),
+            scope: "fixture-org".into(),
+        },
+        Arc::new(move |name, args| {
+            let (reply, receive) = oneshot::channel();
+            let mut state = calls.lock().unwrap();
+            let result = match name {
+                "wb_project_claude_trust" if state.1 => {
+                    state.1 = false;
+                    Err("Unavailable".into())
+                }
+                "wb_project_claude_trust" => Ok(json!(ClaudeTrust {
+                    trusted: state.0,
+                    ..Default::default()
+                })),
+                "wb_project_claude_trust_set" => {
+                    assert_eq!(args["projectId"], "web");
+                    state.0 = Some(args["trusted"].as_bool().unwrap());
+                    Ok(json!(ClaudeTrust {
+                        trusted: state.0,
+                        ..Default::default()
+                    }))
+                }
+                "wb_project_memory_sharing" => Ok(json!("shared")),
+                _ => panic!("unexpected request: {name}"),
+            };
+            reply.send(result).unwrap();
+            receive
+        }),
+    );
+    workspace.update(cx, |workspace, _| {
+        workspace.code_state.run_fixtures.insert("web".into(), runs);
+    });
+    let page = open(&workspace, "web", Tab::Computer, cx);
+    assert!(drawn(cx, "project-here-trust-row"));
+    assert!(drawn(cx, "project-here-trust-retry"));
+    let retry = cx.debug_bounds("project-here-trust-retry").unwrap();
+    cx.simulate_click(retry.center(), gpui_kit::Modifiers::none());
+    cx.run_until_parked();
+    assert_eq!(state.lock().unwrap().0, None);
+    assert!(!drawn(cx, "project-here-trust-retry"));
+    for trusted in [true, false] {
+        let toggle = cx.debug_bounds("project-here-trust").unwrap();
+        cx.simulate_click(toggle.center(), gpui_kit::Modifiers::none());
+        cx.run_until_parked();
+        assert_eq!(state.lock().unwrap().0, Some(trusted));
+        assert_eq!(
+            page.read_with(cx, |page, cx| page.here(cx).unwrap().trusted),
+            Some(trusted)
+        );
+        assert!(drawn(cx, "project-here-trust-row"));
     }
 }

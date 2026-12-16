@@ -44,6 +44,7 @@ pub(super) struct Here {
     /// Whether agents trust the folder; None until read.
     pub trusted: Option<bool>,
     pub trust_saving: bool,
+    pub trust_reading: bool,
     pub memory: Option<Sharing>,
     pub memory_saving: bool,
     pub pinned: bool,
@@ -122,6 +123,7 @@ impl Here {
             .map(|all| all.iter().all(|trusted| *trusted));
         let mut here = Here {
             trust_saving: locals.iter().any(|id| trust.saving.contains(id)),
+            trust_reading: locals.iter().any(|id| trust.menu_reading.contains_key(id)),
             memory: first.and_then(|id| trust.memory.read.get(id).copied()),
             memory_saving: locals.iter().any(|id| trust.memory.saving.contains(id)),
             trusted,

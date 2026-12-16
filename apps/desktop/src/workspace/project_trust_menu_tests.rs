@@ -251,7 +251,7 @@ fn sidebar_search_limits_reads_and_writes_to_the_listed_copies(cx: &mut TestAppC
 }
 
 #[gpui_kit::test]
-fn refused_reads_hide_the_row_even_with_cached_answers(cx: &mut TestAppContext) {
+fn refused_reads_offer_retry_without_writing_cached_answers(cx: &mut TestAppContext) {
     let (workspace, cx) = fixture(cx);
     let rpc = Rpc::default();
     install(&workspace, cx, &rpc);
@@ -262,6 +262,17 @@ fn refused_reads_hide_the_row_even_with_cached_answers(cx: &mut TestAppContext) 
     rpc.reads(Err("Unknown command"), Err("Unknown command"));
     assert!(drawn(cx, "project-archive").is_some());
     assert_eq!(drawn(cx, "project-trust"), None);
+    assert!(drawn(cx, "project-trust-retry").is_some());
+    workspace.read_with(cx, |workspace, _| {
+        assert!(!workspace.claude_trust.read.contains_key("local"));
+    });
+    click(cx, "project-trust-retry");
+    rpc.assert_calls(READ, &["local", "remote"], None);
+    rpc.reads(Ok(None), Ok(None));
+    click(cx, "project-trust");
+    rpc.assert_calls(SET, &["local", "remote"], Some(true));
+    rpc.answer("local", Ok(answer(Some(true))));
+    rpc.answer("remote", Ok(answer(Some(true))));
 }
 
 #[gpui_kit::test]

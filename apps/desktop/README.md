@@ -36,6 +36,10 @@ The shared crates are in `crates/`, members of this Cargo workspace: `nexus-work
   chat to the app window. `NEXUS_DESKTOP_SHOW_PANEL=1` opens it at launch. It opens at login if
   you turn that on in Settings › App. An older Nexus install (0.10.x and before) shares the shortcut and the login
   item. On Linux the shortcut goes through X11 (XWayland on Wayland).
+- Lets you grant or revoke folder trust after adding a project.
+  For shared projects, choose **Folder trust…** from the project's menu to open **This computer**.
+  If no folder is linked, choose **Use existing folder…**, then change **Trust this folder**.
+  Choosing a folder does not grant trust. If the trust check fails, use **Retry trust check**.
 - Runs Code sessions on this computer (Claude Code or Codex): starts one in a project, sends to it, stops it, and
   answers its questions to use a tool. One app owns the sessions at a time. While another app holds them (an older
   Nexus install still running), this build only reads them and says so. Take over, then quit the other app: this

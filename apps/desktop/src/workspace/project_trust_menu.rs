@@ -36,6 +36,9 @@ impl Workspace {
         if self.claude_trust.saving.contains(&id) {
             return;
         }
+        // Do not show a cached decision while a fresh read is pending or has failed.
+        self.claude_trust.read.remove(&id);
+        self.claude_trust.menu_answers.remove(&id);
         let Some(runs) = self.runs(&id) else {
             return;
         };
@@ -48,8 +51,9 @@ impl Workspace {
                 if let Ok(answer) = answer {
                     this.claude_trust.menu_answers.insert(task_id.clone());
                     this.claude_trust.read.insert(task_id, answer);
-                    cx.notify();
                 }
+                // Failure must redraw the retry action too.
+                cx.notify();
             })
             .ok();
         });
@@ -94,7 +98,36 @@ impl Workspace {
             .iter()
             .filter_map(|id| self.claude_trust.read.get(id))
             .map(|answer| answer.trusted);
-        let action = trust_row(self.project_trust_saving(ids), answers)?;
+        let Some(action) = trust_row(self.project_trust_saving(ids), answers) else {
+            if ids.is_empty() {
+                return None;
+            }
+            let reading = ids.iter().any(|id| self.claude_trust.menu_reading.contains_key(id));
+            let ids = ids.to_vec();
+            return Some(
+                trust_row_element(
+                    Lucide::Shield,
+                    tr(if reading {
+                        "Checking trust…"
+                    } else {
+                        "Trust unavailable. Retry"
+                    }),
+                    palette.icon,
+                )
+                .debug_selector(|| "project-trust-retry".into())
+                .when(reading, |row| row.cursor_default().opacity(0.6))
+                .when(!reading, |row| {
+                    row.cursor_pointer().hover(|style| menu_item_hover(style, palette))
+                })
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    cx.stop_propagation();
+                    if !reading {
+                        this.read_project_menu_trust(&ids, cx);
+                    }
+                }))
+                .into_any_element(),
+            );
+        };
         let (icon, color) = match action {
             TrustRow::Saving => {
                 return Some(

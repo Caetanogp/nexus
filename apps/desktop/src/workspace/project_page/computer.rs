@@ -50,6 +50,19 @@ impl ProjectPage {
             let Some(id) = gateway else {
                 return div();
             };
+            let existing_id = id.clone();
+            let existing = small_button(
+                "project-here-existing",
+                Some(Lucide::Folder),
+                "Use existing folder…",
+                false,
+                true,
+                palette,
+            )
+            .on_click(cx.listener(move |this, _, window, cx| {
+                let id = existing_id.clone();
+                this.here_do(window, cx, move |_, _, _, _, cx| Here::change_folder(&id, cx));
+            }));
             let set_up = primary_small(
                 "project-here-set-up",
                 Some(Lucide::Download),
@@ -68,9 +81,9 @@ impl ProjectPage {
                 None,
                 empty_box(
                     "project-here-none",
-                    "Not on this computer yet",
-                    "Its repositories are cloned into one folder for this project. Other projects keep their own copies.",
-                    Some(set_up.into_any_element()),
+                    "No folder linked on this computer",
+                    "Choose an existing folder or clone this project's repositories. Then choose whether agents can trust the folder.",
+                    Some(v_flex().child(existing).child(set_up).into_any_element()),
                     palette,
                 ),
                 palette,
@@ -273,7 +286,8 @@ impl ProjectPage {
     fn render_agents(&self, here: &Here, palette: Palette, cx: &mut Context<Self>) -> Div {
         let trust_locked = here.trusted.is_none() || here.trust_saving;
         let trusted = here.trusted.unwrap_or(false);
-        let switch = crate::pages::ui::switch("project-here-trust", trusted, trust_locked, palette);
+        let switch = crate::pages::ui::switch("project-here-trust", trusted, trust_locked, palette)
+            .debug_selector(|| "project-here-trust".into());
         let switch = if trust_locked {
             switch
         } else {
@@ -287,10 +301,40 @@ impl ProjectPage {
             "project-here-trust-row",
             Lucide::Shield,
             "Trust this folder",
-            Some("Agents use the project's own settings here without asking.".into()),
+            Some(
+                if here.trusted.is_none() && !here.trust_reading {
+                    "Could not check this folder's trust. Try again."
+                } else {
+                    "Agents use the project's own settings here without asking."
+                }
+                .into(),
+            ),
             palette,
         )
-        .child(switch);
+        .child(switch)
+        .when(here.trusted.is_none(), |row| {
+            row.child(
+                small_button(
+                    "project-here-trust-retry",
+                    None,
+                    if here.trust_reading {
+                        "Checking trust…"
+                    } else {
+                        "Retry trust check"
+                    },
+                    false,
+                    !here.trust_reading,
+                    palette,
+                )
+                .when(!here.trust_reading, |button| {
+                    button.on_click(cx.listener(|this, _, window, cx| {
+                        this.here_do(window, cx, |workspace, row, gateway, _, cx| {
+                            Here::read(workspace, row, gateway, cx)
+                        });
+                    }))
+                }),
+            )
+        });
         let memory_locked = here.memory.is_none() || here.memory_saving;
         let choices = CHOICES.map(|(sharing, key, label, detail)| {
             let on = here.memory == Some(sharing);

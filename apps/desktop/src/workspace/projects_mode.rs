@@ -83,6 +83,7 @@ pub(super) struct CloudLink {
 /// carries the unavailable line. Members, Setup and Secrets are its tabs.
 pub(super) fn cloud_parts(link: Option<CloudLink>, palette: Palette) -> Option<AnyElement> {
     let open = link?.open;
+    let open_folder = open.clone();
     let row = super::sidebar::menu_row("project-settings", Lucide::Settings, "Project settings…", palette)
         .debug_selector(|| "project-settings".into())
         .on_click(move |_, window, cx| {
@@ -94,6 +95,14 @@ pub(super) fn cloud_parts(link: Option<CloudLink>, palette: Palette) -> Option<A
         v_flex()
             .child(div().my(px(4.)).h(px(1.)).bg(palette.border))
             .child(row)
+            .child(
+                super::sidebar::menu_row("project-folder-trust", Lucide::Shield, "Folder trust…", palette)
+                    .debug_selector(|| "project-folder-trust".into())
+                    .on_click(move |_, window, cx| {
+                        cx.stop_propagation();
+                        open_folder(Tab::Computer, window, cx);
+                    }),
+            )
             .into_any_element(),
     )
 }
