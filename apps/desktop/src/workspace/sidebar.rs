@@ -476,7 +476,7 @@ impl Workspace {
             // stay.
             .children(
                 (!selecting && self.account_gateway().is_some())
-                    .then(|| self.render_sidebar_budget(palette, cx))
+                    .then(|| self.render_sidebar_budget(sb, palette, cx))
                     .flatten(),
             )
             .children(

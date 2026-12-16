@@ -124,6 +124,8 @@ pub struct Sidebar {
     pub more: crate::more::MoreMenu,
     /// The folds as last kept for the next start (`folds.rs`).
     pub saved_folds: crate::folds::Folds,
+    /// Which view the usage card at the foot shows, as the person picked it (`usage_card.rs`).
+    pub usage_card: crate::usage_card::UsageCard,
 }
 
 impl Sidebar {
@@ -168,6 +170,7 @@ impl Sidebar {
             history_hover_motion: Default::default(),
             more: Default::default(),
             saved_folds: Default::default(),
+            usage_card: crate::usage_card::UsageCard::load(),
         };
         // The folds the person left at the last quit.
         sidebar.apply_folds(&saved_folds);

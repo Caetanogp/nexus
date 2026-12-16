@@ -405,6 +405,26 @@ pub fn save_sidebar_open(open: bool) {
     });
 }
 
+/// What the sidebar's usage card shows, as the person last picked it (`sidebarUsageCard`: `nexus` or `plans`); None
+/// when never picked. Kept as `sidebar_folds` is in a test.
+pub fn sidebar_usage_card() -> Option<String> {
+    #[cfg(any(test, feature = "test-support"))]
+    if !app_settings_isolated() {
+        return None;
+    }
+    stored_setting("sidebarUsageCard").and_then(|view| view.as_str().map(String::from))
+}
+
+pub fn save_sidebar_usage_card(view: &str) {
+    #[cfg(any(test, feature = "test-support"))]
+    if !app_settings_isolated() {
+        return;
+    }
+    update_app_settings(|stored| {
+        stored.insert("sidebarUsageCard".into(), Value::from(view));
+    });
+}
+
 #[cfg(any(test, feature = "test-support"))]
 fn app_settings_isolated() -> bool {
     TEST_APP_SETTINGS.with_borrow(Option::is_some)

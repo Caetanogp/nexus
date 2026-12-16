@@ -52,6 +52,11 @@ impl PlanProbe {
         self.usage.as_ref().map(|(_, reading)| reading)
     }
 
+    /// The last reading of this computer's plans; None while none came, or while the probe reads a server's.
+    pub(super) fn local_reading(&self) -> Option<&Reading> {
+        self.host.is_none().then(|| self.reading()).flatten()
+    }
+
     /// The plans of the last reading, when it worked.
     pub(super) fn plans(&self) -> Option<&[PlanUsage]> {
         match self.reading() {
