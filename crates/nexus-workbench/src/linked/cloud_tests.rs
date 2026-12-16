@@ -238,7 +238,7 @@ async fn a_gateway_child_starts_as_a_cloud_session_under_its_parent() {
         serde_json::to_value(start).expect("body"),
         json!({"repo": "acme/site", "agent": "codex", "model": "gpt-5", "prompt": "Fix the login page.",
                "title": "Fix the login page.", "idempotencyKey": start.idempotency_key,
-               "startedBy": {"kind": "session", "id": "ns_now"}})
+               "startedBy": {"kind": "session", "id": "ns_now"}, "permissionMode": "acceptEdits"})
     );
     assert_eq!(started.id, "cs_1");
     assert_eq!((started.depth, started.agent), (1, SessionAgent::Codex));
@@ -309,6 +309,36 @@ async fn a_cloud_child_needs_cloud_sessions_and_a_parent_gateway_knows() {
 }
 
 #[tokio::test]
+async fn a_cloud_child_asks_for_its_mode_and_never_above_its_parents() {
+    let s = setup("mode", true, &["ns_1"], "acceptEdits");
+    for (asked, sent) in [
+        (None, "acceptEdits"),
+        (Some(PermissionMode::Default), "default"),
+        (Some(PermissionMode::Auto), "acceptEdits"),
+        (Some(PermissionMode::BypassPermissions), "acceptEdits"),
+    ] {
+        let key = format!("mode-{sent}-{}", asked.map_or("none", PermissionMode::as_str));
+        let start = StartChild {
+            permission_mode: asked,
+            ..child("Build it.", Some(&key))
+        };
+        gateway_start(&s, start).await.expect("started");
+        let body =
+            serde_json::to_value(s.gateway.starts.lock().expect("starts").last().expect("a start")).expect("body");
+        assert_eq!(body["permissionMode"], sent, "asked {asked:?}");
+    }
+}
+
+#[test]
+fn a_child_mode_is_the_lower_of_what_it_asks_and_the_ceiling() {
+    use PermissionMode::*;
+    assert_eq!(child_mode(None, Auto), Auto);
+    assert_eq!(child_mode(Some(Plan), Auto), Plan);
+    assert_eq!(child_mode(Some(BypassPermissions), Default), Default);
+    assert_eq!(child_mode(Some(Auto), BypassPermissions), Auto);
+}
+
+#[tokio::test]
 async fn a_cloud_child_keeps_the_parents_checks() {
     let s = setup("plan", true, &["ns_1"], "plan");
     let refused = gateway_start(&s, child("Build it.", None)).await.expect_err("plan");
@@ -364,6 +394,7 @@ async fn gateway_sessions_post_the_start_and_read_a_refusal() {
         title: "T".into(),
         idempotency_key: "k1".into(),
         started_by: StartedBy::session("ns_1"),
+        permission_mode: PermissionMode::AcceptEdits,
     };
     let session = sessions.start(start.clone()).await.expect("started");
     assert_eq!((session.id.as_str(), session.state), (ID, CloudState::Starting));

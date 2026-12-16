@@ -35,6 +35,7 @@ pub mod local_sync;
 pub mod mcp;
 pub mod memory_queue;
 pub mod outputs;
+mod owner_key;
 pub mod personal_files;
 mod plan_accounts;
 pub mod project_secrets;

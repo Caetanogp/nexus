@@ -13,6 +13,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::{MAX_KEY, MAX_PROMPT, MAX_TITLE, OrchCode, OrchError, StartChild, refuse};
+use crate::PermissionMode;
 use crate::event::SessionAgent;
 use crate::project_lookup::github_repo;
 use crate::store::ThreadRecord;
@@ -72,6 +73,9 @@ pub struct CloudStart {
     pub title: String,
     pub idempotency_key: String,
     pub started_by: StartedBy,
+    /// The child's mode: the one it asked for, never above its parent's chain ([`child_mode`]). Gateway checks it
+    /// against the `startedBy` session's.
+    pub permission_mode: PermissionMode,
 }
 
 impl CloudStart {
@@ -194,13 +198,19 @@ pub(crate) fn refusal_error(refusal: CloudRefusal) -> OrchError {
     error
 }
 
-/// The body of a cloud child's start: its repository from the project's first GitHub remote, its title, and the
-/// parent's session as `startedBy`.
+/// The mode a cloud child runs in: the one it asked for, else its parent's ceiling, and never above that ceiling.
+pub(crate) fn child_mode(asked: Option<PermissionMode>, ceiling: PermissionMode) -> PermissionMode {
+    asked.unwrap_or(ceiling).lower(ceiling)
+}
+
+/// The body of a cloud child's start: its repository from the project's first GitHub remote, its title, the
+/// parent's session as `startedBy`, and its mode under `ceiling`, the parent chain's.
 pub(crate) fn cloud_start(
     child: &StartChild,
     remotes: &[String],
     started_by: StartedBy,
     key: String,
+    ceiling: PermissionMode,
 ) -> Result<CloudStart, OrchError> {
     if let Err(reason) = crate::local_acp::require_builtin(child.agent) {
         return refuse(OrchCode::BadInput, reason);
@@ -230,6 +240,7 @@ pub(crate) fn cloud_start(
         title: title.map_or_else(|| title_of(prompt), str::to_string),
         idempotency_key: key,
         started_by,
+        permission_mode: child_mode(child.permission_mode, ceiling),
     })
 }
 
@@ -269,7 +280,7 @@ impl Workbench {
         if let Some(refusal) = self.start_refusal(parent_id)? {
             return refuse(OrchCode::Halted, refusal);
         }
-        self.cloud_parent_checks(&parent)?;
+        let ceiling = self.cloud_parent_checks(&parent)?;
         let key = match &child.key {
             Some(key) if key.is_empty() || key.chars().count() > MAX_KEY => {
                 return refuse(OrchCode::BadInput, format!("A key has 1 to {MAX_KEY} characters."));
@@ -291,7 +302,7 @@ impl Workbench {
         let project = self.project(&parent.summary.project_id)?;
         // Gateway derives the session's id from the person and the key: the parent's id keeps two parents' keys apart.
         let wire_key = super::keyed_id(parent_id, &key);
-        let start = cloud_start(&child, &project.remotes, started_by, wire_key)?;
+        let start = cloud_start(&child, &project.remotes, started_by, wire_key, ceiling)?;
         let session = sessions.start(start.clone()).await.map_err(refusal_error)?;
         let row = CloudChild {
             id: session.id,
@@ -310,8 +321,9 @@ impl Workbench {
         Ok(row)
     }
 
-    /// Checks the parent's orchestration setting, caller trust and permission mode before a cloud start.
-    fn cloud_parent_checks(&self, parent: &ThreadRecord) -> Result<(), OrchError> {
+    /// Checks the parent's orchestration setting, caller trust and permission mode before a cloud start. Answers the
+    /// highest mode a child may run in: the lowest of the parent's chain.
+    fn cloud_parent_checks(&self, parent: &ThreadRecord) -> Result<PermissionMode, OrchError> {
         if !parent.summary.orchestration {
             return refuse(
                 OrchCode::Off,
@@ -326,7 +338,7 @@ impl Workbench {
         if mode == crate::PermissionMode::Plan {
             return refuse(OrchCode::PlanMode, "A session in Plan only can't start other sessions.");
         }
-        Ok(())
+        Ok(mode)
     }
 
     /// The parent as Gateway knows it: the cloud session it runs as, else its latest Nexus session.

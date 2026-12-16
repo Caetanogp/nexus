@@ -210,6 +210,14 @@ impl SessionRunners {
     /// The fence of the cloud machine's own session: the hold this host has, while it stands, else a new take, renewed
     /// in the background. None off a cloud machine, or when Gateway does not hand the session over: the agent then
     /// starts as before, with no fence.
+    /// The cloud machine's own session while this host holds it. None off a cloud machine, or before the first take:
+    /// a read never takes the session.
+    pub(crate) async fn machine_session(&self) -> Option<String> {
+        let held = self.machine_held.lock().await;
+        let fence = held.runner.as_ref()?.fence();
+        fence.stopped_by().is_none().then(|| fence.session())
+    }
+
     async fn machine_fence(&self, client: &Client) -> Option<Fence> {
         let machine = self.machine.as_deref()?;
         let mut held = self.machine_held.lock().await;

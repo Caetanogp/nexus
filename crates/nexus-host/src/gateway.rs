@@ -57,7 +57,7 @@ const PLANS_CACHE_TTL: Duration = Duration::from_secs(120);
 
 type PlansCache = Option<(Instant, Vec<nexus_workbench::plans::PlanUsage>)>;
 
-fn now_ms() -> i64 {
+pub(crate) fn now_ms() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_millis() as i64)
@@ -309,6 +309,8 @@ pub struct HeadlessHost {
     /// A cloud machine only: this binary, which serves its agents the built-in Nexus server, and the notes' read-only
     /// copy ([`crate::cloud_tools`]).
     cloud_tools: OnceLock<crate::cloud_tools::Source>,
+    /// A cloud machine only: the owner key its cloud subsessions use ([`crate::owner_key`]).
+    owner_keys: Arc<crate::owner_key::OwnerKeys>,
     /// The shell the agents' `PATH` is asked of: the login shell, or `/bin/sh` in tests ([`Shell`]).
     shell: Shell,
     /// A server only: the native sessions it runs, and its hold on each ([`crate::session_runner`]).
@@ -437,6 +439,7 @@ impl HeadlessHost {
             sync: Default::default(),
             app_tools: OnceLock::new(),
             cloud_tools: OnceLock::new(),
+            owner_keys: Arc::default(),
             shell,
             runners: OnceLock::new(),
             on_server,
@@ -764,12 +767,24 @@ impl Host for HeadlessHost {
     fn bots_gateway(&self) -> Option<nexus_client::Client> {
         self.client()
     }
-    /// Gateway's session routes with this host's sign-in, read at each call: none while signed out.
+    /// Gateway's session routes with this host's sign-in, read at each call: none while signed out. On a cloud
+    /// machine, the owner key of its session where Gateway grants one ([`crate::owner_key`]).
     fn cloud_sessions(&self) -> Option<Arc<dyn nexus_workbench::linked::cloud::CloudSessions>> {
-        let sessions = nexus_workbench::linked::cloud::GatewaySessions::new(self.client()?);
+        use nexus_workbench::linked::cloud::{CloudSessions, GatewaySessions};
+        let machine = self.client()?;
+        let sessions: Arc<dyn CloudSessions> = match self.runners.get().filter(|runners| runners.is_cloud_machine()) {
+            Some(runners) => Arc::new(crate::owner_key::OwnerSessions {
+                keys: self.owner_keys.clone(),
+                machine,
+                gateway: self.current().gateway,
+                runners: runners.clone(),
+                secrets: self.history_secrets.clone(),
+            }),
+            None => Arc::new(GatewaySessions::new(machine)),
+        };
         Some(match self.upload_secrets() {
-            Some(secrets) => Arc::new(CloudChildren(Arc::new(sessions), secrets)),
-            None => Arc::new(sessions),
+            Some(secrets) => Arc::new(CloudChildren(sessions, secrets)),
+            None => sessions,
         })
     }
     /// Gateway's routes for the local children this computer runs, with the same sign-in: none while signed out.
@@ -1886,6 +1901,7 @@ mod tests {
                 title: "Fix".into(),
                 idempotency_key: "k1".into(),
                 started_by: StartedBy::session("sess_1"),
+                permission_mode: nexus_workbench::event::PermissionMode::Default,
             })
             .await
             .expect("started");
@@ -2147,6 +2163,7 @@ mod tests {
             title: format!("Title with {OLD}"),
             idempotency_key: "k1".into(),
             started_by: StartedBy::session("sess_1"),
+            permission_mode: nexus_workbench::event::PermissionMode::Default,
         };
         sessions.start(start.clone()).await.expect("child started");
         assert_eq!(start.prompt, format!("Start with {OLD}"));
