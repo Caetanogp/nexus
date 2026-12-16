@@ -92,7 +92,7 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
 use crate::keys::{self, KeyPair};
 use crate::link::{CloudLink, PLAYWRIGHT_MCP, Progress, Provision, WAKE_DEADLINE, provision, wake_up};
 use crate::{Error as CloudError, Machine, Provider, State as ProviderState, wait_ready};
-use gateway::{GatewayCloud, GatewayMachine, Unavailable, own_github};
+use gateway::{GatewayCloud, GatewayMachine, MachineList, Unavailable, own_github};
 
 pub use nexus_desktop_core::cloud::hint;
 
@@ -2334,9 +2334,11 @@ impl Inner {
             .ok_or_else(|| CHANGED.to_string())
     }
 
-    /// The machines Gateway listed for `owner`, under [`Inner::while_owner`]: see [`Inner::sync`].
-    fn apply_list(&self, owner: Owner, listed: &[GatewayMachine]) {
-        self.set_unavailable(None);
+    /// The machines Gateway listed for `owner`, under [`Inner::while_owner`]: see [`Inner::sync`]. An organization
+    /// that can start no new machine still has its list.
+    fn apply_list(&self, owner: Owner, listed: &MachineList) {
+        self.set_unavailable(listed.unavailable);
+        let listed = &listed.machines;
         let ids: HashSet<&str> = listed.iter().map(|m| m.id.as_str()).collect();
         let mut removed = Vec::new();
         for machine in self.cloud_machines() {
@@ -3158,7 +3160,7 @@ impl Owned {
         }
     }
 
-    async fn list(&self) -> Result<Vec<GatewayMachine>, CloudError> {
+    async fn list(&self) -> Result<MachineList, CloudError> {
         self.gateway()?.list().await
     }
 

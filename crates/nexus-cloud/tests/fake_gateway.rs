@@ -152,7 +152,14 @@ async fn github_route_errors_do_not_report_a_machine_outage() {
         let error = cloud.own_repos(None).await.expect_err("GitHub refused the request");
         assert_eq!(error.to_string(), "GitHub did not answer.");
         assert!(!no_github_connection(&error));
-        assert!(cloud.list().await.expect("machines still available").is_empty());
+        assert!(
+            cloud
+                .list()
+                .await
+                .expect("machines still available")
+                .machines
+                .is_empty()
+        );
     }
 }
 

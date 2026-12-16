@@ -356,6 +356,7 @@ impl Workspace {
             .is_some_and(|before| Blocker::of(before).is_some());
         let available = Blocker::of(&account).is_none();
         self.cloud_ui.account = Some(account);
+        self.follow_cloud_default(window, cx);
         if available && (was_blocked || crate::setup::state::waiting(&key, cx)) {
             // After this update: what resumes may update the workspace.
             window.defer(cx, move |window, cx| crate::setup::done(&key, window, cx));
@@ -798,6 +799,10 @@ impl Workspace {
     pub(super) fn enter_project(&mut self, project: Option<InProject>, window: &mut Window, cx: &mut Context<Self>) {
         self.cloud_ui.enter_project(project);
         self.follow_cloud_default(window, cx);
+        // Here because Cloud was off: ask again, so a project follows its default once Cloud is on.
+        if self.cloud_ui.project.is_some() && self.cloud_ui.cloud_off() {
+            self.load_cloud_account(window, cx);
+        }
     }
 
     /// The project's default, while New session is open in it and the person has not picked where it runs. Called

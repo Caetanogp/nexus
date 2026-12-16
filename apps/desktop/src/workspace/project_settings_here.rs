@@ -54,9 +54,9 @@ pub(super) struct Here {
 /// The line under New sessions run when the cloud can't be picked: only while Nexus can't be reached. Setup never
 /// blocks the cloud.
 pub(super) fn cloud_blocked(offline: bool) -> Option<&'static str> {
-    match default_for(offline, false) {
+    match default_for(offline, false, false) {
         RunDefault::Here(Why::Offline) => Some("Nexus can't be reached, so new sessions run here."),
-        RunDefault::Cloud | RunDefault::Here(Why::Kept) => None,
+        RunDefault::Cloud | RunDefault::Here(Why::Kept | Why::CloudOff) => None,
     }
 }
 

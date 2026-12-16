@@ -581,6 +581,32 @@ async fn a_refused_repository_start_says_the_words_of_a_project_start() {
     }
 }
 
+/// An organization that may start no machine says so on the list, before anyone picks Cloud. Its machines stay.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_list_that_says_cloud_is_off_closes_cloud_and_keeps_the_machines() {
+    let dir = Scratch::new("list-off");
+    let (_boat, gateway) = rig().await;
+    let (machines, env, cloud, _host) = device(dir.path(), &gateway, LAPTOP);
+    let settings = move || env.settings();
+    project_start::start(&machines, &cloud, &settings, &start(SESSION_6))
+        .await
+        .expect("started");
+    gateway.say_unavailable(Some("cloud_not_enabled"));
+    cloud.sync().await.expect("listed");
+    let availability = cloud.account().await.availability;
+    assert!(!availability.available);
+    assert_eq!(availability.reason.as_deref(), Some("not_enabled"));
+    assert_eq!(
+        machines.cloud().len(),
+        1,
+        "a session there can still be read and deleted"
+    );
+    // Turned on again: the next list opens Cloud.
+    gateway.say_unavailable(None);
+    cloud.sync().await.expect("listed");
+    assert!(cloud.account().await.availability.available);
+}
+
 /// The session's Cloud panel: its share link and its desktop come from Gateway, for this session's machine only. Its
 /// ports and Preview run over SSH, which this test does not cover.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

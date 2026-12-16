@@ -107,6 +107,8 @@ struct Shared {
     calls: Mutex<Vec<GatewayCall>>,
     refusal: Mutex<Option<(u16, String)>>,
     path_refusals: Mutex<HashMap<String, (u16, String)>>,
+    /// What the machine list says in `unavailable`, if anything.
+    unavailable: Mutex<Option<String>>,
     wake_refusal: Mutex<Option<(u16, String)>>,
     /// Other people's tokens: accepted, and they see none of the person's machines.
     strangers: Mutex<HashSet<String>>,
@@ -199,6 +201,7 @@ impl FakeGateway {
             calls: Mutex::new(Vec::new()),
             refusal: Mutex::new(None),
             path_refusals: Mutex::new(HashMap::new()),
+            unavailable: Mutex::new(None),
             wake_refusal: Mutex::new(None),
             strangers: Mutex::new(HashSet::new()),
             delay: Mutex::new(None),
@@ -260,6 +263,13 @@ impl FakeGateway {
     pub fn refuse(&self, refusal: Option<(u16, &str)>) {
         if let Ok(mut slot) = self.shared.refusal.lock() {
             *slot = refusal.map(|(status, code)| (status, code.to_string()));
+        }
+    }
+
+    /// From now on the machine list says why no new machine can start (`cloud_not_enabled`); None says nothing.
+    pub fn say_unavailable(&self, code: Option<&str>) {
+        if let Ok(mut slot) = self.shared.unavailable.lock() {
+            *slot = code.map(str::to_string);
         }
     }
 
@@ -705,7 +715,11 @@ async fn route_call(shared: &Shared, method: &str, segments: &[&str], body: Valu
                     machines.push(machine);
                 }
             }
-            (200, json!({ "machines": machines }))
+            let mut list = json!({ "machines": machines });
+            if let Some(code) = shared.unavailable.lock().ok().and_then(|slot| slot.clone()) {
+                list["unavailable"] = json!(code);
+            }
+            (200, list)
         }
         ("GET", [id]) => machine_json(shared, id).await,
         ("DELETE", [id]) => {
