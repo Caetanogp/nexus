@@ -125,6 +125,7 @@ pub(crate) use show_replies::start as start_show_replies;
 mod auto_preview;
 mod auto_route_preview;
 pub(crate) mod browser_detach;
+mod cloud_outgoing;
 mod code_session;
 #[cfg(test)]
 mod code_start_tests;

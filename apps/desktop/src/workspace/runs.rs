@@ -324,7 +324,12 @@ impl Workspace {
         for event in events {
             match event {
                 CodeEvent::Changed | CodeEvent::Streamed => {}
-                CodeEvent::Sent(id) => self.cloud_ui.sent(&id),
+                // The machine took a message: the session's own state follows, and its queue row goes
+                // (`cloud_outgoing.rs`).
+                CodeEvent::Sent(id) => {
+                    self.cloud_ui.sent(&id);
+                    self.cloud_ui.outgoing.answered(&id);
+                }
                 CodeEvent::TurnEnded(id) => self.update_followed_share(&id, cx),
                 CodeEvent::AppAction(notice) => self.show_app_action(notice, cx),
                 // The draft view takes the session's id in place; with it closed, the session only joins the list.
@@ -395,6 +400,7 @@ impl Workspace {
                     attachments,
                     error,
                 } => {
+                    self.cloud_ui.outgoing.answered(&thread_id);
                     self.code_state.voice.unsent(&thread_id, cx);
                     self.cloud_ui.unsent(&thread_id);
                     self.unsent(&thread_id, text, attachments, error, window, cx)

@@ -828,9 +828,45 @@ impl Workspace {
                 _ => None,
             })
             .collect();
-        if sent.is_empty() && queued.is_empty() && view.dock.commands.is_empty() {
+        // Messages on their way to the session's machine while it is asleep, starting or reconnecting
+        // (`cloud_outgoing.rs`): first, as the oldest of what waits.
+        let outgoing: Vec<&str> = if self.cloud_delivering(&view.id) {
+            self.cloud_ui.outgoing.waiting(&view.id).collect()
+        } else {
+            Vec::new()
+        };
+        if sent.is_empty() && queued.is_empty() && outgoing.is_empty() && view.dock.commands.is_empty() {
             return None;
         }
+        let outgoing_rows: Vec<AnyElement> = outgoing
+            .iter()
+            .enumerate()
+            .map(|(ix, text)| {
+                on_queue_row(
+                    ("on-queue-outgoing", ix),
+                    on_queue_words(queue_line(text), text, false, palette),
+                    None,
+                    palette,
+                )
+                .debug_selector(move || format!("on-queue-outgoing-{ix}"))
+                .child(
+                    queue_actions(ON_QUEUE_LINE).child(
+                        div()
+                            .text_size(px(12.))
+                            .text_color(palette.muted)
+                            .whitespace_nowrap()
+                            .child(tr("Waiting for the machine")),
+                    ),
+                )
+                .tooltip(|window, cx| {
+                    gpui_kit::component::tooltip::Tooltip::new(tr(
+                        "The machine is starting. The message goes to the session once it is up.",
+                    ))
+                    .build(window, cx)
+                })
+                .into_any_element()
+            })
+            .collect();
         // Nexus commands typed during the turn: they run when it ends, after the messages above. Only X applies. A
         // command is one short line: it never opens.
         let command_rows = view.dock.commands.iter().map(|command| {
@@ -1037,6 +1073,7 @@ impl Workspace {
                         .w_full()
                         .max_h(px(cap))
                         .overflow_y_scroll()
+                        .children(outgoing_rows)
                         .children(sent_rows)
                         .children(queued_rows)
                         .children(command_rows),

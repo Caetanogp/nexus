@@ -984,3 +984,9 @@ _version: 2
 "One line to type in, with the project, model and usage under it. Off: the classic box with its toolbar.":
   es: "Una línea para escribir, con el proyecto, el modelo y el uso debajo. Desactivado: el cuadro clásico con su barra de herramientas."
   pt-BR: "Uma linha para digitar, com o projeto, o modelo e o uso abaixo. Desativado: a caixa clássica com sua barra de ferramentas."
+"Waiting for the machine":
+  es: "Esperando la máquina"
+  pt-BR: "Aguardando a máquina"
+"The machine is starting. The message goes to the session once it is up.":
+  es: "La máquina se está iniciando. El mensaje llega a la sesión cuando esté lista."
+  pt-BR: "A máquina está iniciando. A mensagem vai para a sessão quando ela estiver pronta."

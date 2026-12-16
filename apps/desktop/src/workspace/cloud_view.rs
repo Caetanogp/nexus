@@ -93,6 +93,8 @@ pub(super) struct CloudUi {
     /// The cloud sessions a message went to, by the id it was sent with: each shows as working until its own state
     /// follows the message (`settle_sent`), or the message comes back or its machine fails (`settle_wakes`).
     sending: HashMap<String, Sent>,
+    /// Messages on their way to a machine that has not taken them yet, shown in the queue (`cloud_outgoing.rs`).
+    pub outgoing: super::cloud_outgoing::Outgoing,
     _search: Subscription,
 }
 
@@ -207,6 +209,7 @@ impl CloudUi {
             refusal_note: None,
             woken: HashSet::new(),
             sending: HashMap::new(),
+            outgoing: Default::default(),
             _search: subscription,
         }
     }
