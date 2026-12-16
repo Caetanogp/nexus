@@ -6,7 +6,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::event::SessionAgent;
-use crate::session_choice::Preference;
+use crate::session_choice::{Preference, StartPlace};
 use crate::{Limits, SubsessionAgents, Subsessions, WatchNoticeLimit};
 
 /// The host's call that takes [`HandedSubsessions`].
@@ -22,6 +22,8 @@ pub struct HandedSubsessions {
     pub on: bool,
     #[serde(default)]
     pub first_start: Preference,
+    #[serde(default)]
+    pub runs_on: StartPlace,
     #[serde(default = "loop_guard")]
     pub limits: HandedLimits,
     #[serde(default)]
@@ -93,6 +95,7 @@ impl From<Subsessions> for HandedSubsessions {
         HandedSubsessions {
             on: settings.on,
             first_start: settings.first_start,
+            runs_on: settings.runs_on,
             limits: settings.limits.into(),
             watch_notice_limit: settings.watch_notice_limit,
             cross_agent_off: settings.cross_agent_off,
@@ -118,6 +121,7 @@ impl HandedSubsessions {
         Ok(Subsessions {
             on: self.on,
             first_start: self.first_start,
+            runs_on: self.runs_on,
             limits: self.limits.into(),
             watch_notice_limit: self.watch_notice_limit,
             cross_agent_off: self.cross_agent_off,
@@ -174,6 +178,7 @@ mod tests {
         let settings = Subsessions {
             on: false,
             first_start: Preference::New,
+            runs_on: StartPlace::Cloud,
             limits: Limits {
                 max_starts: Some(3),
                 crew_spend_usd: Some(5.0),

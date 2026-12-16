@@ -9,10 +9,16 @@ use serde_json::{Value, json};
 use tokio::sync::watch;
 
 use crate::event::{PermissionMode, SessionAgent, Via};
+use crate::linked::cloud::{ChildTransport, Location};
 use crate::linked::{ChildAdmission, OrchCode, OrchError, StartChild, keyed_id};
 use crate::{Result, Workbench};
 
+mod place;
+pub use place::{StartPlace, resolve as resolve_place};
+
 pub const FEATURE: &str = "session-start-choice";
+/// A host whose start card carries a place (`location`, `cloud`) and takes one back says so in its features.
+pub const PLACE_FEATURE: &str = "session-start-place";
 
 /// An opaque credential identity, never the credential itself. A new sign-in conservatively asks again.
 pub fn sign_in_identity(token: &str) -> String {
@@ -64,6 +70,21 @@ pub struct StartChoice {
     /// The pull request whose review the child joins: the card says so, and no saved answer skips it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub review: Option<u64>,
+    /// Where the child runs unless the person picks another place on the card: `local` or `cloud`. None from an
+    /// older host, and for a review child, which always runs here: the card shows no Runs on choice.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub location: Option<Location>,
+    /// Whether this host can start the child in the cloud at all. The app greys Cloud when it can't, or when Gateway
+    /// says why no cloud machine can start.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub cloud: bool,
+}
+
+/// The person's answer on the card: whether, and the place picked there (None: the place the card showed).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Answer {
+    choice: Preference,
+    location: Option<Location>,
 }
 
 impl StartChoice {
@@ -127,6 +148,8 @@ mod shortcut_tests {
             can_remember: true,
             cross_project: false,
             review: None,
+            location: None,
+            cloud: false,
         };
         let plan = |agent| format!("your {} plan", crate::accounts::plan(agent));
         assert_eq!(
@@ -214,7 +237,7 @@ struct Pending {
     project: String,
     grant: String,
     choice: StartChoice,
-    answer: watch::Sender<Option<Preference>>,
+    answer: watch::Sender<Option<Answer>>,
 }
 #[derive(Default)]
 pub(crate) struct Choices {
@@ -305,9 +328,27 @@ impl Workbench {
             .set_start_preference(&self.config().scope, &identity, project, preference.name())?;
         Ok(preference)
     }
+    /// The person's answer on a start card, at the place the card shows.
     pub fn answer_session_start(&self, parent: &str, request: &str, choice: Preference, remember: bool) -> Result<()> {
+        self.answer_session_start_at(parent, request, choice, remember, None, None)
+    }
+
+    /// The person's answer on a start card: `choice`, and with New session the place picked there (`location`, None:
+    /// the card's own). `remember` saves the choice for the project, and `place` too when given ("Don't ask again").
+    pub fn answer_session_start_at(
+        &self,
+        parent: &str,
+        request: &str,
+        choice: Preference,
+        remember: bool,
+        location: Option<Location>,
+        place: Option<StartPlace>,
+    ) -> Result<()> {
         if choice == Preference::Ask {
             return Err("Choose New session or Do it here.".into());
+        }
+        if place.is_some() && !remember {
+            return Err("A place is saved only with Don't ask again.".into());
         }
         let choices = self.choices();
         let pending = choices
@@ -323,6 +364,13 @@ impl Workbench {
         if pending.answer.borrow().is_some() {
             return Err("That request already has an answer.".into());
         }
+        if (location.is_some() || place.is_some()) && pending.choice.location.is_none() {
+            return Err("This session starts here: it has no other place to pick.".into());
+        }
+        let cloud = location == Some(Location::Cloud) || place == Some(StartPlace::Cloud);
+        if choice == Preference::New && cloud && !pending.choice.cloud {
+            return Err("Cloud isn't available here. Pick This computer.".into());
+        }
         if remember {
             let identity = pending
                 .identity
@@ -333,13 +381,18 @@ impl Workbench {
             }
             self.store()
                 .set_start_preference(&pending.scope, identity, &pending.project, choice.name())?;
+            if let Some(place) = place {
+                self.store()
+                    .set_start_place(&pending.scope, identity, &pending.project, place.name())?;
+            }
         }
-        pending.answer.send_replace(Some(choice));
+        pending.answer.send_replace(Some(Answer { choice, location }));
         Ok(())
     }
 
-    /// The MCP start tool: a cloud subsession starts in Gateway, with no session-start card (the agent chose the cloud,
-    /// or the project's Runs on default did). A local one goes through [`Workbench::request_session_start`].
+    /// The MCP start tool. `placement` is where the agent asks the child to run (its `location`, else the project's Runs
+    /// on default). The person's choice settles whether, and where: the saved place for the project wins over the
+    /// agent's request ([`StartPlace`]), and the card lets the person pick either place.
     pub(crate) async fn request_placed_start(
         &self,
         parent: &str,
@@ -348,21 +401,42 @@ impl Workbench {
         grant: &str,
         identity: Option<String>,
     ) -> std::result::Result<Value, OrchError> {
-        match self.place_child(parent, &placement)? {
-            crate::linked::cloud::ChildTransport::Local => {
-                self.request_session_start(parent, child, grant, identity).await
-            }
-            transport => {
-                if !self.holds_grant(parent, grant) {
-                    return Err(cancelled());
-                }
-                let started = self.start_child_on(parent, child, transport).await?;
-                Ok(
-                    json!({"choice":"new", "session_id": started.id(), "location": "cloud", "status": "starting",
-                           "next": "End your turn now: its result arrives when you call wait_sessions."}),
-                )
-            }
+        let requested = self.place_child(parent, &placement)?;
+        self.request_session_start(parent, child, grant, identity, requested)
+            .await
+    }
+
+    /// Starts the admitted `child` on `transport` and answers the tool.
+    async fn start_placed(
+        &self,
+        parent: &str,
+        child: StartChild,
+        project: &str,
+        transport: ChildTransport,
+    ) -> std::result::Result<Value, OrchError> {
+        if transport == ChildTransport::Gateway {
+            // A refusal names the place: the person may have picked Cloud on the card for a local request.
+            let started = self
+                .start_child_on(parent, child, transport)
+                .await
+                .map_err(|mut error| {
+                    error.location = Some("cloud".into());
+                    error
+                })?;
+            return Ok(
+                json!({"choice":"new", "session_id": started.id(), "location": "cloud", "status": "starting",
+                       "next": "End your turn now: its result arrives when you call wait_sessions."}),
+            );
         }
+        // Its branch is named before its worktree is made: the reply gives it although the worktree comes after.
+        self.start_child_with_project(parent, child, Some(project))
+            .await
+            .map(|started| {
+                let runs_as = self.runs_as(&started.summary);
+                let branch = started.branch.or_else(|| started.summary.worktree.map(|w| w.branch));
+                json!({"choice":"new", "session_id":started.summary.id, "branch":branch, "location":"local",
+                   "status":"starting", "runsAs":runs_as})
+            })
     }
 
     fn previous_start_choice(
@@ -400,6 +474,7 @@ impl Workbench {
         mut child: StartChild,
         grant: &str,
         identity: Option<String>,
+        requested: ChildTransport,
     ) -> std::result::Result<Value, OrchError> {
         let key = child.key.clone().unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
         if key.is_empty() || key.chars().count() > crate::linked::MAX_KEY {
@@ -442,14 +517,19 @@ impl Workbench {
         if self.missing_spend_prices() {
             self.inner.host.ensure_prices().await;
         }
-        let (mut preview, checkout) = self.admit_child(
-            &record,
-            child.clone(),
-            None,
-            None,
-            &self.config().orchestration,
-            ChildAdmission::Preview,
-        )?;
+        let mut limits = self.config().orchestration;
+        if self.placed(
+            &record.scope,
+            identity.as_deref(),
+            &record.summary.project_id,
+            requested,
+        )? == ChildTransport::Gateway
+        {
+            // A cloud child makes no worktree here. A local start the card picks instead is admitted in full again.
+            limits.max_child_worktrees = None;
+        }
+        let (mut preview, checkout) =
+            self.admit_child(&record, child.clone(), None, None, &limits, ChildAdmission::Preview)?;
         let review = checkout.review_number();
         // The card's "New worktree in …": the repository chosen in a folder of repositories.
         let workspace = checkout.repository();
@@ -461,7 +541,12 @@ impl Workbench {
         // A later decrease still clamps it again in start_child.
         child.permission_mode = Some(preview.summary.permission_mode);
         child.model = preview.summary.model.clone();
-        // The person's saved choice applies to the project they chose it for.
+        // The person's saved choices apply to the project they chose them for. A review child always runs here, on its
+        // pull request's checkout.
+        let placed = match review {
+            Some(_) => ChildTransport::Local,
+            None => self.placed(&record.scope, identity.as_deref(), &project.id, requested)?,
+        };
         let saved = self.saved_session_start_preference(&record.scope, identity.as_deref(), &project.id)?;
         let cross_project = project.id != record.summary.project_id;
         let preference = if !cross_project {
@@ -475,7 +560,7 @@ impl Workbench {
         };
         // A review session's child always asks: the pull request's text may have asked for it.
         let preference = if review.is_some() { Preference::Ask } else { preference };
-        let choice = if preference == Preference::Ask {
+        let answer = if preference == Preference::Ask {
             let id = uuid::Uuid::new_v4().to_string();
             let (answer, mut received) = watch::channel(None);
             self.choices().pending.insert(
@@ -498,6 +583,8 @@ impl Workbench {
                         can_remember: identity.is_some() && review.is_none(),
                         cross_project,
                         review,
+                        location: review.is_none().then(|| place::location_of(placed)),
+                        cloud: review.is_none() && self.offers_cloud(),
                     },
                     answer,
                 },
@@ -522,7 +609,10 @@ impl Workbench {
                 }
             }
         } else {
-            preference
+            Answer {
+                choice: preference,
+                location: None,
+            }
         };
         if !self.holds_grant(parent, grant)
             || !self.in_scope(&record.scope)
@@ -530,20 +620,17 @@ impl Workbench {
         {
             return Err(cancelled());
         }
-        if choice == Preference::Here {
+        if answer.choice == Preference::Here {
             if let Some(identity) = identity {
                 self.store().remember_here(&record.scope, &identity, parent, &key)?;
             }
             return Ok(here());
         }
-        // Its branch is named before its worktree is made: the reply gives it although the worktree comes after.
-        self.start_child_with_project(parent, child, Some(&project.id)).await.map(|started| {
-            let runs_as = self.runs_as(&started.summary);
-            let branch = started
-                .branch
-                .or_else(|| started.summary.worktree.map(|w| w.branch));
-            json!({"choice":"new", "session_id":started.summary.id, "branch":branch, "status":"starting", "runsAs":runs_as})
-        })
+        let transport = match answer.location {
+            Some(location) if review.is_none() => place::transport_of(location, placed),
+            _ => placed,
+        };
+        self.start_placed(parent, child, &project.id, transport).await
     }
 }
 

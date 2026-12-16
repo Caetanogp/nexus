@@ -141,6 +141,7 @@ fn subsession_config(mode: &Mode, from_app: Option<nexus_workbench::Subsessions>
         watch_notice_limit: settings.watch_notice_limit,
         subsessions: settings.on,
         subsessions_first_start: settings.first_start,
+        subsessions_runs_on: settings.runs_on,
         cross_agent_off: settings.cross_agent_off,
         cross_project_on: settings.cross_project_on,
         subsession_agents: settings.agents,

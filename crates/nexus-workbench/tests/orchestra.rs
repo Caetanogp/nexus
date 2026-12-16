@@ -13,6 +13,8 @@ mod model_alias;
 mod read_session_result;
 #[path = "orchestra/session_choice.rs"]
 mod session_choice;
+#[path = "orchestra/session_place.rs"]
+mod session_place;
 use crate::support;
 
 #[cfg(unix)]

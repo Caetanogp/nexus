@@ -588,6 +588,8 @@ pub struct Config {
     /// `orchestration` column is not read.
     pub subsessions: bool,
     pub subsessions_first_start: session_choice::Preference,
+    /// Where a subsession runs in a project that saved no place of its own ([`Subsessions::runs_on`]).
+    pub subsessions_runs_on: session_choice::StartPlace,
     /// "Enable cross-agent subsessions" turned off ([`Subsessions::cross_agent_off`]): `start_session` and
     /// `schedule_session` refuse another agent than the caller's, on every route.
     pub cross_agent_off: bool,
@@ -657,6 +659,7 @@ impl Default for Config {
             inbox_nudge: false,
             subsessions: Subsessions::default().on,
             subsessions_first_start: Subsessions::default().first_start,
+            subsessions_runs_on: Subsessions::default().runs_on,
             cross_agent_off: Subsessions::default().cross_agent_off,
             cross_project_on: Subsessions::default().cross_project_on,
             subsession_agents: Subsessions::default().agents,

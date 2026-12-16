@@ -792,6 +792,8 @@ export interface AppActionRequest {
   detail: string;
 }
 export type SessionStartPreference = "ask" | "new" | "here";
+/** Where a subsession runs: this computer, the cloud, or where the agent asks. */
+export type SessionStartPlace = "local" | "cloud" | "agent";
 export interface SessionStartChoice {
   id: string;
   title: string;
@@ -803,6 +805,10 @@ export interface SessionStartChoice {
   permissionMode: PermissionMode;
   workspace: string;
   canRemember: boolean;
+  /** Where it runs unless the person picks the other place. Absent: no Runs on choice (an older host, a review). */
+  location?: "local" | "cloud";
+  /** Whether this host can start it in the cloud. */
+  cloud?: boolean;
 }
 
 /** Who wrote a `user` row other than the person: a linked session (its parent starting or messaging it). */
@@ -1716,7 +1722,24 @@ export interface Commands {
   wb_session_start_overrides: { args: { clear: boolean }; result: number };
   wb_session_start_preference: { args: { projectId: string }; result: SessionStartPreference };
   wb_session_start_preference_set: { args: { projectId: string; preference: SessionStartPreference }; result: SessionStartPreference };
-  wb_session_start_answer: { args: { threadId: string; requestId: string; choice: "new" | "here"; remember: boolean }; result: null };
+  /** Where a project's subsessions run: its own saved place, else Settings' choice. */
+  wb_session_start_place: { args: { projectId: string }; result: SessionStartPlace };
+  wb_session_start_place_set: { args: { projectId: string; place: SessionStartPlace }; result: SessionStartPlace };
+  /**
+   * The person's answer on a start card. `location` is the place picked there (left out: the card's own); `place` is
+   * saved for the project with `remember`. A card with no `location` takes neither.
+   */
+  wb_session_start_answer: {
+    args: {
+      threadId: string;
+      requestId: string;
+      choice: "new" | "here";
+      remember: boolean;
+      location?: "local" | "cloud";
+      place?: SessionStartPlace;
+    };
+    result: null;
+  };
   /**
    * The person's Undo on an agent's app action (`wb:app_action`): replays the change's undo steps once. Refused when
    * the undo is gone (used, expired after 30 minutes, or Nexus restarted).

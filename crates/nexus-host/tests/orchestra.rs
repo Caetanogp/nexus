@@ -54,6 +54,7 @@ async fn a_lead_on_the_host_starts_a_child_through_its_server_and_reads_its_resu
             "session-connection",
             "orchestration-controls",
             "session-start-choice",
+            "session-start-place",
             "project-clone",
             "project-dirs",
             "diff-sources",

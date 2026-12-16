@@ -785,6 +785,7 @@ impl CodeRunner {
             watch_notice_limit: settings.watch_notice_limit,
             subsessions: settings.subsessions_on(),
             subsessions_first_start: settings.subsessions().first_start,
+            subsessions_runs_on: settings.subsessions().runs_on,
             cross_agent_off: settings.subsessions().cross_agent_off,
             cross_project_on: settings.subsessions().cross_project_on,
             subsession_agents: settings.subsessions().agents,

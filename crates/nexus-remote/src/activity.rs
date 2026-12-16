@@ -9,7 +9,7 @@
 /// Calls that only read what the Code screen shows in the background (the sidebar, the new-session sheet): they get
 /// "asleep" from a sleeping machine instead of waking it. Anything else (opening or starting a session, sending,
 /// git) is the person using the machine, and wakes it first.
-pub const NO_WAKE: [&str; 12] = [
+pub const NO_WAKE: [&str; 13] = [
     "wb_overview",
     // The pull request watch's look at the branches a session pushed: it runs at every watch read.
     "wb_pushed_branches",
@@ -19,6 +19,7 @@ pub const NO_WAKE: [&str; 12] = [
     "wb_schedules",
     "wb_pull_requests",
     "wb_session_start_preference",
+    "wb_session_start_place",
     "wb_project_clone_progress",
     "wb_cloud_setup",
     "wb_mention_prs",

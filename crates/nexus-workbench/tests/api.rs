@@ -792,7 +792,7 @@ async fn overview_answers_as_the_code_page_reads_it() {
             "persistent": true,
             "agentSubscriptions": true,
             "executionIdentities": [],
-            "features": ["orchestration", "session-commands", "session-connection", "orchestration-controls", "session-start-choice", "project-clone", "project-dirs", "diff-sources", "project-files", "file-previews", "file-preview-pieces", "file-write", "inline-media", "project-pin-archive", "side-chats", "side-chats-read-only", "move-to-worktree"],
+            "features": ["orchestration", "session-commands", "session-connection", "orchestration-controls", "session-start-choice", "session-start-place", "project-clone", "project-dirs", "diff-sources", "project-files", "file-previews", "file-preview-pieces", "file-write", "inline-media", "project-pin-archive", "side-chats", "side-chats-read-only", "move-to-worktree"],
             // The fixture's Sandbox switch is off, and no agy has run.
             "runFacts": { "sandbox": false, "autoOffered": null },
         })
@@ -1279,6 +1279,11 @@ async fn every_shared_command_takes_the_contracts_arguments() {
         ("wb_session_start_preference", json!({ "projectId": p })),
         ("wb_session_start_overrides", json!({ "clear": false })),
         ("wb_project_orchestration_set", json!({ "projectId": p, "on": true })),
+        ("wb_session_start_place", json!({ "projectId": p })),
+        (
+            "wb_session_start_place_set",
+            json!({ "projectId": p, "place": "local" }),
+        ),
         (
             "wb_session_start_preference_set",
             json!({ "projectId": p, "preference": "ask" }),

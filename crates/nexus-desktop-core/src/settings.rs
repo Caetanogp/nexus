@@ -11,7 +11,7 @@ use nexus_client::config::{ManagedConfig, load_managed_config, managed_config_pa
 use crate::chat_width::ChatWidth;
 use crate::policy::{self, Policy};
 use nexus_workbench::event::SessionAgent;
-use nexus_workbench::session_choice::Preference;
+use nexus_workbench::session_choice::{Preference, StartPlace};
 use nexus_workbench::{Limits, SubsessionAgents, Subsessions, WatchNoticeLimit};
 use serde::{Deserialize, Serialize};
 
@@ -210,6 +210,10 @@ pub struct Settings {
     /// The default first-start choice for projects without a saved preference.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub subsessions_first_start: Option<Preference>,
+    /// "Where new sessions run" for projects without a saved place: this computer, the cloud, or where the agent asks
+    /// (the default).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subsessions_runs_on: Option<StartPlace>,
     /// The inverse of "Enable cross-agent subsessions" ([`Settings::cross_agent_subsessions_on`]): true, a subsession
     /// runs only its parent's agent, on every route. False by default, and written only when true, so a saved choice
     /// keeps its meaning.
@@ -928,6 +932,7 @@ impl Settings {
         Subsessions {
             on: self.subsessions_on(),
             first_start: self.subsessions_first_start.unwrap_or_default(),
+            runs_on: self.subsessions_runs_on.unwrap_or_default(),
             limits: self.linked_limits(),
             watch_notice_limit: self.watch_notice_limit,
             cross_agent_off: !self.cross_agent_subsessions_on(),
@@ -1505,6 +1510,7 @@ mod tests {
             Subsessions {
                 on: true,
                 first_start: Preference::Ask,
+                runs_on: StartPlace::Agent,
                 limits: older.linked_limits(),
                 watch_notice_limit: WatchNoticeLimit::default(),
                 cross_agent_off: false,

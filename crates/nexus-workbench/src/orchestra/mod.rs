@@ -411,6 +411,7 @@ impl Workbench {
             crate::connection::FEATURE.to_string(),
             CONTROLS_FEATURE.to_string(),
             crate::session_choice::FEATURE.to_string(),
+            crate::session_choice::PLACE_FEATURE.to_string(),
             crate::clone::FEATURE.to_string(),
             crate::dirs::FEATURE.to_string(),
             crate::diff_source::FEATURE.to_string(),

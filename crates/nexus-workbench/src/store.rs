@@ -186,6 +186,11 @@ create table if not exists session_start_preferences (
   scope text not null, identity text not null, project_id text not null, preference text not null,
   primary key (scope, identity, project_id)
 );
+-- Where a project's subsessions run, beside its saved preference (`session_choice::place::StartPlace`).
+create table if not exists session_start_places (
+  scope text not null, identity text not null, project_id text not null, place text not null,
+  primary key (scope, identity, project_id)
+);
 create table if not exists session_start_receipts (
   scope text not null, identity text not null, parent_id text not null, request_key text not null,
   primary key (scope, identity, parent_id, request_key)
@@ -1098,6 +1103,9 @@ impl Store {
             .execute("delete from session_start_preferences where project_id = ?1", [id])
             .map_err(sql)?;
         self.db
+            .execute("delete from session_start_places where project_id = ?1", [id])
+            .map_err(sql)?;
+        self.db
             .execute("delete from project_defaults where project_id = ?1", [id])
             .map_err(sql)?;
         self.forget_claude_trust(id)?;
@@ -1147,22 +1155,48 @@ impl Store {
             .map_err(sql)
     }
 
+    /// Counts, or clears, the projects with a saved preference or place of their own.
     pub(crate) fn start_preference_overrides(&self, scope: &str, identity: &str, clear: bool) -> Result<u32> {
         if clear {
-            self.db
-                .execute(
-                    "delete from session_start_preferences where scope=?1 and identity=?2",
-                    params![scope, identity],
-                )
-                .map_err(sql)?;
+            for table in ["session_start_preferences", "session_start_places"] {
+                self.db
+                    .execute(
+                        &format!("delete from {table} where scope=?1 and identity=?2"),
+                        params![scope, identity],
+                    )
+                    .map_err(sql)?;
+            }
         }
         self.db
             .query_row(
-                "select count(*) from session_start_preferences pref
-                 join projects on projects.id = pref.project_id where pref.scope=?1 and pref.identity=?2",
+                "select count(*) from projects where id in (
+                   select project_id from session_start_preferences where scope=?1 and identity=?2
+                   union select project_id from session_start_places where scope=?1 and identity=?2)",
                 params![scope, identity],
                 |row| row.get(0),
             )
+            .map_err(sql)
+    }
+
+    pub(crate) fn start_place(&self, scope: &str, identity: &str, project: &str) -> Result<Option<String>> {
+        self.db
+            .query_row(
+                "select place from session_start_places where scope=?1 and identity=?2 and project_id=?3",
+                params![scope, identity, project],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(sql)
+    }
+
+    pub(crate) fn set_start_place(&self, scope: &str, identity: &str, project: &str, place: &str) -> Result<()> {
+        self.db
+            .execute(
+                "insert into session_start_places (scope, identity, project_id, place) values (?1,?2,?3,?4)
+                 on conflict(scope,identity,project_id) do update set place=excluded.place",
+                params![scope, identity, project, place],
+            )
+            .map(|_| ())
             .map_err(sql)
     }
 

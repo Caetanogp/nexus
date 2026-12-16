@@ -49,6 +49,8 @@ fn start_choice(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) {
             can_remember: true,
             cross_project: false,
             review: None,
+            location: None,
+            cloud: false,
         })
     });
     dirty(cx);

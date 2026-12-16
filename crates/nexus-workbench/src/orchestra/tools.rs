@@ -94,7 +94,9 @@ const LOCATION: &str = "Where the subsession runs. auto: the project's Runs on d
                         unless the task needs a place. cloud: a cloud machine of its own, on the project's GitHub \
                         repository. Pick it for long or parallel work, or work that must go on while this computer \
                         sleeps. It works on the pushed branch, not on this computer's files. local: a worktree on \
-                        this computer. Pick it for work on uncommitted files, local tools or local services.";
+                        this computer. Pick it for work on uncommitted files, local tools or local services. It is a \
+                        request: the person confirms the place, or saved where subsessions run, and the answer's \
+                        location says where it runs.";
 
 const PERSON_TURNS: &str =
     "Turns the person starts in a subsession stay there, and the subsession can send news with report_to_parent.";
@@ -614,8 +616,15 @@ pub(crate) fn result(answer: Result<Value, OrchError>) -> Value {
         Err(OrchError {
             gateway_code: Some(code),
             message,
+            location,
             ..
-        }) => text_result(json!({"code": code, "message": message}).to_string(), true),
+        }) => {
+            let mut body = json!({"code": code, "message": message});
+            if let Some(location) = location {
+                body["location"] = json!(location);
+            }
+            text_result(body.to_string(), true)
+        }
         Err(error) => text_result(json!(error).to_string(), true),
     }
 }

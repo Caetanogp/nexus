@@ -236,6 +236,8 @@ pub const COMMANDS: &[&str] = &[
     "wb_session_start_overrides",
     "wb_project_orchestration_set",
     "wb_session_start_preference_set",
+    "wb_session_start_place",
+    "wb_session_start_place_set",
     "wb_session_start_answer",
     "wb_app_action_undo",
     "wb_app_action_answer",
@@ -1396,6 +1398,20 @@ impl Api {
                 let a: Args = args_of(name, args)?;
                 json(self.wb.set_session_start_preference(&a.project_id, a.preference))
             }
+            "wb_session_start_place" => {
+                let a: ProjectArg = args_of(name, args)?;
+                json(self.wb.session_start_place(&a.project_id))
+            }
+            "wb_session_start_place_set" => {
+                #[derive(Deserialize)]
+                #[serde(rename_all = "camelCase")]
+                struct Args {
+                    project_id: String,
+                    place: crate::session_choice::StartPlace,
+                }
+                let a: Args = args_of(name, args)?;
+                json(self.wb.set_session_start_place(&a.project_id, a.place))
+            }
             "wb_session_start_answer" => {
                 #[derive(Deserialize)]
                 #[serde(rename_all = "camelCase")]
@@ -1405,12 +1421,22 @@ impl Api {
                     choice: crate::session_choice::Preference,
                     #[serde(default)]
                     remember: bool,
+                    /// The place picked on the card: `local` or `cloud`.
+                    #[serde(default)]
+                    location: Option<crate::linked::cloud::Location>,
+                    /// The place saved with `remember`.
+                    #[serde(default)]
+                    place: Option<crate::session_choice::StartPlace>,
                 }
                 let a: Args = args_of(name, args)?;
-                json(
-                    self.wb
-                        .answer_session_start(&a.thread_id, &a.request_id, a.choice, a.remember),
-                )
+                json(self.wb.answer_session_start_at(
+                    &a.thread_id,
+                    &a.request_id,
+                    a.choice,
+                    a.remember,
+                    a.location,
+                    a.place,
+                ))
             }
             "wb_app_action_undo" => {
                 #[derive(Deserialize)]

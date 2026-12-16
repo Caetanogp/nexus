@@ -1608,6 +1608,8 @@ mod tests {
                 can_remember: false,
                 cross_project: false,
                 review: None,
+                location: None,
+                cloud: false,
             }],
             ..LiveFields::default()
         };
