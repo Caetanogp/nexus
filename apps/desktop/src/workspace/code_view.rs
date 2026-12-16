@@ -1196,18 +1196,27 @@ impl Workspace {
                 call_id,
                 name,
                 summary,
+                call,
                 error: Some(error),
                 ..
-            }) => column.pt(top).child(self.render_failed_tool(
-                ix,
-                call_id,
-                name,
-                summary,
-                error,
-                view.open_errors.contains(call_id),
-                palette,
-                cx,
-            )),
+            }) => {
+                // A refused cloud start reads "Couldn't start", and opens to Gateway's reason, not its JSON.
+                let refused = match crate::code::cloud_start(name, call) {
+                    Some(crate::code::CloudStart::Refused(reason)) => Some(reason),
+                    _ => None,
+                };
+                column.pt(top).child(self.render_failed_tool(
+                    ix,
+                    call_id,
+                    name,
+                    summary,
+                    refused.as_deref().unwrap_or(error),
+                    refused.is_some(),
+                    view.open_errors.contains(call_id),
+                    palette,
+                    cx,
+                ))
+            }
             Some(Block::Page { page_id, title, .. }) => {
                 column.child(self.render_code_page(ix, page_id, title.as_deref(), palette, cx))
             }
@@ -2048,6 +2057,7 @@ impl Workspace {
         name: &str,
         summary: &str,
         error: &str,
+        couldnt_start: bool,
         open: bool,
         palette: Palette,
         cx: &mut Context<Self>,
@@ -2067,6 +2077,7 @@ impl Workspace {
                 error,
                 open,
                 marks,
+                couldnt_start,
             },
             palette,
             cx.listener(move |this, _, _, cx| {

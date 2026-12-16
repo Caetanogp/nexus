@@ -74,21 +74,64 @@ pub fn card_state(status: Option<Status>, asks: bool, result: Option<ResultStatu
     }
 }
 
+/// What a cloud child's card says until the child answers (board W2 of the cloud subsessions design page).
+pub const CLOUD_STARTING: &str = "Starting in the cloud";
+
+/// The word on the row of a cloud start that was refused; opening the row shows why.
+pub const COULDNT_START: &str = "Couldn't start";
+
+/// Where a subsession runs, as its card tells it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Place {
+    /// A worktree on a computer this app reads.
+    Local,
+    /// A cloud machine that nothing here has read yet: it starts.
+    CloudStarting,
+    /// A cloud machine that answered: the child runs or ran there.
+    Cloud,
+}
+
+/// A child's place: `cloud` from its start's answer (`code::cloud_start`); `read`: its session or a result of its is
+/// known here.
+pub fn place(cloud: bool, read: bool) -> Place {
+    match (cloud, read) {
+        (false, _) => Place::Local,
+        (true, false) => Place::CloudStarting,
+        (true, true) => Place::Cloud,
+    }
+}
+
 /// The line under a live card's head: what the child does now ("Running cargo test -p checkout"), what it asks, or
-/// that it starts. None on a finished card, whose result says how it went.
-pub fn step_line(state: CardState, doing: Option<&str>, asks: Option<&str>) -> Option<String> {
+/// that it starts. None on a finished card, whose result says how it went, and on a cloud child whose log this app
+/// does not read.
+pub fn step_line(state: CardState, doing: Option<&str>, asks: Option<&str>, place: Place) -> Option<String> {
     match state {
         CardState::Needs => Some(asks.unwrap_or("Waiting on you, in its session").to_string()),
-        CardState::Running => Some(match doing.map(str::trim).filter(|line| !line.is_empty()) {
+        CardState::Running => match doing.map(str::trim).filter(|line| !line.is_empty()) {
             // The fold's "Run <command>" reads as what is happening now.
-            Some(line) => match line.strip_prefix("Run ") {
+            Some(line) => Some(match line.strip_prefix("Run ") {
                 Some(command) => format!("Running {command}"),
                 None => line.to_string(),
+            }),
+            None => match place {
+                Place::Local => Some("Starting…".to_string()),
+                Place::CloudStarting => Some(CLOUD_STARTING.to_string()),
+                Place::Cloud => None,
             },
-            None => "Starting…".to_string(),
-        }),
+        },
         _ => None,
     }
+}
+
+/// The shimmering words at the right end of a card's head: "Starting in the cloud" while a cloud child starts.
+pub fn head_note(state: CardState, place: Place) -> Option<&'static str> {
+    (state == CardState::Running && place == Place::CloudStarting).then_some(CLOUD_STARTING)
+}
+
+/// Whether a card's head leads with the cloud mark in place of its state mark: a cloud child that starts, works or is
+/// done. A child that needs the person, failed or stopped keeps its state mark.
+pub fn cloud_mark(state: CardState, place: Place) -> bool {
+    place != Place::Local && matches!(state, CardState::Running | CardState::Completed)
 }
 
 /// The card's time: how long it has run so far, or how long it ran. `created`, `updated` and `now` in ms.

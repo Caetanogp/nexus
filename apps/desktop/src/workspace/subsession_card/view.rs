@@ -94,7 +94,19 @@ fn head(card: &Card, ix: usize, child: &str, palette: Palette, cx: &mut Context<
         .text_size(px(13.5))
         .cursor_pointer()
         .hover(|style| style.bg(palette.hover))
-        .child(super::super::crew_line::mark_view(card.state.mark(), palette))
+        .child(if card.cloud {
+            // A cloud child leads with the cloud mark (board W2); its state is the words at the right end.
+            div()
+                .size(px(16.))
+                .flex_none()
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(Icon::new(Lucide::Cloud).size(px(14.)).text_color(palette.icon))
+                .into_any_element()
+        } else {
+            super::super::crew_line::mark_view(card.state.mark(), palette)
+        })
         .child(
             div()
                 .min_w(px(0.))
@@ -148,6 +160,15 @@ fn head(card: &Card, ix: usize, child: &str, palette: Palette, cx: &mut Context<
                     palette.text_2()
                 })
                 .child(word)
+        }))
+        // Open, the step line under the head says it instead.
+        .children(card.note.filter(|_| card.open.is_none()).map(|note| {
+            div().flex_none().text_size(px(12.5)).child(crate::motion::shimmer(
+                SharedString::from(format!("subsession-note-{ix}")),
+                note.to_string(),
+                palette.text_2(),
+                palette.foreground,
+            ))
         }))
         .children(card.time.clone().map(|time| faint(time, palette)))
         .child(super::super::disclosure(

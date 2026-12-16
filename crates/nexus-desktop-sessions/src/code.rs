@@ -172,6 +172,58 @@ pub fn started_subsession(tool: &str, text: &str, failed: bool) -> Option<String
     (!id.is_empty()).then(|| id.to_owned())
 }
 
+/// A `start_session` call that put its subsession in the cloud, as the parent's transcript tells it (board W2 of the
+/// cloud subsessions design page).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CloudStart {
+    /// Gateway took it (`"location": "cloud"` in the answer): the child starts on a machine of its own.
+    Starting,
+    /// The start was refused, with this reason. The call failed, so the parent's agent never waits on a child.
+    Refused(String),
+}
+
+/// The codes only Gateway gives a refused start (`OrchError::gateway_code`): the tree's limits and its parent.
+const GATEWAY_START_CODES: [&str; 3] = ["depth_limit", "fan_out_limit", "invalid_started_by"];
+
+/// Whether `call` (a `tool` call with its result in) started a cloud subsession, or tried and was refused. A refusal
+/// counts as a cloud one when the agent asked for the cloud (`location` in the input), the error names the cloud
+/// (`location` in the error) or Gateway refused it. None for a local child.
+pub fn cloud_start(tool: &str, call: &ToolCall) -> Option<CloudStart> {
+    if !matches!(tool, "start_session" | "mcp__nexus_app__start_session") {
+        return None;
+    }
+    let output = call.output.as_ref()?;
+    let text = output.text.trim();
+    let answer: Option<Value> = match (text.find('{'), text.rfind('}')) {
+        (Some(start), Some(end)) if start < end => serde_json::from_str(&text[start..=end]).ok(),
+        _ => None,
+    };
+    let field = |name: &str| {
+        answer
+            .as_ref()
+            .and_then(|answer| answer.get(name))
+            .and_then(Value::as_str)
+    };
+    if !output.error {
+        let started = started_subsession(tool, &output.text, false).is_some();
+        return (started && field("location") == Some("cloud")).then_some(CloudStart::Starting);
+    }
+    let asked = call.input.get("location").and_then(Value::as_str) == Some("cloud");
+    // The error names the place a refused start was to run in, such as Cloud picked on the start card.
+    let placed = field("location") == Some("cloud");
+    let gateway = field("code").is_some_and(|code| GATEWAY_START_CODES.contains(&code));
+    if !asked && !placed && !gateway {
+        return None;
+    }
+    // Claude Code wraps its own refusals in a tag, as the failed row strips it.
+    let bare = text
+        .strip_prefix("<tool_use_error>")
+        .and_then(|inner| inner.strip_suffix("</tool_use_error>"))
+        .unwrap_or(text);
+    let reason = field("message").unwrap_or(bare).trim();
+    Some(CloudStart::Refused(reason.to_owned()))
+}
+
 /// The todos in a TodoWrite's input (`timeline.ts` `parseTodos`); anything malformed is skipped.
 pub fn parse_todos(input: &Value) -> Vec<Todo> {
     let Some(list) = input.get("todos").and_then(Value::as_array) else {
@@ -3355,5 +3407,60 @@ mod handoff_tests {
         assert_eq!(started_subsession(tool, new, true), None, "a refusal keeps its row");
         assert_eq!(started_subsession("mcp__nexus_app__handoff_session", new, false), None);
         assert_eq!(started_subsession(tool, "not json", false), None);
+    }
+
+    #[test]
+    fn a_cloud_start_reads_its_location_and_a_refusal_its_reason() {
+        use super::{CloudStart, ToolCall, ToolOutput, cloud_start};
+        use serde_json::json;
+        let tool = "mcp__nexus_app__start_session";
+        let call = |location: Option<&str>, text: &str, error: bool| ToolCall {
+            id: "c1".into(),
+            input: match location {
+                Some(location) => json!({"prompt": "Run the e2e suite", "location": location}),
+                None => json!({"prompt": "Run the e2e suite"}),
+            },
+            output: Some(ToolOutput {
+                text: text.into(),
+                error,
+                ..ToolOutput::default()
+            }),
+        };
+        let cloud = r#"{"choice":"new","session_id":"cs_1","location":"cloud","status":"starting","next":"wait"}"#;
+        let local =
+            r#"{"choice":"new","session_id":"t_1","branch":"nexus/e2e","location":"local","status":"starting"}"#;
+        assert_eq!(cloud_start(tool, &call(None, cloud, false)), Some(CloudStart::Starting));
+        // The person may pick This computer on the card for a cloud request: the answer says where it went.
+        assert_eq!(cloud_start(tool, &call(Some("cloud"), local, false)), None);
+        let refused = r#"{"code":"fan_out_limit","message":"This session can't start more subsessions."}"#;
+        assert_eq!(
+            cloud_start(tool, &call(None, refused, true)),
+            Some(CloudStart::Refused("This session can't start more subsessions.".into())),
+            "Gateway's own code marks a cloud refusal"
+        );
+        let failed = r#"{"code":"failed","message":"This computer can't start a cloud subsession."}"#;
+        assert_eq!(
+            cloud_start(tool, &call(Some("cloud"), failed, true)),
+            Some(CloudStart::Refused(
+                "This computer can't start a cloud subsession.".into()
+            ))
+        );
+        // The agent asked for this computer and the person picked Cloud on the start card: the error names the place.
+        let picked = r#"{"code":"failed","message":"Cloud machines are having trouble right now.","location":"cloud"}"#;
+        assert_eq!(
+            cloud_start(tool, &call(Some("local"), picked, true)),
+            Some(CloudStart::Refused(
+                "Cloud machines are having trouble right now.".into()
+            ))
+        );
+        assert_eq!(
+            cloud_start(tool, &call(Some("local"), failed, true)),
+            None,
+            "a local refusal keeps its row"
+        );
+        assert_eq!(
+            cloud_start("mcp__nexus_app__handoff_session", &call(None, cloud, false)),
+            None
+        );
     }
 }

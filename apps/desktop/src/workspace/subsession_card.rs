@@ -89,6 +89,7 @@ fn card(ws: &Workspace, cards: &Cards, child: &str, now: i64) -> Card {
         branch: branch.is_some() && !session.is_some_and(|session| session.review),
     };
     let (created, updated) = session.map_or((0, 0), |session| (session.created_at, session.updated_at));
+    let place = rules::place(cards.cloud.contains(child), session.is_some() || result.is_some());
     Card {
         title: session
             .map(|session| session.title.clone())
@@ -102,10 +103,13 @@ fn card(ws: &Workspace, cards: &Cards, child: &str, now: i64) -> Card {
             .and_then(|session| session.model.as_deref())
             .map(crate::code::model_label),
         state,
+        cloud: rules::cloud_mark(state, place),
+        note: rules::head_note(state, place),
         step: rules::step_line(
             state,
             live.and_then(|live| live.doing.as_deref()),
             ask.map(|ask| ask.line.as_str()),
+            place,
         ),
         time: rules::time_label(state, created, updated, now),
         branch: rules::branch_line(branch.as_deref(), base.as_deref(), finished),

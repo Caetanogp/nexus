@@ -64,26 +64,68 @@ fn a_child_messaged_again_runs_again_on_the_same_card() {
 
 #[test]
 fn the_step_line_says_what_runs_what_it_asks_or_nothing_once_done() {
+    let local = Place::Local;
     assert_eq!(
-        step_line(CardState::Running, Some("Run cargo test -p checkout"), None).as_deref(),
+        step_line(CardState::Running, Some("Run cargo test -p checkout"), None, local).as_deref(),
         Some("Running cargo test -p checkout")
     );
     assert_eq!(
-        step_line(CardState::Running, Some("Edit src/tax.rs"), None).as_deref(),
+        step_line(CardState::Running, Some("Edit src/tax.rs"), None, local).as_deref(),
         Some("Edit src/tax.rs")
     );
-    assert_eq!(step_line(CardState::Running, None, None).as_deref(), Some("Starting…"));
     assert_eq!(
-        step_line(CardState::Needs, Some("Run x"), Some("Asks to run pnpm db:migrate")).as_deref(),
+        step_line(CardState::Running, None, None, local).as_deref(),
+        Some("Starting…")
+    );
+    assert_eq!(
+        step_line(
+            CardState::Needs,
+            Some("Run x"),
+            Some("Asks to run pnpm db:migrate"),
+            local
+        )
+        .as_deref(),
         Some("Asks to run pnpm db:migrate")
     );
     assert_eq!(
-        step_line(CardState::Needs, None, None).as_deref(),
+        step_line(CardState::Needs, None, None, local).as_deref(),
         Some("Waiting on you, in its session")
     );
     for state in [CardState::Completed, CardState::Failed, CardState::Stopped] {
-        assert_eq!(step_line(state, Some("Run x"), None), None);
+        assert_eq!(step_line(state, Some("Run x"), None, local), None);
     }
+}
+
+#[test]
+fn a_local_child_keeps_todays_words_and_state_mark() {
+    let local = place(false, false);
+    assert_eq!(local, Place::Local);
+    assert_eq!(head_note(CardState::Running, local), None);
+    assert!(!cloud_mark(CardState::Running, local));
+    assert!(!cloud_mark(CardState::Completed, local));
+}
+
+#[test]
+fn a_cloud_child_says_it_starts_in_the_cloud_until_it_answers() {
+    // Just started: nothing here has read its session or a result yet.
+    let starting = place(true, false);
+    assert_eq!(starting, Place::CloudStarting);
+    assert_eq!(card_state(None, false, None), CardState::Running);
+    assert_eq!(
+        step_line(CardState::Running, None, None, starting).as_deref(),
+        Some(CLOUD_STARTING)
+    );
+    assert_eq!(head_note(CardState::Running, starting), Some("Starting in the cloud"));
+    assert!(cloud_mark(CardState::Running, starting));
+    // It answered: no starting words, and no guessed step for a log this app does not read.
+    let answered = place(true, true);
+    assert_eq!(head_note(CardState::Running, answered), None);
+    assert_eq!(step_line(CardState::Running, None, None, answered), None);
+    assert!(cloud_mark(CardState::Completed, answered));
+    // A failed cloud child ends failed, with the failed mark: never left starting.
+    assert_eq!(card_state(None, false, Some(ResultStatus::Failed)), CardState::Failed);
+    assert_eq!(head_note(CardState::Failed, starting), None);
+    assert!(!cloud_mark(CardState::Failed, answered));
 }
 
 #[test]
