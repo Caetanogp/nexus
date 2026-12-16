@@ -292,6 +292,7 @@ fn a_new_cloud_session_has_its_row_before_gateway_made_its_machine(cx: &mut Test
             draft: draft.clone(),
             start,
             home: None,
+            since: std::time::Instant::now(),
             failed: None,
         });
         workspace.view = View::Code(view);

@@ -2306,14 +2306,17 @@ impl Workspace {
             };
             tail.push(self.render_asleep_note(note, palette, cx));
         }
-        if !pending && view.loaded && view.blocks.is_empty() {
-            tail.push(
+        // One whose agent works, or with a message on its way, is not empty: its transcript is still to come.
+        if !pending && view.loaded && view.blocks.is_empty() && !self.code_running() {
+            tail.push(if self.cloud_delivering(&view.id) {
+                self.render_asleep_note(super::cloud_view::AsleepNote::Opening, palette, cx)
+            } else {
                 div()
                     .text_sm()
                     .text_color(palette.faint)
                     .child("Nothing in this session yet")
-                    .into_any_element(),
-            );
+                    .into_any_element()
+            });
         }
         // The answer the agent is still writing, until its text event lands.
         if let Some((_, text)) = &view.streamed {

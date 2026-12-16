@@ -725,6 +725,7 @@ impl Workspace {
             draft: draft.clone(),
             start: start.clone(),
             home,
+            since: std::time::Instant::now(),
             failed: None,
         });
         // The notes the session gets, read-only: read again at each start, so Try again sends what is true now.
