@@ -361,6 +361,12 @@ impl Workspace {
                 self.settings
                     .shell
                     .fields
+                    .field("pin-prompt", self.render_pin_prompt(palette, cx), None, cx),
+            )
+            .child(
+                self.settings
+                    .shell
+                    .fields
                     .field("show-replies", self.render_show_replies(palette, cx), None, cx),
             )
             .child(self.render_chat_width(palette, cx))
@@ -649,6 +655,42 @@ impl Workspace {
             );
         v_flex().child(row).children(
             self.row_failure("minimal-composer")
+                .map(|why| error_line(why, palette).mt(px(6.))),
+        )
+    }
+
+    /// Pin the prompt while scrolling: scrolled up in a session, the prompt the visible part answers stays at the top
+    /// (`code_scrollback.rs`). Off until turned on. Kept on this computer.
+    fn render_pin_prompt(&self, palette: Palette, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let on = crate::paths::pin_prompt();
+        let row = h_flex()
+            .pt(px(14.))
+            .gap(px(16.))
+            .child(
+                v_flex()
+                    .flex_1()
+                    .min_w(px(0.))
+                    .gap(px(2.))
+                    .child(div().text_size(px(13.)).child(tr("Pin the prompt while scrolling")))
+                    .child(note(
+                        tr("Scrolled up in a session, the message being answered stays at the top. Click it to go back to it."),
+                        palette,
+                    )),
+            )
+            .children(self.row_status_tag("pin-prompt", palette))
+            .child(
+                ui::switch("settings-pin-prompt", on, false, palette).on_click(cx.listener(move |this, _, _, cx| {
+                    let status = match crate::paths::save_pin_prompt(!on) {
+                        Ok(()) => RowStatus::Saved(std::time::Instant::now()),
+                        Err(error) => RowStatus::Failed(format!("{} {error}", tr("Not changed.")).into()),
+                    };
+                    this.set_row_status("pin-prompt", status, cx);
+                    // The transcript draws in a view of its own, in every window.
+                    cx.refresh_windows();
+                })),
+            );
+        v_flex().child(row).children(
+            self.row_failure("pin-prompt")
                 .map(|why| error_line(why, palette).mt(px(6.))),
         )
     }

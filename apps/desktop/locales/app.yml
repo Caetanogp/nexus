@@ -987,6 +987,12 @@ _version: 2
 "One line to type in, with the project, model and usage under it. Off: the classic box with its toolbar.":
   es: "Una línea para escribir, con el proyecto, el modelo y el uso debajo. Desactivado: el cuadro clásico con su barra de herramientas."
   pt-BR: "Uma linha para digitar, com o projeto, o modelo e o uso abaixo. Desativado: a caixa clássica com sua barra de ferramentas."
+"Pin the prompt while scrolling":
+  es: "Fijar el mensaje al desplazarse"
+  pt-BR: "Fixar a mensagem ao rolar"
+"Scrolled up in a session, the message being answered stays at the top. Click it to go back to it.":
+  es: "Al subir en una sesión, el mensaje que se está respondiendo queda arriba. Haz clic en él para volver a él."
+  pt-BR: "Ao rolar para cima em uma sessão, a mensagem que está sendo respondida fica no topo. Clique nela para voltar a ela."
 "Waiting for the machine":
   es: "Esperando la máquina"
   pt-BR: "Aguardando a máquina"

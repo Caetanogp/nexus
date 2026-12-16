@@ -841,6 +841,9 @@ impl Workspace {
         let away = view.loaded && !view.list.is_following_tail();
         let foot = super::foot_fade::foot(&crate::frost::Look::now(&palette), self.ide_active());
         let unseen = view.scrollback.unseen();
+        // The prompt the visible part answers, once it scrolled up out of view (`code_scrollback.rs`).
+        let pinned = super::code_scrollback::pinned_prompt(view);
+        let column = self.column_width();
         div()
             .relative()
             .flex_1()
@@ -860,6 +863,14 @@ impl Workspace {
             )
             .child(transcript::top_fade(palette))
             .child(layer(foot, Layer::Over))
+            .when_some(pinned, |area, (ix, line)| {
+                let pin = super::code_scrollback::render_pinned(line, palette)
+                    .on_click(cx.listener(move |this, _, _, cx| this.move_code(|view| view.go_prompt(ix), cx)));
+                area.child(super::code_scrollback::pinned_row(
+                    motion::fade_in(pin, "code-pinned-in"),
+                    column,
+                ))
+            })
             .when(view.nav.loading_top(), |area| {
                 area.child(super::code_nav::loading_earlier(palette))
             })

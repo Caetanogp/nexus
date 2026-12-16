@@ -106,6 +106,13 @@ pub const KEYS: &[Key] = &[
         custom: &[],
     },
     Key {
+        id: "pin-prompt",
+        summary: "Scrolled up in a session, keep the message being answered at the top.",
+        scope: Scope::Device,
+        kind: Kind::Bool,
+        custom: &[],
+    },
+    Key {
         id: "notifications",
         summary: "Notify on this computer when a session needs the person.",
         scope: Scope::Device,

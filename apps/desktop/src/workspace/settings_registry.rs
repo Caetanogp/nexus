@@ -727,6 +727,13 @@ impl Dest {
                         S::Appearance,
                     ),
                     field(
+                        "Pin the prompt while scrolling",
+                        "Scrolled up in a session, the message being answered stays at the top. Click it to go back to it.",
+                        "pin-prompt",
+                        &["pinned", "sticky", "floating", "last message", "scroll", "transcript"],
+                        S::Appearance,
+                    ),
+                    field(
                         "Notifications",
                         "Get an alert when a session needs your attention.",
                         "notifications",
@@ -1699,6 +1706,7 @@ mod tests {
         "commit-co-author",
         "watch-notice-limit",
         "minimal-composer",
+        "pin-prompt",
         "import-setup",
         "browse",
     ];

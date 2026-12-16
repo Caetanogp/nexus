@@ -831,6 +831,54 @@ thread_local! {
 /// `minimal_composer`'s value in memory, in `AGENT_LOGOS`'s states.
 static MINIMAL_COMPOSER: AtomicU8 = AtomicU8::new(LOGOS_UNREAD);
 
+/// Settings › Appearance's "Pin the prompt while scrolling" (`pinPrompt`): scrolled up in a session, the prompt the
+/// visible part answers stays at the top of the transcript (`code_scrollback.rs`). Off by default; on keeps `true`.
+/// The transcript reads it while it draws, so the value is kept in memory, as `agent_logos`'s.
+pub fn pin_prompt() -> bool {
+    #[cfg(any(test, feature = "test-support"))]
+    if let Some(on) = PIN_PROMPT_HERE.with(std::cell::Cell::get) {
+        return on;
+    }
+    match PIN_PROMPT.load(Ordering::Relaxed) {
+        LOGOS_ON => true,
+        LOGOS_OFF => false,
+        _ => {
+            let on = stored_setting("pinPrompt")
+                .and_then(|value| value.as_bool())
+                .unwrap_or(false);
+            PIN_PROMPT.store(if on { LOGOS_ON } else { LOGOS_OFF }, Ordering::Relaxed);
+            on
+        }
+    }
+}
+
+pub fn save_pin_prompt(on: bool) -> Result<(), String> {
+    try_update_app_settings(|stored| {
+        if on {
+            stored.insert("pinPrompt".into(), Value::Bool(true));
+        } else {
+            stored.remove("pinPrompt");
+        }
+    })?;
+    PIN_PROMPT.store(if on { LOGOS_ON } else { LOGOS_OFF }, Ordering::Relaxed);
+    Ok(())
+}
+
+/// Tests turn the pin on or off in memory only, for their own thread, as `set_minimal_composer_in_memory` does.
+#[cfg(any(test, feature = "test-support"))]
+pub fn set_pin_prompt_in_memory(on: bool) {
+    PIN_PROMPT_HERE.with(|here| here.set(Some(on)));
+}
+
+#[cfg(any(test, feature = "test-support"))]
+thread_local! {
+    /// The pin a test picked on this thread (`set_pin_prompt_in_memory`).
+    static PIN_PROMPT_HERE: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+}
+
+/// `pin_prompt`'s value in memory, in `AGENT_LOGOS`'s states.
+static PIN_PROMPT: AtomicU8 = AtomicU8::new(LOGOS_UNREAD);
+
 /// Where the clones of each machine go: `cloneParent.<machine>`, `""` for this computer. The Nexus app keeps the
 /// same map in its window's local storage (`clone.ts`, `nexus.wb.cloneParent`), which no other process reads.
 const CLONE_PARENT: &str = "cloneParent";
