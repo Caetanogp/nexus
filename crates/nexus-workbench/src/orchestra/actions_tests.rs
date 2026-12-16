@@ -133,7 +133,7 @@ fn bench() -> Bench {
 impl Bench {
     async fn call(&self, caller: &str, name: &str, args: Value) -> (bool, Value) {
         let args: Map<String, Value> = args.as_object().cloned().unwrap_or_default();
-        let answer = call(&self.workbench, caller, name, &args)
+        let answer = call(&self.workbench, caller, None, name, &args)
             .await
             .expect("one of the tools");
         let text = answer["content"][0]["text"].as_str().expect("text");
@@ -473,7 +473,7 @@ async fn find_lists_matches_and_do_refuses_an_unknown_id() {
     assert!(failed);
     assert_eq!(answer["code"], "bad_input");
     assert!(
-        call(&bench.workbench, "lead", "start_session", &Map::new())
+        call(&bench.workbench, "lead", None, "start_session", &Map::new())
             .await
             .is_none()
     );

@@ -7,6 +7,7 @@
 //! second toolset here later.
 
 pub mod actions;
+pub(crate) use actions::redact_arguments;
 pub mod grant;
 pub mod handed_subsessions;
 pub mod http;

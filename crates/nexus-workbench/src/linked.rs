@@ -1370,7 +1370,7 @@ impl Workbench {
     }
 
     /// The mode the session runs in: the lower of the saved one and one its agent has not answered yet.
-    fn mode_in_force(&self, record: &ThreadRecord) -> PermissionMode {
+    pub(crate) fn mode_in_force(&self, record: &ThreadRecord) -> PermissionMode {
         let saved = record.summary.permission_mode;
         match self.pending(&record.summary.id).and_then(|p| p.permission_mode) {
             Some(pending) => saved.lower(pending),

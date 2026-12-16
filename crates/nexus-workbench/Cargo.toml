@@ -46,6 +46,7 @@ grok = ["nexus-agents/grok"]
 memory-mcp = ["nexus-client/mcp"]
 
 [dependencies]
+nexus-importers = { path = "../nexus-importers" }
 nexus-credentials.workspace = true
 base64 = "=0.22.1"
 # The same URL parser/version the native browser uses.

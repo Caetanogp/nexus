@@ -11,6 +11,8 @@ const ALLOWED: &[&str] = &[
     "nexus-cli",
     "nexus-client",
     "nexus-credentials",
+    // Parses local setup files and MCP proposals. MIT, with no Nexus dependencies.
+    "nexus-importers",
     // The device link's wire (handshake, framing, transports): client code with no Nexus dependencies.
     "nexus-link",
     "nexus-local-agents",
