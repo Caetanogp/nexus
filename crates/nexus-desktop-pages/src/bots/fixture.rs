@@ -20,6 +20,8 @@ pub const MESSAGES: &str = "/v1/bots/bot_a/sessions/bss_1/messages";
 #[derive(Default)]
 pub struct Gateway {
     answers: RefCell<HashMap<String, Value>>,
+    /// Paths Gateway refuses, with the status.
+    refused: RefCell<HashMap<String, u16>>,
     pub sent: RefCell<Vec<(Verb, String, Option<Value>)>>,
 }
 
@@ -28,14 +30,35 @@ impl Gateway {
         self.answers.borrow_mut().insert(path.into(), answer);
     }
 
+    /// Gateway answers `path` with `status`, as it does a session the person may not read.
+    pub fn refuse(&self, path: &str, status: u16) {
+        self.refused.borrow_mut().insert(path.into(), status);
+    }
+
+    /// The paths asked for, in order.
+    pub fn paths(&self) -> Vec<String> {
+        self.sent.borrow().iter().map(|(_, path, _)| path.clone()).collect()
+    }
+
     pub fn unset(&self, path: &str) {
         self.answers.borrow_mut().remove(path);
     }
 
     fn request(&self, verb: Verb, path: String, body: Option<Value>) -> DetailedRequest {
         let answer = self.answers.borrow().get(&path).cloned();
+        let refused = self.refused.borrow().get(&path).copied();
         self.sent.borrow_mut().push((verb, path, body));
         Box::pin(async move {
+            if let Some(status) = refused {
+                return Err(nexus_client::error::CoreError {
+                    status,
+                    message: "Not found.".into(),
+                    code: None,
+                    interval: None,
+                    details: None,
+                }
+                .into());
+            }
             answer.ok_or_else(|| nexus_client::error::Transport::Other("The message did not go.".into()).into())
         })
     }

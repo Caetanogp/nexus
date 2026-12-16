@@ -459,6 +459,8 @@ mod edit;
 /// The chat tests share this file's fake Gateway.
 #[path = "bots_chat_tests.rs"]
 mod chat;
+#[path = "bots_runs_tests.rs"]
+mod runs;
 
 #[path = "bots_trigger_store_tests.rs"]
 mod trigger_store;

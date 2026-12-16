@@ -5992,6 +5992,7 @@ dependencies = [
  "gpui-kit",
  "gpui-pre",
  "nexus-client",
+ "nexus-cloud",
  "nexus-desktop-core",
  "nexus-desktop-services",
  "nexus-desktop-ui",
