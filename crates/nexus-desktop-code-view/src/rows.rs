@@ -4,7 +4,6 @@
 use std::ops::Range;
 
 use gpui_kit::assets::IconName as Lucide;
-use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
@@ -22,7 +21,7 @@ impl<F: Fn(&ClickEvent, &mut Window, &mut App) + 'static> Click for F {}
 
 /// A sub-agent's row (`tool-view.tsx`'s `AgentRow`): how it stands, what it does, its type or what it does now,
 /// and its steps. `mark` is its state's shape. `inspect` is Open's click. `toggle` opens it to what it did, or folds
-/// it to this one line.
+/// it to this one line. It has no tooltip: a prompt covers the screen, and Open shows it.
 pub fn agent_row(
     row: &AgentRow,
     open: bool,
@@ -31,13 +30,6 @@ pub fn agent_row(
     inspect: impl Click,
     toggle: impl Click,
 ) -> Stateful<Div> {
-    let tip: SharedString = [Some(row.title.as_str()), row.role.as_deref(), row.prompt.as_deref()]
-        .into_iter()
-        .flatten()
-        .filter(|line| !line.is_empty())
-        .collect::<Vec<_>>()
-        .join("\n")
-        .into();
     let title = row
         .title
         .lines()
@@ -107,7 +99,6 @@ pub fn agent_row(
                 .on_click(inspect),
         )
         .child(disclosure("disclosure", open, palette.faint))
-        .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
         .on_click(toggle)
 }
 
