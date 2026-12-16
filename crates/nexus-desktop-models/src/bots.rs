@@ -15,7 +15,8 @@
 //!   [`Bots::delete`] (`bots_edit.rs`).
 //! - Bot page, Chat: [`Bots::chat`] after [`Bots::open_chat`]; [`Bots::send`] and [`Bots::sending`] for the box
 //!   (`bots_chat.rs`), and [`compose::composing`] for what the box can do now. What each run did: [`Bots::run_log`]
-//!   after [`Bots::follow_runs`] or [`Bots::read_run`], and [`Bots::stop_run`] (`bots_runs.rs`).
+//!   after [`Bots::follow_runs`] or [`Bots::read_run`], and [`Bots::stop_run`] (`bots_runs.rs`). Where each message
+//!   stands: `bots_run_state::stand`. A waiting message: [`Bots::take_back`] (`bots_queue.rs`).
 //! - Bot page, Overview's When it runs: [`Bots::triggers`] after [`Bots::load_triggers`]; [`Bots::set_trigger_enabled`],
 //!   [`Bots::save_trigger`] and [`Bots::delete_trigger`], with [`Bots::trigger_write`] for their state
 //!   (`bots_trigger_store.rs`).
@@ -44,6 +45,8 @@ use super::bots_rows::{NewBot, NewBotError, Sidebar, Status, sidebar, status};
 pub mod chat;
 #[path = "bots_compose.rs"]
 pub mod compose;
+#[path = "bots_queue.rs"]
+mod queue;
 #[path = "bots_runs.rs"]
 pub mod runs;
 pub use chat::Chat;
@@ -130,6 +133,9 @@ pub enum BotsEvent {
     DeleteFailed { id: String, error: String },
     /// Bot `id`'s chat was read, or a message to it was sent or failed ([`Bots::chat`], [`Bots::sending`]).
     Chat(String),
+    /// A waiting message to bot `id` was taken back ([`Bots::take_back`]). `text` is the message, when the person took
+    /// it to edit it.
+    TakenBack { id: String, text: Option<String> },
     /// Bot `id`'s triggers were read, or one was saved, turned on or off, or deleted, or that failed
     /// ([`Bots::triggers`], [`Bots::trigger_write`]).
     Triggers(String),
@@ -154,6 +160,8 @@ enum Call {
     Run(String),
     /// Run `id`'s stop.
     Stop(String),
+    /// Run `id`, taken back.
+    TakeBack(String),
     Triggers(String),
     TriggerWrite(String),
 }
@@ -173,6 +181,8 @@ pub struct Bots {
     saving: HashMap<String, WriteState>,
     chats: HashMap<String, Load<Chat>>,
     sending: HashMap<String, WriteState>,
+    /// Gateway has no route that takes a waiting message back.
+    keeps_queued: bool,
     /// What was read of each run's session, by run.
     logs: HashMap<String, runs::RunLog>,
     stopping: HashMap<String, WriteState>,

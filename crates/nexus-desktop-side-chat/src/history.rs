@@ -108,6 +108,7 @@ impl TranscriptHost for SideChat {
             actions,
             editor: editing.map(|editing| self.render_editor(editing, p, cx).into_any_element()),
             under: asking.map(|rewinding| self.render_rewind_confirm(rewinding, p, cx).into_any_element()),
+            receipt: None,
         }
     }
 

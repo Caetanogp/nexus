@@ -121,6 +121,9 @@ pub struct Message {
     pub rewound: bool,
 }
 
+/// A message's receipt, drawn with its footer's fade.
+pub type ReceiptSlot = Box<dyn FnOnce(Option<message_actions::Frame>) -> AnyElement>;
+
 /// What a host adds to a message.
 #[derive(Default)]
 pub struct MessageSlots {
@@ -130,6 +133,8 @@ pub struct MessageSlots {
     pub editor: Option<AnyElement>,
     /// A question under the message, such as Rewind's. The message's footer stays while it shows.
     pub under: Option<AnyElement>,
+    /// Its checks, at the footer's right end: they show without the pointer.
+    pub receipt: Option<ReceiptSlot>,
 }
 
 /// A view that shows a conversation with the session's rows.

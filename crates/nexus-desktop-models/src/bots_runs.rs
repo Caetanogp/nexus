@@ -16,7 +16,7 @@ use nexus_client::bots::BotRunStatus;
 use nexus_client::{Error, agent_routes, sessions};
 use nexus_cloud::desktop::history::{HistoryPage, MAX_PAGE, Page};
 use nexus_desktop_services::gateway_call::Verb;
-use nexus_workbench::event::WbEvent;
+use nexus_workbench::event::{TurnStatus, WbEvent};
 
 use super::chat::{FOLLOW_EVERY, live};
 use super::{Bots, BotsEvent, BotsGateway, Call, Load, WriteState};
@@ -61,6 +61,21 @@ impl RunLog {
             RunLog::Read(read) => &read.events,
             _ => &[],
         }
+    }
+
+    /// Whether the person ended the run's turn.
+    pub fn stopped(&self) -> bool {
+        matches!(
+            self.events().last(),
+            Some((
+                _,
+                _,
+                Some(WbEvent::TurnEnd {
+                    status: TurnStatus::Interrupted,
+                    ..
+                })
+            ))
+        )
     }
 }
 

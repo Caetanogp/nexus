@@ -2,11 +2,13 @@
 //! notice), then what its own session did. The bot page draws them with the session's rows (`transcript.rs`).
 
 use nexus_client::bot_sessions::RunCard;
+use nexus_client::bots::BotRunStatus;
 use nexus_desktop_models::bots::chat::live;
 use nexus_desktop_models::bots::runs::RunLog;
 use nexus_desktop_models::code_blocks::Block;
 use nexus_desktop_sessions::code;
 use nexus_desktop_sessions::machines::OMITTED;
+use nexus_desktop_sessions::transcript_reading::Receipt;
 use nexus_workbench::event::WbEvent;
 
 /// Each run's rows number from `run << RUN_BITS`, so two runs never share a row's number.
@@ -24,6 +26,9 @@ pub struct Segment {
     pub last: usize,
     /// It is queued or at work.
     pub live: bool,
+    /// Its message's number, when a person's message started it.
+    pub message: Option<i64>,
+    pub receipt: Receipt,
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -41,16 +46,29 @@ impl ChatBlocks {
             .find(|segment| (segment.first..=segment.last).contains(&ix))
     }
 
+    /// The receipt of the person's message numbered `seq`.
+    pub fn receipt(&self, seq: i64) -> Option<Receipt> {
+        self.segments
+            .iter()
+            .find(|segment| segment.message == Some(seq))
+            .map(|segment| segment.receipt)
+    }
+
     /// The run whose foot goes under row `ix`.
     pub fn foot(&self, ix: usize) -> Option<&Segment> {
         self.segments.iter().find(|segment| segment.last == ix)
     }
 }
 
-/// The rows of `cards` (newest first, as Gateway answers), with what `log` read of each run.
-pub fn chat_blocks<'a>(cards: &[RunCard], log: impl Fn(&str) -> &'a RunLog) -> ChatBlocks {
+/// The rows of `cards` (newest first, as Gateway answers), with what `log` read of each run. `shown` says which runs
+/// are in the chat: a message still on the composer's queue, or taken back, is not.
+pub fn chat_blocks<'a>(
+    cards: &[RunCard],
+    shown: impl Fn(&RunCard) -> bool,
+    log: impl Fn(&str) -> &'a RunLog,
+) -> ChatBlocks {
     let mut chat = ChatBlocks::default();
-    for (n, card) in cards.iter().rev().enumerate() {
+    for (n, card) in cards.iter().rev().enumerate().filter(|(_, card)| shown(card)) {
         let base = (n as i64 + 1) << RUN_BITS;
         let first = chat.blocks.len();
         chat.blocks.push(match &card.message {
@@ -71,9 +89,31 @@ pub fn chat_blocks<'a>(cards: &[RunCard], log: impl Fn(&str) -> &'a RunLog) -> C
             first,
             last: chat.blocks.len() - 1,
             live: live(card.run.status),
+            message: card.message.is_some().then_some(base),
+            receipt: receipt(card, log(&card.run.id)),
         });
     }
     chat
+}
+
+/// Where `card`'s message stands with the bot: read at the first event of its own session after its prompt, which the
+/// agent answers to. The run's start says only that its machine is up. A run whose steps are not here was read once it
+/// answered.
+pub fn receipt(card: &RunCard, log: &RunLog) -> Receipt {
+    let events = log.events();
+    let prompt = events
+        .iter()
+        .position(|(_, _, event)| matches!(event, Some(WbEvent::User { .. })));
+    if let Some((_, at, _)) = prompt.and_then(|prompt| events.get(prompt + 1)) {
+        return Receipt::Read(Some(*at));
+    }
+    match card.run.status {
+        BotRunStatus::Done | BotRunStatus::NeedsDecision => {
+            let ended = card.run.ended_at.as_deref().map(ms).filter(|at| *at > 0);
+            Receipt::Read(ended.filter(|_| matches!(log, RunLog::Closed(_))))
+        }
+        _ => Receipt::Sent,
+    }
 }
 
 /// What run `log` did, numbered from `base`. The first message is the prompt Gateway put together from the person's

@@ -6,12 +6,10 @@ use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
-use nexus_client::bot_sessions::{CardRole, RunCard};
 use nexus_client::bots::{Bot, BotOwnerKind};
 use nexus_desktop_core::chat_width::GUTTERS;
 use nexus_desktop_models::bots::{Bots, BotsEvent, Load, WriteState};
 use nexus_desktop_models::bots_rows::Status;
-use nexus_desktop_models::bots_run_state::Said;
 use nexus_desktop_ui::facet::{Look, facet};
 use nexus_desktop_ui::floating_dock::{DockHeight, floating_dock};
 use nexus_desktop_ui::frost::top_fade;
@@ -27,6 +25,7 @@ mod closed_line;
 mod composer;
 #[cfg(test)]
 mod fixture;
+mod queue;
 mod run_blocks;
 mod transcript;
 use composer::BotComposer;
@@ -56,6 +55,8 @@ pub struct BotPage {
     dock_height: DockHeight,
     /// The chat's runs, drawn with the session's transcript.
     transcript: BotChat,
+    /// The waiting message under the pointer, which shows whole.
+    queue_hovered: Option<String>,
     /// Overview's When it runs, made on its first draw (`bots_overview.rs`).
     schedules: Option<Entity<overview::BotSchedules>>,
     _watch: Subscription,
@@ -69,6 +70,12 @@ impl BotPage {
                 // What each run did: the newest runs and the live ones, read while the page shows.
                 let id = id.clone();
                 this.bots.update(cx, |bots, cx| bots.follow_runs(&id, cx));
+                cx.notify();
+            }
+            BotsEvent::TakenBack { id, text } if *id == this.id => {
+                if let Some(text) = text {
+                    this.edit_again(text.clone());
+                }
                 cx.notify();
             }
             BotsEvent::Runs(id) | BotsEvent::Updated(id) if *id == this.id => cx.notify(),
@@ -87,6 +94,7 @@ impl BotPage {
             composer: None,
             dock_height: DockHeight::default(),
             transcript: BotChat::default(),
+            queue_hovered: None,
             schedules: None,
             _watch: watch,
         }
@@ -258,6 +266,7 @@ impl BotPage {
             .debug_selector(|| "bot-chat-dock".into())
             .pt(px(8.))
             .pb(px(28.))
+            .child(self.render_queue(palette, cx))
             .child(self.render_composer(palette, window, cx));
         let dock = floating_dock(dock, self.dock_height.clone(), palette, cx, |_, cx| cx.notify());
         v_flex()
@@ -267,29 +276,6 @@ impl BotPage {
             .child(div().flex_1().min_h(px(0.)).child(body))
             .child(dock)
     }
-}
-
-/// What a run's foot says of it: its state, its attempt, its workers, and a trigger that started it.
-fn run_facts(card: &RunCard, said: &Said) -> String {
-    let run = &card.run;
-    let workers = card
-        .sessions
-        .iter()
-        .filter(|session| session.role == CardRole::Worker)
-        .count();
-    let mut facts: Vec<String> = vec![said.word.into()];
-    if run.attempt > 1 {
-        facts.push(format!("attempt {}", run.attempt));
-    }
-    match workers {
-        0 => {}
-        1 => facts.push("1 worker".into()),
-        n => facts.push(format!("{n} workers")),
-    }
-    if run.trigger_id.is_some() && card.message.is_none() {
-        facts.push("from a trigger".into());
-    }
-    facts.join(" · ")
 }
 
 impl Render for BotPage {

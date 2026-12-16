@@ -106,7 +106,8 @@ pub(super) fn message<H: TranscriptHost>(
                     .items_center()
                     .children(switcher)
                     .children(time)
-                    .child(message_actions::render(seq, actions, count, at > 0, frame)),
+                    .child(message_actions::render(seq, actions, count, at > 0, frame))
+                    .children(slots.receipt.map(|receipt| receipt(frame))),
             )
         })
         .children(slots.under)

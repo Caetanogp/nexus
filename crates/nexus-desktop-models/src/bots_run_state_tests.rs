@@ -1,4 +1,4 @@
-//! What a run's card says for each state, and how long a wait is normal.
+//! Where each run's message stands, and its one line.
 
 use serde_json::{Value, json};
 
@@ -19,9 +19,16 @@ fn after(minutes: i64) -> i64 {
     epoch_ms(QUEUED).expect("a time") + minutes * MINUTE
 }
 
-fn alone(bot: &Bot, card: &RunCard, now_ms: i64) -> (&'static str, String) {
-    let said = said(bot, card, std::slice::from_ref(card), now_ms);
-    (said.word, said.line.unwrap_or_default())
+/// The run alone in its chat, its steps not read.
+fn alone(bot: &Bot, card: &RunCard, now_ms: i64) -> Standing {
+    stand(bot, card, std::slice::from_ref(card), false, now_ms)
+}
+
+fn note(standing: Standing) -> Note {
+    match standing.line {
+        Line::Note(note) => note,
+        line => panic!("no note: {line:?}"),
+    }
 }
 
 fn paused(reason: Option<BotPauseReason>) -> Bot {
@@ -33,71 +40,117 @@ fn paused(reason: Option<BotPauseReason>) -> Bot {
 }
 
 #[test]
-fn a_run_starts_soon_only_while_a_start_is_due() {
+fn the_next_run_starts_in_the_chat_until_its_start_is_overdue() {
     let (bot, run) = (Bot::default(), card(json!({})));
-    assert_eq!(alone(&bot, &run, after(0)), ("Queued", "It starts soon.".into()));
-    assert_eq!(alone(&bot, &run, after(1)).0, "Queued");
-    for (minutes, waited) in [(2, "2 minutes"), (60, "1 hour"), (300, "5 hours"), (2_880, "2 days")] {
-        let (word, line) = alone(&bot, &run, after(minutes));
-        assert_eq!(word, "Not started");
-        assert!(line.contains(&format!("for {waited}.")), "{line}");
-    }
     // A clock behind Gateway's, or a time that does not read, is no wait.
-    assert_eq!(alone(&bot, &run, after(-5)).0, "Queued");
-    assert_eq!(alone(&bot, &card(json!({ "queuedAt": "soon" })), after(60)).0, "Queued");
+    for (run, minutes) in [
+        (&run, 0),
+        (&run, 1),
+        (&run, -5),
+        (&card(json!({ "queuedAt": "soon" })), 60),
+    ] {
+        let standing = alone(&bot, run, after(minutes));
+        assert_eq!((standing.place, standing.line), (Place::Chat, Line::Starting));
+    }
+    let slow = note(alone(&bot, &run, after(4)));
+    assert_eq!(slow.title, "Not started yet · 4 min");
+    assert_eq!(slow.act, Some(Act::TakeBack));
 }
 
 #[test]
-fn a_paused_bot_s_run_says_the_pause_holds_it() {
+fn messages_behind_another_wait_on_the_composer_in_turn() {
+    let third = card(json!({ "id": "brun_3" }));
+    let second = card(json!({ "id": "brun_2" }));
+    let place = |run: &RunCard, cards: &[RunCard]| stand(&Bot::default(), run, cards, false, after(60));
+    let busy = [third.clone(), second.clone(), card(json!({ "status": "running" }))];
+    assert_eq!(place(&third, &busy).place, Place::Queue);
+    assert_eq!(place(&second, &busy).place, Place::Queue);
+    // The run ended a minute ago: the oldest message moves to the chat, and its start is not late yet.
+    let free = [
+        third.clone(),
+        second.clone(),
+        card(json!({ "status": "done", "endedAt": "2026-12-15T10:59:00Z" })),
+    ];
+    assert_eq!(place(&third, &free).place, Place::Queue);
+    assert_eq!(
+        place(&second, &free),
+        Standing {
+            place: Place::Chat,
+            line: Line::Starting
+        }
+    );
+}
+
+#[test]
+fn a_pause_keeps_messages_on_the_composer_and_says_what_ends_it() {
     let run = card(json!({}));
-    for reason in [BotPauseReason::Owner, BotPauseReason::Admin] {
-        let (word, line) = alone(&paused(Some(reason)), &run, after(60));
-        assert_eq!(
-            (word, line.as_str()),
-            ("On hold", "The bot is paused. Resume it to start this.")
-        );
-    }
-    for reason in [Some(BotPauseReason::KillSwitch), Some(BotPauseReason::OwnerLeft), None] {
-        let (word, line) = alone(&paused(reason), &run, after(60));
-        assert_eq!(word, "On hold");
-        assert!(!line.contains("Resume"), "the person can't lift it: {line}");
+    for (reason, by_hand) in [
+        (Some(BotPauseReason::Owner), true),
+        (Some(BotPauseReason::Admin), true),
+        (Some(BotPauseReason::KillSwitch), false),
+        (None, false),
+    ] {
+        let bot = paused(reason);
+        assert_eq!(alone(&bot, &run, after(60)).place, Place::Queue);
+        let line = hold_line(&bot).expect("a line");
+        assert_eq!(line.contains("resume"), by_hand, "{line}");
     }
     // A quota pause lets the runs already queued start.
-    assert_eq!(alone(&paused(Some(BotPauseReason::Quota)), &run, after(0)).0, "Queued");
+    let quota = paused(Some(BotPauseReason::Quota));
+    assert_eq!(alone(&quota, &run, after(0)).line, Line::Starting);
+    assert_eq!(hold_line(&quota), None);
 }
 
 #[test]
-fn a_run_behind_another_waits_for_it() {
-    let next = card(json!({}));
-    let cards = [next.clone(), card(json!({ "id": "brun_0", "status": "running" }))];
-    let said = said(&Bot::default(), &next, &cards, after(60));
-    assert_eq!(said.word, "Waiting");
-    assert_eq!(said.line.as_deref(), Some("It starts when the current run ends."));
-}
-
-#[test]
-fn a_run_with_no_answer_says_so_and_how_to_retry() {
+fn a_run_with_no_answer_says_what_happened_and_offers_to_send_again() {
     let bot = Bot::default();
-    for status in ["failed", "expired"] {
-        let (_, line) = alone(&bot, &card(json!({ "status": status })), after(1));
-        assert!(line.ends_with("Send the message again to retry."), "{line}");
-        let (_, line) = alone(&bot, &card(json!({ "status": status, "message": null })), after(1));
-        assert!(!line.contains("Send"), "a trigger's run has no message: {line}");
-    }
-    let late = |started: &str| card(json!({ "status": "failed", "startedAt": started }));
-    assert_eq!(alone(&bot, &late("2026-12-15T16:00:00Z"), after(999)).0, "Failed");
-    let (word, line) = alone(&bot, &late("2026-12-15T16:00:01Z"), after(999));
-    assert_eq!(word, "Not started");
-    assert!(line.contains("waited more than 6 hours"), "{line}");
+    let failed = json!({ "status": "failed", "startedAt": "2026-12-15T10:00:10Z", "endedAt": "2026-12-15T10:01:30Z" });
+    let stopped = note(alone(&bot, &card(failed.clone()), after(9)));
+    assert_eq!(stopped.title, "It stopped before it could answer");
+    assert_eq!(stopped.detail.as_deref(), Some("After 1 min 20 s."));
+    assert_eq!(stopped.act, Some(Act::SendAgain));
+
+    let mut told = failed;
+    told["outcomeLine"] = json!("The repository is gone.");
+    let told = card(told);
+    assert_eq!(
+        note(alone(&bot, &told, after(9))).detail.as_deref(),
+        Some("The repository is gone.")
+    );
+    let read = note(stand(&bot, &told, std::slice::from_ref(&told), true, after(9)));
+    assert_eq!(
+        read.detail.as_deref(),
+        Some("After 1 min 20 s."),
+        "its steps say the rest"
+    );
+
+    let trigger = card(json!({ "status": "failed", "message": null }));
+    assert_eq!(
+        note(alone(&bot, &trigger, after(9))).act,
+        None,
+        "there is no message to send"
+    );
 }
 
 #[test]
-fn the_outcome_line_wins() {
-    let done = card(json!({ "status": "done", "outcomeLine": "opened 2 pull requests" }));
+fn a_run_gateway_gave_up_on_did_not_start() {
+    let title = |fields: Value| note(alone(&Bot::default(), &card(fields), after(999))).title;
+    assert_eq!(title(json!({ "status": "expired" })), "It did not start");
+    // An older Gateway takes a late run only to end it.
     assert_eq!(
-        alone(&Bot::default(), &done, after(1)),
-        ("Done", "opened 2 pull requests".into())
+        title(json!({ "status": "failed", "startedAt": "2026-12-15T16:00:01Z" })),
+        "It did not start"
     );
-    let silent = card(json!({ "status": "done" }));
-    assert_eq!(alone(&Bot::default(), &silent, after(1)), ("Done", String::new()));
+    for status in ["failed", "expired"] {
+        let fields = json!({ "status": status, "startedAt": "2026-12-15T16:00:00Z" });
+        assert_eq!(title(fields), "It stopped before it could answer");
+    }
+}
+
+#[test]
+fn a_message_taken_back_is_gone_and_a_cancelled_run_is_not() {
+    let gone = card(json!({ "status": "cancelled", "endedAt": "2026-12-15T10:01:00Z" }));
+    assert_eq!(alone(&Bot::default(), &gone, after(2)).place, Place::Gone);
+    let begun = card(json!({ "status": "cancelled", "startedAt": "2026-12-15T10:00:10Z" }));
+    assert_eq!(alone(&Bot::default(), &begun, after(2)).place, Place::Chat);
 }

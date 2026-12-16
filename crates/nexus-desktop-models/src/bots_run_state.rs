@@ -1,46 +1,108 @@
-//! What a bot's run says of itself in the chat: a word for its state, and the line under it. A run that waits says why
-//! and what the person can do, so a card never promises a start that is not coming. No state and no Gateway: the views
-//! call [`said`].
+//! Where a message to a bot stands, and the one line under it. A message is in one place: on the composer's queue until
+//! the bot can take it, then in the chat. A finished run says nothing of itself: its answer is the end. No state and
+//! no Gateway: the views call [`stand`].
 
 use nexus_client::bot_sessions::RunCard;
 use nexus_client::bots::{Bot, BotPauseReason, BotRun, BotRunStatus};
 use nexus_desktop_services::model::epoch_ms;
+use nexus_desktop_ui::format::{duration_hours_minutes, duration_precise};
 
 /// The longest a start normally takes: Gateway looks for queued runs every 30 seconds.
 pub const SLOW_START_MS: i64 = 2 * 60_000;
 
-/// The longest a run waits and still starts. Gateway ends an older one as failed, because its message is out of date.
+/// The longest a run waits and still starts. Gateway ends an older one, because its message is out of date.
 pub const MAX_WAIT_MS: i64 = 6 * 60 * 60_000;
 
-/// What a run says.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Said {
-    pub word: &'static str,
-    /// The bot's outcome line, or what the state means. None when the word says all there is.
-    pub line: Option<String>,
+/// Where a run's message shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Place {
+    /// On the composer, "On queue".
+    Queue,
+    Chat,
+    /// Nowhere: the person took it back before it started.
+    Gone,
 }
 
-/// What `card`'s run of `bot` says at `now_ms`. `cards` are the chat's cards, this one too.
-pub fn said(bot: &Bot, card: &RunCard, cards: &[RunCard], now_ms: i64) -> Said {
+/// What the person can do about a run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Act {
+    TakeBack,
+    SendAgain,
+}
+
+/// What happened to a run, or what it waits for.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct Note {
+    /// It ended without an answer.
+    pub trouble: bool,
+    pub title: String,
+    pub detail: Option<String>,
+    pub act: Option<Act>,
+}
+
+/// The line under a run in the chat.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Line {
+    None,
+    /// Its machine or its agent starts.
+    Starting,
+    Working,
+    Note(Note),
+}
+
+/// Where a run stands.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Standing {
+    pub place: Place,
+    pub line: Line,
+}
+
+/// Where `card`'s run of `bot` stands at `now_ms`. `cards` are the chat's cards, newest first, this one too. `read`
+/// says its session's steps show in the chat: an outcome line would then say the answer twice.
+pub fn stand(bot: &Bot, card: &RunCard, cards: &[RunCard], read: bool, now_ms: i64) -> Standing {
     let run = &card.run;
-    let (word, line) = match run.status {
-        BotRunStatus::Queued => queued(bot, run, cards, now_ms),
-        BotRunStatus::Running => ("Working…", Some("It is working on it.".into())),
-        BotRunStatus::Done => ("Done", None),
-        BotRunStatus::Failed if started_too_late(run) => (
-            "Not started",
-            Some(again(card, "It waited more than 6 hours, so it did not run.")),
-        ),
-        BotRunStatus::Failed => ("Failed", Some(again(card, "It stopped before it could answer."))),
-        BotRunStatus::NeedsDecision => ("Needs your decision", None),
-        BotRunStatus::Cancelled => ("Cancelled", None),
-        BotRunStatus::Expired => ("Expired", Some(again(card, "It stopped before it could answer."))),
-        BotRunStatus::Unknown => ("Unknown state", None),
+    let outcome = run.outcome_line.clone().filter(|_| !read);
+    let chat = |line| Standing {
+        place: Place::Chat,
+        line,
     };
-    Said {
-        word,
-        line: run.outcome_line.clone().or(line),
+    match run.status {
+        BotRunStatus::Queued if held(bot) || !next(run, cards) => Standing {
+            place: Place::Queue,
+            line: Line::None,
+        },
+        BotRunStatus::Queued => chat(starting(run, cards, now_ms)),
+        BotRunStatus::Running => chat(Line::Working),
+        BotRunStatus::Failed | BotRunStatus::Expired => chat(Line::Note(ended(card, outcome))),
+        BotRunStatus::NeedsDecision => chat(Line::Note(Note {
+            trouble: false,
+            title: "Needs your decision".into(),
+            detail: outcome,
+            act: None,
+        })),
+        BotRunStatus::Cancelled if run.started_at.is_none() => Standing {
+            place: Place::Gone,
+            line: Line::None,
+        },
+        BotRunStatus::Cancelled => chat(Line::Note(Note {
+            trouble: false,
+            title: "It was cancelled".into(),
+            detail: outcome,
+            act: None,
+        })),
+        BotRunStatus::Done | BotRunStatus::Unknown => chat(Line::None),
     }
+}
+
+/// What the composer's queue says over its rows while a pause holds `bot`'s runs.
+pub fn hold_line(bot: &Bot) -> Option<&'static str> {
+    held(bot).then(|| {
+        if bot.paused_reason.is_some_and(BotPauseReason::by_hand) {
+            "The bot is paused. These start when you resume it."
+        } else {
+            "The bot is paused. These start when the pause ends."
+        }
+    })
 }
 
 /// Whether nothing has started `run` for longer than a start takes.
@@ -53,58 +115,65 @@ fn held(bot: &Bot) -> bool {
     bot.paused && bot.paused_reason != Some(BotPauseReason::Quota)
 }
 
-fn queued(bot: &Bot, run: &BotRun, cards: &[RunCard], now_ms: i64) -> (&'static str, Option<String>) {
-    if held(bot) {
-        let line = if bot.paused_reason.is_some_and(BotPauseReason::by_hand) {
-            "The bot is paused. Resume it to start this."
-        } else {
-            "The bot is paused. This waits until the pause ends."
-        };
-        return ("On hold", Some(line.into()));
-    }
-    // A bot runs one thing at a time.
-    if cards.iter().any(|other| other.run.status == BotRunStatus::Running) {
-        return ("Waiting", Some("It starts when the current run ends.".into()));
-    }
-    if overdue(run, now_ms) {
-        let waited = waited(waited_ms(run, now_ms));
-        return (
-            "Not started",
-            Some(format!(
-                "Nothing has started it for {waited}. It is still in line, so you don't need to send it again."
-            )),
-        );
-    }
-    ("Queued", Some("It starts soon.".into()))
+/// Whether `run` is the one the bot takes next: a bot runs one thing at a time, oldest first.
+fn next(run: &BotRun, cards: &[RunCard]) -> bool {
+    let busy = cards.iter().any(|card| card.run.status == BotRunStatus::Running);
+    let oldest = cards.iter().rev().find(|card| card.run.status == BotRunStatus::Queued);
+    !busy && oldest.is_none_or(|card| card.run.id == run.id)
 }
 
-/// `line`, and for a message what the person can do. A trigger's run has no message to send again.
-fn again(card: &RunCard, line: &str) -> String {
-    match card.message {
-        Some(_) => format!("{line} Send the message again to retry."),
-        None => line.into(),
+/// When waiting run `run` could start: once it was sent, or once the run before it ended.
+pub fn due_ms(run: &BotRun, cards: &[RunCard]) -> Option<i64> {
+    let freed = cards.iter().filter_map(|card| ms(card.run.ended_at.as_deref())).max();
+    ms(Some(&run.queued_at)).max(freed)
+}
+
+/// The line of the run the bot takes next.
+fn starting(run: &BotRun, cards: &[RunCard], now_ms: i64) -> Line {
+    let waited = due_ms(run, cards).map_or(0, |due| now_ms - due);
+    if waited < SLOW_START_MS {
+        return Line::Starting;
+    }
+    Line::Note(Note {
+        trouble: false,
+        title: format!("Not started yet · {}", duration_hours_minutes(waited)),
+        detail: Some("It stays in line. You don't need to send it again.".into()),
+        act: Some(Act::TakeBack),
+    })
+}
+
+/// What a run that failed or expired says. A trigger's run has no message to send again.
+fn ended(card: &RunCard, outcome: Option<String>) -> Note {
+    let run = &card.run;
+    let started = ms(run.started_at.as_deref());
+    // A run Gateway gave up on never started, or an older Gateway took it only to end it.
+    let late = started.map_or(run.status == BotRunStatus::Expired, |at| {
+        waited_ms(run, at) > MAX_WAIT_MS
+    });
+    let (title, detail) = if late {
+        ("It did not start", Some("It waited more than 6 hours.".into()))
+    } else {
+        let worked = started.zip(ms(run.ended_at.as_deref())).map(|(from, to)| to - from);
+        let after = worked
+            .and_then(|ms| u64::try_from(ms).ok())
+            .map(|ms| format!("After {}.", duration_precise(ms)));
+        ("It stopped before it could answer", outcome.or(after))
+    };
+    Note {
+        trouble: true,
+        title: title.into(),
+        detail,
+        act: card.message.is_some().then_some(Act::SendAgain),
     }
 }
 
-fn started_too_late(run: &BotRun) -> bool {
-    let started = run.started_at.as_deref().and_then(epoch_ms);
-    started.is_some_and(|started| waited_ms(run, started) > MAX_WAIT_MS)
+fn ms(time: Option<&str>) -> Option<i64> {
+    time.and_then(epoch_ms)
 }
 
 /// How long `run` had waited at `at_ms`; 0 when its time does not read.
 fn waited_ms(run: &BotRun, at_ms: i64) -> i64 {
     epoch_ms(&run.queued_at).map_or(0, |queued| (at_ms - queued).max(0))
-}
-
-/// A wait in its largest whole unit: "1 minute", "5 hours", "2 days".
-fn waited(ms: i64) -> String {
-    let minutes = ms / 60_000;
-    let (count, unit) = match minutes {
-        0..60 => (minutes.max(1), "minute"),
-        60..1_440 => (minutes / 60, "hour"),
-        _ => (minutes / 1_440, "day"),
-    };
-    format!("{count} {unit}{}", if count == 1 { "" } else { "s" })
 }
 
 #[cfg(test)]

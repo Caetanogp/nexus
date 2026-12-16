@@ -1,37 +1,41 @@
 //! The bot page's chat, drawn with the session's transcript (`nexus_desktop_composer::transcript`): each run's message,
-//! then what its own session did, in the session's rows, column and widths. Under each run sits its foot: its state as
-//! its card said it, Read-only, Stop while its agent works, and "Show this run" for an older run not read yet. A run
-//! the person may not read (a company bot's, one on a computer, one with history off) shows its outcome line instead,
-//! and why its steps are hidden (design "Bot chat: runs you can't read").
+//! then what its own session did, in the session's rows, column and widths. The message has the session's checks, and the
+//! run at work has the session's live line. A finished run says nothing more: its answer is the end. Under a run sits a
+//! foot only when there is something to say or do: what stopped it or what it waits for, Read-only, and "Show this run"
+//! for an older run not read yet. A run the person may not read (a company bot's, one on a computer, one with history
+//! off) shows its outcome line instead, and why its steps are hidden (design "Bot chat: runs you can't read").
 
 use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::time::{Duration, Instant};
 
+use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::base::text::{MarkdownNode, MarkdownParseContext, MarkdownPlugin, markdown_ast as mdast};
 use gpui_kit::component::text::TextViewState;
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use nexus_client::bot_sessions::RunCard;
-use nexus_client::bots::{BotOwnerKind, BotRunStatus};
-use nexus_desktop_composer::transcript::{self, RowIds, RowState, TranscriptHost, TranscriptList};
+use nexus_client::bots::BotOwnerKind;
+use nexus_desktop_code_view::transcript_parts::render_receipt;
+use nexus_desktop_composer::transcript::{
+    self, Message, MessageSlots, RowIds, RowState, TranscriptHost, TranscriptList,
+};
 use nexus_desktop_composer::{row_ids, transcript_lines};
 use nexus_desktop_core::chat_width::GUTTERS;
-use nexus_desktop_models::bots::WriteState;
-use nexus_desktop_models::bots::runs::{RunLog, can_stop, run_session};
-use nexus_desktop_models::bots_run_state::said;
+use nexus_desktop_models::bots::runs::{RunLog, run_session};
+use nexus_desktop_models::bots_run_state::{Act, Line, Note, Place, Standing, due_ms, stand};
 use nexus_desktop_models::code_blocks::Block;
 use nexus_desktop_services::clock::now_ms;
 use nexus_desktop_sessions::now_line;
+use nexus_desktop_sessions::transcript_reading::Receipt;
 use nexus_desktop_ui::buttons::ghost_button;
-use nexus_desktop_ui::facet::{Look, facet};
 use nexus_desktop_ui::motion;
 use nexus_workbench::event::SessionAgent;
 
+use super::BotPage;
 use super::closed_line::closed_line;
 use super::run_blocks::{ChatBlocks, chat_blocks, ms};
-use super::{BotPage, run_facts};
 use crate::palette::Palette;
 use crate::ui;
 
@@ -86,18 +90,22 @@ impl BotChat {
 #[derive(Clone, Hash)]
 struct Foot {
     run: String,
-    facts: String,
     read_only: bool,
     answer: Option<String>,
-    live: bool,
-    stop: bool,
-    stopping: bool,
-    stop_failed: Option<String>,
+    note: Option<Note>,
     show: Show,
     /// Why its steps cannot be read, for a run the person may not read.
     closed: Option<String>,
     /// Gateway refused it just now, at the person's ask: the reason rises into place.
     arriving: bool,
+}
+
+/// The line of the run at work, at the chat's end.
+struct Live {
+    run: String,
+    /// Its machine or its agent starts: the bot did not read the message yet.
+    starting: bool,
+    since: Instant,
 }
 
 impl TranscriptHost for BotPage {
@@ -146,9 +154,29 @@ impl TranscriptHost for BotPage {
         foot.hash(&mut hasher);
         hasher.finish()
     }
+
+    /// The session's checks under the message.
+    fn message_slots(&self, message: Message, palette: Palette, _: &mut Context<Self>) -> MessageSlots {
+        let seq = message.seq;
+        let receipt = self.transcript.chat.receipt(seq).map(|receipt| {
+            Box::new(move |frame| render_receipt(seq, receipt, "the bot", frame, palette)) as transcript::ReceiptSlot
+        });
+        MessageSlots {
+            receipt,
+            ..Default::default()
+        }
+    }
 }
 
 impl BotPage {
+    /// Where `card`'s run stands now. None while the bot is not known.
+    pub(super) fn standing(&self, card: &RunCard, cx: &App) -> Option<Standing> {
+        let bots = self.bots.read(cx);
+        let cards = &bots.chat(&self.id).ready()?.cards;
+        let read = matches!(bots.run_log(&card.run.id), RunLog::Read(read) if !read.events.is_empty());
+        Some(stand(bots.bot(&self.id)?, card, cards, read, now_ms()))
+    }
+
     /// Bring the chat's blocks, text views and list up to date with the cards and what was read of each run.
     pub(super) fn sync_transcript(&mut self, palette: Palette, cx: &mut Context<Self>) {
         let bots = self.bots.read(cx);
@@ -158,7 +186,11 @@ impl BotPage {
             .map(|chat| chat.cards.clone())
             .unwrap_or_default();
         let agent = bots.bot(&self.id).and_then(|bot| SessionAgent::parse(&bot.agent));
-        let fresh = chat_blocks(&cards, |run| bots.run_log(run));
+        let shown = |card: &RunCard| {
+            self.standing(card, cx)
+                .is_none_or(|standing| standing.place == Place::Chat)
+        };
+        let fresh = chat_blocks(&cards, shown, |run| bots.run_log(run));
         let chat = &mut self.transcript;
         chat.agent = agent;
         for (run, refused) in chat.asked.iter_mut() {
@@ -184,7 +216,7 @@ impl BotPage {
         let tail = {
             let mut hasher = DefaultHasher::new();
             (
-                self.working(cx).map(|(run, _)| run),
+                self.live(cx).map(|live| (live.run, live.starting)),
                 f32::from(self.dock_height.room()).to_bits(),
             )
                 .hash(&mut hasher);
@@ -218,7 +250,7 @@ impl BotPage {
                 column.child(row).children(foot)
             }
             None => column
-                .children(self.render_working(p, cx))
+                .children(self.render_live(p, cx))
                 .child(div().h(self.dock_height.room() + px(20.)).flex_none()),
         };
         // The list lays each item out as a root, where auto margins do nothing: the column centres in a full-width
@@ -226,24 +258,27 @@ impl BotPage {
         div().w_full().child(column).into_any_element()
     }
 
-    /// The foot of the run whose last row is `ix`.
+    /// The foot of the run whose last row is `ix`. None when there is nothing to say or do.
     fn foot_at(&self, ix: usize, cx: &App) -> Option<Foot> {
         let run = &self.transcript.chat.foot(ix)?.run;
         let bots = self.bots.read(cx);
         let cards = &bots.chat(&self.id).ready()?.cards;
         let card = cards.iter().find(|card| card.run.id == *run)?;
-        let said = said(bots.bot(&self.id)?, card, cards, now_ms());
         let log = bots.run_log(run);
-        let stopping = bots.stopping(run);
         let read = matches!(log, RunLog::Read(read) if !read.events.is_empty());
-        let live = nexus_desktop_models::bots::chat::live(card.run.status);
+        // The turn's own row says "Stopped" for a run the person ended.
+        let note = match self.standing(card, cx)?.line {
+            Line::Note(note) if !log.stopped() => Some(note),
+            _ => None,
+        };
+        let live = live_status(card);
         let asked = self.transcript.asked.get(run);
         let arriving = asked
             .copied()
             .flatten()
             .is_some_and(|refused| refused.elapsed() < REFUSED_MOTION);
         let show = match log {
-            RunLog::Unread | RunLog::Failed if run_session(card).is_some() && !live_status(card) => Show::Ready,
+            RunLog::Unread | RunLog::Failed if run_session(card).is_some() && !live => Show::Ready,
             RunLog::Reading if asked.is_some() => Show::Reading,
             RunLog::Closed(_) if arriving => Show::Leaving,
             _ => Show::Hidden,
@@ -253,51 +288,28 @@ impl BotPage {
             .bot(&self.id)
             .filter(|bot| bot.owner_kind == BotOwnerKind::Company)
             .map(|_| self.org_name.as_ref());
-        Some(Foot {
+        let foot = Foot {
             run: run.clone(),
-            facts: run_facts(card, &said),
             read_only: card.run.read_only,
-            answer: if read { None } else { said.line },
-            live,
-            stop: can_stop(card, log),
-            stopping: *stopping == WriteState::Sending,
-            stop_failed: match stopping {
-                WriteState::Failed(line) => Some(line.clone()),
-                _ => None,
-            },
+            answer: card.run.outcome_line.clone().filter(|_| !read && note.is_none()),
+            note,
             show,
             closed: match log {
                 RunLog::Closed(why) => Some(closed_line(*why, company, live)),
                 _ => None,
             },
             arriving,
-        })
+        };
+        let empty = !foot.read_only
+            && foot.answer.is_none()
+            && foot.note.is_none()
+            && foot.closed.is_none()
+            && foot.show == Show::Hidden;
+        (!empty).then_some(foot)
     }
 
     fn render_foot(&self, foot: Foot, p: Palette, cx: &mut Context<Self>) -> AnyElement {
-        let bot = self.bots.read(cx).bot(&self.id).cloned();
-        let mark = bot.map(|bot| {
-            facet(
-                SharedString::from(format!("bot-run-mark-{}", foot.run)),
-                Look::of(bot.avatar.as_deref(), &bot.id),
-                14.,
-                p.foreground,
-                foot.live,
-            )
-        });
         let run = foot.run.clone();
-        let stop = foot.stop.then(|| {
-            let run = run.clone();
-            ghost_button(SharedString::from(format!("bot-run-stop-{run}")), "Stop", p)
-                .debug_selector(|| "bot-run-stop".into())
-                .when(foot.stopping, |button| button.opacity(0.5))
-                .when(!foot.stopping, |button| {
-                    button.on_click(cx.listener(move |this, _, _, cx| {
-                        let id = this.id.clone();
-                        this.bots.update(cx, |bots, cx| bots.stop_run(&id, &run, cx));
-                    }))
-                })
-        });
         let button = ghost_button(SharedString::from(format!("bot-run-show-{run}")), "Show this run", p);
         let show = match foot.show {
             Show::Hidden => None,
@@ -333,7 +345,7 @@ impl BotPage {
             let why = h_flex()
                 .debug_selector(|| "bot-run-closed".into())
                 .gap(px(8.))
-                .child(ui::icon(gpui_kit::assets::IconName::Lock, p.faint).size(px(14.)))
+                .child(ui::icon(Lucide::Lock, p.faint).size(px(14.)))
                 .child(div().text_size(px(13.)).text_color(p.muted).child(line));
             if foot.arriving {
                 motion::arrive(why, SharedString::from(format!("bot-run-closed-{run}")), 4.).into_any_element()
@@ -341,71 +353,139 @@ impl BotPage {
                 why.into_any_element()
             }
         });
+        let row = (foot.read_only || show.is_some()).then(|| {
+            h_flex()
+                .gap(px(8.))
+                .when(foot.read_only, |row| {
+                    row.child(ui::scope_tag(Lucide::Lock, "Read-only", p))
+                })
+                .child(div().flex_1())
+                .children(show)
+        });
+        let note = foot.note.map(|note| self.render_note(&run, note, p, cx));
         v_flex()
             .debug_selector(move || format!("bot-run-foot-{run}"))
             .w_full()
             .pt(px(10.))
             .gap(px(4.))
-            .child(
-                h_flex()
-                    .gap(px(8.))
-                    .children(mark)
-                    .child(div().text_size(px(12.)).text_color(p.faint).child(foot.facts))
-                    .when(foot.read_only, |row| {
-                        row.child(ui::scope_tag(gpui_kit::assets::IconName::Lock, "Read-only", p))
-                    })
-                    .child(div().flex_1())
-                    .children(show)
-                    .children(stop),
+            .children(
+                foot.answer
+                    .map(|line| div().text_size(px(13.5)).text_color(p.foreground).child(line)),
             )
-            .children(foot.answer.map(|line| {
-                div()
-                    .text_size(px(13.5))
-                    .text_color(if foot.live { p.muted } else { p.foreground })
-                    .child(line)
-            }))
+            .children(note)
             .children(closed)
-            .children(foot.stop_failed.map(|line| ui::error_line(line, p)))
+            .children(row)
             .into_any_element()
     }
 
-    /// The run at work whose session is read, and when it started.
-    fn working(&self, cx: &App) -> Option<(String, Instant)> {
-        let segment = self.transcript.chat.segments.last()?;
-        let bots = self.bots.read(cx);
-        let card = bots
-            .chat(&self.id)
-            .ready()?
-            .cards
-            .iter()
-            .find(|card| card.run.id == segment.run)?;
-        if card.run.status != BotRunStatus::Running || !matches!(bots.run_log(&card.run.id), RunLog::Read(_)) {
-            return None;
-        }
-        Some((card.run.id.clone(), started(card)))
+    /// What happened to a run, or what it waits for, with the one thing to do about it.
+    fn render_note(&self, run: &str, note: Note, p: Palette, cx: &mut Context<Self>) -> AnyElement {
+        let (icon, ink) = if note.trouble {
+            (Lucide::TriangleAlert, p.destructive)
+        } else {
+            (Lucide::Clock, p.faint)
+        };
+        let act = note.act.filter(|act| self.offers(*act, run, cx)).map(|act| {
+            let (id, label) = match act {
+                Act::TakeBack => ("bot-run-take-back", "Take back"),
+                Act::SendAgain => ("bot-run-send-again", "Send again"),
+            };
+            let target = run.to_string();
+            ghost_button(SharedString::from(format!("{id}-{run}")), label, p)
+                .debug_selector(move || id.into())
+                .on_click(cx.listener(move |this, _, _, cx| this.act(act, &target, cx)))
+        });
+        h_flex()
+            .debug_selector(|| "bot-run-note".into())
+            .w_full()
+            .items_start()
+            .gap(px(12.))
+            .child(div().pt(px(3.)).child(ui::icon(icon, ink).size(px(14.))))
+            .child(
+                v_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .text_size(px(13.))
+                    .child(div().text_color(p.foreground).child(note.title))
+                    .children(note.detail.map(|line| div().text_color(p.muted).child(line))),
+            )
+            .children(act)
+            .into_any_element()
     }
 
-    /// The now line under the run at work, as the session's: what its agent does, and for how long.
-    fn render_working(&self, p: Palette, cx: &App) -> Option<AnyElement> {
-        let (run, since) = self.working(cx)?;
+    /// Whether the person can do `act` on run `run` now.
+    fn offers(&self, act: Act, run: &str, cx: &App) -> bool {
+        let bots = self.bots.read(cx);
+        match act {
+            Act::TakeBack => bots.takes_back() && !bots.taking_back(run),
+            Act::SendAgain => self.composing(cx).ready,
+        }
+    }
+
+    fn act(&mut self, act: Act, run: &str, cx: &mut Context<Self>) {
+        let id = self.id.clone();
+        self.bots.update(cx, |bots, cx| match act {
+            Act::TakeBack => bots.take_back(&id, run, false, cx),
+            Act::SendAgain => {
+                let cards = bots
+                    .chat(&id)
+                    .ready()
+                    .map(|chat| chat.cards.as_slice())
+                    .unwrap_or_default();
+                let card = cards.iter().find(|card| card.run.id == run);
+                if let Some(text) = card.and_then(|card| card.message.clone()) {
+                    // A message that does not check out shows its line in the box.
+                    let _ = bots.send(&id, &text, cx);
+                }
+            }
+        });
+    }
+
+    /// The run that starts or works now: the chat's last, because a bot runs one thing at a time.
+    fn live(&self, cx: &App) -> Option<Live> {
+        let segment = self.transcript.chat.segments.last()?;
+        let bots = self.bots.read(cx);
+        let cards = &bots.chat(&self.id).ready()?.cards;
+        let card = cards.iter().find(|card| card.run.id == segment.run)?;
+        let starting = match self.standing(card, cx)?.line {
+            Line::Starting => true,
+            // A run whose steps are closed to the person never says when its agent read the message.
+            Line::Working => {
+                segment.receipt == Receipt::Sent && !matches!(bots.run_log(&segment.run), RunLog::Closed(_))
+            }
+            Line::None | Line::Note(_) => return None,
+        };
+        let since = card.run.started_at.as_deref().map(ms).filter(|at| *at > 0);
+        Some(Live {
+            run: segment.run.clone(),
+            starting,
+            since: ago(since.or_else(|| due_ms(&card.run, cards)).unwrap_or_else(now_ms)),
+        })
+    }
+
+    /// The session's live line at the chat's end: "Starting…", then what the agent does, and for how long.
+    fn render_live(&self, p: Palette, cx: &App) -> Option<AnyElement> {
+        let live = self.live(cx)?;
         let segment = self.transcript.chat.segments.last()?;
         let blocks = &self.transcript.chat.blocks[segment.first..=segment.last];
+        let start = live.starting.then(|| ("Starting…".to_string(), None));
         let (now, verb, target) = now_line::now_line(
-            None,
+            start,
             false,
             now_line::now_doing(blocks),
             now_line::thought_summary(blocks),
         );
         Some(
             div()
+                .debug_selector(|| "bot-live-line".into())
                 .pt(px(14.))
                 .child(transcript_lines::working_line(
                     now,
                     verb,
                     target,
-                    since,
+                    live.since,
                     false,
-                    now_line::turn_seed(&run, blocks),
+                    now_line::turn_seed(&live.run, blocks),
                     p,
                 ))
                 .into_any_element(),
@@ -417,13 +497,10 @@ fn live_status(card: &RunCard) -> bool {
     nexus_desktop_models::bots::chat::live(card.run.status)
 }
 
-/// When `card`'s run started, on this computer's clock.
-fn started(card: &RunCard) -> Instant {
-    let started = card.run.started_at.as_deref().map_or(0, ms);
-    let ago = (chrono::Utc::now().timestamp_millis() - started).max(0) as u64;
-    Instant::now()
-        .checked_sub(Duration::from_millis(ago))
-        .unwrap_or_else(Instant::now)
+/// The moment `at` (ms since 1970), on this computer's clock.
+fn ago(at: i64) -> Instant {
+    let ago = Duration::from_millis((now_ms() - at).max(0) as u64);
+    Instant::now().checked_sub(ago).unwrap_or_else(Instant::now)
 }
 
 /// "Show this run" while its run is read: it holds still for `motion::HOLD_OFF`, so a quick read shows no change, then

@@ -1,12 +1,13 @@
 use std::collections::HashMap;
 
 use nexus_client::bot_sessions::{RunCard, read_card};
-use nexus_desktop_models::bots::runs::{RunEvents, RunLog};
+use nexus_desktop_models::bots::runs::{Closed, RunEvents, RunLog};
 use nexus_desktop_models::code_blocks::Block;
+use nexus_desktop_sessions::transcript_reading::Receipt;
 use nexus_workbench::event::{TurnStatus, WbEvent};
 use serde_json::json;
 
-use super::{TRIGGERED, chat_blocks};
+use super::{TRIGGERED, chat_blocks, ms, receipt};
 
 fn card(id: &str, status: &str, message: Option<&str>) -> RunCard {
     read_card(&json!({
@@ -90,7 +91,7 @@ fn runs_read_oldest_first_with_the_persons_message_in_place_of_the_prompt() {
         ),
     ]);
     let unread = RunLog::Unread;
-    let chat = chat_blocks(&cards, |run| logs.get(run).unwrap_or(&unread));
+    let chat = chat_blocks(&cards, |_| true, |run| logs.get(run).unwrap_or(&unread));
     assert_eq!(
         texts(&chat.blocks),
         ["you: check CI", "All green.", "you: and now?", "Looking."]
@@ -121,7 +122,7 @@ fn runs_read_oldest_first_with_the_persons_message_in_place_of_the_prompt() {
 fn a_triggered_run_says_so_and_a_run_not_read_is_its_message_alone() {
     let cards = vec![card("brun_2", "queued", Some("later")), card("brun_1", "done", None)];
     let unread = RunLog::Unread;
-    let chat = chat_blocks(&cards, |_| &unread);
+    let chat = chat_blocks(&cards, |_| true, |_| &unread);
     assert_eq!(
         texts(&chat.blocks),
         [format!("notice: {TRIGGERED}"), "you: later".into()]
@@ -136,7 +137,7 @@ fn a_triggered_run_says_so_and_a_run_not_read_is_its_message_alone() {
 fn an_event_gateway_did_not_keep_holds_its_place_and_runs_never_share_a_number() {
     let cards = vec![card("brun_2", "done", Some("b")), card("brun_1", "done", Some("a"))];
     let log = read(vec![Some(user("prompt")), None, Some(text("Kept."))]);
-    let chat = chat_blocks(&cards, |_| &log);
+    let chat = chat_blocks(&cards, |_| true, |_| &log);
     assert_eq!(
         texts(&chat.blocks),
         ["you: a", "omitted", "Kept.", "you: b", "omitted", "Kept."]
@@ -151,4 +152,29 @@ fn an_event_gateway_did_not_keep_holds_its_place_and_runs_never_share_a_number()
         .collect();
     assert_eq!(seqs.len(), 2);
     assert_ne!(seqs[0], seqs[1]);
+}
+
+#[test]
+fn a_message_is_read_at_its_agents_first_event_not_when_its_run_started() {
+    let running = card("brun_1", "running", Some("a"));
+    let prompt = || Some(user("prompt"));
+    assert_eq!(receipt(&running, &read(vec![prompt()])), Receipt::Sent);
+    let answered = read(vec![None, prompt(), Some(text("Looking."))]);
+    assert_eq!(receipt(&running, &answered), Receipt::Read(Some(2000)));
+    // A failed run keeps what it was: the bot had the message, or it never did.
+    let failed = card("brun_1", "failed", Some("a"));
+    assert_eq!(receipt(&failed, &answered), Receipt::Read(Some(2000)));
+    assert_eq!(receipt(&failed, &read(vec![prompt()])), Receipt::Sent);
+}
+
+#[test]
+fn a_run_the_person_cannot_open_is_read_when_its_answer_arrives() {
+    let closed = RunLog::Closed(Closed::Refused);
+    let mut run = card("brun_1", "running", Some("a"));
+    assert_eq!(receipt(&run, &closed), Receipt::Sent);
+    run.run.status = nexus_client::bots::BotRunStatus::Done;
+    run.run.ended_at = Some("2026-12-12T12:04:00Z".into());
+    assert_eq!(receipt(&run, &closed), Receipt::Read(Some(ms("2026-12-12T12:04:00Z"))));
+    // An older run not read yet: the bot read it, and the app does not know when.
+    assert_eq!(receipt(&run, &RunLog::Unread), Receipt::Read(None));
 }

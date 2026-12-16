@@ -76,7 +76,7 @@ fn turn_end() -> WbEvent {
 }
 
 #[gpui_kit::test]
-fn a_run_shows_the_persons_message_then_its_sessions_rows_and_its_foot(cx: &mut TestAppContext) {
+fn a_finished_run_is_the_persons_message_then_its_sessions_rows_and_no_more(cx: &mut TestAppContext) {
     let gateway = with_history(vec![prompt(), text("All green."), turn_end()]);
     let cards = vec![card("brun_1", "done", "check CI", Some("CI is green."))];
     let (page, _, cx) = open_on(cx, gateway, bot(None), cards);
@@ -91,13 +91,11 @@ fn a_run_shows_the_persons_message_then_its_sessions_rows_and_its_foot(cx: &mut 
     assert_eq!(user, ["check CI"], "the prompt Gateway put together does not show");
     assert!(blocks.contains(&Block::Text("All green.".into())));
     assert!(blocks.iter().any(|block| matches!(block, Block::Turn { .. })));
-    assert!(cx.debug_bounds("bot-run-foot-brun_1").is_some(), "the run's foot shows");
-    // Its session shows what it said: the outcome line would say it twice.
-    let foot = page.read_with(cx, |page, cx| {
-        page.foot_at(blocks.len() - 1, cx).map(|foot| foot.answer)
-    });
-    assert_eq!(foot, Some(None));
-    assert!(cx.debug_bounds("bot-run-stop").is_none(), "a finished run has no Stop");
+    // Its answer is the end: no state, no outcome line that would say it twice.
+    assert!(cx.debug_bounds("bot-run-foot-brun_1").is_none());
+    assert!(cx.debug_bounds("bot-live-line").is_none());
+    assert!(cx.debug_bounds("user-read").is_some(), "the message has its checks");
+    assert!(cx.debug_bounds("bot-chat-stop").is_none(), "a finished run has no Stop");
 }
 
 #[gpui_kit::test]
@@ -163,7 +161,7 @@ fn a_live_run_the_person_may_not_read_has_no_stop(cx: &mut TestAppContext) {
         closed(&page, cx, 0).as_deref(),
         Some("You can't open this run's steps. Its answer shows here when it ends.")
     );
-    assert!(cx.debug_bounds("bot-run-stop").is_none(), "Stop needs the session");
+    assert!(cx.debug_bounds("bot-chat-stop").is_none(), "Stop needs the session");
 }
 
 #[gpui_kit::test]
@@ -208,7 +206,7 @@ fn stop_shows_while_the_agent_works_and_stops_its_session(cx: &mut TestAppContex
     let cards = vec![card("brun_1", "running", "check CI", None)];
     let (_, gateway, cx) = open_on(cx, gateway, bot(None), cards);
     let button = cx
-        .debug_bounds("bot-run-stop")
+        .debug_bounds("bot-chat-stop")
         .expect("Stop shows while the agent works");
     cx.simulate_click(button.center(), Default::default());
     draw(cx);
@@ -236,4 +234,55 @@ fn an_older_run_is_shown_when_asked(cx: &mut TestAppContext) {
     cx.simulate_click(show.center(), Default::default());
     draw(cx);
     assert_eq!(reads(&gateway), before + 1);
+}
+
+#[gpui_kit::test]
+fn a_message_the_bot_takes_next_starts_in_the_chat(cx: &mut TestAppContext) {
+    let gateway = Rc::new(Gateway::default());
+    let mut next = card("brun_1", "queued", "check CI", None);
+    next["startedAt"] = json!(null);
+    next["queuedAt"] = json!(chrono::Utc::now().to_rfc3339());
+    let (page, _, cx) = open_on(cx, gateway, bot(None), vec![next]);
+    assert!(cx.debug_bounds("bot-live-line").is_some(), "Starting…");
+    let live = page.read_with(cx, |page, cx| page.live(cx).map(|live| live.starting));
+    assert_eq!(live, Some(true));
+    assert!(cx.debug_bounds("bot-run-note").is_none());
+}
+
+#[gpui_kit::test]
+fn the_live_line_says_starting_until_the_agent_reads_the_message(cx: &mut TestAppContext) {
+    for (events, starting) in [(vec![prompt()], true), (vec![prompt(), text("Looking.")], false)] {
+        let gateway = with_history(events);
+        let cards = vec![card("brun_1", "running", "check CI", None)];
+        let (page, _, cx) = open_on(cx, gateway, bot(None), cards);
+        let live = page.read_with(cx, |page, cx| page.live(cx).map(|live| live.starting));
+        assert_eq!(live, Some(starting));
+    }
+}
+
+#[gpui_kit::test]
+fn send_again_sends_the_failed_runs_message(cx: &mut TestAppContext) {
+    let gateway = with_history(vec![prompt()]);
+    let cards = vec![card("brun_1", "failed", "check CI", None)];
+    let (_, gateway, cx) = open_on(cx, gateway, bot(None), cards);
+    gateway.set(
+        super::super::fixture::MESSAGES,
+        card("brun_2", "queued", "check CI", None),
+    );
+    let again = cx.debug_bounds("bot-run-send-again").expect("Send again");
+    cx.simulate_click(again.center(), Default::default());
+    draw(cx);
+    assert_eq!(gateway.messages(), ["check CI"]);
+}
+
+#[gpui_kit::test]
+fn a_run_the_person_stopped_has_no_trouble_note(cx: &mut TestAppContext) {
+    let mut end = turn_end();
+    if let WbEvent::TurnEnd { status, .. } = &mut end {
+        *status = TurnStatus::Interrupted;
+    }
+    let gateway = with_history(vec![prompt(), text("Looking."), end]);
+    let cards = vec![card("brun_1", "failed", "check CI", None)];
+    let (_, _, cx) = open_on(cx, gateway, bot(None), cards);
+    assert!(cx.debug_bounds("bot-run-note").is_none(), "its turn says Stopped");
 }

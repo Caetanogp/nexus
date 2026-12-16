@@ -10,11 +10,12 @@ use gpui_kit::*;
 use nexus_client::bots::Bot;
 use nexus_desktop_composer::{strip, text_keys};
 use nexus_desktop_models::bots::compose::{self, Composing, composing};
+use nexus_desktop_models::bots::runs::can_stop;
 use nexus_desktop_models::bots::{Load, WriteState};
 use nexus_desktop_models::prompt_history::Walk;
 use nexus_desktop_ui::composer_parts::{
     ComposerBody, composer_body, composer_frame, composer_note_line, composer_shell, queue_pill, send_circle,
-    toolbar_slot,
+    stop_ring, toolbar_slot,
 };
 
 use super::BotPage;
@@ -30,6 +31,8 @@ pub(super) struct BotComposer {
     sent: Option<String>,
     /// It landed: the next draw empties the box.
     landed: bool,
+    /// A waiting message taken back to edit: the next draw puts it in the box.
+    again: Option<String>,
     _events: Subscription,
 }
 
@@ -58,6 +61,7 @@ impl BotComposer {
             walk: None,
             sent: None,
             landed: false,
+            again: None,
             _events: events,
         }
     }
@@ -73,7 +77,7 @@ impl BotPage {
     }
 
     /// What the message box can do now. Nothing while the bot is not known.
-    fn composing(&self, cx: &App) -> Composing {
+    pub(super) fn composing(&self, cx: &App) -> Composing {
         let bots = self.bots.read(cx);
         bots.bot(&self.id)
             .map(|bot| composing(bot, bots.chat(&self.id).ready(), bots.sending(&self.id)))
@@ -117,14 +121,69 @@ impl BotPage {
             composer.input.focus_handle(cx).focus(window, cx);
             self.composer = Some(composer);
         }
-        let Some(composer) = self.composer.as_mut().filter(|composer| composer.landed) else {
+        let Some(composer) = self.composer.as_mut() else {
             return;
         };
-        composer.landed = false;
-        let sent = composer.sent.take();
-        if sent.as_deref() == Some(composer.input.read(cx).value().as_ref()) {
-            composer.input.update(cx, |input, cx| input.set_value("", window, cx));
+        if composer.landed {
+            composer.landed = false;
+            let sent = composer.sent.take();
+            if sent.as_deref() == Some(composer.input.read(cx).value().as_ref()) {
+                composer.input.update(cx, |input, cx| input.set_value("", window, cx));
+            }
         }
+        if let Some(again) = composer.again.take() {
+            let text = before(&again, composer.input.read(cx).value().as_ref());
+            composer.input.update(cx, |input, cx| input.set_value(text, window, cx));
+            composer.input.focus_handle(cx).focus(window, cx);
+        }
+    }
+
+    /// Put a message taken back into the box. It needs the window, so it waits for the next draw.
+    pub(super) fn edit_again(&mut self, text: String) {
+        if let Some(composer) = &mut self.composer {
+            composer.again = Some(text);
+        }
+    }
+
+    /// The run at work that Stop ends, and whether it is being stopped.
+    fn stoppable(&self, cx: &App) -> Option<(String, bool)> {
+        let bots = self.bots.read(cx);
+        let cards = &bots.chat(&self.id).ready()?.cards;
+        let card = cards.iter().find(|card| can_stop(card, bots.run_log(&card.run.id)))?;
+        Some((card.run.id.clone(), *bots.stopping(&card.run.id) == WriteState::Sending))
+    }
+
+    /// Why the last stop of a run still at work failed.
+    fn stop_failed(&self, cx: &App) -> Option<SharedString> {
+        let bots = self.bots.read(cx);
+        let (run, _) = self.stoppable(cx)?;
+        match bots.stopping(&run) {
+            WriteState::Failed(line) => Some(line.clone().into()),
+            _ => None,
+        }
+    }
+
+    fn render_stop(&self, stopping: bool, palette: Palette, cx: &mut Context<Self>) -> AnyElement {
+        stop_ring(
+            "bot-chat-stop",
+            palette.working(),
+            cx.reduce_motion() || stopping,
+            None,
+            palette,
+        )
+        .debug_selector(|| "bot-chat-stop".into())
+        .tooltip(|window, cx| Tooltip::new("Stop").build(window, cx))
+        .when(stopping, |button| button.opacity(0.5))
+        .when(!stopping, |button| {
+            button.on_click(cx.listener(|this, _, _, cx| {
+                let Some((run, _)) = this.stoppable(cx) else {
+                    return;
+                };
+                let id = this.id.clone();
+                this.bots.update(cx, |bots, cx| bots.stop_run(&id, &run, cx));
+            }))
+        })
+        .into_any_element()
     }
 
     /// Up (`down` false) or Down: the next message the person sent this bot, when the walk applies.
@@ -150,8 +209,13 @@ impl BotPage {
         let minimal = crate::paths::minimal_composer();
         let note: Option<SharedString> = match self.bots.read(cx).sending(&self.id) {
             WriteState::Failed(line) => Some(line.clone().into()),
-            _ => state.blocked.map(SharedString::from),
+            // While a pause holds messages, the queue over the box says so.
+            _ => self.stop_failed(cx).or_else(|| {
+                let blocked = state.blocked.filter(|_| self.queued(cx).is_empty());
+                blocked.map(SharedString::from)
+            }),
         };
+        let stop = self.stoppable(cx);
 
         let send_tip = state.blocked.unwrap_or("Send (Enter)");
         let send = send_circle("bot-chat-send", enabled, palette)
@@ -173,6 +237,12 @@ impl BotPage {
             attach: None,
             chips: None,
             tools: vec![
+                toolbar_slot(
+                    "bot-stop-slot",
+                    stop.is_some(),
+                    self.render_stop(stop.is_some_and(|(_, stopping)| stopping), palette, cx),
+                )
+                .into_any_element(),
                 toolbar_slot("bot-queue-slot", state.queues && enabled, queue).into_any_element(),
                 toolbar_slot("bot-send-slot", send_shown, send).into_any_element(),
             ],
@@ -207,6 +277,15 @@ impl BotPage {
                 }
             }))
             .into_any_element()
+    }
+}
+
+/// `again` before what the box holds, so a draft is not lost.
+fn before(again: &str, draft: &str) -> String {
+    if draft.trim().is_empty() {
+        again.to_string()
+    } else {
+        format!("{again}\n\n{draft}")
     }
 }
 
