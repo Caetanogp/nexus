@@ -163,21 +163,42 @@ impl Workspace {
         }
     }
 
-    /// The new cloud session on its way from this window: its draft's id, its start, and why it failed. A failed one
-    /// counts while its view is open.
-    fn cloud_start(&self) -> Option<(&str, &CloudStart, Option<&str>)> {
-        if let View::Code(view) = &self.view
-            && view.is_draft()
-            && let Some(pending) = &view.pending
-            && let Some(start) = &pending.cloud
+    /// The new cloud sessions on their way from this window, newest first: each one's draft id, its start, and why it
+    /// failed.
+    fn cloud_starts(&self) -> Vec<(&str, &CloudStart, Option<&str>)> {
+        let open = match &self.view {
+            View::Code(view) if view.is_draft() => view.pending.as_ref().and_then(|pending| {
+                let start = pending.cloud.as_ref()?;
+                Some((view.id.as_str(), start, pending.failed.as_deref()))
+            }),
+            _ => None,
+        };
+        let mut starts: Vec<_> = self
+            .cloud_ui
+            .starts
+            .iter()
+            .map(|one| {
+                open.filter(|(draft, ..)| *draft == one.draft).unwrap_or((
+                    &one.draft,
+                    &one.start,
+                    one.failed.as_deref(),
+                ))
+            })
+            .collect();
+        if let Some(open) = open
+            && !starts.iter().any(|(draft, ..)| *draft == open.0)
         {
-            return Some((&view.id, start, pending.failed.as_deref()));
+            starts.insert(0, open);
         }
-        Some((
-            self.code_form.starting.as_deref()?,
-            self.cloud_ui.starting.as_ref()?,
-            None,
-        ))
+        starts
+    }
+
+    /// The machines of [`Self::cloud_starts`]: the starts' own rows stand for them.
+    fn starting_machines(&self) -> Vec<&str> {
+        self.cloud_starts()
+            .into_iter()
+            .filter_map(|(_, start, _)| Some(self.start_machine(start)?.id.as_str()))
+            .collect()
     }
 
     /// The machine Gateway made for `start`, once it answered.
@@ -237,8 +258,9 @@ impl Workspace {
         let named = machine.info.session_id.as_deref() == Some(id)
             || thread == Some(id)
             || self
-                .cloud_start()
-                .is_some_and(|(draft, start, _)| draft == id && start.is_session(&session.id));
+                .cloud_starts()
+                .iter()
+                .any(|(draft, start, _)| *draft == id && start.is_session(&session.id));
         let listed = || {
             self.projects
                 .iter()
@@ -260,16 +282,13 @@ impl Workspace {
         let Some(machine) = self.cloud_machine(session) else {
             return Vec::new();
         };
-        [
-            machine.info.session_id.as_deref(),
-            self.machine_thread(machine),
-            self.cloud_start().map(|(draft, ..)| draft),
-        ]
-        .into_iter()
-        .flatten()
-        .filter(|id| *id != session.id && self.names_session(id, session))
-        .map(str::to_string)
-        .collect()
+        [machine.info.session_id.as_deref(), self.machine_thread(machine)]
+            .into_iter()
+            .flatten()
+            .chain(self.cloud_starts().into_iter().map(|(draft, ..)| draft))
+            .filter(|id| *id != session.id && self.names_session(id, session))
+            .map(str::to_string)
+            .collect()
     }
 
     /// Every id a row of `machine` can have now: the sessions read from it, and its own session before that.
@@ -286,11 +305,13 @@ impl Workspace {
                 Some(view.id.as_str()),
                 view.info.session_id.as_deref(),
                 self.machine_thread(view),
-                self.cloud_start()
-                    .filter(|(_, start, _)| self.start_machine(start).is_some_and(|made| made.id == machine))
-                    .map(|(draft, ..)| draft),
             ];
-            rows.extend(own.into_iter().flatten().map(str::to_string));
+            let drafts = self
+                .cloud_starts()
+                .into_iter()
+                .filter(|(_, start, _)| self.start_machine(start).is_some_and(|made| made.id == machine))
+                .map(|(draft, ..)| draft);
+            rows.extend(own.into_iter().flatten().chain(drafts).map(str::to_string));
         }
         rows
     }
@@ -326,8 +347,10 @@ impl Workspace {
 
     /// What the person sent to `session` and is still on its way.
     fn cloud_delivery(&self, session: &CodeSession, machine: Option<&CloudView>) -> Delivery {
-        if let Some((draft, start, failed)) = self.cloud_start()
-            && (session.id == draft || start.is_session(&session.id))
+        if let Some((.., failed)) = self
+            .cloud_starts()
+            .into_iter()
+            .find(|(draft, start, _)| session.id == *draft || start.is_session(&session.id))
         {
             return match failed {
                 Some(error) => Delivery::StartFailed(error.to_string()),
@@ -360,7 +383,7 @@ impl Workspace {
 
     /// How `session`'s row opens and what it offers.
     pub(super) fn row_kind(&self, session: &CodeSession) -> RowKind {
-        if self.cloud_start().is_some_and(|(draft, ..)| draft == session.id) {
+        if self.cloud_starts().iter().any(|(draft, ..)| *draft == session.id) {
             return RowKind::Starting;
         }
         match self.cloud_machine(session) {
@@ -397,11 +420,9 @@ impl Workspace {
     /// A click on the row of a session not listed yet.
     pub(super) fn open_unread(&mut self, session: &str, kind: RowKind, window: &mut Window, cx: &mut Context<Self>) {
         match kind {
-            // Its view is open, or Gateway has nothing to open yet.
-            RowKind::Starting => {}
             // A machine made before sessions had their own.
             RowKind::NoSession => self.open_settings(SettingsSection::Page(PageId::Cloud), window, cx),
-            RowKind::Listed | RowKind::Unread => self.open_cloud_session(session, window, cx),
+            RowKind::Listed | RowKind::Unread | RowKind::Starting => self.open_cloud_session(session, window, cx),
         }
     }
 
@@ -418,9 +439,16 @@ impl Workspace {
         Some(session)
     }
 
-    /// The session this window starts now, and its repository's key. None once its machine lists it.
-    fn starting_session(&self) -> Option<(Option<String>, CodeSession)> {
-        let (draft, start, _) = self.cloud_start()?;
+    /// The sessions this window starts now, each with its repository and that repository's key. None for one its
+    /// machine lists already.
+    fn starting_sessions(&self) -> Vec<StartingSession> {
+        self.cloud_starts()
+            .into_iter()
+            .filter_map(|(draft, start, _)| self.starting_session(draft, start))
+            .collect()
+    }
+
+    fn starting_session(&self, draft: &str, start: &CloudStart) -> Option<StartingSession> {
         let machine = self.start_machine(start);
         let listed = |id: &str| self.session_by_id(id).is_some();
         if start.thread().is_some_and(|thread| listed(&thread)) {
@@ -436,28 +464,31 @@ impl Workspace {
         session.machine = machine.map(|machine| machine.id.clone());
         session.agent = start.new.agent;
         session.model = start.new.model.clone();
-        let repo = start
+        let key = start
             .repo_url()
             .and_then(|repo| super::repo_groups::repo_key(&[repo.to_string()]));
-        Some((repo, session))
+        Some(StartingSession {
+            repo: start.repo.clone(),
+            key,
+            session,
+        })
     }
 
     /// A group's cloud sessions not listed yet: those on one of `keys`. `known`: the group lists a session already.
     pub(super) fn unread_in(&self, keys: &[String], known: bool, cx: &App) -> Unread {
-        let starting = self
-            .starting_session()
-            .filter(|(repo, _)| repo.as_ref().is_some_and(|repo| keys.contains(repo)))
-            .map(|(_, session)| session);
-        let own = self
-            .cloud_start()
-            .and_then(|(_, start, _)| self.start_machine(start))
-            .map(|machine| machine.id.as_str());
+        let starting: Vec<CodeSession> = self
+            .starting_sessions()
+            .into_iter()
+            .filter(|one| one.key.as_ref().is_some_and(|key| keys.contains(key)))
+            .map(|one| one.session)
+            .collect();
+        let own = self.starting_machines();
         let machines: Vec<&CloudView> = keys
             .iter()
             .flat_map(|key| self.unread_cloud_machines_in(Some(key), cx))
-            .filter(|machine| own != Some(machine.id.as_str()))
+            .filter(|machine| !own.contains(&machine.id.as_str()))
             .collect();
-        let waiting = cloud_row_state::waiting(machines.iter().copied(), known || starting.is_some());
+        let waiting = cloud_row_state::waiting(machines.iter().copied(), known || !starting.is_empty());
         let rows = waiting.rows.iter().filter_map(|ix| self.unread_session(machines[*ix]));
         Unread {
             waiting: machines.len() - waiting.rows.len(),
@@ -579,20 +610,15 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
         let starting = self
-            .starting_session()
-            .filter(|(repo, _)| self.files_in(repo.as_deref(), None, cx))
-            .map(|(_, session)| {
-                let repo = self.cloud_start().map(|(_, start, _)| start.repo.clone());
-                (repo, session)
-            });
-        let own = self
-            .cloud_start()
-            .and_then(|(_, start, _)| self.start_machine(start))
-            .map(|machine| machine.id.as_str());
+            .starting_sessions()
+            .into_iter()
+            .filter(|one| self.files_in(one.key.as_deref(), None, cx))
+            .map(|one| (Some(one.repo), one.session));
+        let own = self.starting_machines();
         let unread: Vec<(Option<String>, CodeSession)> = self
             .unread_cloud_machines_in(None, cx)
             .into_iter()
-            .filter(|machine| own != Some(machine.id.as_str()))
+            .filter(|machine| !own.contains(&machine.id.as_str()))
             .filter_map(|machine| Some((self.machine_repo(machine), self.unread_session(machine)?)))
             .collect();
         cloud_projects(starting.into_iter().chain(unread))
@@ -742,6 +768,14 @@ impl Workspace {
     }
 }
 
+/// The row of a cloud session this window starts.
+struct StartingSession {
+    repo: String,
+    /// The repository's key (`repo_groups::repo_key`).
+    key: Option<String>,
+    session: CodeSession,
+}
+
 /// A group's cloud sessions that are not listed yet.
 #[derive(Default)]
 pub(super) struct Unread {
@@ -768,7 +802,7 @@ pub(super) enum RowKind {
     Listed,
     /// A cloud session whose machine is not read yet: what works from what Gateway keeps (`session_menu_offer.rs`).
     Unread,
-    /// The draft of a session being made: nothing to act on yet.
+    /// The draft of a session being made: it opens, and there is nothing else to act on yet.
     Starting,
     /// A machine with no session of its own.
     NoSession,

@@ -11,6 +11,7 @@ use crate::code::cloud_children::tests;
 use crate::code::{CodeProject, CodeSession, Status};
 use crate::code_run::{CodeEvent, NewSession};
 use crate::machines::CloudView;
+use crate::workspace::cloud_starts::Starting;
 use crate::workspace::machine_source::MachineSource;
 use crate::workspace::{Auth, View, Workspace};
 
@@ -287,8 +288,12 @@ fn a_new_cloud_session_has_its_row_before_gateway_made_its_machine(cx: &mut Test
         let mut view = crate::workspace::code_view::pending_code_view(new, window, cx);
         view.pending.as_mut().expect("a draft").cloud = Some(start.clone());
         let draft = view.id.clone();
-        workspace.code_form.starting = Some(draft.clone());
-        workspace.cloud_ui.starting = Some(start);
+        workspace.cloud_ui.starts.add(Starting {
+            draft: draft.clone(),
+            start,
+            home: None,
+            failed: None,
+        });
         workspace.view = View::Code(view);
         cx.notify();
         draft
@@ -301,8 +306,7 @@ fn a_new_cloud_session_has_its_row_before_gateway_made_its_machine(cx: &mut Test
         let mut machine = cloud_machine(CloudState::Ready, connected());
         machine.info.thread_id = Some("t_1".into());
         workspace.cloud_machines = vec![machine];
-        workspace.code_form.starting = None;
-        workspace.cloud_ui.starting = None;
+        workspace.cloud_ui.starts.take(&draft);
         workspace.started_in_cloud("t_1");
         assert!(workspace.pending_created(&draft, "t_1", cx));
     });

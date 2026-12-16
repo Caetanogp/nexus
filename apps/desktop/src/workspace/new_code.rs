@@ -220,10 +220,7 @@ impl Workspace {
         }
         self.code_form.project = project_pick(self.code_form.project.as_deref(), &self.projects);
         self.code_form.use_project();
-        // A Cloud start still owns the reply and its queued messages after the person leaves its view.
-        if self.cloud_ui.starting.is_none() {
-            self.code_form.starting = None;
-        }
+        self.code_form.starting = None;
         self.code_form.api_once = false;
         self.probe_plans(cx);
         self.probe_readiness(cx);

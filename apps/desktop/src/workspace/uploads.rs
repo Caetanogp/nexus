@@ -39,7 +39,7 @@ impl Workspace {
         }
         let run = Arc::new(UploadRun::default());
         draft.upload = Some(run.clone());
-        self.uploading = Some(Uploading {
+        self.uploading.push(Uploading {
             view: String::new(),
             text: text.to_string(),
             draft: draft.clone(),
@@ -49,12 +49,11 @@ impl Workspace {
             loop {
                 cx.background_executor().timer(POLL).await;
                 let running = this.update_in(cx, |this, window, cx| {
-                    let ours = this.uploading.as_ref().is_some_and(|up| Arc::ptr_eq(&up.run, &run));
-                    if !ours {
+                    let Some(ix) = this.uploading.iter().position(|up| Arc::ptr_eq(&up.run, &run)) else {
                         return false;
-                    }
+                    };
                     if let Some(outcome) = run.outcome() {
-                        this.upload_ended(outcome, window, cx);
+                        this.upload_ended(ix, outcome, window, cx);
                     }
                     cx.notify();
                     run.outcome().is_none()
@@ -69,35 +68,43 @@ impl Workspace {
 
     /// The upload belongs to the Code view open now.
     pub(super) fn upload_view(&mut self) {
-        if let (Some(up), View::Code(view)) = (&mut self.uploading, &self.view) {
-            if up.view.is_empty() {
+        if let View::Code(view) = &self.view {
+            for up in self.uploading.iter_mut().filter(|up| up.view.is_empty()) {
                 up.view = view.id.clone();
             }
         }
     }
 
-    /// Whether a send of files in pieces still runs: the composer waits for it.
+    fn view_upload(&self) -> Option<&Uploading> {
+        let View::Code(view) = &self.view else {
+            return None;
+        };
+        self.uploading.iter().find(|up| up.view == view.id)
+    }
+
+    /// Whether a send of files in pieces still runs in the open view: its composer waits for it. Other sessions send
+    /// meanwhile.
     pub(super) fn uploading(&self) -> bool {
-        self.uploading.is_some()
+        self.view_upload().is_some()
     }
 
     /// A cloud start can fail before uploading begins, so its tracker has no outcome yet.
-    pub(super) fn fail_start_upload(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.upload_ended(Outcome::Failed, window, cx);
+    pub(super) fn fail_start_upload(&mut self, draft: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(ix) = self.uploading.iter().position(|up| up.view == draft) {
+            self.upload_ended(ix, Outcome::Failed, window, cx);
+        }
     }
 
     /// A new session's start whose files have not finished going up: a failure of the start ends them too. A local
     /// start can fail before its upload begins (the worktree's bases), and then its tracker never gets an outcome.
-    pub(super) fn start_upload_unsettled(&self) -> bool {
+    pub(super) fn start_upload_unsettled(&self, draft: &str) -> bool {
         self.uploading
-            .as_ref()
-            .is_some_and(|up| up.view.starts_with("draft-") && up.run.outcome().is_none())
+            .iter()
+            .any(|up| up.view == draft && up.run.outcome().is_none())
     }
 
-    fn upload_ended(&mut self, outcome: Outcome, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(up) = self.uploading.take() else {
-            return;
-        };
+    fn upload_ended(&mut self, ix: usize, outcome: Outcome, window: &mut Window, cx: &mut Context<Self>) {
+        let up = self.uploading.remove(ix);
         if outcome == Outcome::Uploaded {
             return;
         }
@@ -184,17 +191,11 @@ impl Workspace {
 
     /// The sent message's files, over the composer, while they go up.
     pub(super) fn render_uploading(&self, palette: Palette, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let up = self.uploading.as_ref()?;
-        let View::Code(view) = &self.view else {
-            return None;
-        };
-        if view.id != up.view {
-            return None;
-        }
+        let up = self.view_upload()?;
         let workspace = cx.weak_entity();
         let cancel: Rc<dyn Fn(u64, &mut Window, &mut App)> = Rc::new(move |id, _, cx| {
             let _ = workspace.update(cx, |this, cx| {
-                if let Some(up) = &this.uploading {
+                if let Some(up) = this.view_upload() {
                     up.run.cancel(id);
                 }
                 cx.notify();
@@ -273,7 +274,7 @@ mod tests {
                 .text
                 .update(cx, |state, cx| state.set_value("the next one", window, cx));
             workspace.composer.edit(cx, |composer, _| composer.empty = false);
-            workspace.uploading = Some(super::Uploading {
+            workspace.uploading = vec![super::Uploading {
                 view: "thread-1".into(),
                 text: "look at these logs".into(),
                 draft: Draft {
@@ -281,8 +282,8 @@ mod tests {
                     ..Draft::default()
                 },
                 run: Arc::default(),
-            });
-            workspace.upload_ended(Outcome::Cancelled(1), window, cx);
+            }];
+            workspace.upload_ended(0, Outcome::Cancelled(1), window, cx);
 
             assert_eq!(
                 workspace.composer.text.read(cx).value().to_string(),
@@ -302,7 +303,7 @@ mod tests {
         let (workspace, cx) = workspace(cx);
         workspace.update_in(cx, |workspace, window, cx| {
             workspace.view = View::Chat;
-            workspace.uploading = Some(super::Uploading {
+            workspace.uploading = vec![super::Uploading {
                 view: "thread-1".into(),
                 text: "look at these logs".into(),
                 draft: Draft {
@@ -310,12 +311,36 @@ mod tests {
                     ..Draft::default()
                 },
                 run: Arc::default(),
-            });
-            workspace.upload_ended(Outcome::Failed, window, cx);
+            }];
+            workspace.upload_ended(0, Outcome::Failed, window, cx);
 
             assert!(!workspace.uploading());
             let copied = cx.read_from_clipboard().and_then(|item| item.text());
             assert_eq!(copied.as_deref(), Some("look at these logs"));
+        });
+    }
+
+    /// A cloud start's files wait for its machine, so its upload can last as long as the start. Every send in the
+    /// window said "Files are still sending" meanwhile.
+    #[gpui_kit::test]
+    fn an_upload_holds_only_its_own_session(cx: &mut gpui_kit::TestAppContext) {
+        use super::super::View;
+
+        let (workspace, cx) = workspace(cx);
+        workspace.update_in(cx, |workspace, window, cx| {
+            workspace.uploading = vec![super::Uploading {
+                view: "thread-1".into(),
+                text: "look at these logs".into(),
+                draft: Draft::default(),
+                run: Arc::default(),
+            }];
+            for (id, holds) in [("thread-1", true), ("thread-2", false)] {
+                let view = crate::workspace::code_view::new_code_view(id.into(), window, cx);
+                workspace.view = View::Code(view);
+                assert_eq!(workspace.uploading(), holds, "{id}");
+            }
+            workspace.view = View::NewCode;
+            assert!(!workspace.uploading(), "a new session starts");
         });
     }
 
@@ -337,17 +362,16 @@ mod tests {
             let view = crate::workspace::code_view::pending_code_view(new, window, cx);
             let id = view.id.clone();
             workspace.view = View::Code(view);
-            workspace.uploading = Some(super::Uploading {
-                view: id,
+            workspace.uploading = vec![super::Uploading {
+                view: id.clone(),
                 text: "start here".into(),
                 draft,
                 run: Arc::default(),
-            });
-            workspace.code_form.starting = Some(workspace.uploading.as_ref().unwrap().view.clone());
-            let draft = workspace.code_form.starting.clone().unwrap();
+            }];
+            workspace.code_form.starting = Some(id.clone());
             workspace.on_code_events(
                 vec![CodeEvent::StartFailed {
-                    draft,
+                    draft: id,
                     error: "no worktree bases".into(),
                 }],
                 window,

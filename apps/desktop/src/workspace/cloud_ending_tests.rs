@@ -1,5 +1,5 @@
 //! A cloud session deleted from the sidebar, in the real workspace: its row leaves on the click and stays folded while
-//! its machine wakes and is read, a notice says so, and a machine that stays brings the row back.
+//! its machine wakes and is read, and a machine that stays brings the row back.
 use core::prelude::v1::test;
 
 use std::time::{Duration, Instant};
@@ -11,7 +11,7 @@ use crate::cloud::{CloudState, Ended};
 use crate::code::cloud_children::tests;
 use crate::workspace::machine_source::MachineSource;
 use crate::workspace::row_exit::Frame;
-use crate::workspace::{Auth, Workspace};
+use crate::workspace::{Auth, View, Workspace};
 
 const TITLE: &str = "Fix login redirect";
 
@@ -37,6 +37,8 @@ fn fixture(cx: &mut TestAppContext) -> (Entity<Workspace>, &mut VisualTestContex
         machine.read = false;
         machine.info.title = Some(TITLE.into());
         workspace.cloud_machines = vec![machine];
+        let view = crate::workspace::code_view::new_code_view("cs_1".into(), window, cx);
+        workspace.view = View::Code(view);
         workspace
     });
     cx.run_until_parked();
@@ -44,8 +46,8 @@ fn fixture(cx: &mut TestAppContext) -> (Entity<Workspace>, &mut VisualTestContex
 }
 
 fn delete(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) {
-    workspace.update(cx, |workspace, cx| {
-        Ending::start(workspace, "cm_1", End::Delete, Some(TITLE), cx)
+    workspace.update_in(cx, |workspace, window, cx| {
+        Ending::start(workspace, "cm_1", End::Delete, window, cx)
     });
 }
 
@@ -81,10 +83,12 @@ fn a_deleted_cloud_row_leaves_on_the_click_and_stays_folded_until_its_machine_is
     delete(&workspace, cx);
     let now = row(&workspace, "cs_1", Duration::ZERO, cx).expect("it leaves");
     assert!(now.leaving && now.moving && now.tint > 0., "it fades and tints at once");
-    assert_eq!(
-        notice(&workspace, cx).as_deref(),
-        Some("Deleting \u{201c}Fix login redirect\u{201d}\u{2026}")
-    );
+    workspace.read_with(cx, |workspace, _| {
+        assert!(
+            matches!(workspace.view, View::NewCode),
+            "the open session gives way at once"
+        );
+    });
 
     // The list is read again while the machine wakes: a row in no list yet stays folded.
     workspace.update(cx, |workspace, cx| workspace.refresh_code(cx));
@@ -99,10 +103,7 @@ fn a_deleted_cloud_row_leaves_on_the_click_and_stays_folded_until_its_machine_is
     assert!(row(&workspace, "t_1", FOLDED, cx).is_some_and(|row| row.leaving && row.height == 0.));
 
     answer(&workspace, Ok(Ended::Gone), cx);
-    assert_eq!(
-        notice(&workspace, cx).as_deref(),
-        Some("Deleted \u{201c}Fix login redirect\u{201d}")
-    );
+    assert_eq!(notice(&workspace, cx), None, "it just left");
     workspace.read_with(cx, |workspace, _| assert!(!workspace.cloud_ui.ending.holds("cm_1")));
 }
 

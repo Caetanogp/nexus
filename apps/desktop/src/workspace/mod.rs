@@ -48,6 +48,7 @@ mod cloud_row_state;
 #[cfg(test)]
 #[path = "cloud_stale_tests.rs"]
 mod cloud_stale_tests;
+mod cloud_starts;
 mod cloud_view;
 pub(crate) use crate::ui::code_block;
 mod code_dock;
@@ -754,7 +755,7 @@ pub struct Workspace {
     /// Passages of answers and their replies waiting over a Code session's composer (`stacked_replies.rs`).
     replies: stacked_replies::Replies,
     /// A sent message's files while they go up in pieces (`uploads.rs`).
-    uploading: Option<uploads::Uploading>,
+    uploading: Vec<uploads::Uploading>,
     file_drag: bool,
     dictation: MicState,
     /// A next prompt Gateway suggested after the last answer: the composer's placeholder, and Tab takes it.
@@ -1333,7 +1334,7 @@ impl Workspace {
             draft: Default::default(),
             draft_slot: Default::default(),
             replies: stacked_replies::Replies::new(window, cx),
-            uploading: None,
+            uploading: Vec::new(),
             file_drag: false,
             dictation: MicState::new(),
             suggestion: None,
@@ -2349,6 +2350,10 @@ impl Workspace {
 
     fn open_code(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         if !self.navigation_allowed() {
+            return;
+        }
+        // A cloud session still starting here opens where its messages wait.
+        if cloud_starts::CloudStarts::reopen(self, id, window, cx) {
             return;
         }
         if !self.journal.restoring {

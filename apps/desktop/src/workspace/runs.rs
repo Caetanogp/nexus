@@ -225,6 +225,7 @@ impl Workspace {
             // The window that started it, by its draft view: not every window that waits on a start.
             CodeEvent::Created { draft, .. } | CodeEvent::StartFailed { draft, .. } => {
                 self.code_form.starting.as_ref() == Some(draft)
+                    || self.cloud_ui.starts.going(draft)
                     || self.local_mode.starts.contains_key(draft)
                     || matches!(&self.view, View::Code(view) if view.is_draft() && view.id == *draft)
             }
@@ -340,13 +341,17 @@ impl Workspace {
                     self.release_pending_first_provider(&draft, cx);
                     if self.code_form.starting.as_ref() == Some(&draft) {
                         self.code_form.starting = None;
-                        if let Some(start) = self.cloud_ui.starting.take() {
-                            self.place_project_start(&start);
-                            self.started_in_cloud(&id);
-                        }
                         self.clear_first_provider(cx);
                         // Started from a sidebar project with no repository: the session is filed there.
                         self.file_new_chat(&id);
+                    }
+                    if let Some(started) = self.cloud_ui.starts.take(&draft) {
+                        self.place_project_start(&started.start);
+                        self.started_in_cloud(&id);
+                        if let Some(home) = started.home {
+                            self.groups.groups.file(&id, Some(home));
+                            self.save_groups();
+                        }
                     }
                     // Started from a section's "+": it goes in that section, even with New session opened again since.
                     self.file_section_start(&draft, &id);
@@ -410,15 +415,13 @@ impl Workspace {
                     self.code_state.voice.unsent(&draft, cx);
                     // Another window's start, or one already answered, is not this one's.
                     let ours = self.code_form.starting.as_ref() == Some(&draft);
-                    if ours && (self.cloud_ui.starting.is_some() || self.start_upload_unsettled()) {
-                        self.fail_start_upload(window, cx);
-                    }
-                    let start = if ours {
+                    if ours {
                         self.code_form.starting = None;
-                        self.cloud_ui.starting.take()
-                    } else {
-                        None
-                    };
+                    }
+                    let cloud = self.cloud_ui.starts.take(&draft);
+                    if cloud.is_some() || self.start_upload_unsettled(&draft) {
+                        self.fail_start_upload(&draft, window, cx);
+                    }
                     let provider_start = self.local_mode.starts.remove(&draft).flatten();
                     self.release_pending_first_provider(&draft, cx);
                     if ours
@@ -438,31 +441,32 @@ impl Workspace {
                         continue;
                     }
                     // Gateway refused the start: back to this computer, message kept (`cloud_default.rs`).
-                    let refused = start.as_ref().and_then(|start| start.run.take_refused());
-                    if ours && let Some(line) = refused {
+                    let refused = cloud.as_ref().and_then(|cloud| cloud.start.run.take_refused());
+                    if let Some(line) = refused {
+                        let start = cloud.map(|cloud| cloud.start);
                         self.project_start_refused(&draft, start, line, window, cx);
                         continue;
                     }
-                    let error = match &start {
-                        Some(start) => crate::cloud::words::start_failure(start, &error),
-                        None => error,
-                    };
-                    if self.pending_failed(&draft, &error) {
-                        if start.is_none() {
-                            self.start_waits_for_sign_in(&draft, &error, cx);
+                    if let Some(cloud) = cloud {
+                        let error = crate::cloud::words::start_failure(&cloud.start, &error);
+                        // With another session open, its row and a notice say so, and its messages wait in it.
+                        if !self.pending_failed(&draft, &error) {
+                            let title = crate::cloud::words::session_title(&cloud.start.new.text);
+                            self.show_notice(
+                                super::cloud_starts::failed_text(&title, &error),
+                                None,
+                                nexus_desktop_core::notice::NOTICE,
+                                cx,
+                            );
                         }
+                        self.cloud_ui.starts.add(super::cloud_starts::Starting {
+                            failed: Some(error.into()),
+                            ..cloud
+                        });
+                    } else if self.pending_failed(&draft, &error) {
+                        self.start_waits_for_sign_in(&draft, &error, cx);
                     } else {
-                        // Its view is closed (another session is open): its messages are not lost with it.
-                        match start {
-                            Some(start) => {
-                                self.keep_failed_start(&start, None, window, cx);
-                                self.composer.set_note(
-                                    Some(format!("{error} Your messages are kept in New session.").into()),
-                                    cx,
-                                );
-                            }
-                            None => self.composer.set_note(Some(error.into()), cx),
-                        }
+                        self.composer.set_note(Some(error.into()), cx);
                     }
                 }
                 // Another command's failure (approve, stop, rename, the agents' list): a note. A start goes on.

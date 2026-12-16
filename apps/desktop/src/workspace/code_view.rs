@@ -281,8 +281,9 @@ impl Workspace {
             cx.notify();
             return;
         }
-        // One send of files in pieces at a time, as the Nexus app's composer (`uploads.rs`).
-        if self.uploading() {
+        // One send of files in pieces at a time in a session, as the Nexus app's composer (`uploads.rs`). A cloud session
+        // still starting queues the message behind its first.
+        if self.uploading() && self.starting_cloud().is_none() {
             self.composer.edit(cx, |composer, _| {
                 composer.note = Some("Files are still sending. Wait, or cancel them.".into())
             });
@@ -311,13 +312,6 @@ impl Workspace {
         self.note_setup_start();
         // A new cloud session starts on a machine of its own (`cloud_view.rs`).
         if matches!(self.view, View::NewCode) && self.cloud_ui.on {
-            if self.code_form.starting.is_some() {
-                self.composer.edit(cx, |composer, _| {
-                    composer.note = Some("The last session is still starting.".into())
-                });
-                cx.notify();
-                return;
-            }
             self.cancel_dictation();
             if self.start_cloud(prompt, window, cx) {
                 self.code_state
@@ -411,13 +405,6 @@ impl Workspace {
                 None
             }
             View::NewCode => {
-                if self.code_form.starting.is_some() {
-                    self.composer.edit(cx, |composer, _| {
-                        composer.note = Some("The last session is still starting.".into())
-                    });
-                    cx.notify();
-                    return;
-                }
                 let Some(project_id) = self.code_form.project.clone() else {
                     // The project menu opens as the way on, and the note links to it (`place_links.rs`).
                     self.open_project_menu(window, cx);
@@ -500,7 +487,8 @@ impl Workspace {
     pub(super) fn retry_pending(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // A cloud session starts again with the same request id: the same machine, from the step that failed. Its
         // line can show a failed step before its start has stopped: then the start goes on as it is.
-        if self.starting_cloud().is_some() && (self.code_form.starting.is_some() || crate::cloud::get().is_none()) {
+        let going = matches!(&self.view, View::Code(view) if self.cloud_ui.starts.going(&view.id));
+        if self.starting_cloud().is_some() && (going || crate::cloud::get().is_none()) {
             return;
         }
         let cloud = match &mut self.view {
@@ -554,6 +542,10 @@ impl Workspace {
         };
         let draft = view.id.clone();
         self.open_new_code_form(window, cx);
+        // A cloud start goes back to New session still meant for its plain project.
+        if let Some(started) = self.cloud_ui.starts.take(&draft) {
+            self.groups.pending = started.home;
+        }
         // A start from a section's "+" goes back to New session still meant for that section.
         self.groups.section_pending = self.groups.section_starts.remove(&draft).map(|start| start.section);
         if let Some(start) = &pending.cloud {
@@ -2237,13 +2229,6 @@ impl Workspace {
     /// is made, this session is told to stop (`pending_created`), so a failure loses nothing.
     pub(super) fn implement_in_new_session(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.runner.is_none() {
-            return;
-        }
-        if self.code_form.starting.is_some() {
-            self.composer.edit(cx, |composer, _| {
-                composer.note = Some("The last session is still starting.".into())
-            });
-            cx.notify();
             return;
         }
         let View::Code(view) = &self.view else {

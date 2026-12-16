@@ -196,7 +196,7 @@ impl Workspace {
     pub(super) fn render_home_read_only(&self, palette: Palette, cx: &mut Context<Self>) -> Option<AnyElement> {
         let fixer = self.fixer(cx);
         // With Cloud picked, the cloud line stands in for the composer and says it once (`render_cloud_instead`).
-        let cloud_says_it = self.cloud_ui.on && self.code_form.starting.is_none() && crate::cloud::get().is_none();
+        let cloud_says_it = self.cloud_ui.on && crate::cloud::get().is_none();
         let line = self
             .owner
             .note()

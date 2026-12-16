@@ -1914,7 +1914,7 @@ impl Workspace {
         }
         // The rows start to leave now, not when the calls answer (`row_exit.rs`).
         for machine in done.iter().filter_map(|d| d.machine.as_deref()) {
-            Ending::start(self, machine, End::Delete, None, cx);
+            Ending::start(self, machine, End::Delete, window, cx);
         }
         let leaving: Vec<String> = done
             .iter()
