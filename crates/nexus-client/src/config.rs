@@ -306,24 +306,45 @@ pub fn create_private_dir(dir: &Path) -> std::io::Result<()> {
     builder.create(dir)
 }
 
-/// Write a file readable by its owner only: a new file is created 0600, and an existing one that others could read is
-/// closed to 0600 before the bytes go in.
+/// Write a file readable by its owner only, and replace it whole: the bytes go to a new 0600 file beside it, which then
+/// takes its name. A crash or a second writer leaves the old text or the new, never a cut-off file, and a file that
+/// others could read is closed because the new one never was. A symlink is followed, so the link stays. A crash
+/// between the two writes leaves a 0600 temporary file (it holds the same text); nothing removes it.
 pub fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    use std::sync::atomic::{AtomicU32, Ordering};
+    static NEXT: AtomicU32 = AtomicU32::new(0);
+    let path = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let name = path
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let temp = path.with_file_name(format!(
+        ".{name}.{}.{}.tmp",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    ));
     let mut options = std::fs::OpenOptions::new();
-    options.write(true).create(true).truncate(true);
+    options.write(true).create_new(true);
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
         options.mode(0o600);
     }
-    use std::io::Write;
-    let mut file = options.open(path)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+    let written = options
+        .open(&temp)
+        .and_then(|mut file| file.write_all(bytes).and_then(|()| file.sync_all()))
+        .and_then(|()| std::fs::rename(&temp, &path));
+    if written.is_err() {
+        let _ = std::fs::remove_file(&temp);
     }
-    file.write_all(bytes)
+    // On Windows a rename over a file another process has open fails (a second CLI, the app, a virus scan), where
+    // the old in-place write worked: fall back to it.
+    #[cfg(windows)]
+    if written.is_err() {
+        return std::fs::write(&path, bytes);
+    }
+    written
 }
 
 /// Nexus UI's base URL: `NEXUS_UI_URL`; else the UI of one of Nexus's own Gateways; else, for the API Gateway on its
@@ -499,6 +520,56 @@ mod tests {
         let mode = std::fs::metadata(&path).expect("stat").permissions().mode() & 0o777;
         std::fs::remove_dir_all(&dir).ok();
         assert_eq!(mode, 0o600, "the API key is in a file mode {mode:o}");
+    }
+
+    /// A save replaces the file whole: a reader (or a crash) sees the old text or the new, never a file cut off in
+    /// between. A second name for the old file (a hard link) keeps the old text only when the save made a new file.
+    #[cfg(unix)]
+    #[test]
+    fn a_save_replaces_the_config_file_whole() {
+        let dir = std::env::temp_dir().join(format!("nexus-atomic-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        let path = dir.join("config.json");
+        std::fs::write(&path, r#"{"url":"https://prod.test"}"#).expect("write");
+        let old = dir.join("old.json");
+        std::fs::hard_link(&path, &old).expect("link");
+        let signed_in = Config {
+            api_key: Some("nx_secret".into()),
+            ..Config::with_url("https://prod.test")
+        };
+        save_config(&path, &signed_in).expect("save");
+        let kept = std::fs::read_to_string(&old).expect("old");
+        let saved = std::fs::read_to_string(&path).expect("new");
+        let files = std::fs::read_dir(&dir).expect("dir").count();
+        std::fs::remove_dir_all(&dir).ok();
+        assert_eq!(
+            kept, r#"{"url":"https://prod.test"}"#,
+            "the save wrote into the file in place"
+        );
+        assert!(saved.contains("nx_secret"));
+        assert_eq!(files, 2, "a temporary file was left beside the config");
+    }
+
+    /// A config reached through a symlink (a dotfiles repo) stays a symlink: the save writes the file it points to.
+    #[cfg(unix)]
+    #[test]
+    fn a_save_keeps_a_symlinked_config_a_symlink() {
+        let dir = std::env::temp_dir().join(format!("nexus-link-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        let real = dir.join("real.json");
+        let link = dir.join("config.json");
+        std::fs::write(&real, r#"{"url":"https://prod.test"}"#).expect("write");
+        std::os::unix::fs::symlink(&real, &link).expect("symlink");
+        let signed_in = Config {
+            api_key: Some("nx_secret".into()),
+            ..Config::with_url("https://prod.test")
+        };
+        save_config(&link, &signed_in).expect("save");
+        let is_link = std::fs::symlink_metadata(&link).expect("stat").file_type().is_symlink();
+        let text = std::fs::read_to_string(&real).expect("real");
+        std::fs::remove_dir_all(&dir).ok();
+        assert!(is_link, "the save replaced the link with a file");
+        assert!(text.contains("nx_secret"));
     }
 
     #[test]
