@@ -236,7 +236,19 @@ pub struct CodeAccess {
     /// Settings › Devices made or replaced the device key: session sync takes it up
     /// (`CodeRunner::device_key_changed`). None without a runner.
     pub device_key_changed: Option<Rc<dyn Fn()>>,
+    /// Settings › Devices' approval: this computer's session keys sealed for the device it approves
+    /// (`CodeRunner::approval_keys`). None without a runner.
+    pub approval_keys: Option<ApprovalKeysFn>,
 }
+
+/// [`CodeAccess::approval_keys`].
+pub type ApprovalKeysFn = Rc<
+    dyn Fn(
+        nexus_workbench::session_sync::ApprovalDevice,
+    ) -> std::pin::Pin<
+        Box<dyn std::future::Future<Output = Option<nexus_workbench::session_sync::ApprovalKeys>> + Send>,
+    >,
+>;
 
 impl Ctx {
     /// Open a Nexus UI page of the organization (`/app/<org>/<path>`) in the browser: for what is not drawn here.

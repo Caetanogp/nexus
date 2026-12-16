@@ -1181,6 +1181,26 @@ impl CodeRunner {
         })
     }
 
+    /// What Settings › Devices calls before it approves a device: this computer's session keys sealed for it
+    /// (`Workbench::approval_keys`), on the runner's runtime. The page sends them in the approval.
+    #[allow(clippy::type_complexity)]
+    pub fn approval_keys(
+        &self,
+    ) -> std::rc::Rc<
+        dyn Fn(
+            nexus_workbench::session_sync::ApprovalDevice,
+        ) -> std::pin::Pin<
+            Box<dyn std::future::Future<Output = Option<nexus_workbench::session_sync::ApprovalKeys>> + Send>,
+        >,
+    > {
+        let (api, runtime) = (self.api.clone(), self.runtime.clone());
+        std::rc::Rc::new(move |device| {
+            let workbench = api.workbench().clone();
+            let sealed = runtime.spawn(async move { workbench.approval_keys(device).await });
+            Box::pin(async move { sealed.await.ok().flatten() })
+        })
+    }
+
     /// The schedules' commands, while this build owns the store.
     pub fn schedules(&self) -> Schedules {
         Schedules {

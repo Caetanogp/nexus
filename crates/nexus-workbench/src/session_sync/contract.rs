@@ -228,6 +228,37 @@ pub trait Backend: Send + Sync {
     /// Says whether a phone is linked now. The directory is then read again at least once a minute, so a phone revoked
     /// elsewhere is dropped within a minute.
     fn link_peers(&self, _linked: bool) {}
+    /// The copies of the approval of `device` (`POST /v1/devices/{id}/approve`'s `keys`): every version of `order`'s
+    /// threads in this device's key store, in that order, at most [`APPROVAL_KEYS`]. The rest goes through the backfill
+    /// once the device is trusted.
+    fn approval_keys<'a>(
+        &'a self,
+        _device: &'a ApprovalDevice,
+        _order: &'a [String],
+    ) -> BoxFuture<'a, Result<SealedApproval>> {
+        Box::pin(async { Ok(SealedApproval::default()) })
+    }
+    /// The approval that carried `sent` stood: `device` holds those versions, and the next directory read counts as a
+    /// trust change ([`Backend::holders_gained`]).
+    fn approved(&self, _device: &str, _sent: &[(String, u64)]) {}
+}
+
+/// At most this many copies go in an approval: the most one `PUT /v1/threads/{threadId}/keys` takes.
+pub const APPROVAL_KEYS: usize = 100;
+
+/// A device being approved, with the keys the person checked by its code (base64url).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ApprovalDevice {
+    pub id: String,
+    pub encryption_key: String,
+    pub signing_key: String,
+}
+
+/// [`Backend::approval_keys`]: the copies, and the versions of this device's own threads among them.
+#[derive(Debug, Clone, Default)]
+pub struct SealedApproval {
+    pub keys: Vec<serde_json::Value>,
+    pub sent: Vec<(String, u64)>,
 }
 
 /// Who this computer is on the device link, for [`Backend::link_access`].

@@ -76,7 +76,11 @@ struct FakeBackend {
     /// Each thread made private, with how many uploads were tried before it, and whether the next one fails.
     private_calls: Mutex<Vec<(String, usize)>>,
     private_failure: AtomicBool,
+    /// Approvals: the order each was asked in, and the versions each one that stood carried.
+    approval_orders: Mutex<Vec<Vec<String>>>,
+    approvals: Mutex<Vec<(String, Versions)>>,
 }
+type Versions = Vec<(String, u64)>;
 impl FakeBackend {
     fn new(user: &str) -> Arc<Self> {
         Arc::new(Self {
@@ -117,6 +121,8 @@ impl FakeBackend {
             archive_failure: AtomicBool::new(false),
             private_calls: Mutex::new(Vec::new()),
             private_failure: AtomicBool::new(false),
+            approval_orders: Mutex::new(Vec::new()),
+            approvals: Mutex::new(Vec::new()),
         })
     }
     async fn delay(&self) {
@@ -325,6 +331,27 @@ impl Backend for FakeBackend {
         server.deleted.push(thread.to_string());
         Box::pin(async { Ok(()) })
     }
+    fn approval_keys<'a>(
+        &'a self,
+        device: &'a ApprovalDevice,
+        order: &'a [String],
+    ) -> BoxFuture<'a, Result<SealedApproval>> {
+        self.approval_orders.lock().expect("orders").push(order.to_vec());
+        // One copy per thread, at most two: the rest is left to the backfill.
+        let sent: Vec<(String, u64)> = order.iter().take(2).map(|thread| (thread.clone(), 0)).collect();
+        let keys = sent
+            .iter()
+            .map(|(thread, _)| serde_json::json!({ "threadId": thread, "deviceId": device.id }))
+            .collect();
+        Box::pin(async move { Ok(SealedApproval { keys, sent }) })
+    }
+    fn approved(&self, device: &str, sent: &[(String, u64)]) {
+        self.approvals
+            .lock()
+            .expect("approvals")
+            .push((device.to_string(), sent.to_vec()));
+        self.gained.fetch_add(1, Ordering::SeqCst);
+    }
 }
 /// Test-only RustCrypto adapter. Production key storage, HPKE and trust verification are still to do.
 struct TestKey(u64);
@@ -379,6 +406,8 @@ fn open(thread: &str, event: &Event) -> Result<Plaintext> {
         .map_err(|_| "cannot open".to_string())?;
     serde_json::from_slice(&plaintext).map_err(|e| e.to_string())
 }
+#[path = "tests/approval.rs"]
+mod approval;
 #[path = "tests/archive.rs"]
 mod archive;
 #[path = "tests/gateway_trust.rs"]
