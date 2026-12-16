@@ -254,6 +254,29 @@ impl Workspace {
         .collect()
     }
 
+    /// Every id a row of `machine` can have now: the sessions read from it, and its own session before that.
+    pub(super) fn machine_rows(&self, machine: &str) -> Vec<String> {
+        let mut rows: Vec<String> = self
+            .projects
+            .iter()
+            .flat_map(|project| &project.sessions)
+            .filter(|session| session.machine.as_deref() == Some(machine))
+            .map(|session| session.id.clone())
+            .collect();
+        if let Some(view) = self.cloud_machines.iter().find(|view| view.id == machine) {
+            let own = [
+                Some(view.id.as_str()),
+                view.info.session_id.as_deref(),
+                self.machine_thread(view),
+                self.cloud_start()
+                    .filter(|(_, start, _)| self.start_machine(start).is_some_and(|made| made.id == machine))
+                    .map(|(draft, ..)| draft),
+            ];
+            rows.extend(own.into_iter().flatten().map(str::to_string));
+        }
+        rows
+    }
+
     /// `order`, a project's saved order, with each cloud session under the id its row has now.
     pub(super) fn order_by_row(&self, order: &[String], sessions: &[&CodeSession]) -> Vec<String> {
         let cloud: Vec<(&str, Vec<String>)> = sessions
@@ -596,7 +619,12 @@ impl Workspace {
             .get(&id)
             .copied()
             .unwrap_or_else(|| super::folder_motion::Transition::settled(if folded { 0. } else { 1. }));
-        let height = project.sessions.len() as f32 * ROW;
+        // Less what a leaving row has folded (`row_exit.rs`).
+        let height = sb.row_exits.height(
+            project.sessions.iter().map(|session| (session.id.as_str(), ROW)),
+            std::time::Instant::now(),
+            cx.reduce_motion(),
+        );
         let rows: Vec<AnyElement> = if expansion.visible() {
             let now = now_ms();
             project
@@ -627,6 +655,8 @@ impl Workspace {
         self.cloud_machines
             .iter()
             .filter(|machine| !words::is_asleep(&machine.info))
+            // One the person ended needs nothing from them.
+            .filter(|machine| !self.cloud_ui.ending.holds(&machine.id))
             .filter(|machine| troubled(&words::cloud_view(&machine.info, &machine.status, now)))
             .collect()
     }

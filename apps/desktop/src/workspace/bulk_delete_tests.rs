@@ -18,7 +18,7 @@ fn deleted(id: &str, cloud: bool, answer: Result<Option<&str>, &str>) -> Deleted
     Deleted {
         id: id.into(),
         title: format!("Session {id}"),
-        cloud,
+        machine: cloud.then(|| format!("cm_{id}")),
         answer: answer.map(|left| left.map(String::from)).map_err(String::from),
     }
 }
@@ -69,7 +69,7 @@ fn a_batch_with_failures_lists_them_and_brings_back_only_their_local_rows() {
         "Deleted 2 of 4 sessions. Couldn\u{2019}t delete \u{201c}Session b\u{201d} (busy); \u{201c}Session c\u{201d} \
          (offline). \u{201c}Session d\u{201d}: Its folder /w/d is still there."
     );
-    assert_eq!(brought_back(&done), ["b"], "a cloud row never left");
+    assert_eq!(brought_back(&done), ["b"], "a cloud row comes back with its machine");
     let none = vec![deleted("a", false, Err("x")), deleted("b", false, Err("y"))];
     assert!(batch_notice(&none).0.starts_with("Couldn\u{2019}t delete 2 sessions: "));
 }

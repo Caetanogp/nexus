@@ -14,6 +14,7 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 use nexus_workbench::api::UpdateArgs;
 
+use super::cloud_ending::Ending;
 use super::code_dock::menu_box;
 use super::rename_form::{RenameEvent, RenameForm, RenameSlot, RenameTarget};
 use super::row_exit;
@@ -1884,10 +1885,14 @@ impl Workspace {
         let mut answers = Vec::new();
         let mut read_only = false;
         for id in ids {
-            let (cloud, answer) = if let Some(machine) = self.cloud_machine_for(&id) {
-                (true, bulk_delete::cloud_delete(machine))
+            let (machine, answer) = if let Some(machine) = self.cloud_machine_for(&id) {
+                if self.cloud_ui.ending.holds(&machine) {
+                    continue;
+                }
+                let answer = bulk_delete::cloud_delete(machine.clone(), Ending::wait(cx));
+                (Some(machine), answer)
             } else if let Some(runs) = self.runs(&id) {
-                (false, bulk_delete::runner_delete(&runs, &id))
+                (None, bulk_delete::runner_delete(&runs, &id))
             } else {
                 read_only = true;
                 continue;
@@ -1899,7 +1904,7 @@ impl Workspace {
             done.push(Deleted {
                 id,
                 title,
-                cloud,
+                machine,
                 answer: Ok(None),
             });
             answers.push(answer);
@@ -1907,8 +1912,15 @@ impl Workspace {
         if read_only {
             self.refuse_read_only(cx);
         }
-        // The local rows start to leave now, not when the calls answer (`row_exit.rs`).
-        let leaving: Vec<String> = done.iter().filter(|d| !d.cloud).map(|d| d.id.clone()).collect();
+        // The rows start to leave now, not when the calls answer (`row_exit.rs`).
+        for machine in done.iter().filter_map(|d| d.machine.as_deref()) {
+            Ending::start(self, machine, End::Delete, None, cx);
+        }
+        let leaving: Vec<String> = done
+            .iter()
+            .filter(|d| d.machine.is_none())
+            .map(|d| d.id.clone())
+            .collect();
         self.sidebar.edit(cx, |sidebar, cx| {
             let now = std::time::Instant::now();
             for id in &leaving {
@@ -1942,8 +1954,14 @@ impl Workspace {
             cx.notify();
         });
         let mut cloud_gone = false;
+        for deleted in done {
+            if let (Some(machine), Err(_)) = (&deleted.machine, &deleted.answer) {
+                Ending::stayed(self, machine, cx);
+            }
+        }
         for deleted in done.iter().filter(|deleted| deleted.answer.is_ok()) {
-            if deleted.cloud {
+            if let Some(machine) = &deleted.machine {
+                Ending::gone(self, machine);
                 self.cloud_session_gone(&deleted.id, window, cx);
                 cloud_gone = true;
             } else if matches!(&self.view, View::Code(open) if open.id == deleted.id) {

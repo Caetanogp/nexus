@@ -253,10 +253,15 @@ impl Workspace {
                     })
                     .unwrap_or_default();
                 let reduced = cx.reduce_motion();
+                // A cloud session not read yet is in no list: its machine has its row (`sidebar_machines.rs`).
+                let cloud = this.cloud_machines.clone();
                 this.sidebar.edit(cx, |sidebar, cx| {
                     sidebar.row_exits.forget(
                         |id, leave| {
                             bots.iter().any(|bot| bot == id)
+                                || cloud
+                                    .iter()
+                                    .any(|machine| machine.id == id || machine.holds_session(id))
                                 || listed
                                     .get(id)
                                     .is_some_and(|&(archived, settled)| leave.still_there(archived, settled))
@@ -266,6 +271,7 @@ impl Workspace {
                     );
                     cx.notify();
                 });
+                super::cloud_ending::Ending::follow(this, cx);
                 this.note_seen(cx);
                 // The open session's machine is known now (`seen.rs`).
                 this.viewing_changed(cx);

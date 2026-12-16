@@ -17,11 +17,12 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 
 use super::cloud_default::InProject;
+use super::cloud_ending::{self, Ending};
 use super::cloud_questions::{Question, Questions};
 use super::code_dock::text_button;
 use super::code_view::{ASLEEP_UNREAD, CodeView};
 use super::new_code::LaunchMenu;
-use super::{SettingsSection, View, Workspace, glyph};
+use super::{SettingsSection, View, Workspace, glyph, row_exit};
 use crate::cloud::setup_line::{self, Blocker};
 use crate::cloud::waiting::{Message, Push, Waiting};
 use crate::cloud::words::{self, Check, End, StartLine};
@@ -81,6 +82,8 @@ pub(super) struct CloudUi {
     pub account: Option<Result<CloudAccount, SharedString>>,
     /// The questions before machines go with commits that are on no remote, one per machine (`cloud_questions.rs`).
     pub questions: Questions,
+    /// The machines on their way out, whose rows have left (`cloud_ending.rs`).
+    pub ending: Ending,
     /// The new cloud session starting now, one at a time: ending it drops its waiting messages.
     pub starting: Option<CloudStart>,
     /// A start that failed while another view was open: its messages wait here for New session, so they are not lost.
@@ -204,6 +207,7 @@ impl CloudUi {
             github_all: false,
             account: None,
             questions: Questions::default(),
+            ending: Ending::default(),
             starting: None,
             kept: None,
             refusal_note: None,
@@ -1363,6 +1367,9 @@ impl Workspace {
             cx.notify();
             return;
         };
+        if self.cloud_ui.ending.holds(machine) {
+            return;
+        }
         let title = self
             .session_by_id(session)
             .map(|session| session.title.clone())
@@ -1375,37 +1382,56 @@ impl Workspace {
             .unwrap_or_else(|| "Session".into());
         // Only this machine's question goes: another session of the same archive may still be asking.
         self.cloud_ui.questions.answered(machine);
+        // The rows leave now, not when the call answers: a sleeping machine wakes first, so its commits can be checked.
+        Ending::start(self, machine, end, Some(&title), cx);
+        let wait = Ending::wait(cx);
         let (machine, session) = (machine.to_string(), session.to_string());
         let id = machine.clone();
         on_runtime(
             window,
             cx,
             async move {
+                tokio::time::sleep(wait).await;
                 let machines = crate::machines::get();
                 crate::cloud::end_session(&machines, &cloud, &id, end, force).await
             },
-            move |this, ended, window, cx| match ended {
-                Ok(crate::cloud::Ended::Gone) => {
-                    this.cloud_session_gone(&session, window, cx);
-                    this.composer.pass_note(words::ended_text(&title, end), cx);
-                    this.machines_changed(cx);
-                }
-                Ok(crate::cloud::Ended::Unpushed(unpushed)) => {
-                    this.cloud_ui.questions.ask(Question {
-                        text: words::unpushed_text(&title, &unpushed, end).into(),
-                        machine,
-                        end,
-                    });
-                }
-                Err(error) => {
-                    let doing = match end {
-                        End::Archive => "archive",
-                        End::Delete => "delete",
-                    };
-                    this.composer.pass_note(format!("Couldn\u{2019}t {doing}: {error}"), cx);
-                }
-            },
+            move |this, ended, window, cx| this.cloud_ended(&session, machine, &title, end, ended, window, cx),
         );
+    }
+
+    /// The end of session `session` answered ([`Self::end_cloud`]): it went with its machine, or its row comes back.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn cloud_ended(
+        &mut self,
+        session: &str,
+        machine: String,
+        title: &str,
+        end: End,
+        ended: Result<crate::cloud::Ended, String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match ended {
+            Ok(crate::cloud::Ended::Gone) => {
+                Ending::gone(self, &machine);
+                self.cloud_session_gone(session, window, cx);
+                self.show_notice(words::ended_text(title, end), None, row_exit::DELETED_STAY, cx);
+                self.machines_changed(cx);
+            }
+            Ok(crate::cloud::Ended::Unpushed(unpushed)) => {
+                Ending::stayed(self, &machine, cx);
+                self.cloud_ui.questions.ask(Question {
+                    text: words::unpushed_text(title, &unpushed, end).into(),
+                    machine,
+                    end,
+                });
+            }
+            Err(error) => {
+                Ending::stayed(self, &machine, cx);
+                let text = cloud_ending::failed_text(title, end, &error);
+                self.show_notice(text, None, nexus_desktop_core::notice::NOTICE, cx);
+            }
+        }
     }
 
     /// Cloud session `session` and its machine are gone. Ended while it started: its waiting messages go, and so does

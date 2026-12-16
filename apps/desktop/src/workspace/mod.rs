@@ -41,6 +41,7 @@ mod cloud_default;
 #[cfg(test)]
 #[path = "cloud_default_view_tests.rs"]
 mod cloud_default_view_tests;
+mod cloud_ending;
 mod cloud_memory;
 mod cloud_questions;
 mod cloud_row_state;
@@ -2306,6 +2307,8 @@ impl Workspace {
         self.sidebar.edit(cx, |_, cx| cx.notify());
         self.cloud_machines = machines.cloud();
         self.settle_wakes();
+        // A machine on its way out was read: its row may go by another id now (`cloud_ending.rs`).
+        cloud_ending::Ending::follow(self, cx);
         self.cloud_panel_follow(cx);
         self.refresh_code(cx);
         cx.notify();

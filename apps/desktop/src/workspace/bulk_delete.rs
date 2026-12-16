@@ -26,8 +26,8 @@ const DELETED_PREFIX: &str = "The session is deleted. ";
 pub(super) struct Deleted {
     pub id: String,
     pub title: String,
-    /// A cloud session: its row never started to leave, so it has none to bring back.
-    pub cloud: bool,
+    /// A cloud session's machine, which has its rows (`cloud_ending.rs`).
+    pub machine: Option<String>,
     /// Ok(None): it all went. Ok(Some): it went, and this stayed. Err: it stayed, and why.
     pub answer: Result<Option<String>, String>,
 }
@@ -87,10 +87,10 @@ pub(super) fn batch_notice(done: &[Deleted]) -> (String, bool) {
     (text, !failed.is_empty())
 }
 
-/// The rows to bring back: the local sessions whose delete failed.
+/// The rows to bring back: the local sessions whose delete failed. A cloud one's come back with its machine.
 pub(super) fn brought_back(done: &[Deleted]) -> Vec<String> {
     done.iter()
-        .filter(|d| d.answer.is_err() && !d.cloud)
+        .filter(|d| d.answer.is_err() && d.machine.is_none())
         .map(|d| d.id.clone())
         .collect()
 }
@@ -127,12 +127,14 @@ pub(super) async fn answered(mut done: Vec<Deleted>, answers: Vec<Answer>) -> Ve
 }
 
 /// Deletes the cloud machine `machine` with its session, forced past commits on no remote: the person confirmed.
-pub(super) fn cloud_delete(machine: String) -> Answer {
+/// It waits `wait` first, for the row to fold.
+pub(super) fn cloud_delete(machine: String, wait: std::time::Duration) -> Answer {
     let Some(cloud) = crate::cloud::get() else {
         return future::ready(Err(NOT_HERE.to_string())).boxed();
     };
     let (answer, answered) = oneshot::channel();
     crate::code_run::runtime().spawn(async move {
+        tokio::time::sleep(wait).await;
         let machines = crate::machines::get();
         let _ = answer
             .send(crate::cloud::end_session(&machines, &cloud, &machine, crate::cloud::words::End::Delete, true).await);
