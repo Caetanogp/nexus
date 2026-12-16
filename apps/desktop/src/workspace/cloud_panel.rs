@@ -9,7 +9,8 @@
 //! `nexus_cloud::desktop`'s (`Cloud::ports`, `preview`, `share` and `desktop`).
 //!
 //! Under them, the session's files ([`cloud_files`]): what its agents saved in `~/outputs`, kept by Nexus, with
-//! Download. They show whether the machine runs or not.
+//! Download. They show whether the machine runs or not. Last, Move to…: the session menu's Move page, as the title's
+//! menu has it, since the bar has no machine chip.
 
 #[path = "cloud_files.rs"]
 mod cloud_files;
@@ -434,6 +435,27 @@ impl Workspace {
         if let Some(files) = self.render_cloud_files(panel, palette, cx) {
             card = card.child(files);
         }
+        // Where it runs, and Move: the bar has no machine chip, so the panel offers the session menu's Move page.
+        let move_id = id.clone();
+        card = card.child(
+            h_flex()
+                .id("cloud-move")
+                .debug_selector(|| "cloud-move".into())
+                .mx(px(-8.))
+                .h(px(32.))
+                .px(px(8.))
+                .gap(px(8.))
+                .rounded(px(8.))
+                .cursor_pointer()
+                .hover(|style| menu_item_hover(style, palette))
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    cx.stop_propagation();
+                    this.open_move_page(&move_id, window, cx);
+                }))
+                .child(glyph(Lucide::ArrowRightLeft, palette.icon).size(px(14.)))
+                .child(div().flex_1().child(crate::i18n::tr("Move to…")))
+                .child(glyph(Lucide::ChevronRight, palette.faint).size(px(14.))),
+        );
         if let Some(problem) = &panel.problem {
             card = card.child(
                 div()

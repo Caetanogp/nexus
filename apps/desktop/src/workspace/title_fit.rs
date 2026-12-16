@@ -1,6 +1,9 @@
 //! How an open Code session's top bar fits its width. A crowded bar used to run past the window's edge: its right side
-//! kept its full width and cut the branch, the pull request and the Workbench's button. Now the bar sheds what it can
-//! in [`Step`]s, one at a time and always in the same order, until its right side fits beside the title's floor.
+//! kept its full width and cut the pull request and the Workbench's button. Now the bar sheds what it can in [`Step`]s,
+//! one at a time and always in the same order, until its right side fits beside the title's floor.
+//!
+//! The right side holds little: the crew pill while its crew runs, the context meter, the pull requests, a cloud
+//! session's Cloud button and the project commands. Where it runs and the git panel live in the title's menu.
 //!
 //! Each frame measures three widths (the bar's row, its right side and the tags beside the title) and shapes the texts
 //! that collapse. The parts that never collapse are the right side's measured width less what the collapsing parts
@@ -13,16 +16,12 @@ use std::rc::Rc;
 use gpui_kit::*;
 
 use super::Workspace;
+use super::code_meter::METER_WIDTH;
 
 /// The title keeps this much before the right side sheds anything; a shorter title keeps its own width.
 pub(in crate::workspace) const TITLE_FLOOR: f32 = 180.;
 /// Extra room a step must have to show more than the step drawn before it.
 const SLACK: f32 = 8.;
-/// The branch's widest, and its widest once the bar is tight.
-pub(in crate::workspace) const BRANCH_MAX: f32 = 220.;
-pub(in crate::workspace) const BRANCH_TIGHT: f32 = 120.;
-/// A server's name, at its widest.
-pub(in crate::workspace) const MACHINE_MAX: f32 = 160.;
 /// The row's gap between its parts, and the right side's.
 const ROW_GAP: f32 = 8.;
 const FACTS_GAP: f32 = 4.;
@@ -37,56 +36,30 @@ pub(in crate::workspace) struct Step(u8);
 
 impl Step {
     pub(in crate::workspace) const FULL: Step = Step(0);
-    pub(in crate::workspace) const TIGHTEST: Step = Step(6);
+    pub(in crate::workspace) const TIGHTEST: Step = Step(2);
 
     fn all() -> impl Iterator<Item = Step> {
         (Self::FULL.0..=Self::TIGHTEST.0).map(Step)
     }
 
-    /// 1: the meter drops the running turn's cost ("· $0.42 this turn"); the card still has it.
-    pub(in crate::workspace) fn turn_cost(self) -> bool {
+    /// 1: the crew pill says its count alone ("7"), not "7 agents running"; its tooltip still says it.
+    pub(in crate::workspace) fn crew_words(self) -> bool {
         self.0 < 1
     }
 
-    /// 2: the branch truncates at [`BRANCH_TIGHT`].
-    pub(in crate::workspace) fn branch_max(self) -> f32 {
-        if self.0 < 2 { BRANCH_MAX } else { BRANCH_TIGHT }
-    }
-
-    /// 3: the crew pill says its count alone ("7"), not "7 tasks".
-    pub(in crate::workspace) fn crew_words(self) -> bool {
-        self.0 < 3
-    }
-
-    /// 4: a server's or the cloud's name goes; its icon stays.
-    pub(in crate::workspace) fn machine_name(self) -> bool {
-        self.0 < 4
-    }
-
-    /// 5: the branch's name goes; its icon stays, and the tooltip and the git panel still name it.
-    pub(in crate::workspace) fn branch_name(self) -> bool {
-        self.0 < 5
-    }
-
-    /// 6: the cost goes; the Agents tab still has it.
-    pub(in crate::workspace) fn cost(self) -> bool {
-        self.0 < 6
+    /// 2: the meter's share ("38%") goes; its bar stays, and its tooltip and card still say it.
+    pub(in crate::workspace) fn meter_percent(self) -> bool {
+        self.0 < 2
     }
 }
 
 /// The widths of what collapses, as shaped this frame. Each text is its shaped width, before truncation.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(in crate::workspace) struct Parts {
-    /// The crew pill's words and its count alone, when the session has a crew.
+    /// The crew pill's words and its count alone, while the session's crew runs.
     pub(in crate::workspace) crew: Option<(f32, f32)>,
-    /// The session's cost.
-    pub(in crate::workspace) cost: f32,
-    /// The running turn's cost line ("· $0.42 this turn"), when a turn runs.
-    pub(in crate::workspace) turn: Option<f32>,
-    /// Where it runs, when that isn't this computer: its name. This computer's chip is its icon alone.
-    pub(in crate::workspace) machine: Option<f32>,
-    /// The branch, or "Git".
-    pub(in crate::workspace) branch: f32,
+    /// The meter's share ("38%"), once the agent reports its context.
+    pub(in crate::workspace) percent: Option<f32>,
 }
 
 impl Parts {
@@ -96,26 +69,13 @@ impl Parts {
             // Its 4 margin, 8 padding each side, the 13 icon, the 6 gap, then the right side's gap.
             4. + 16. + 13. + 6. + if step.crew_words() { words } else { count } + FACTS_GAP
         });
-        let meter = if step.cost() {
-            16. + self.cost + self.turn.filter(|_| step.turn_cost()).map_or(0., |turn| 6. + turn) + FACTS_GAP
-        } else {
-            0.
-        };
-        // Where it runs, its own chip: 8 padding each side and its icon, with a server's or the cloud's name after a gap
-        // when shown.
-        let name = self
-            .machine
-            .filter(|_| step.machine_name())
-            .map_or(0., |name| 6. + name.min(MACHINE_MAX));
-        let machine = 16. + 14. + name + FACTS_GAP;
-        // The branch button: 8 padding each side, its icon, and its name after a gap.
-        let branch = if step.branch_name() {
-            6. + self.branch.min(step.branch_max())
-        } else {
-            0.
-        };
-        let git = 16. + 14. + branch + FACTS_GAP;
-        crew + meter + machine + git
+        // The meter: 8 padding each side and its bar, with its share after a gap when shown.
+        let percent = self
+            .percent
+            .filter(|_| step.meter_percent())
+            .map_or(0., |percent| 6. + percent);
+        let meter = 16. + METER_WIDTH + percent + FACTS_GAP;
+        crew + meter
     }
 }
 
@@ -194,8 +154,7 @@ impl Workspace {
         let Some(session) = self.session_by_id(&view.id) else {
             return;
         };
-        let place = self.code_place(session);
-        let (cost, turn) = self.meter_texts(session);
+        let percent = super::code_meter::meter_words(super::code_meter::share(session.context));
         let crew = self.crew_pill_words();
         let tags = self.title_has_tags(session);
         let title = self.open_chat.head(cx).title().clone();
@@ -210,19 +169,7 @@ impl Workspace {
                     text_width(window, &count, 11.5, None, FontWeight::MEDIUM),
                 )
             }),
-            cost: text_width(window, &cost, 12., None, FontWeight::NORMAL),
-            turn: turn.map(|turn| text_width(window, &format!("· {turn}"), 12., None, FontWeight::NORMAL)),
-            machine: place
-                .machine
-                .as_ref()
-                .map(|(_, name)| text_width(window, name, 12., None, FontWeight::NORMAL)),
-            branch: text_width(
-                window,
-                &place.branch_label(),
-                12.,
-                Some("Geist Mono"),
-                FontWeight::NORMAL,
-            ),
+            percent: percent.map(|percent| text_width(window, &percent, 12., None, FontWeight::NORMAL)),
         };
         // A subsession's parent crumb sits before the title (`started_from.rs`): its text, its padding, the chevron and
         // the gaps around it, at most its cap.
@@ -264,11 +211,8 @@ mod tests {
 
     fn crowded() -> Parts {
         Parts {
-            crew: Some((40., 7.)),
-            cost: 46.,
-            turn: Some(90.),
-            machine: Some(80.),
-            branch: 300.,
+            crew: Some((110., 7.)),
+            percent: Some(24.),
         }
     }
 
@@ -317,8 +261,8 @@ mod tests {
     #[test]
     fn growing_again_needs_slack() {
         let parts = crowded();
-        let tight = Step(3);
-        let looser = Step(2);
+        let tight = Step(2);
+        let looser = Step(1);
         let room = parts.width(looser);
         // Exactly the looser step's width: from the tighter step, it stays.
         assert_eq!(fit(&parts, room, tight), tight);
@@ -326,18 +270,28 @@ mod tests {
     }
 
     #[test]
-    fn a_short_branch_and_no_crew_shed_only_what_they_have() {
+    fn the_crew_sheds_its_words_before_the_meter_its_share() {
+        let parts = crowded();
+        assert!(Step(1).meter_percent() && !Step(1).crew_words());
+        assert!(!Step::TIGHTEST.meter_percent());
+        // The meter's bar stays at the tightest step: only its words go.
+        assert_eq!(parts.width(Step(1)) - parts.width(Step(2)), 6. + 24.);
+    }
+
+    #[test]
+    fn no_crew_and_no_context_shed_only_what_they_have() {
         let parts = Parts {
             crew: None,
-            cost: 40.,
-            turn: None,
-            machine: None,
-            branch: 50.,
+            percent: None,
         };
-        // Nothing to drop for the turn, the branch's cap or the crew: those steps take the same width.
-        assert_eq!(parts.width(Step(0)), parts.width(Step(3)));
-        assert!(parts.width(Step(5)) < parts.width(Step(4)));
-        assert!(parts.width(Step(6)) < parts.width(Step(5)));
+        // Nothing to drop: every step takes the meter's bar alone.
+        assert_eq!(parts.width(Step(0)), parts.width(Step::TIGHTEST));
+        let parts = Parts {
+            crew: None,
+            percent: Some(24.),
+        };
+        assert_eq!(parts.width(Step(0)), parts.width(Step(1)));
+        assert!(parts.width(Step(2)) < parts.width(Step(1)));
     }
 
     #[test]

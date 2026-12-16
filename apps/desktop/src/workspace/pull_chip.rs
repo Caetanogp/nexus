@@ -1,7 +1,7 @@
 //! A Code session's pull requests in the top bar: a chip with the one that most needs the person and a count of the
 //! others ("#1504 +3"), or "Stack of 3" when they form one stack (`pull_hover.rs`). Resting the pointer on it lists them
 //! all with their states, and a row opens its pull request. A click opens a card under it with the details: checks,
-//! review and merge state, Push changes, and "Checks, comments and merge". A session may open
+//! review and merge state, Git… (the git panel), Push changes, and "Checks, comments and merge". A session may open
 //! several pull requests, from more than one branch, and some may sit on others in a stack: the card lists them as
 //! stacks (`pull_stack.rs`), shows the one picked, and says what must merge first.
 //!
@@ -622,6 +622,14 @@ impl Workspace {
         let any_open = pulls.iter().any(|entry| entry.state == "OPEN");
         let pushes = offers_push(any_open, session.branch.is_some(), session.review);
         let mut actions = h_flex().justify_end().gap(px(8.));
+        // The git panel: the bar has no branch button, so the card opens it (commit, branches, pull, changes).
+        let git_id = id.clone();
+        actions = actions.child(second_button("pulls-card-git", "Git…", palette).on_click(cx.listener(
+            move |this, _, _, cx| {
+                this.overlay.close_code_top();
+                this.toggle_git_panel(&git_id, cx);
+            },
+        )));
         if pushes {
             let push_id = id.clone();
             actions = actions.child(

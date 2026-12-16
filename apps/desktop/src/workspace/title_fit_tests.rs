@@ -1,5 +1,5 @@
 //! The real workspace's Code bar at several window widths: it sheds in steps as the window narrows, keeps every part
-//! inside the window, and leaves the title its floor.
+//! inside the window, and leaves the title its floor. It draws no cost, no machine chip and no branch button.
 use gpui_kit::{Entity, TestAppContext, VisualTestContext, px, size};
 
 use super::{Step, TITLE_FLOOR};
@@ -12,7 +12,8 @@ use crate::workspace::{Auth, View, Workspace};
 const TITLE: &str = "Make the dark theme the default for everyone, and ship it in the next build";
 const BRANCH: &str = "nexus/we-want-to-make-the-dark-theme-the-default-theme";
 
-/// A signed-in workspace with one Code session open: a long title, a long branch and a cost. No store, no agent.
+/// A signed-in workspace with one Code session open: a long title, a long branch, a cost and a context share. No store,
+/// no agent.
 fn workspace(cx: &mut TestAppContext) -> (Entity<Workspace>, &mut VisualTestContext) {
     cx.update(gpui_kit::init);
     let (gateway, _) = crate::gateway::Gateway::start();
@@ -35,6 +36,7 @@ fn workspace(cx: &mut TestAppContext) -> (Entity<Workspace>, &mut VisualTestCont
         open.title = TITLE.into();
         open.branch = Some(BRANCH.into());
         open.cost_usd = 211.58;
+        open.context = Some((76_000, 200_000));
         workspace.projects = vec![CodeProject {
             id: "project".into(),
             name: "project".into(),
@@ -81,13 +83,14 @@ fn the_bar_sheds_in_steps_and_stays_inside_the_window(cx: &mut TestAppContext) {
     ] {
         at_width(width, cx);
         let step = workspace.read_with(cx, |workspace, _| workspace.code_state.title_fit.step);
-        let git = cx.debug_bounds("code-git").expect("the git button is drawn");
-        let machine = cx
-            .debug_bounds("code-machine")
-            .expect("where it runs is drawn, even on this computer");
+        let meter = cx.debug_bounds("code-meter").expect("the context meter is drawn");
         assert!(
-            machine.right() <= git.left(),
-            "{width}px: where it runs sits before the branch: {machine:?}, {git:?}"
+            cx.debug_bounds("code-git").is_none(),
+            "{width}px: the bar has no branch button"
+        );
+        assert!(
+            cx.debug_bounds("code-machine").is_none(),
+            "{width}px: the bar has no machine chip"
         );
         let title = cx.debug_bounds("code-title").expect("the title is drawn");
         let viewport = cx.update(|window, _| window.viewport_size().width);
@@ -96,15 +99,15 @@ fn the_bar_sheds_in_steps_and_stays_inside_the_window(cx: &mut TestAppContext) {
             (fit.row.get(), fit.facts.get(), fit.tags.get())
         });
         eprintln!(
-            "{width}px (viewport {viewport:?}, row {row}, facts {facts}, tags {tags}): step {step:?}, git {git:?}, title {title:?}"
+            "{width}px (viewport {viewport:?}, row {row}, facts {facts}, tags {tags}): step {step:?}, meter {meter:?}, title {title:?}"
         );
         assert!(
             step >= last,
             "{width}px: a narrower window never shows more ({step:?} after {last:?})"
         );
         assert!(
-            git.right() <= px(width),
-            "{width}px: the git button stays inside the window: {git:?}"
+            meter.right() <= px(width),
+            "{width}px: the meter stays inside the window: {meter:?}"
         );
         if step < Step::TIGHTEST {
             assert!(

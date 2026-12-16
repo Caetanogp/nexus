@@ -482,6 +482,9 @@ _version: 2
 "Move to":
   es: "Mover a"
   pt-BR: "Mover para"
+"Move to…":
+  es: "Mover a…"
+  pt-BR: "Mover para…"
 "Cloud":
   es: "Nube"
   pt-BR: "Nuvem"

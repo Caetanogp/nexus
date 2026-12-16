@@ -3,6 +3,7 @@
 //! pushes the branch and opens its pull request into the worktree's base (or, once open, pushes to it), with the
 //! person's GitHub CLI sign-in. The base is the worktree's, as in the Nexus app; it has no draft switch, and neither does
 //! the core's call. "Write it" drafts the title and description from the branch (`write_it.rs`).
+//! "Git…" on its left opens the git panel, which the bar has no button for.
 //!
 //! A session on a server or a cloud machine sends the same call to its machine (`git_relay.rs`): the commit and push run
 //! in the machine's worktree, with the machine's git and GitHub sign-in.
@@ -21,7 +22,7 @@ use crate::github_cli::{self, Block};
 use crate::palette::Palette;
 use crate::setup;
 use crate::workspace::Workspace;
-use crate::workspace::code_dock::menu_box;
+use crate::workspace::code_dock::{menu_box, menu_item_hover};
 use crate::workspace::runs::Runs;
 use crate::workspace::write_it::write_button;
 
@@ -492,6 +493,27 @@ impl Workspace {
                     .flex()
                     .justify_end()
                     .gap(px(4.))
+                    // The git panel, on the left: the bar has no branch button.
+                    .child({
+                        let id = session.id.clone();
+                        div()
+                            .id("pr-git")
+                            .mr_auto()
+                            .h(px(28.))
+                            .px(px(10.))
+                            .flex()
+                            .items_center()
+                            .rounded(px(8.))
+                            .text_size(px(13.))
+                            .text_color(palette.muted)
+                            .cursor_pointer()
+                            .hover(|style| menu_item_hover(style, palette))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.pr_form = None;
+                                this.toggle_git_panel(&id, cx);
+                            }))
+                            .child("Git…")
+                    })
                     .child({
                         let reason = self.account_control_reason();
                         let write = reason.is_none() && runs && !form.drafting;
