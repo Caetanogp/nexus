@@ -1,8 +1,10 @@
 //! This computer as one of the person's devices, set up by signing in, as the desktop app's
 //! `pages/devices/sign_in.rs` does it. When Gateway vouches for the person's devices (`GET /v1/devices` answers
 //! `trust: "gateway"`), the CLI makes this computer's key and registers it with no pairing. `nexus auth login` does
-//! it, and so does a `nexus claude` or `nexus codex` run that finds no key. Under approvals nothing is registered here
-//! and the keychain is not read: `nexus devices pair` stays the way in.
+//! it, and so does a `nexus claude` or `nexus codex` run that finds no key. Under approvals, `nexus auth login`
+//! registers this computer only when it is the person's first device (no trusted or revoked device): Gateway trusts that
+//! one at once, as the desktop's "Trust this computer" does. Otherwise nothing is registered here and the keychain is
+//! not read: `nexus devices pair` stays the way in.
 //!
 //! The trust this computer follows is Gateway's, as the key store's pin allows (`KeyStore::settle_trust`), the way the
 //! run's engine reads it. Every computer, a new one too, follows Gateway's trust only after the person runs
@@ -106,6 +108,11 @@ pub enum Registration {
     Revoked,
     /// Gateway trusts this computer: it listed its key already, or the key registered now.
     Trusted { registered: bool, trust: Trust },
+    /// Under approvals, with no trusted or revoked device, this computer registered as the person's first device.
+    FirstDevice,
+    /// Under approvals this computer registered as the first device, and Gateway keeps it pending: another device
+    /// became trusted first. It waits for an approval, as `nexus devices pair` shows.
+    Waiting,
 }
 
 impl Registration {
@@ -118,8 +125,19 @@ impl Registration {
             Registration::Revoked => "revoked",
             Registration::Trusted { trust, .. } if trust.waits_for_opt_in() => "waits_for_trust",
             Registration::Trusted { .. } => "trusted",
+            Registration::FirstDevice => "first_device",
+            Registration::Waiting => "waiting",
         }
     }
+}
+
+/// Whether a directory under approvals lists no trusted or revoked device, so a new registration is the person's first
+/// device, as the desktop's "Trust this computer" reads it. Pending rows do not count: nothing approved them.
+pub fn is_first_device(directory: &Value) -> bool {
+    DeviceTrust::of(directory) == DeviceTrust::Approvals
+        && a(directory, "devices")
+            .iter()
+            .all(|device| s(device, "state") == Some("pending"))
 }
 
 /// What [`register`] found, and this computer's key when Gateway trusts it.
@@ -131,7 +149,16 @@ pub struct Registered {
 /// After a person signs in: in gateway mode, make this computer's key and register it when Gateway does not list it.
 /// A key left pending from approvals registers again: Gateway trusts the same key now. A trusted key needs nothing,
 /// and a revoked one waits for the person, who revoked it. `local_cache` is the managed `AllowLocalCache`.
-pub fn register(core: &Client, ctx: &Context, gateway: &str, name: &str, local_cache: bool) -> Result<Registered> {
+/// `first_device`: under approvals, register this computer when it would be the person's first device
+/// ([`pair_first_device`]); otherwise approvals change nothing.
+pub fn register(
+    core: &Client,
+    ctx: &Context,
+    gateway: &str,
+    name: &str,
+    local_cache: bool,
+    first_device: bool,
+) -> Result<Registered> {
     let nothing = |registration| {
         Ok(Registered {
             registration,
@@ -144,6 +171,9 @@ pub fn register(core: &Client, ctx: &Context, gateway: &str, name: &str, local_c
     };
     let directory = core.get("/v1/devices")?;
     if DeviceTrust::of(&directory) != DeviceTrust::Gateway {
+        if first_device && local_cache && is_first_device(&directory) {
+            return pair_first_device(core, ctx, gateway, name, &directory);
+        }
         return nothing(Registration::Approvals);
     }
     if !local_cache {
@@ -166,6 +196,42 @@ pub fn register(core: &Client, ctx: &Context, gateway: &str, name: &str, local_c
     Ok(Registered {
         registration: Registration::Trusted { registered, trust },
         key: Some(key),
+    })
+}
+
+/// Under approvals, with no trusted or revoked device ([`is_first_device`]): register this computer's key, as
+/// `nexus devices pair` does. Gateway trusts a person's first device at once, so nobody approves it and it has no
+/// approver to confirm. Gateway decides: a computer it keeps pending waits for an approval.
+pub fn pair_first_device(
+    core: &Client,
+    ctx: &Context,
+    gateway: &str,
+    name: &str,
+    directory: &Value,
+) -> Result<Registered> {
+    let (key, _) = crate::device_key::load_or_create(ctx, gateway)?;
+    let listed = a(directory, "devices")
+        .iter()
+        .find(|device| crate::devices::is_mine(device, &key))
+        .map(crate::devices::status);
+    if listed.as_deref() != Some("pending") {
+        crate::devices::register_key(core, name, &key)?;
+    }
+    let now = core.get("/v1/devices")?;
+    let trusted = a(&now, "devices")
+        .iter()
+        .find(|device| crate::devices::is_mine(device, &key))
+        .is_some_and(|device| crate::devices::status(device) == "trusted");
+    Ok(if trusted {
+        Registered {
+            registration: Registration::FirstDevice,
+            key: Some(key),
+        }
+    } else {
+        Registered {
+            registration: Registration::Waiting,
+            key: None,
+        }
     })
 }
 
@@ -216,6 +282,15 @@ pub fn sign_in_line(style: &Style, outcome: &Result<Registered>, has_key: bool) 
         Registration::Trusted { .. } => format!(
             "{} This computer is a trusted device. Its `nexus claude` and `nexus codex` sessions sync, and your phone can reach them.",
             style.ok
+        ),
+        Registration::FirstDevice => format!(
+            "{} This computer is your first trusted device, so nobody needs to approve it. It approves your other devices.",
+            style.ok
+        ),
+        Registration::Waiting => format!(
+            "{} This computer waits for approval from a trusted device. Run {} to see its code.",
+            style.info,
+            style.cyan("nexus devices pair")
         ),
     })
 }
@@ -333,6 +408,7 @@ pub fn for_run(ctx: &Context, gateway: &str, api_key: &str, say: &dyn Fn(&str)) 
         gateway,
         &crate::devices::device_name(ctx),
         true,
+        false,
     );
     let before = note(ctx, gateway, &outcome);
     let registered = match outcome {
@@ -364,7 +440,8 @@ pub fn for_run(ctx: &Context, gateway: &str, api_key: &str, say: &dyn Fn(&str)) 
             }
             return registered.key;
         }
-        Registration::Approvals => {
+        Registration::FirstDevice => return registered.key,
+        Registration::Approvals | Registration::Waiting => {
             "Session sync: this computer is not paired yet. Run `nexus devices pair` to sync your sessions."
         }
         Registration::NotAPerson => {

@@ -1,6 +1,8 @@
-//! A computer registers itself after a sign-in when Gateway vouches for the person's devices (`trust: gateway`). The
-//! person does not need to open Settings › Devices: the key is made, registered and handed to session sync here. In
-//! approvals mode nothing happens, and the keychain is not read.
+//! A computer registers itself after a sign-in when Gateway vouches for the person's devices (`trust: gateway`), or,
+//! in approvals mode, when it is the person's first device: Gateway lists no trusted or revoked device, so it trusts
+//! this one at once, as "Trust this computer" in Settings › Devices does. The person does not need to open Settings ›
+//! Devices: the key is made, registered and handed to session sync here. Otherwise approvals change nothing, and the
+//! keychain is not read.
 
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -16,8 +18,12 @@ use crate::gateway::account::AccountGateway;
 /// What a sign-in did with this computer's registration.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Registration {
-    /// Gateway wants approvals: nothing changed.
+    /// Gateway wants approvals and lists a trusted or revoked device: nothing changed.
     Approvals,
+    /// Gateway wants approvals and lists no trusted or revoked device: this computer registered as the first device.
+    FirstDevice,
+    /// As `FirstDevice`, but Gateway kept it pending (another device became trusted first): it waits for an approval.
+    Waiting,
     /// The organization keeps encrypted session sync off on this computer: nothing changed.
     Managed,
     /// Gateway lists this computer's key already, trusted or revoked: nothing changed.
@@ -29,7 +35,8 @@ pub(super) enum Registration {
 /// Every window hears a sign-in. One registration runs at a time, so two windows never make two keys.
 static RUNNING: AtomicBool = AtomicBool::new(false);
 
-/// After a sign-in: in gateway mode, make this computer's key, register it, and hand it to session sync.
+/// After a sign-in: in gateway mode, or as the person's first device, make this computer's key, register it, and hand it
+/// to session sync.
 /// `key_changed` is `CodeRunner::device_key_changed`; None without a runner.
 #[cfg_attr(test, allow(dead_code))] // The workspace calls it outside tests; tests drive `register`.
 pub fn register_this_computer(gateway: AccountGateway, key_changed: Option<Rc<dyn Fn()>>, cx: &mut App) {
@@ -48,8 +55,9 @@ pub fn register_this_computer(gateway: AccountGateway, key_changed: Option<Rc<dy
     .detach();
 }
 
-/// Read the directory, and register this computer only in gateway mode and only when Gateway does not list its key.
-/// `load_key` gives the stored key or makes one, and says whether it is new; it runs only in gateway mode.
+/// Read the directory, and register this computer when Gateway does not list its key: in gateway mode, or in approvals
+/// mode as the person's first device. `load_key` gives the stored key or makes one, and says whether it is new; it runs
+/// only when this computer may register.
 pub(super) fn register(
     gateway: AccountGateway,
     local_cache: bool,
@@ -60,7 +68,10 @@ pub(super) fn register(
     let directory = gateway.request(Verb::Get, nexus_client::devices::DEVICES.into(), None);
     cx.spawn(async move |_| {
         let directory = directory.await?;
-        if read_device_trust(&directory) != DeviceTrust::Gateway {
+        let devices = read_devices(&directory);
+        let trust = read_device_trust(&directory);
+        // The first device: no device is trusted or revoked, as when Settings › Devices offers "Trust this computer".
+        if trust != DeviceTrust::Gateway && devices.iter().any(|device| device.state != "pending") {
             return Ok(Registration::Approvals);
         }
         if !local_cache {
@@ -69,11 +80,11 @@ pub(super) fn register(
         let (key, made) = off_thread(load_key).await?;
         let encryption_key = e2e::b64u(&key.encryption_key());
         let signing_key = e2e::b64u(&key.signing_key());
-        // A key left pending from approvals registers again: Gateway trusts the same key now. A trusted key needs
-        // nothing, and a revoked one waits for the person, who revoked it.
-        if this_device(&read_devices(&directory), &encryption_key, &signing_key)
-            .is_some_and(|device| device.state != "pending")
-        {
+        // In gateway mode a key left pending from approvals registers again: Gateway trusts the same key now. A trusted
+        // key needs nothing, and a revoked one waits for the person, who revoked it. In approvals mode Gateway answers a
+        // listed key with its row as it is, so a listed key registers nothing.
+        let listed = this_device(&devices, &encryption_key, &signing_key);
+        if listed.is_some_and(|device| trust != DeviceTrust::Gateway || device.state != "pending") {
             return Ok(Registration::Listed);
         }
         let body = json!({
@@ -90,7 +101,12 @@ pub(super) fn register(
         {
             changed();
         }
-        answer.map(|_| Registration::Registered)
+        let answer = answer?;
+        Ok(match trust {
+            DeviceTrust::Gateway => Registration::Registered,
+            _ if answer.get("state").and_then(serde_json::Value::as_str) == Some("pending") => Registration::Waiting,
+            _ => Registration::FirstDevice,
+        })
     })
 }
 
