@@ -126,6 +126,11 @@ pub enum Source {
 pub const DOWNLOADS: &str = "https://downloads.nexus.inc";
 
 impl Source {
+    /// Whether the host is this build's own, not a published one.
+    pub fn is_own_host(&self) -> bool {
+        matches!(self, Source::Local { .. })
+    }
+
     /// Where an app of `version` takes its host from: `NEXUS_HOST_BINARY` (a local build, for development before
     /// releases are published), else, in a keyless build, a static `nexus-host` beside the app's executable
     /// ([`own_host`]: the gpui-dev build ships its own), else the release of `version` on the downloads host.

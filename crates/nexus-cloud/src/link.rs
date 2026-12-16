@@ -247,6 +247,10 @@ impl Link for CloudLink {
             self.ssh_link(target).update().await
         })
     }
+
+    fn own_host(&self) -> bool {
+        self.source.is_own_host()
+    }
 }
 
 /// Wakes machine `id` when it sleeps (or waits while it goes to sleep, then wakes it) and waits until it runs, saying

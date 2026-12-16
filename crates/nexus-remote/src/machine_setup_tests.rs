@@ -9,23 +9,27 @@ use tokio_tungstenite::tungstenite::Message;
 
 use super::*;
 
-/// A host one version behind this app's, whose machine setup is in `setup` (`None`: a host with no `wb_cloud_setup`).
+/// A machine that runs the host `running`, for an app that wants `wanted`. Its setup is in `setup` (`None`: a host with
+/// no `wb_cloud_setup`).
 struct Behind {
     setup: Option<&'static str>,
+    running: &'static str,
+    wanted: &'static str,
+    own_host: bool,
     updates: AtomicU32,
 }
 
 impl Link for Behind {
     fn open(&self) -> BoxFuture<'_, Result<Opened>> {
         let (ours, theirs) = tokio::io::duplex(64 * 1024);
-        let setup = self.setup;
+        let (setup, running, wanted) = (self.setup, self.running, self.wanted);
         tokio::spawn(async move {
             let Ok(mut ws) = tokio_tungstenite::accept_async(theirs).await else {
                 return;
             };
             let _ = ws.next().await;
             let hello =
-                json!({ "hello": { "version": "0.9.0", "protocol": PROTOCOL, "machine": "cloud", "org": null } });
+                json!({ "hello": { "version": running, "protocol": PROTOCOL, "machine": "cloud", "org": null } });
             let _ = ws.send(Message::text(hello.to_string())).await;
             while let Some(Ok(Message::Text(text))) = ws.next().await {
                 let request: Value = serde_json::from_str(&text).unwrap_or_default();
@@ -43,7 +47,7 @@ impl Link for Behind {
             Ok(Opened {
                 stream: Box::new(ours),
                 token: "t".into(),
-                version: Some("0.10.0".into()),
+                version: Some(wanted.into()),
                 protects_running_version: false,
                 keep: None,
                 sign_in: None,
@@ -54,6 +58,10 @@ impl Link for Behind {
     fn update(&self) -> BoxFuture<'_, Result<()>> {
         self.updates.fetch_add(1, Ordering::SeqCst);
         Box::pin(async { Ok(()) })
+    }
+
+    fn own_host(&self) -> bool {
+        self.own_host
     }
 }
 
@@ -66,10 +74,19 @@ impl Sink for Quiet {
 
 /// Connects to a host whose setup is in `setup`; answers how many silent updates it got before it settled.
 async fn updates(setup: Option<&'static str>) -> u32 {
-    let link = Arc::new(Behind {
+    updates_of(Behind {
         setup,
+        running: "0.9.0",
+        wanted: "0.10.0",
+        own_host: false,
         updates: AtomicU32::new(0),
-    });
+    })
+    .await
+}
+
+/// How many silent updates the host of `link` got before the connection settled.
+async fn updates_of(link: Behind) -> u32 {
+    let link = Arc::new(link);
     let backoff = Backoff {
         first: Duration::from_millis(5),
         max: Duration::from_millis(5),
@@ -100,6 +117,37 @@ async fn an_idle_host_is_updated_once_its_setup_is_over() {
         assert_eq!(updates(Some(over)).await, 1, "{over}");
     }
     assert_eq!(updates(None).await, 1, "a host with no machine setup");
+}
+
+/// The cloud image's host is an internal build of the app's release line. A build that brings its own host must run it
+/// there; a published release keeps the internal host, as both share it.
+#[tokio::test]
+async fn an_apps_own_host_replaces_the_images_internal_host() {
+    for (wanted, own_host, want) in [("0.15.2+hst-e50dd91a", true, 1), ("0.15.2+933e3f2", false, 0)] {
+        for running in ["0.15.2-internal.541+933e3f2", "0.15.2-internal.542+10091e5"] {
+            let got = updates_of(Behind {
+                setup: Some("ready"),
+                running,
+                wanted,
+                own_host,
+                updates: AtomicU32::new(0),
+            });
+            assert_eq!(got.await, want, "{wanted} over {running}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn an_apps_own_host_waits_for_the_setup_and_is_installed_once() {
+    let image = |setup, running| Behind {
+        setup: Some(setup),
+        running,
+        wanted: "0.15.2+hst-e50dd91a",
+        own_host: true,
+        updates: AtomicU32::new(0),
+    };
+    assert_eq!(updates_of(image("setup", "0.15.2-internal.541+933e3f2")).await, 0);
+    assert_eq!(updates_of(image("ready", "0.15.2+hst-e50dd91a")).await, 0);
 }
 
 /// A new cloud machine: the image's host is older than this app's and runs the setup at the first connect. Gateway

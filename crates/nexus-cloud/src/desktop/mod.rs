@@ -3232,6 +3232,12 @@ impl Link for MachineLink {
             inner.update(self.owner, &self.id).await
         })
     }
+
+    fn own_host(&self) -> bool {
+        self.inner
+            .upgrade()
+            .is_some_and(|inner| inner.env.source().is_own_host())
+    }
 }
 
 /// The app's sink, plus the last steps of `cloud:progress`: connected is `ready`, a failed hello is `connect`'s error.

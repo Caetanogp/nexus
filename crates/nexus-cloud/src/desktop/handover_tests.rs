@@ -148,6 +148,15 @@ async fn connect(provisioned: &'static str, online: bool, late_host: bool) -> Ar
     let provider = cloud.inner.provider(owner).expect("Gateway");
     wait_ready(&*provider, &id, WAKE_DEADLINE, |_| {}).await.expect("ready");
     cloud.sync().await.expect("the machine list");
+    let link = MachineLink {
+        inner: Arc::downgrade(&cloud.inner),
+        id: id.clone(),
+        owner,
+    };
+    assert!(
+        link.own_host(),
+        "the relay does not know this build brings its own host"
+    );
     let Err(refused) = cloud.inner.reach(owner, &id).await else {
         panic!("no host to open");
     };
