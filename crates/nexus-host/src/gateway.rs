@@ -206,9 +206,12 @@ fn find(agent: SessionAgent, shell: &Shell) -> Option<PathBuf> {
 }
 
 /// A server's own plan readings: each installed agent's own login and its limits, as the agent reports them, with
-/// the environment it would bill elsewhere with left out. A server keeps no extra accounts. Rotation and Auto read it
-/// ([`crate::local::set_plans`]), so Auto on a server knows which of its plan's models have room.
-pub fn host_plans(shell: Shell) -> crate::local::PlanProbe {
+/// the environment it would bill elsewhere with left out. A server keeps no extra accounts. Rotation, Auto and
+/// `wb_plans` read it ([`crate::local::set_plans`]), so Auto on a server knows which of its plan's models have room,
+/// and the app's plan gauge shows the plan a session there runs on. `root` is the host's folder: on a cloud machine
+/// its `agent.env` holds the Claude sign-in the app put there ([`plan_env`]).
+pub fn host_plans(shell: Shell, root: PathBuf) -> crate::local::PlanProbe {
+    let files = AgentFiles::new(root);
     Arc::new(move || {
         let Ok(runtime) = tokio::runtime::Builder::new_current_thread().enable_all().build() else {
             return Vec::new();
@@ -218,13 +221,7 @@ pub fn host_plans(shell: Shell) -> crate::local::PlanProbe {
             .filter(|agent| nexus_workbench::harness::harness(*agent).plan_payer().is_some())
             .filter_map(|agent| {
                 let program = find(agent, &shell)?;
-                let mut env = agent_env(&shell);
-                for name in agent
-                    .coding()
-                    .map_or(&[][..], |coding| coding.entry().billing.plan_overrides)
-                {
-                    env.remove(*name);
-                }
+                let env = plan_env(agent, agent_env(&shell), &files);
                 nexus_workbench::harness::harness(agent).read_plan(
                     nexus_workbench::harness::PlanProbe {
                         program,
@@ -243,6 +240,22 @@ pub fn host_plans(shell: Shell) -> crate::local::PlanProbe {
             .collect();
         runtime.block_on(futures::future::join_all(probes))
     })
+}
+
+/// The environment a plan probe of `agent`'s own login starts with: `base` without what bills elsewhere, and the plan
+/// sign-in of `agent.env`, as a plan launch on the agent's own login gets it ([`AgentFiles::apply`]). Without that
+/// sign-in, a cloud machine's Claude would read as signed out.
+fn plan_env(agent: SessionAgent, mut base: HashMap<String, String>, files: &AgentFiles) -> HashMap<String, String> {
+    for name in agent
+        .coding()
+        .map_or(&[][..], |coding| coding.entry().billing.plan_overrides)
+    {
+        base.remove(*name);
+    }
+    if let Some((key, value)) = files.plan_sign_in(agent) {
+        base.insert(key, value);
+    }
+    base
 }
 
 /// `<path> --version`, once per path, giving up after five seconds.
@@ -1472,6 +1485,10 @@ mod plan_sign_in_tests;
 #[cfg(test)]
 #[path = "gateway_cli_config_tests.rs"]
 mod cli_config_tests;
+
+#[cfg(test)]
+#[path = "gateway_plans_tests.rs"]
+mod plans_tests;
 
 #[cfg(test)]
 mod tests {

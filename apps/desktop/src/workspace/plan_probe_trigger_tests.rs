@@ -56,6 +56,7 @@ fn opening_a_servers_session_follows_its_host_without_a_frame(cx: &mut TestAppCo
     let (workspace, cx) = fixture(cx);
     workspace.update_in(cx, |workspace, window, cx| {
         workspace.plan_probe.set_reading(Some(Ok(Vec::new())));
+        workspace.plan_probe.answer_in_test("server-a");
         open(workspace, window, cx);
         assert_eq!(workspace.plan_probe.host(), Some("server-a"), "set_view probed");
         assert!(
@@ -69,7 +70,11 @@ fn opening_a_servers_session_follows_its_host_without_a_frame(cx: &mut TestAppCo
 #[gpui_kit::test]
 fn the_working_tick_meets_a_change_no_event_probed(cx: &mut TestAppContext) {
     let (workspace, cx) = fixture(cx);
-    workspace.update_in(cx, |workspace, window, cx| open(workspace, window, cx));
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.plan_probe.answer_in_test("server-a");
+        workspace.plan_probe.answer_in_test("server-b");
+        open(workspace, window, cx);
+    });
     workspace.update(cx, |workspace, _| list(workspace, "server-b"));
     cx.executor().advance_clock(crate::wakeups::UNFOCUSED);
     cx.run_until_parked();
@@ -110,7 +115,7 @@ fn opening_cloud_uses_the_device_probe_without_assuming_the_local_account(cx: &m
         workspace.code_list.archived[0].agent = SessionAgent::Claude;
         let view = super::super::code_view::new_code_view(ID.into(), window, cx);
         workspace.set_view(View::Code(view), cx);
-        assert_eq!(workspace.plan_probe.host(), None, "Cloud cannot answer wb_plans");
+        assert_eq!(workspace.plan_probe.host(), None, "this host does not answer wb_plans");
         let palette = crate::palette::Palette::expected_at_launch();
         assert!(matches!(
             workspace.composer_plan(),
@@ -151,5 +156,92 @@ fn opening_cloud_uses_the_device_probe_without_assuming_the_local_account(cx: &m
                 assert!(gauge.hint.contains("can't read"), "{}", gauge.hint);
             }
         }
+    });
+}
+
+/// A Claude plan reading of `email` with 28% of its session limit used.
+fn claude_plan(email: &str) -> nexus_workbench::plans::PlanUsage {
+    use nexus_workbench::event::SessionAgent;
+    let mut plan = nexus_workbench::plans::PlanUsage::signed_out(SessionAgent::Claude, None);
+    plan.signed_in = true;
+    plan.email = Some(email.into());
+    plan.limits.push(nexus_workbench::plans::Limit {
+        label: "Session".into(),
+        used_percent: 28.,
+        resets_at: Some(crate::code::now_ms() + 3_600_000),
+        models: Vec::new(),
+    });
+    plan
+}
+
+fn cloud_settings(id: &str) -> nexus_desktop_core::settings::Settings {
+    let mut settings = nexus_desktop_core::settings::Settings::default();
+    settings.machines.push(nexus_desktop_core::settings::MachineSetting {
+        id: id.into(),
+        name: "Cloud".into(),
+        kind: "cloud".into(),
+        ssh: String::new(),
+        cloud: None,
+    });
+    settings
+}
+
+/// A cloud machine whose host answers `wb_plans` reads the sign-in it runs on. Its reading shows, even when this
+/// computer has no Claude sign-in for cloud machines and its own plan is another account.
+#[gpui_kit::test]
+fn a_cloud_host_that_answers_shows_its_own_plan(cx: &mut TestAppContext) {
+    use super::super::usage_meter::PlanRead;
+    use nexus_workbench::event::SessionAgent;
+
+    let (workspace, cx) = fixture(cx);
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.machine_source.sync(&cloud_settings("cloud-a"));
+        workspace.plan_probe.answer_in_test("cloud-a");
+        list(workspace, "cloud-a");
+        workspace.code_list.archived[0].agent = SessionAgent::Claude;
+        let view = super::super::code_view::new_code_view(ID.into(), window, cx);
+        workspace.set_view(View::Code(view), cx);
+        assert_eq!(workspace.plan_probe.host(), Some("cloud-a"));
+        workspace.plan_probe.set_cloud_claude(false);
+        workspace
+            .plan_probe
+            .finish(Ok(vec![claude_plan("machine@example.org")]));
+        assert!(matches!(
+            workspace.composer_plan(),
+            Some((_, PlanRead::Read(Some(_)), _))
+        ));
+        let gauge = workspace
+            .usage_parts(crate::palette::Palette::expected_at_launch())
+            .expect("Claude plan gauge");
+        assert_eq!(gauge.text.as_deref(), Some("28%"));
+    });
+}
+
+/// A session on a machine the app does not list yet (Gateway's sync is ahead of it) is read here, never sent
+/// `wb_plans`, and shows this computer's reading only when it is the session's.
+#[gpui_kit::test]
+fn a_machine_not_listed_yet_reads_here_and_shows_only_our_plan(cx: &mut TestAppContext) {
+    use super::super::usage_meter::PlanRead;
+    use nexus_workbench::event::SessionAgent;
+
+    let (workspace, cx) = fixture(cx);
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace
+            .plan_probe
+            .set_reading(Some(Ok(vec![claude_plan("local@example.org")])));
+        list(workspace, "cloud-unlisted");
+        workspace.code_list.archived[0].agent = SessionAgent::Claude;
+        let view = super::super::code_view::new_code_view(ID.into(), window, cx);
+        workspace.set_view(View::Code(view), cx);
+        assert_eq!(workspace.plan_probe.host(), None);
+        assert!(matches!(
+            workspace.composer_plan(),
+            Some((_, PlanRead::NotReported(SessionAgent::Claude), _))
+        ));
+        workspace.plan_probe.set_cloud_claude(true);
+        assert!(matches!(
+            workspace.composer_plan(),
+            Some((_, PlanRead::Read(Some(_)), _))
+        ));
     });
 }

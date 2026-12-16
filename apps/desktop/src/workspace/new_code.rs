@@ -384,12 +384,13 @@ impl Workspace {
         }
     }
 
-    /// Reads plans on this computer for local and cloud sessions, or on the selected SSH server.
+    /// Reads plans on the selected session's machine when its host answers `wb_plans`, else on this computer
+    /// (`plan_host::remote`).
     pub(super) fn probe_plans(&mut self, cx: &mut Context<Self>) {
         if self.connection_open() {
             return;
         }
-        let host = self
+        let machine = self
             .code_session()
             .and_then(|session| session.machine.clone())
             .or_else(|| {
@@ -403,8 +404,9 @@ impl Workspace {
                     None
                 }
             });
-        let cloud = host.as_deref().is_some_and(|id| self.machine_source.is_cloud(id));
-        let host = super::plan_host::remote(host, |id| self.machine_source.is_cloud(id));
+        let host = super::plan_host::remote(machine.clone(), |id| self.host_answers_plans(id));
+        // A cloud machine read here: whether this computer gave it the Claude sign-in decides what shows.
+        let cloud_here = host.is_none() && machine.as_deref().is_some_and(|id| !self.on_server(id));
         self.plan_probe.follow(&host);
         self.plan_probe
             .see_book(crate::plan_book::changes(), crate::plan_book::shown);
@@ -424,7 +426,7 @@ impl Workspace {
         if !self.plan_probe.due(idle_antigravity, allow_live_probe) {
             return;
         }
-        if cloud {
+        if cloud_here {
             self.read_cloud_claude(cx);
         }
         let reading = cx.spawn(async move |this, cx| {
@@ -477,6 +479,20 @@ impl Workspace {
     }
 
     /// Reads whether this computer saved the Claude sign-in it puts on cloud machines (`plan_host.rs`).
+    /// Whether machine `id`'s host answers `wb_plans`: it is connected and its hello names the feature.
+    fn host_answers_plans(&self, id: &str) -> bool {
+        #[cfg(test)]
+        if self.plan_probe.answers_in_test(id) {
+            return true;
+        }
+        self.machine_source.has_feature(id, nexus_workbench::plans::FEATURE)
+    }
+
+    /// Whether machine `id` is a server the app reaches over SSH. Any other machine is a cloud machine, listed or not.
+    fn on_server(&self, id: &str) -> bool {
+        self.servers.iter().any(|server| server.id == id)
+    }
+
     fn read_cloud_claude(&mut self, cx: &mut Context<Self>) {
         let Some(cloud) = crate::cloud::get() else {
             self.plan_probe.set_cloud_claude(false);
@@ -538,15 +554,19 @@ impl Workspace {
                 match allowance::plan_for(plans, agent, login, email) {
                     // Its agent has not answered yet; the other agents' plans are already read.
                     None if self.plan_probe.waiting().contains(&agent) => PlanRead::Checking,
-                    plan if session
-                        .and_then(|session| session.machine.as_deref())
-                        .is_some_and(|id| self.machine_source.is_cloud(id))
-                        && !super::plan_host::cloud_reading_is_ours(
-                            agent,
-                            email,
-                            plan.and_then(|p| p.email.as_deref()),
-                            self.plan_probe.cloud_claude(),
-                        ) =>
+                    // Read here for a session on a machine that did not answer: it shows only when it is ours.
+                    plan if self.plan_probe.host().is_none()
+                        && session
+                            .and_then(|session| session.machine.as_deref())
+                            .is_some_and(|id| {
+                                !super::plan_host::reading_here_is_ours(
+                                    self.on_server(id),
+                                    agent,
+                                    email,
+                                    plan.and_then(|p| p.email.as_deref()),
+                                    self.plan_probe.cloud_claude(),
+                                )
+                            }) =>
                     {
                         PlanRead::NotReported(agent)
                     }

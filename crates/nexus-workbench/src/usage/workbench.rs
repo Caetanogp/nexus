@@ -302,6 +302,12 @@ impl Workbench {
         self.inner.host.emit(Emit::Plan(report));
     }
 
+    /// The plans on this machine for `wb_plans`: what the host reads now ([`crate::Host::plans`]), with the plan book
+    /// taking the reading too. A host that reads none answers an empty list.
+    pub async fn plan_usage(&self) -> Vec<PlanUsage> {
+        self.read_plans_for_rotation().await
+    }
+
     /// Rotation still receives each host read at its existing call sites.
     pub(crate) async fn read_plans_for_rotation(&self) -> Vec<PlanUsage> {
         let started = std::time::Instant::now();

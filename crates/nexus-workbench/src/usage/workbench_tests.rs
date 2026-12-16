@@ -707,3 +707,44 @@ async fn a_usage_report_omits_refusals_recorded_in_another_scope() {
     workbench.set_scope("gw|other-org");
     assert_eq!(codex(&workbench).await, Status::Ok);
 }
+
+struct NoMachine;
+
+impl crate::api::Machine for NoMachine {
+    fn tool_path(&self) -> String {
+        String::new()
+    }
+    fn home(&self) -> Result<std::path::PathBuf> {
+        Err("no home".into())
+    }
+    fn agent(&self, agent: SessionAgent) -> crate::api::AgentInfo {
+        crate::api::AgentInfo {
+            agent,
+            path: None,
+            version: None,
+            models: None,
+            problem: None,
+        }
+    }
+    fn subscriptions_allowed(&self) -> BoxFuture<'static, bool> {
+        Box::pin(async { false })
+    }
+}
+
+/// The app sends `wb_plans` to a host whose hello names the feature: it gets the host's own reading back.
+#[tokio::test]
+async fn a_host_that_names_plan_usage_answers_wb_plans_with_its_reading() {
+    let (workbench, host) = workbench();
+    assert!(workbench.features().iter().any(|f| f == crate::plans::FEATURE));
+    host.used.store(42, Ordering::SeqCst);
+    host.replies.add_permits(1);
+    let api = crate::api::Api::new(workbench, Arc::new(NoMachine));
+    let answer = api
+        .call("wb_plans", serde_json::json!({}))
+        .await
+        .expect("wb_plans answered");
+    let plans: Vec<PlanUsage> = serde_json::from_value(answer).expect("plans");
+    assert_eq!(plans.len(), 1);
+    assert!(plans[0].signed_in);
+    assert_eq!(plans[0].limits[0].used_percent, 42.);
+}

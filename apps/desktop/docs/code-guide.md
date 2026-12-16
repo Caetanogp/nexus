@@ -59,10 +59,11 @@ When a rule does not fit your change, follow its reason and say why in the PR bo
   The plan usage probe is `PlanProbe` (`workspace/plan_probe.rs`, field `plan_probe`). It owns the selected host's
   plans as read, the agents still waiting and the running reading. Read them with `plan_probe.reading()`, `plans()`
   and `waiting()`, read again with `forget()`; `probe_plans` (`new_code.rs`) asks it whether a reading is `due`.
-  The workbench contract lists `wb_plans` as an app-only command (`crates/nexus-workbench/tests/api.rs:926`).
-  Desktop reads plan usage locally for cloud sessions.
-  The gauge shows local usage only when the running cloud agent reports a matching account email.
-  SSH sessions still request usage from their own server.
+  A host answers `wb_plans` when its hello names `nexus_workbench::plans::FEATURE`.
+  The composer then reads the plans on the session's machine (`plan_host::remote`).
+  On a cloud machine, the host reads the Claude sign-in in its `agent.env`.
+  Otherwise the composer reads on this computer.
+  It shows that reading only when it is the session's account (`plan_host::reading_here_is_ours`).
   The organization shown is its own entity (`OrgScope`, `org_scope.entity`): it owns the account and the spend reads.
   Read the account with `org_scope.account(cx)`. It changes only through `enter` and `leave`, and it sends
   `OrgScopeEvent` (`Changed`, `Left`).

@@ -28,6 +28,10 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use crate::event::SessionAgent;
 use crate::process::{self, Spawn};
 
+/// A host's hello names this when its workbench answers `wb_plans` with the plans on its own machine. The app sends
+/// `wb_plans` only to such a host; an older one answers "Unknown command".
+pub const FEATURE: &str = "plan-usage";
+
 /// How long a probe may take: the agent's start and one request to its vendor.
 const PROBE_TIMEOUT: Duration = Duration::from_secs(20);
 

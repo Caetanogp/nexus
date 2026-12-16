@@ -42,8 +42,11 @@ pub(super) struct PlanProbe {
     /// The usage warnings over the composer that the person dismissed (`usage_warning.rs`).
     pub(super) warnings: UsageWarnings,
     /// Whether this computer saved the Claude sign-in it puts on cloud machines (`Cloud::account`), as last read.
-    /// A cloud session's local plan reading counts on it (`plan_host::cloud_reading_is_ours`).
+    /// A cloud session's local plan reading counts on it (`plan_host::reading_here_is_ours`).
     cloud_claude: bool,
+    /// Tests: the machines whose hosts answer `wb_plans`.
+    #[cfg(test)]
+    answering: Vec<String>,
 }
 
 impl PlanProbe {
@@ -105,6 +108,8 @@ impl PlanProbe {
                 turn: self.turn,
                 warnings: std::mem::take(&mut self.warnings),
                 cloud_claude: self.cloud_claude,
+                #[cfg(test)]
+                answering: std::mem::take(&mut self.answering),
                 ..Default::default()
             };
         }
@@ -189,10 +194,20 @@ impl PlanProbe {
         self.waiting.clear();
     }
 
-    /// Tests: the execution host the plans are read on.
-    #[cfg(test)]
+    /// The machine the plans are read on; None for this computer.
     pub(super) fn host(&self) -> Option<&str> {
         self.host.as_deref()
+    }
+
+    /// Tests: machine `id`'s host answers `wb_plans`, as a connected host whose hello names the feature does.
+    #[cfg(test)]
+    pub(super) fn answer_in_test(&mut self, id: &str) {
+        self.answering.push(id.to_string());
+    }
+
+    #[cfg(test)]
+    pub(super) fn answers_in_test(&self, id: &str) -> bool {
+        self.answering.iter().any(|answering| answering == id)
     }
 }
 

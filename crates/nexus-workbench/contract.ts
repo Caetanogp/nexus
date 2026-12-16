@@ -1560,8 +1560,9 @@ export interface Commands {
   wb_branch_create: { args: { threadId: string; repo?: string; branch: string }; result: GitState };
   wb_editors: { args: Record<string, never>; result: Editor[] };
   /**
-   * Each plan's limits on this computer: Claude Code's own login and each extra Claude account (oldest first), then
-   * the same for Codex. The agents report them; an agent that is not installed has no entry. Takes a second or two.
+   * Each plan's limits on the machine that answers: Claude Code's own login and each extra Claude account (oldest
+   * first), then the same for Codex. The agents report them; an agent that is not installed has no entry. Takes a
+   * second or two. A host answers it only when its hello names the `plan-usage` feature.
    */
   wb_plans: { args: Record<string, never>; result: PlanUsage[] };
   /** A new, signed-out account of the agent: its id. `connect_agent` with the agent and the id signs it in. */

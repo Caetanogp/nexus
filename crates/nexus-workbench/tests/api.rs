@@ -938,7 +938,6 @@ const APP_ONLY: &[&str] = &[
     "wb_viewing",
     "wb_mcp_servers",
     "wb_mcp_servers_set",
-    "wb_plans",
     "wb_account_add",
     "wb_account_remove",
     "wb_account_use",

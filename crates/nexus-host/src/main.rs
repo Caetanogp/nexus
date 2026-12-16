@@ -155,8 +155,11 @@ async fn serve(args: &[String]) -> Result<(), String> {
         let _ = stop.send(true);
     });
     let home = home();
-    // The server's own logins and their limits: Auto and rotation on this server read them.
-    nexus_host::local::set_plans(nexus_host::gateway::host_plans(Shell::Login));
+    // The server's own logins and their limits: Auto, rotation and the app's `wb_plans` on this server read them.
+    nexus_host::local::set_plans(nexus_host::gateway::host_plans(
+        Shell::Login,
+        Paths::from_env(&home).dir,
+    ));
     nexus_host::serve(
         Paths::from_env(&home),
         home,

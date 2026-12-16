@@ -456,6 +456,13 @@ impl AgentFiles {
         Some(env.into_iter().collect())
     }
 
+    /// The plan sign-in `agent.env` holds for `agent`'s own login: the variable and its value. None when the file has
+    /// none, or the agent has no plan sign-in variable.
+    pub fn plan_sign_in(&self, agent: SessionAgent) -> Option<(String, String)> {
+        let key = plan_credential(agent)?;
+        self.agent_env().into_iter().find(|(name, _)| name == key)
+    }
+
     /// The plan sign-in of the token account in `dir` (`nexus_workbench::accounts`): the variable and its value. None
     /// when its file is missing or not private, or the agent has no plan sign-in on a cloud machine.
     pub(crate) fn plan_account_token(&self, agent: SessionAgent, dir: &Path) -> Option<(&'static str, String)> {
