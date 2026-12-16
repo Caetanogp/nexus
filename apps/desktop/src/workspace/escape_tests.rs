@@ -113,6 +113,7 @@ fn every_overlay(window: &mut gpui_kit::Window, cx: &mut gpui_kit::Context<Works
         Overlay::UsageMeter,
         Overlay::TeamSharing,
         Overlay::CodeTop(TopPanel::Meter("session".into())),
+        Overlay::CodeTop(TopPanel::Grants((None, "session".into()))),
         Overlay::Palette(crate::workspace::search::PaletteOpen::new(
             crate::workspace::palette_view::PaletteSource::default(),
             window,

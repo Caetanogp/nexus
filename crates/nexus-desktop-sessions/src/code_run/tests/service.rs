@@ -707,33 +707,46 @@ pub fn the_services_agents_reach_this_builds_tools_through_it() {
     // `request_secret`: the card opens in this build, and the value goes to a private file on this computer.
     let ask = json!({"jsonrpc": "2.0", "id": 2, "method": "tools/call",
                      "params": {"name": "request_secret", "arguments": {"name": "Stripe key", "reason": "To deploy."}}});
-    let asking = std::thread::spawn(move || relay_to_app(&address, &token, &ask));
-    assert!(
-        wait_for(Duration::from_secs(20), || runner.secret_request(&thread).is_some()),
-        "the card did not open"
-    );
-    let card = runner.secret_request(&thread).expect("the card");
-    futures::executor::block_on(runner.answer_secret(card.id, Some("sk_test_value".into())))
-        .expect("answered")
-        .expect("written");
-    let answer = asking.join().expect("the call");
-    assert_eq!(answer["result"]["isError"], false, "{answer}");
-    assert!(
-        !answer.to_string().contains("sk_test_value"),
-        "the value never reaches the agent"
-    );
-    let text = answer["result"]["content"][0]["text"].as_str().unwrap_or_default();
-    let path = text
-        .split_once("in the file ")
-        .and_then(|(_, rest)| rest.split_once(", readable"))
-        .map(|(path, _)| PathBuf::from(path))
-        .unwrap_or_else(|| panic!("no file in {text}"));
-    assert!(
-        path.starts_with(data.join("service-secret-files")),
-        "the service owns the file"
-    );
-    assert_eq!(std::fs::read_to_string(&path).ok().as_deref(), Some("sk_test_value"));
+    let provide = || {
+        let token = token.clone();
+        let ask = ask.clone();
+        let asking = std::thread::spawn(move || relay_to_app(&address, &token, &ask));
+        assert!(
+            wait_for(Duration::from_secs(20), || runner.secret_request(&thread).is_some()),
+            "the card did not open"
+        );
+        let card = runner.secret_request(&thread).expect("the card");
+        futures::executor::block_on(runner.answer_secret(card.id, Some("sk_test_value".into())))
+            .expect("answered")
+            .expect("written");
+        let answer = asking.join().expect("the call");
+        assert_eq!(answer["result"]["isError"], false, "{answer}");
+        assert!(
+            !answer.to_string().contains("sk_test_value"),
+            "the value never reaches the agent"
+        );
+        let text = answer["result"]["content"][0]["text"].as_str().unwrap_or_default();
+        let path = text
+            .split_once("in the file ")
+            .and_then(|(_, rest)| rest.split_once(", readable"))
+            .map(|(path, _)| PathBuf::from(path))
+            .unwrap_or_else(|| panic!("no file in {text}"));
+        assert!(
+            path.starts_with(data.join("service-secret-files")),
+            "the service owns the file"
+        );
+        assert_eq!(std::fs::read_to_string(&path).ok().as_deref(), Some("sk_test_value"));
 
+        path
+    };
+    let path = provide();
+    let sibling = provide();
+    assert!(wait_for(Duration::from_secs(10), || runner
+        .active_secrets(None, &thread)
+        .len()
+        == 2));
+    let grant = runner.active_secrets(None, &thread).remove(0);
+    assert_eq!(grant.name, "Stripe key");
     let pid = local.running().expect("running service");
     runner.shutdown();
     drop(runner);
@@ -747,9 +760,28 @@ pub fn the_services_agents_reach_this_builds_tools_through_it() {
     .expect("reattach");
     assert_eq!(local.running(), Some(pid));
     assert!(path.is_file(), "reconnecting preserves the live grant");
+    assert!(wait_for(Duration::from_secs(10), || runner
+        .active_secrets(None, &thread)
+        .first()
+        .is_some_and(|row| row.id == grant.id && row.remaining <= grant.remaining)));
+    futures::executor::block_on(runner.revoke_secrets(
+        None,
+        nexus_workbench::secret_files::Revoke {
+            thread: thread.clone(),
+            ids: vec![grant.id],
+        },
+    ))
+    .expect("answered")
+    .expect("revoked");
+    assert!(!path.exists());
+    assert!(sibling.is_file());
+    assert!(wait_for(Duration::from_secs(10), || runner
+        .active_secrets(None, &thread)
+        .len()
+        == 1));
     runtime().block_on(runner.api.stop(&thread)).expect("stop the run");
     assert!(
-        wait_for(Duration::from_secs(10), || !path.exists()),
+        wait_for(Duration::from_secs(10), || !sibling.exists()),
         "ending the run must revoke the grant"
     );
     assert!(path.parent().expect("session folder").is_dir());

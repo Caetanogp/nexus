@@ -283,7 +283,20 @@ fn a_running_sandbox_reads_only_its_own_secret_files_through_cleanup() {
     let sibling = secret_files::store_base(&root, &tree.root.join("second-store"));
     let same_session = secret_files::write(&sibling, "own", "other store").expect("other store file");
     let grants = secret_files::Grants::default();
-    let first = grants.provide(&base, "own", "run", "first\n").expect("first file");
+    let first = grants
+        .issue(
+            &base,
+            &nexus_workbench::app_socket::Grant {
+                thread: "own".into(),
+                run: "run".into(),
+                scope: "org".into(),
+                sign_in: "me".into(),
+            },
+            "key",
+            "first\n",
+            false,
+        )
+        .expect("first file");
     let other = secret_files::write(&base, "other", "other\n").expect("other file");
     let own = secret_files::session_dir(&base, "own");
 

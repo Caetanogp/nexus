@@ -286,6 +286,8 @@ struct ClientHello {
 
 #[derive(Debug, Deserialize)]
 struct HelloBody {
+    #[serde(default, rename = "clientFeatures")]
+    features: Vec<String>,
     token: String,
     protocol: u32,
     #[serde(default, rename = "signIn")]
@@ -684,7 +686,11 @@ impl Server {
                 "The background service could not open its tools socket. Restart the service before signing in.".into(),
             );
         }
+        let changed = host.signed_in() != owner(body);
         host.sign_in(&body.gateway, &body.token, &body.scope);
+        if changed {
+            self.hub.push(nexus_workbench::secret_files::CHANGED, &Value::Null);
+        }
         host.local_sync().set_device(body.device_key.as_deref());
         if let Some(tools) = host.app_tools() {
             tools.set_servers(body.mcp.clone().unwrap_or_default());
@@ -870,7 +876,9 @@ pub fn relayed_refusal(relayed: bool, on_cloud: bool, call: &str) -> Option<&'st
     }
     match call {
         nexus_workbench::mcp_servers::SERVICE_CALL => Some(RELAYED_MCP_SERVERS),
-        nexus_workbench::app_socket::REPLY_CALL => Some(RELAYED_APP_REPLY),
+        nexus_workbench::app_socket::REPLY_CALL
+        | nexus_workbench::secret_files::SNAPSHOT
+        | nexus_workbench::secret_files::REVOKE => Some(RELAYED_APP_REPLY),
         _ => None,
     }
 }
@@ -899,8 +907,21 @@ impl Peer {
     }
 }
 
+struct Subscription {
+    pushes: broadcast::Receiver<Arc<str>>,
+    active: bool,
+    authority: Option<(String, String)>,
+}
+
+fn owner(body: &SignInBody) -> (String, String) {
+    (
+        body.scope.clone(),
+        nexus_workbench::session_choice::sign_in_identity(&body.token),
+    )
+}
+
 /// Reads the client's hello; the error is what the client is told.
-async fn hello<S>(source: &mut S, server: &Server, peer: Peer) -> Result<broadcast::Receiver<Arc<str>>, String>
+async fn hello<S>(source: &mut S, server: &Server, peer: Peer) -> Result<Subscription, String>
 where
     S: futures::Stream<Item = Result<Message, tokio_tungstenite::tungstenite::Error>> + Unpin,
 {
@@ -928,8 +949,12 @@ where
                 .iter()
                 .any(|f| f == nexus_workbench::secret_files::SERVICE_FEATURE)
         });
+    let mut authority = None;
     match hello.hello.sign_in.map(|desktop| desktop.session) {
-        Some(HelloSession::SignedIn(sign_in)) => server.sign_in(&sign_in)?,
+        Some(HelloSession::SignedIn(sign_in)) => {
+            server.sign_in(&sign_in)?;
+            authority = Some(owner(&sign_in));
+        }
         Some(session @ (HelloSession::Local { .. } | HelloSession::LocalAccountPending { .. })) => {
             let Some(host) = server.local.as_ref().filter(|host| {
                 peer == Peer::Local && nexus_workbench::Host::local_providers_opt_in(host.as_ref()).enabled()
@@ -951,10 +976,19 @@ where
         }
         None => {}
     }
-    Ok(if accepts_secrets {
-        server.hub.desktop.subscribe()
-    } else {
-        server.hub.subscribe()
+    let active = hello
+        .hello
+        .features
+        .iter()
+        .any(|f| f == nexus_workbench::secret_files::ACTIVE_FEATURE);
+    Ok(Subscription {
+        pushes: if accepts_secrets {
+            server.hub.desktop.subscribe()
+        } else {
+            server.hub.subscribe()
+        },
+        active,
+        authority,
     })
 }
 
@@ -1055,7 +1089,11 @@ pub async fn serve_socket<S>(
 {
     let (mut sink, mut source) = ws.split();
     // Subscribe before answering the hello so the client gets every update during catch-up.
-    let mut pushes = match hello(&mut source, &server, peer).await {
+    let Subscription {
+        mut pushes,
+        active,
+        mut authority,
+    } = match hello(&mut source, &server, peer).await {
         Ok(pushes) => pushes,
         Err(error) => {
             let mut refusal = json!({ "error": error });
@@ -1068,7 +1106,20 @@ pub async fn serve_socket<S>(
             return;
         }
     };
-    if sink.send(text(&json!({ "hello": server.info }))).await.is_err() {
+    let controls = active
+        && relayed_refusal(
+            peer == Peer::Relayed,
+            server.on_cloud(),
+            nexus_workbench::secret_files::SNAPSHOT,
+        )
+        .is_none();
+    let mut info = server.info.clone();
+    if !controls {
+        info.features
+            .retain(|f| f != nexus_workbench::secret_files::ACTIVE_FEATURE);
+    }
+    let changed = json!({"event":nexus_workbench::secret_files::CHANGED,"payload":Value::Null}).to_string();
+    if sink.send(text(&json!({ "hello": info }))).await.is_err() {
         return;
     }
     let (replies, mut answered) = mpsc::unbounded_channel::<Reply>();
@@ -1098,11 +1149,39 @@ pub async fn serve_socket<S>(
                 Some(Ok(Message::Text(body))) => match serde_json::from_str::<Request>(body.as_str()) {
                     // What only the person's own app may hand the host comes only from a client that passed the
                     // hello's token.
+                    Ok(request) if controls && request.call=="host_sign_in" && peer==Peer::Local => {
+                        let next=serde_json::from_value::<SignInBody>(request.args.clone()).ok().as_ref().map(owner);
+                        let reply=server.answer(request,peer).await;
+                        if matches!(&reply.answer,Answer::Ok(_)){
+                            authority=next;
+                            server.hub.push(nexus_workbench::secret_files::CHANGED,&Value::Null);
+                        }
+                        let _=replies.send(reply);
+                    }
                     Ok(request) if relayed_refusal(relayed, on_cloud, &request.call).is_some() => {
                         let refusal = relayed_refusal(relayed, on_cloud, &request.call).unwrap_or_default();
                         let _ = replies.send(Reply {
                             id: request.id,
                             answer: Answer::Error(refusal.into()),
+                        });
+                    }
+                    Ok(request) if matches!(request.call.as_str(),
+                        nexus_workbench::secret_files::SNAPSHOT | nexus_workbench::secret_files::REVOKE) => {
+                        if server.local.is_none() {
+                            authority=server.tools_host.as_ref().map(|host|host.signed_in());
+                        }
+                        let relay=server.app_tools().and_then(|tools| tools.relay.clone());
+                        let owner=authority.clone();
+                        let replies=replies.clone();
+                        tokio::task::spawn_blocking(move||{
+                            let answer=match (controls,relay,owner) {
+                                (true,Some(relay),Some(owner))=>match relay.active_secrets(&owner,&request.call,request.args) {
+                                    Ok(value)=>Answer::Ok(value),
+                                    Err(error)=>Answer::Error(error),
+                                },
+                                _=>Answer::Error("Secret controls are unavailable.".into()),
+                            };
+                            let _=replies.send(Reply{id:request.id,answer});
                         });
                     }
                     // Each call runs on its own: a long one (starting a session) does not hold up the others.
@@ -1128,6 +1207,7 @@ pub async fn serve_socket<S>(
                 }
             }
             push = pushes.recv() => match push {
+                Ok(push) if !controls && *push==changed => continue,
                 Ok(push) => {
                     if sink.send(Message::text(push.to_string())).await.is_err() {
                         return;
@@ -1261,6 +1341,74 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn secret_controls_follow_the_authenticated_window_across_sign_in() {
+        tokio::time::timeout(std::time::Duration::from_secs(10), check_secret_windows())
+            .await
+            .expect("service answered");
+    }
+
+    async fn check_secret_windows() {
+        use crate::app_relay::{AppRelay, AppTools, FileLocation};
+        use nexus_workbench::secret_files::{ACTIVE_FEATURE, CHANGED, REVOKE, SNAPSHOT, VALUE_FIELD};
+        let mut server = local_service(true);
+        let host = server.local.as_ref().expect("local");
+        let weak = Arc::downgrade(host);
+        let relay = AppRelay::bind(
+            server.hub.clone(),
+            Arc::new(move || weak.upgrade().expect("host").signed_in()),
+        )
+        .expect("relay");
+        host.set_app_tools(AppTools::new("fixture".into(), relay.clone()));
+        let dir = tempfile::tempdir().expect("store");
+        crate::configure_secret_files(
+            FileLocation::Desktop(dir.path().into()),
+            Some(&relay),
+            &mut server.info.features,
+        );
+        let server = Arc::new(server);
+        let (_stop, stopped) = watch::channel(false);
+        let connect = |auth: Value| {
+            let (client, stream) = tokio::io::duplex(65536);
+            tokio::spawn(connection(stream, server.clone(), stopped.clone()));
+            let token = server.token.clone();
+            async move {
+                let (socket, info, pushes) = nexus_remote::client::open(Box::new(client), &token, Some(&auth))
+                    .await
+                    .expect("connected");
+                assert!(info.features.iter().any(|feature| feature == ACTIVE_FEATURE));
+                (socket, pushes)
+            }
+        };
+        let (a, mut events) = connect(json!({"localMcp":{"servers":[],"values":{}},"accounts":[]})).await;
+        assert!(a.call(SNAPSHOT, Value::Null).await.is_err());
+        let org = |id: &str| json!({"gateway":"https://gateway.invalid","scope":format!("gw|{id}"),"token":id});
+        a.call("host_sign_in", org("first")).await.expect("sign in");
+        relay.deliver(
+            "thread",
+            "run",
+            json!({"id":1,VALUE_FIELD:{"name":"key","value":"private-fixture"}}),
+        );
+        let rows = a.call(SNAPSHOT, Value::Null).await.expect("snapshot");
+        assert_eq!(rows[0]["name"], "key");
+        assert!(!rows.to_string().contains("private-fixture"));
+        let (b, _other_events) = connect(org("first")).await;
+        b.call(REVOKE, json!({"thread":"thread","ids":[rows[0]["id"]]}))
+            .await
+            .expect("revoke");
+        assert_eq!(a.call(SNAPSHOT, Value::Null).await.expect("removed"), json!([]));
+        assert!(
+            std::iter::from_fn(|| events.try_recv().ok())
+                .any(|event| event.event == CHANGED && event.payload.is_null())
+        );
+        b.call("host_sign_in", org("second")).await.expect("switch");
+        assert!(a.call(SNAPSHOT, Value::Null).await.is_err());
+        assert_eq!(b.call(SNAPSHOT, Value::Null).await.expect("new account"), json!([]));
+        assert!(relayed_refusal(true, false, REVOKE).is_some());
+        assert!(relayed_refusal(true, false, SNAPSHOT).is_some());
+        assert!(relayed_refusal(true, true, SNAPSHOT).is_none());
+    }
+
+    #[tokio::test]
     async fn local_secret_requests_only_reach_connections_that_negotiated_service_files() {
         use crate::app_relay::{AppRelay, FileLocation};
         use nexus_workbench::app_socket::{self, CALL_EVENT, Relayed};
@@ -1280,7 +1428,10 @@ mod tests {
             let server = &server;
             async move {
                 let mut input = futures::stream::iter([Ok(Message::text(packet.to_string()))]);
-                hello(&mut input, server, Peer::Local).await.expect("local hello")
+                hello(&mut input, server, Peer::Local)
+                    .await
+                    .expect("local hello")
+                    .pushes
             }
         };
         let ask = || {
@@ -1318,6 +1469,10 @@ mod tests {
             let reply = caller.await.expect("caller");
             assert_eq!(reply["result"]["isError"], false);
             assert!(!reply.to_string().contains("fixture"));
+            for queue in [&mut old, &mut current] {
+                let event: Value = serde_json::from_str(&queue.try_recv().expect("invalidation")).expect("event");
+                assert_eq!(event, json!({"event":secret_files::CHANGED,"payload":null}));
+            }
             server.hub.push(CALL_EVENT, &json!({"tools":"ordinary"}));
             assert_eq!(
                 old.try_recv().expect("legacy app call"),

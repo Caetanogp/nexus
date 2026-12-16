@@ -606,7 +606,7 @@ impl Machines {
     }
 
     /// Machine `machine`'s relay: a server's, or a cloud machine's once it has one.
-    fn remote(&self, machine: &str) -> Result<Remote, String> {
+    pub(crate) fn remote(&self, machine: &str) -> Result<Remote, String> {
         match self.caller(machine)? {
             Caller::Remote(remote) => Ok(remote),
             Caller::Cloud(cloud, id) => cloud
@@ -918,6 +918,7 @@ impl Machines {
         let mut told = Vec::new();
         let mut streamed = false;
         let known = self.with_server(machine, |server| match push.event.as_str() {
+            nexus_workbench::secret_files::CHANGED => true,
             "wb:projects" => {
                 if let Ok(projects) = serde_json::from_value::<Vec<Project>>(push.payload.clone()) {
                     server.projects = projects;

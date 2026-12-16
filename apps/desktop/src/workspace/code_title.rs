@@ -17,6 +17,8 @@ mod commands_menu;
 mod editors;
 #[path = "git_panel.rs"]
 pub(in crate::workspace) mod git_panel;
+#[path = "grant_menu.rs"]
+pub(super) mod grant_menu;
 #[path = "move_menu.rs"]
 pub(super) mod move_menu;
 #[path = "pr_form.rs"]
@@ -60,6 +62,7 @@ pub(super) struct TitleItems {
 // One per window, so the git panel's size is not worth a `Box`.
 #[allow(clippy::large_enum_variant)]
 pub(super) enum TopPanel {
+    Grants((Option<String>, String)),
     Meter(String),
     Commands(String),
     /// The git panel, under the pull request chip's place: the title menu's Git…, the chip's card and the pull request
@@ -309,6 +312,7 @@ impl Workspace {
                     .children(pr_form)
                     .children(self.render_git_panel(session, palette, cx)),
             )
+            .children(self.code_state.grants.render(self, session, palette, cx))
             .children(self.render_cloud_button(&session.id, palette, cx))
             // Last, beside the Workbench's button, as the Nexus app's top bar has it.
             .children(self.render_commands_control(session, palette, cx))

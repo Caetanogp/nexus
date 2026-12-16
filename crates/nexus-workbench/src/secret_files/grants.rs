@@ -1,82 +1,140 @@
-//! Tracks delivered files separately from unanswered consent requests.
-
+//! Run-owned files and the metadata the authenticated Desktop can read.
+use super::SECRET_TTL;
+use crate::app_socket::Grant;
+use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
-use super::{SECRET_TTL, remove};
+pub const ACTIVE_FEATURE: &str = "active-secret-grants";
+pub const SNAPSHOT: &str = "host_active_secrets";
+pub const REVOKE: &str = "host_revoke_secrets";
+pub const CHANGED: &str = "host:secrets_changed";
 
-struct Grant {
-    run: String,
-    path: PathBuf,
-    created: Instant,
-    cleanup: fn(&Path),
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GrantId(String);
+impl GrantId {
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
 }
 
-/// Files owned by one session runner. Each file belongs to the run that requested it.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Active {
+    pub id: GrantId,
+    pub thread: String,
+    pub name: String,
+    pub remaining: Duration,
+    pub removal_failed: bool,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Revoke {
+    pub thread: String,
+    pub ids: Vec<GrantId>,
+}
+
+struct File {
+    owner: Grant,
+    active: Active,
+    path: PathBuf,
+    created: Instant,
+    server: bool,
+}
+
 #[derive(Default)]
 pub struct Grants {
-    files: Mutex<Vec<Grant>>,
+    files: Mutex<Vec<File>>,
 }
 
 impl Grants {
-    /// Register the file before returning its path to the caller.
-    pub fn provide(&self, base: &Path, thread: &str, run: &str, value: &str) -> Result<PathBuf, String> {
-        self.register(base, thread, run, value, remove)
-    }
-
-    /// Standalone servers have no mounted session folder to preserve.
-    pub fn provide_on_server(&self, base: &Path, thread: &str, run: &str, value: &str) -> Result<PathBuf, String> {
-        self.register(base, thread, run, value, super::remove_from_host)
-    }
-
-    fn register(
-        &self,
-        base: &Path,
-        thread: &str,
-        run: &str,
-        value: &str,
-        cleanup: fn(&Path),
-    ) -> Result<PathBuf, String> {
+    pub fn issue(&self, base: &Path, owner: &Grant, name: &str, value: &str, server: bool) -> Result<PathBuf, String> {
         let mut files = self.files.lock().map_err(|_| "Secret requests are unavailable.")?;
-        let path = super::write_with_cleanup(base, thread, value, cleanup)?;
-        files.push(Grant {
-            run: run.to_owned(),
+        let write = if server { super::write_for_host } else { super::write };
+        let path = write(base, &owner.thread, value)?;
+        files.push(File {
+            owner: owner.clone(),
+            active: Active {
+                id: GrantId(uuid::Uuid::new_v4().to_string()),
+                name: name.into(),
+                thread: owner.thread.clone(),
+                remaining: SECRET_TTL,
+                removal_failed: false,
+            },
             path: path.clone(),
             created: Instant::now(),
-            cleanup,
+            server,
         });
         Ok(path)
     }
 
-    pub fn end_run(&self, run: &str) {
-        self.revoke_where(|grant| grant.run == run);
+    pub fn snapshot(&self, scope: &str, identity: &str) -> Vec<Active> {
+        let files = self.files.lock().unwrap_or_else(|e| e.into_inner());
+        files
+            .iter()
+            .filter(|f| f.owner.scope == scope && f.owner.sign_in == identity)
+            .map(|f| {
+                let mut active = f.active.clone();
+                active.remaining = SECRET_TTL.saturating_sub(f.created.elapsed());
+                active
+            })
+            .collect()
     }
 
-    pub fn expire(&self, now: Instant) {
-        self.revoke_where(|grant| now.saturating_duration_since(grant.created) >= SECRET_TTL);
+    pub fn revoke(&self, scope: &str, identity: &str, request: &Revoke) -> Result<(), String> {
+        self.revoke_where(|f| {
+            f.owner.scope == scope
+                && f.owner.sign_in == identity
+                && f.owner.thread == request.thread
+                && request.ids.contains(&f.active.id)
+        })
+        .map(|_| ())
     }
 
+    pub fn end_run(&self, run: &str) -> bool {
+        self.revoke_where(|f| f.owner.run == run).unwrap_or(true)
+    }
+    pub fn retire_previous(&self, scope: &str, identity: &str) {
+        let _ = self.revoke_where(|f| f.owner.scope != scope || f.owner.sign_in != identity);
+    }
+    pub fn expire(&self, now: Instant) -> bool {
+        self.revoke_where(|f| now.saturating_duration_since(f.created) >= SECRET_TTL)
+            .unwrap_or(true)
+    }
     pub fn clear(&self) {
-        self.revoke_where(|_| true);
+        let _ = self.revoke_where(|_| true);
     }
-
-    pub fn discard(&self, path: &Path) {
-        self.revoke_where(|grant| grant.path == path);
+    pub fn discard(&self, path: &Path) -> bool {
+        self.revoke_where(|f| f.path == path).unwrap_or(true)
     }
-
-    fn revoke_where(&self, matches: impl Fn(&Grant) -> bool) {
-        let mut files = self.files.lock().unwrap_or_else(|error| error.into_inner());
-        files.retain(|grant| {
-            if matches(grant) {
-                (grant.cleanup)(&grant.path);
-                return false;
+    fn revoke_where(&self, matches: impl Fn(&File) -> bool) -> Result<bool, String> {
+        let mut changed = false;
+        let mut files = self.files.lock().unwrap_or_else(|e| e.into_inner());
+        let mut result = Ok(());
+        files.retain_mut(|file| {
+            if !matches(file) {
+                return true;
             }
-            true
+            changed = true;
+            if let Err(error) = std::fs::remove_file(&file.path)
+                && error.kind() != std::io::ErrorKind::NotFound
+            {
+                eprintln!("Could not remove a secret file: {}", error.kind());
+                file.active.removal_failed = true;
+                result = Err("Nexus could not remove a secret file. Try again.".into());
+                return true;
+            }
+            if file.server
+                && let Some(dir) = file.path.parent()
+            {
+                let _ = std::fs::remove_dir(dir);
+            }
+            false
         });
+        result.map(|()| changed)
     }
 }
-
 impl Drop for Grants {
     fn drop(&mut self) {
         self.clear();
@@ -86,22 +144,80 @@ impl Drop for Grants {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn two_windows_revoking_the_same_snapshot_cannot_remove_a_later_delivery() {
+        let base = tempfile::tempdir().expect("temporary directory");
+        let grants = Grants::default();
+        let owner = Grant {
+            scope: "org".into(),
+            sign_in: "me".into(),
+            thread: "thread".into(),
+            run: "run".into(),
+        };
+        let issue = || {
+            grants
+                .issue(base.path(), &owner, "key", "fixture", false)
+                .expect("file")
+        };
+        let first = issue();
+        let request = Revoke {
+            thread: owner.thread.clone(),
+            ids: grants.snapshot("org", "me").into_iter().map(|row| row.id).collect(),
+        };
+        let later = issue();
+        std::thread::scope(|scope| {
+            for _ in 0..2 {
+                scope.spawn(|| grants.revoke("org", "me", &request).expect("revoke"));
+            }
+        });
+        assert!(!first.exists());
+        assert!(later.is_file());
+        grants.end_run(&owner.run);
+        assert!(!later.exists());
+    }
 
     #[test]
-    fn discarding_one_delivery_keeps_its_sibling_until_shutdown() {
-        let base = tempfile::tempdir().expect("temp dir");
+    fn duplicate_names_have_independent_ids_and_failed_removals_can_retry() {
+        let base = tempfile::tempdir().expect("temporary directory");
         let grants = Grants::default();
-        let first = grants
-            .provide(base.path(), "session", "run", "first")
-            .expect("first delivery");
-        let second = grants
-            .provide(base.path(), "session", "run", "second")
-            .expect("second delivery");
-        grants.discard(&first);
-        grants.discard(&first);
-        assert!(!first.exists());
+        let owner = Grant {
+            thread: "session".into(),
+            run: "run".into(),
+            scope: "org".into(),
+            sign_in: "me".into(),
+        };
+        let issue = || {
+            grants
+                .issue(base.path(), &owner, "key", "fixture", false)
+                .expect("write file")
+        };
+        let first = issue();
+        let second = issue();
+        let snapshot = || grants.snapshot("org", "me");
+        let rows = snapshot();
+        assert_ne!(rows[0].id, rows[1].id);
+        assert!(
+            !serde_json::to_string(&rows)
+                .expect("serialize metadata")
+                .contains("fixture")
+        );
+        assert!(grants.snapshot("org", "other").is_empty());
+        let request = Revoke {
+            thread: owner.thread.clone(),
+            ids: vec![rows[0].id.clone()],
+        };
+        grants.revoke("other", "me", &request).expect("unrelated scope");
+        assert!(first.is_file());
+        std::fs::remove_file(&first).expect("remove fixture");
+        std::fs::create_dir(&first).expect("make directory");
+        assert!(grants.revoke("org", "me", &request).is_err());
+        assert!(snapshot()[0].removal_failed);
+        std::fs::remove_dir(&first).expect("remove directory");
+        grants.revoke("org", "me", &request).expect("retry removal");
+        assert_eq!(snapshot().len(), 1);
         assert!(second.is_file());
-        drop(grants);
+        grants.expire(Instant::now() + SECRET_TTL);
         assert!(!second.exists());
+        assert!(snapshot().is_empty());
     }
 }

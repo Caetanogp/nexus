@@ -631,6 +631,12 @@ impl HeadlessHost {
             return false;
         };
         *sign_in = next;
+        drop(sign_in);
+        if let Some(tools) = self.app_tools()
+            && let Some(relay) = &tools.relay
+        {
+            relay.credentials_changed();
+        }
         true
     }
 }

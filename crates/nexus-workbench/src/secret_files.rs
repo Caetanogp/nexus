@@ -3,7 +3,7 @@
 //! the value the app hands back in its answer (`app_relay`), so the agent there reads it.
 
 mod grants;
-pub use grants::Grants;
+pub use grants::*;
 
 use std::io::Write;
 use std::path::{Path, PathBuf};

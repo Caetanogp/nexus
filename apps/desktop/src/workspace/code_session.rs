@@ -6,6 +6,7 @@ use std::collections::HashMap;
 use super::{code_title, controlled_from, fork_points, session_share, working_times};
 
 pub(super) struct CodeSessionState {
+    pub(super) grants: code_title::grant_menu::Menu,
     pub(super) card_input: super::card_input::CardInput,
     /// The open session's transcript, a view of its own (`code_view/transcript_view.rs`).
     pub(super) transcript: gpui_kit::Entity<super::code_view::CodeTranscript>,
@@ -53,6 +54,7 @@ impl CodeSessionState {
         window: &gpui_kit::Window,
     ) -> Self {
         CodeSessionState {
+            grants: Default::default(),
             card_input: super::card_input::CardInput::new(window),
             transcript,
             working_times: Default::default(),

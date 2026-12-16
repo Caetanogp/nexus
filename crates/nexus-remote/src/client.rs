@@ -48,6 +48,7 @@ type Pending = Arc<Mutex<HashMap<u64, oneshot::Sender<Result<Value>>>>>;
 
 /// A connection after its hello. Dropping it closes the connection.
 pub struct Connection {
+    pub(crate) active: crate::machine::ActiveSecrets,
     out: mpsc::UnboundedSender<Message>,
     pending: Pending,
     next_id: AtomicU64,
@@ -110,7 +111,7 @@ where
     S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
     let handshake = async {
-        let mut hello = json!({ "hello": { "token": token, "protocol": PROTOCOL } });
+        let mut hello = json!({ "hello": { "token": token, "protocol": PROTOCOL,"clientFeatures":[nexus_workbench::secret_files::ACTIVE_FEATURE] } });
         if let Some(sign_in) = sign_in {
             hello["hello"]["signIn"] = sign_in.clone();
         }
@@ -215,6 +216,7 @@ where
         }
     });
     let connection = Connection {
+        active: Default::default(),
         out,
         pending,
         next_id: AtomicU64::new(1),

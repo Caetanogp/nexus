@@ -87,9 +87,11 @@ enum Delivery {
     Server(oneshot::Sender<Outcome<ServerValue>>),
 }
 
+pub type Current = Box<dyn Fn() -> bool + Send + Sync>;
 struct Pending {
+    current: Current,
     request: SecretRequest,
-    run: String,
+    owner: nexus_workbench::app_socket::Grant,
     reply: Delivery,
 }
 
@@ -102,6 +104,7 @@ pub struct Secrets {
 
 impl Secrets {
     /// Opens a request for the run `run` of the session `thread`. One at a time per session.
+    #[cfg(test)]
     fn ask<T>(
         &self,
         thread: &str,
@@ -110,7 +113,35 @@ impl Secrets {
         reason: &str,
         delivery: fn(oneshot::Sender<Outcome<T>>) -> Delivery,
     ) -> Result<(SecretRequest, oneshot::Receiver<Outcome<T>>), String> {
+        self.ask_for(
+            &nexus_workbench::app_socket::Grant {
+                thread: thread.into(),
+                run: run.into(),
+                scope: String::new(),
+                sign_in: String::new(),
+            },
+            name,
+            reason,
+            delivery,
+            Box::new(|| true),
+        )
+    }
+    pub fn grants(&self) -> &Grants {
+        &self.grants
+    }
+    fn ask_for<T>(
+        &self,
+        owner: &nexus_workbench::app_socket::Grant,
+        name: &str,
+        reason: &str,
+        delivery: fn(oneshot::Sender<Outcome<T>>) -> Delivery,
+        current: Current,
+    ) -> Result<(SecretRequest, oneshot::Receiver<Outcome<T>>), String> {
+        let thread = owner.thread.as_str();
         let mut pending = self.pending.lock().map_err(|_| UNAVAILABLE)?;
+        if !current() {
+            return Err("The secret request ended.".into());
+        }
         if pending.values().any(|open| open.request.thread_id == thread) {
             return Err("This session already waits for a secret. Ask for one at a time.".into());
         }
@@ -129,7 +160,8 @@ impl Secrets {
             request.id.clone(),
             Pending {
                 request: request.clone(),
-                run: run.into(),
+                current,
+                owner: owner.clone(),
                 reply: delivery(reply),
             },
         );
@@ -158,6 +190,9 @@ impl Secrets {
         // Keep end_run from passing between card removal and file registration.
         let mut pending = self.pending.lock().map_err(|_| UNAVAILABLE)?;
         let open = pending.remove(id).ok_or("The agent no longer waits for this secret.")?;
+        if !(open.current)() {
+            return Err("The secret request ended.".into());
+        }
         let reply = match open.reply {
             Delivery::Local(reply) => reply,
             Delivery::Server(reply) => {
@@ -171,7 +206,7 @@ impl Secrets {
             let _ = reply.send(Outcome::Declined);
             return Ok(());
         };
-        let path = self.grants.provide(base, &open.request.thread_id, &open.run, value)?;
+        let path = self.grants.issue(base, &open.owner, &open.request.name, value, false)?;
         if reply.send(Outcome::Provided(path.clone())).is_err() {
             // The call ended in the meantime: nobody gets the path.
             self.grants.discard(&path);
@@ -191,11 +226,10 @@ impl Secrets {
     fn end_run(&self, run: &str) -> bool {
         let closed = self.pending.lock().is_ok_and(|mut pending| {
             let before = pending.len();
-            pending.retain(|_, open| open.run != run);
+            pending.retain(|_, open| open.owner.run != run);
             pending.len() != before
         });
-        self.grants.end_run(run);
-        closed
+        self.grants.end_run(run) || closed
     }
 }
 
@@ -251,16 +285,23 @@ pub fn end_run(shell: &impl Shell, run: &str) {
 }
 
 /// Answers a relayed `request_secret` call of the session `thread`'s run `run`: waits for the card's answer.
-pub async fn answer(shell: &impl Shell, thread: &str, run: &str, message: &Value) -> Value {
-    let (name, path) = match ask(shell, thread, run, &message["params"]["arguments"], Delivery::Local).await {
+pub async fn answer(
+    shell: &impl Shell,
+    owner: &nexus_workbench::app_socket::Grant,
+    message: &Value,
+    current: Current,
+) -> Value {
+    let (name, path) = match ask(shell, owner, &message["params"]["arguments"], Delivery::Local, current).await {
         Ok(provided) => provided,
         Err(text) => return reply(message, Err(text)),
     };
     let later = shell.clone();
     shell.spawn(Box::pin(async move {
         tokio::time::sleep(TTL).await;
-        if let Some(secrets) = later.secrets() {
-            secrets.grants.expire(Instant::now());
+        if let Some(secrets) = later.secrets()
+            && secrets.grants.expire(Instant::now())
+        {
+            emit(&later);
         }
     }));
     reply(message, Ok(provided_text(&name, &path)))
@@ -268,11 +309,24 @@ pub async fn answer(shell: &impl Shell, thread: &str, run: &str, message: &Value
 
 /// The server writes the file and replaces the private reply field with its path.
 pub async fn answer_remote(shell: &impl Shell, thread: &str, run: &str, message: &Value) -> Value {
-    let (name, ServerValue(value)) =
-        match ask(shell, thread, run, &message["params"]["arguments"], Delivery::Server).await {
-            Ok(provided) => provided,
-            Err(text) => return reply(message, Err(text)),
-        };
+    let owner = &nexus_workbench::app_socket::Grant {
+        thread: thread.into(),
+        run: run.into(),
+        scope: String::new(),
+        sign_in: String::new(),
+    };
+    let (name, ServerValue(value)) = match ask(
+        shell,
+        owner,
+        &message["params"]["arguments"],
+        Delivery::Server,
+        Box::new(|| true),
+    )
+    .await
+    {
+        Ok(provided) => provided,
+        Err(text) => return reply(message, Err(text)),
+    };
     let mut answer = reply(message, Ok(String::new()));
     answer[nexus_workbench::secret_files::VALUE_FIELD] = json!({"name": name, "value": value});
     answer
@@ -288,11 +342,12 @@ fn reply(message: &Value, done: Result<String, String>) -> Value {
 
 async fn ask<T>(
     shell: &impl Shell,
-    thread: &str,
-    run: &str,
+    owner: &nexus_workbench::app_socket::Grant,
     args: &Value,
     delivery: fn(oneshot::Sender<Outcome<T>>) -> Delivery,
+    current: Current,
 ) -> Result<(String, T), String> {
+    let thread = owner.thread.as_str();
     let (name, reason) = arguments(args)?;
     let title = shell
         .threads()
@@ -300,7 +355,7 @@ async fn ask<T>(
         .map(|t| t.title)
         .ok_or("This session is no longer available.")?;
     let secrets = shell.secrets().ok_or(UNAVAILABLE)?;
-    let (request, answer) = secrets.ask(thread, run, &name, &reason, delivery)?;
+    let (request, answer) = secrets.ask_for(owner, &name, &reason, delivery, current)?;
     emit(shell);
     shell.show(None, thread, &title, &format!("Asks for a secret: {name}"));
     let outcome = tokio::time::timeout(WAIT, answer).await;
@@ -424,6 +479,34 @@ mod tests {
         assert!(path.exists());
         secrets.grants.expire(Instant::now() + TTL);
         assert!(!path.exists());
+    }
+
+    #[test]
+    fn stale_local_secret_consent_cannot_register_a_file() {
+        let dir = base();
+        let secrets = Secrets::default();
+        let owner = nexus_workbench::app_socket::Grant {
+            thread: "thread".into(),
+            run: "run".into(),
+            sign_in: "me".into(),
+            scope: "org".into(),
+        };
+        let live = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let ask = || {
+            let live = live.clone();
+            secrets.ask_for(
+                &owner,
+                "token",
+                "why",
+                Delivery::Local,
+                Box::new(move || live.load(std::sync::atomic::Ordering::Acquire)),
+            )
+        };
+        let (request, _answer) = ask().expect("current");
+        live.store(false, std::sync::atomic::Ordering::Release);
+        assert!(secrets.settle(dir.path(), &request.id, Some(VALUE)).is_err());
+        assert!(ask().is_err());
+        assert!(!dir.path().join("thread").exists());
     }
 
     #[test]

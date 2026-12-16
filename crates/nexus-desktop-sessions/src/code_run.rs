@@ -395,6 +395,7 @@ where
     answered
 }
 
+mod active_secrets;
 pub mod app_hooks;
 mod projects;
 pub mod secret_request;

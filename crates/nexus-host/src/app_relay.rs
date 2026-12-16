@@ -228,7 +228,9 @@ impl AppRelay {
     /// The run `run` ended: its credentials go, and the app hears it.
     pub fn end_run(&self, run: &str) {
         let ended = lock(&self.grants).end_run(run);
-        self.written.end_run(run);
+        if self.written.end_run(run) {
+            self.hub.push(secret_files::CHANGED, &Value::Null);
+        }
         if ended {
             self.hub.push(RUN_ENDED_EVENT, &json!({ "run": run }));
         }
@@ -299,7 +301,7 @@ impl AppRelay {
         } else {
             REPLY_WAIT
         };
-        let (thread, run) = (grant.thread.clone(), grant.run.clone());
+
         let call = Relayed {
             id: self.next.fetch_add(1, Ordering::SeqCst),
             grant,
@@ -322,16 +324,16 @@ impl AppRelay {
         lock(&self.waiting).remove(&call.id);
         match reply {
             Ok(reply) if reply.get(secret_files::VALUE_FIELD).is_some() => {
-                let (scope, sign_in) = (self.current)();
                 // Serialize the final consent check and registration with run end.
                 let grants = lock(&self.grants);
+                let (scope, sign_in) = (self.current)();
                 let token = input["token"].as_str().unwrap_or_default();
                 if input["tools"] != SECRET_TOOLS
                     || grants.authorize(token, &scope, &sign_in).as_ref() != Some(&call.grant)
                 {
                     return secret_error(message, "The secret request ended.");
                 }
-                self.deliver(&thread, &run, reply)
+                self.deliver_for(&call.grant, reply)
             }
             Ok(reply) if local_secret && reply["result"]["isError"] == false => secret_error(
                 message,
@@ -370,7 +372,49 @@ impl AppRelay {
 
     /// The app's answer as the agent gets it. A `request_secret` value the app handed back is written to a file here
     /// first, and the agent gets its path; it goes when the run ends or after `SECRET_TTL`. A host without a folder refuses delivery.
-    fn deliver(&self, thread: &str, run: &str, mut reply: Value) -> Value {
+    #[cfg(test)]
+    pub(crate) fn deliver(&self, thread: &str, run: &str, reply: Value) -> Value {
+        let (scope, sign_in) = (self.current)();
+        self.deliver_for(
+            &Grant {
+                thread: thread.into(),
+                run: run.into(),
+                scope,
+                sign_in,
+            },
+            reply,
+        )
+    }
+
+    /// On a machine wake, old tool credentials no longer identify a live owner.
+    pub(crate) fn credentials_changed(&self) {
+        let _credentials = lock(&self.grants);
+        let (scope, identity) = (self.current)();
+        self.written.retire_previous(&scope, &identity);
+        self.hub.push(secret_files::CHANGED, &Value::Null);
+    }
+
+    pub(crate) fn active_secrets(
+        &self,
+        authority: &(String, String),
+        call: &str,
+        args: Value,
+    ) -> Result<Value, String> {
+        let (scope, identity) = (self.current)();
+        if self.secret_files.get().is_none() || identity.is_empty() || scope != authority.0 || identity != authority.1 {
+            return Err("Secret controls are unavailable.".into());
+        }
+        if call == secret_files::REVOKE {
+            let request = serde_json::from_value(args).map_err(|_| "Choose which secrets to revoke.")?;
+            let result = self.written.revoke(&scope, &identity, &request);
+            self.hub.push(secret_files::CHANGED, &Value::Null);
+            result?;
+            return Ok(Value::Null);
+        }
+        Ok(json!(self.written.snapshot(&scope, &identity)))
+    }
+
+    fn deliver_for(&self, owner: &Grant, mut reply: Value) -> Value {
         if reply.get(secret_files::VALUE_FIELD).is_none() {
             return reply;
         }
@@ -381,20 +425,24 @@ impl AppRelay {
             return secret_error(&reply, "This Nexus host keeps no secret files.");
         };
         let result = match base {
-            FileLocation::Desktop(base) => self.written.provide(base, thread, run, &value),
-            FileLocation::Server(path) => self.written.provide_on_server(path, thread, run, &value),
+            FileLocation::Desktop(base) => self.written.issue(base, owner, &name, &value, false),
+            FileLocation::Server(path) => self.written.issue(path, owner, &name, &value, true),
         };
         let path = match result {
             Ok(path) => path,
             Err(error) => return secret_error(&reply, &error),
         };
+        let hub = self.hub.clone();
+        hub.push(secret_files::CHANGED, &Value::Null);
         let files = Arc::downgrade(&self.written);
         let expires = tokio::time::Instant::now() + SECRET_TTL;
         let expired = path.clone();
         runtime.spawn(async move {
             tokio::time::sleep_until(expires).await;
-            if let Some(files) = files.upgrade() {
-                files.discard(&expired);
+            if let Some(files) = files.upgrade()
+                && files.discard(&expired)
+            {
+                hub.push(secret_files::CHANGED, &Value::Null);
             }
         });
         secret_files::provided(&reply, &name, &path)
@@ -637,6 +685,31 @@ mod tests {
             .expect("text")
             .to_string();
         assert!(!text.contains("sk-123"), "{text}");
+        let owner = ("gw|acme".to_string(), "me".to_string());
+        let snapshot = || {
+            relay
+                .active_secrets(&owner, secret_files::SNAPSHOT, Value::Null)
+                .expect("snapshot")
+        };
+        let rows = snapshot();
+        assert_eq!(rows[0]["name"], "API key");
+        assert!(!rows.to_string().contains("sk-123"));
+        assert!(!rows.to_string().contains(&base.display().to_string()));
+        let other = ("gw|acme".to_string(), "other".to_string());
+        assert!(
+            relay
+                .active_secrets(&other, secret_files::SNAPSHOT, Value::Null)
+                .is_err()
+        );
+        assert!(
+            relay
+                .active_secrets(
+                    &other,
+                    secret_files::REVOKE,
+                    json!({"thread":"thr_1","ids":[rows[0]["id"]]})
+                )
+                .is_err()
+        );
         let path = std::fs::read_dir(secret_files::session_dir(&base, "thr_1"))
             .expect("session folder")
             .next()
@@ -652,6 +725,7 @@ mod tests {
             assert_eq!(mode, 0o600);
         }
         relay.end_run("run_1");
+        assert_eq!(snapshot(), json!([]));
         assert!(!path.exists());
         secret_files::clear_files(&base);
     }
@@ -691,7 +765,7 @@ mod tests {
         let relay = AppRelay::bind(Hub::new(), signed_in("gw|acme", "me")).expect("bind relay");
         let location = crate::secret_file_location(&mode, data, crate::local::desktop_secrets);
         crate::configure_secret_files(location, Some(&relay), &mut features);
-        assert_eq!(features, [secret_files::SERVICE_FEATURE]);
+        assert_eq!(features, [secret_files::SERVICE_FEATURE, secret_files::ACTIVE_FEATURE]);
         let reply = json!({"id":1,secret_files::VALUE_FIELD:{"name":"test","value":"fixture"}});
         let result = relay.deliver("session", "run", reply);
         assert_eq!(result["result"]["isError"], false);

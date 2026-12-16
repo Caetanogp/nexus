@@ -206,6 +206,7 @@ fn configure_secret_files(
     if matches!(location, app_relay::FileLocation::Desktop(_)) {
         features.push(nexus_workbench::secret_files::SERVICE_FEATURE.into());
     }
+    features.push(nexus_workbench::secret_files::ACTIVE_FEATURE.into());
     relay.write_secrets_in(location);
 }
 
