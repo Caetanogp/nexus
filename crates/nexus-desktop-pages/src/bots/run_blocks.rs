@@ -1,7 +1,7 @@
 //! A bot's chat as the session transcript's blocks: each run, oldest first, is the person's message (or a trigger's
 //! notice), then what its own session did. The bot page draws them with the session's rows (`transcript.rs`).
 
-use nexus_client::bot_sessions::RunCard;
+use nexus_client::bot_sessions::{RunCard, RunReasonCode};
 use nexus_client::bots::BotRunStatus;
 use nexus_desktop_models::bots::chat::live;
 use nexus_desktop_models::bots::runs::RunLog;
@@ -83,7 +83,15 @@ pub fn chat_blocks<'a>(
             },
             None => Block::Notice(TRIGGERED.into()),
         });
-        chat.blocks.extend(run_blocks(log(&card.run.id), base));
+        let mut blocks = run_blocks(log(&card.run.id), base);
+        if card
+            .reason
+            .as_ref()
+            .is_some_and(|reason| reason.code == RunReasonCode::BudgetLimit)
+        {
+            drop_budget_errors(&mut blocks);
+        }
+        chat.blocks.extend(blocks);
         chat.segments.push(Segment {
             run: card.run.id.clone(),
             first,
@@ -135,6 +143,23 @@ fn run_blocks(log: &RunLog, base: i64) -> Vec<Block> {
         .into_iter()
         .filter(|block| !matches!(block.inner(), Block::Queued { .. } | Block::Approval { .. }))
         .collect()
+}
+
+/// A run the budget refused shows one note under it (`bots_run_state`): its error, and a notice with the same text,
+/// would say it again in raw words.
+fn drop_budget_errors(blocks: &mut Vec<Block>) {
+    let errors: Vec<String> = blocks
+        .iter()
+        .filter_map(|block| match block.inner() {
+            Block::Error(text, _) => Some(text.clone()),
+            _ => None,
+        })
+        .collect();
+    blocks.retain(|block| match block.inner() {
+        Block::Error(..) => false,
+        Block::Notice(text) => !errors.contains(text),
+        _ => true,
+    });
 }
 
 /// `time` (RFC 3339) in ms since 1970; 0 when it does not read.

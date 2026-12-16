@@ -60,6 +60,7 @@ mod plan_accounts;
 mod repos;
 pub mod sessions;
 
+pub use bot_plan::BotAccounts;
 pub use repos::RepositoryList;
 
 use std::collections::{HashMap, HashSet};

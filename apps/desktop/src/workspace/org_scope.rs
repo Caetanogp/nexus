@@ -320,6 +320,8 @@ impl Workspace {
             .unwrap_or_default();
         self.reset_chat(cx);
         let page = cx.new(|cx| crate::pages::bots::BotPage::new(bots, id.to_string(), org_name, cx));
+        let links = super::bot_pay::links(cx.entity().downgrade());
+        page.update(cx, |page, cx| page.set_pay_links(links, cx));
         self.set_view(View::Bot(page), cx);
         cx.notify();
     }

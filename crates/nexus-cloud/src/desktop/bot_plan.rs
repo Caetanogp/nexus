@@ -39,6 +39,17 @@ struct ClaimedRun {
     bot_id: String,
 }
 
+/// The Claude accounts a bot can run on, for its who-pays strip.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct BotAccounts {
+    /// Whether the account every machine gets is saved (id `""`).
+    pub main: bool,
+    /// The other saved accounts: id and the person's label.
+    pub extra: Vec<(String, String)>,
+    /// The account the bot runs on from its next run: `""` is the main one.
+    pub picked: String,
+}
+
 /// What the claims keep while the app is open.
 #[derive(Default)]
 pub(super) struct BotRuns {
@@ -85,6 +96,22 @@ impl Cloud {
         owner
             .and_then(|owner| self.inner.bot_account(owner, bot))
             .unwrap_or_default()
+    }
+
+    /// The Claude accounts bot `bot` can run on, and the one it runs on from its next run. No secret leaves.
+    pub fn bot_accounts(&self, bot: &str) -> BotAccounts {
+        let Some(owner) = self.inner.owner().ok() else {
+            return BotAccounts::default();
+        };
+        let Ok(secrets) = self.inner.secrets(owner) else {
+            return BotAccounts::default();
+        };
+        let extra = self.inner.claude_accounts(&secrets.account);
+        BotAccounts {
+            main: secrets.claude.is_some(),
+            extra: extra.into_iter().map(|account| (account.id, account.label)).collect(),
+            picked: self.inner.bot_account(owner, bot).unwrap_or_default(),
+        }
     }
 
     /// Bot `bot` runs on account `account` from its next run.
