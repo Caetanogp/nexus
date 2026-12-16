@@ -1,5 +1,5 @@
 //! What a subsession's card says and offers, as plain rules: its state from the child's session and the results that
-//! came back, the line under its head, the branch and its changes, the summary, and which actions show. The card
+//! came back, the line under its head, the branch and its changes, and which actions show. The card
 //! (`subsession_card.rs`) only draws what these say. The tests are in `rules_tests.rs`.
 
 use nexus_workbench::linked::results::ResultStatus;
@@ -75,7 +75,7 @@ pub fn card_state(status: Option<Status>, asks: bool, result: Option<ResultStatu
 }
 
 /// The line under a live card's head: what the child does now ("Running cargo test -p checkout"), what it asks, or
-/// that it starts. None on a finished card, whose summary says how it went.
+/// that it starts. None on a finished card, whose result says how it went.
 pub fn step_line(state: CardState, doing: Option<&str>, asks: Option<&str>) -> Option<String> {
     match state {
         CardState::Needs => Some(asks.unwrap_or("Waiting on you, in its session").to_string()),
@@ -132,32 +132,6 @@ impl Changes {
 /// The changes to show: none when nothing changed.
 pub fn shown_changes(changes: Option<Changes>) -> Option<Changes> {
     changes.filter(|changes| changes.files > 0 || changes.added > 0 || changes.removed > 0)
-}
-
-/// The most of a finished child's report its card shows: about two lines of the column.
-pub const SUMMARY_CHARS: usize = 220;
-
-/// A finished child's report as its card shows it: one paragraph, without its Tests line (the card shows that on its
-/// own), cut at [`SUMMARY_CHARS`] with an ellipsis.
-pub fn summary(text: &str, tests: Option<&str>) -> Option<String> {
-    let tests = tests.map(str::trim);
-    let kept: Vec<&str> = text
-        .lines()
-        .filter(|line| {
-            let line = line.trim();
-            Some(line) != tests && !line.starts_with("Tests:")
-        })
-        .collect();
-    let joined = kept.join(" ").split_whitespace().collect::<Vec<_>>().join(" ");
-    if joined.is_empty() {
-        return None;
-    }
-    Some(if joined.chars().count() > SUMMARY_CHARS {
-        let cut: String = joined.chars().take(SUMMARY_CHARS - 1).collect();
-        format!("{}…", cut.trim_end())
-    } else {
-        joined
-    })
 }
 
 /// What a card's button does. Every one goes through `Workspace::subsession_card_action`.

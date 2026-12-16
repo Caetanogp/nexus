@@ -80,22 +80,23 @@ pub fn session_results(text: &str) -> Option<Vec<ReadResult>> {
 /// The core logs a batch in the parent's own log with `from` = its first child. A message from a known session that is
 /// not a child of `on_screen` reads as a plain message with all its text. Of the frames, those of a known session that
 /// is not a child of `on_screen` drop; a deleted session's frames stay, so a real batch stays a batch after its child
-/// goes.
+/// goes. Each frame keeps its original index so filtering cannot move state between rows.
 pub fn own_results<'a>(
     results: Option<Vec<ReadResult>>,
     from: &str,
     on_screen: Option<&str>,
     parent_of: impl Fn(&str) -> Option<Option<&'a str>>,
-) -> Option<Vec<ReadResult>> {
+) -> Option<Vec<(usize, ReadResult)>> {
     let on_screen = on_screen?;
     let strange = |id: &str| parent_of(id).is_some_and(|parent| parent != Some(on_screen));
     let results = results?;
     if strange(from) {
         return None;
     }
-    let own: Vec<ReadResult> = results
+    let own: Vec<_> = results
         .into_iter()
-        .filter(|result| !strange(&result.session_id))
+        .enumerate()
+        .filter(|(_, result)| !strange(&result.session_id))
         .collect();
     (!own.is_empty()).then_some(own)
 }

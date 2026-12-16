@@ -130,20 +130,6 @@ fn changes_show_once_the_branch_changed_something() {
 }
 
 #[test]
-fn the_summary_drops_the_tests_line_and_is_cut_short() {
-    let text = "Totals now round once,\nafter summing.\nTests: cargo test -p checkout, 41 passed";
-    assert_eq!(
-        summary(text, Some("Tests: cargo test -p checkout, 41 passed")).as_deref(),
-        Some("Totals now round once, after summing.")
-    );
-    assert_eq!(summary("Tests: all passed", None), None);
-    let long = "word ".repeat(100);
-    let cut = summary(&long, None).expect("a summary");
-    assert_eq!(cut.chars().count(), SUMMARY_CHARS);
-    assert!(cut.ends_with('…'));
-}
-
-#[test]
 fn the_actions_follow_the_state() {
     let local = Reach {
         controlled: true,

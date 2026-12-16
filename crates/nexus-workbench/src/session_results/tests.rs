@@ -199,12 +199,15 @@ fn a_batch_shows_as_results_only_in_its_parent_from_its_own_children() {
 #[test]
 fn drops_the_frames_of_a_known_session_that_is_not_a_child() {
     let parents: HashMap<&str, Option<&str>> =
-        HashMap::from([("child/one", Some("lead")), ("reviewer", Some("elsewhere"))]);
-    let own = own_results(session_results(&batch()), "child/one", Some("lead"), |id| {
+        HashMap::from([("child/one", Some("elsewhere")), ("reviewer", Some("lead"))]);
+    let own = own_results(session_results(&batch()), "reviewer", Some("lead"), |id| {
         parents.get(id).copied()
     });
     assert_eq!(
-        own.map(|own| own.into_iter().map(|result| result.session_id).collect::<Vec<_>>()),
-        Some(vec!["child/one".to_string()])
+        own.map(|own| own
+            .into_iter()
+            .map(|(index, result)| (index, result.session_id))
+            .collect::<Vec<_>>()),
+        Some(vec![(1, "reviewer".to_string())])
     );
 }

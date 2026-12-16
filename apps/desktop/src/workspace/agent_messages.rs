@@ -15,8 +15,8 @@ use nexus_workbench::event::{InboxStatus, Sender, SessionAgent};
 use super::super::code_view::CodeView;
 use super::super::disc_stack::{STACK_DISC, disc_stack};
 use super::super::inbox_rows::{self, Group, Mark, RowParts, Wait};
-use super::super::{View, Workspace};
-use super::{arrived_now, facts, fold_head, label, message_body, rail, session_title, tag};
+use super::super::{View, Workspace, session_message_body};
+use super::{arrived_now, facts, fold_head, label, rail, session_title, tag};
 use crate::code::Block;
 use crate::models::inbox_message::InboxMessage;
 use crate::motion;
@@ -107,11 +107,12 @@ impl Workspace {
         };
         if let [message] = messages.as_slice() {
             let element = self.agent_message_row(view, message, key, row, true, &shared, palette, cx);
-            return if arrived_now(message.at, shared.now) {
-                motion::pop(element, ("inbox-pop", message.inbox_id as u64)).into_any_element()
-            } else {
-                element.into_any_element()
-            };
+            return session_message_body::with_entrance(
+                element,
+                ("inbox-pop", message.inbox_id as u64),
+                arrived_now(message.at, shared.now),
+                motion::pop,
+            );
         }
         let open = inbox_rows::group_open(&view.messages_turned, key);
         let states: Vec<InboxStatus> = messages.iter().map(|message| message.state).collect();
@@ -169,11 +170,12 @@ impl Workspace {
             .map(|message| {
                 let element = self.agent_message_row(view, message, key, row, false, &shared, palette, cx);
                 // A new row in an open group pops in; one that loads with it sits still.
-                if open && arrived_now(message.at, shared.now) {
-                    motion::pop(element, ("inbox-pop", message.inbox_id as u64)).into_any_element()
-                } else {
-                    element.into_any_element()
-                }
+                session_message_body::with_entrance(
+                    element,
+                    ("inbox-pop", message.inbox_id as u64),
+                    open && arrived_now(message.at, shared.now),
+                    motion::pop,
+                )
             })
             .collect();
         v_flex()
@@ -231,7 +233,9 @@ impl Workspace {
             .flex_none()
             .gap(px(2.))
             .child(self.open_button(("inbox-open", id as u64), thread_id, palette, cx))
-            .child(self.copy_button(hover, &message.text, view.copied == Some(hover), palette, cx));
+            .when(!open, |actions| {
+                actions.child(self.copy_button(hover, &message.text, view.copied == Some(hover), palette, cx))
+            });
         let first = inbox_rows::first_line(&message.text).to_string();
         let head = fold_head(group.clone(), Some(open), palette)
             .role(Role::Button)
@@ -281,7 +285,11 @@ impl Workspace {
                     rail(palette)
                         .pt(px(4.))
                         .pb(px(4.))
-                        .child(message_body(message.text.clone(), palette.foreground))
+                        .child(session_message_body::render(
+                            format!("inbox-body-{id}"),
+                            &message.text,
+                            palette,
+                        ))
                         .into_any_element()
                 }),
             ));

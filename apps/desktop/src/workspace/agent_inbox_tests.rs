@@ -304,3 +304,108 @@ fn one_pending_block_turns_delivered_where_its_turn_starts(cx: &mut TestAppConte
     );
     assert!(cx.debug_bounds("inbox-row-1").is_some(), "the delivered row draws");
 }
+
+#[gpui_kit::test]
+fn an_expanded_inbox_row_copies_the_message_body(cx: &mut TestAppContext) {
+    let (workspace, cx) = drawn(cx);
+    cx.update(|_, cx| cx.set_reduce_motion(true));
+    let raw = "**Please keep the anchors.**  \n\n- First heading\n- Last heading\n";
+    let mut events = delivered();
+    let WbEvent::InboxSent { text, .. } = &mut events[3].2 else {
+        panic!("expected the inbox message");
+    };
+    *text = raw.into();
+    show(&workspace, cx, events);
+    assert!(cx.debug_bounds("inbox-body-1-copy").is_none());
+    let row = cx.debug_bounds("inbox-row-1").unwrap();
+    let head = gpui_kit::point(row.center().x, row.origin.y + gpui_kit::px(14.));
+    cx.simulate_click(head, gpui_kit::Modifiers::none());
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    let copy = cx.debug_bounds("inbox-body-1-copy").unwrap();
+    cx.simulate_click(copy.center(), gpui_kit::Modifiers::none());
+    cx.update(|_, cx| {
+        assert_eq!(
+            cx.read_from_clipboard().and_then(|item| item.text()).as_deref(),
+            Some(raw)
+        )
+    });
+    cx.simulate_click(head, gpui_kit::Modifiers::none());
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    assert!(cx.debug_bounds("inbox-body-1-copy").is_none());
+}
+
+#[gpui_kit::test]
+fn an_inbox_body_keeps_its_layout_when_the_pop_ends(cx: &mut TestAppContext) {
+    check_inbox_pop(cx, false);
+}
+
+#[gpui_kit::test]
+fn a_grouped_inbox_body_keeps_its_layout_when_the_pop_ends(cx: &mut TestAppContext) {
+    check_inbox_pop(cx, true);
+}
+
+fn check_inbox_pop(cx: &mut TestAppContext, grouped: bool) {
+    let (workspace, cx) = drawn(cx);
+    cx.update(|_, cx| cx.set_reduce_motion(true));
+    let mut events = busy();
+    let WbEvent::InboxSent { text, at, .. } = &mut events[3].2 else {
+        panic!("expected the inbox message");
+    };
+    *text = format!("**Report**\n\n{}\n\n**End.**", "[reference]: /synthetic\n".repeat(200));
+    assert!(text.len() > 4096);
+    *at = crate::code::now_ms();
+    if grouped {
+        events.push((
+            5,
+            5,
+            WbEvent::InboxSent {
+                inbox_id: 2,
+                from: fix_ci(),
+                relation: InboxRelation::Peer,
+                text: "Another message".into(),
+                at: 5,
+                agent: None,
+            },
+        ));
+    }
+    show(&workspace, cx, events);
+    if grouped {
+        // The waiting group uses the PINNED fold key.
+        let group = cx.debug_bounds("inbox-group-9223372036854775806").unwrap();
+        cx.simulate_click(group.center(), gpui_kit::Modifiers::none());
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(cx.debug_bounds("inbox-row-2").is_some());
+    }
+    let row = cx.debug_bounds("inbox-row-1").unwrap();
+    let head = gpui_kit::point(row.center().x, row.top() + gpui_kit::px(14.));
+    cx.simulate_click(head, gpui_kit::Modifiers::none());
+    let paint_at = |cx: &mut VisualTestContext, at| {
+        workspace.update(cx, |workspace, cx| {
+            let View::Code(view) = &mut workspace.view else {
+                panic!("expected Code view");
+            };
+            let message = view
+                .blocks
+                .iter_mut()
+                .find_map(|block| match block {
+                    Block::Inbox(message) if message.inbox_id == 1 => Some(message),
+                    _ => None,
+                })
+                .unwrap();
+            message.at = at;
+            cx.notify();
+        });
+        cx.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+        });
+    };
+    paint_at(cx, crate::code::now_ms());
+    cx.run_until_parked();
+    paint_at(cx, crate::code::now_ms());
+    let body = "inbox-body-1-text";
+    let before = cx.debug_bounds(body).expect("the parsed inbox body is visible");
+    assert!(before.size.height > gpui_kit::px(22.));
+    paint_at(cx, 1);
+    assert_eq!(cx.debug_bounds(body), Some(before));
+}

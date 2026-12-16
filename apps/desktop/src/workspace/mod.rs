@@ -328,6 +328,7 @@ mod session_drag_edge;
 use nexus_desktop_sidebar::session_drop;
 mod session_drop_undo;
 mod session_message;
+mod session_message_body;
 // Other sessions' messages in the transcript: their rules (`inbox_rows.rs`) and the senders' logo stack.
 #[cfg(test)]
 mod agent_inbox_tests;

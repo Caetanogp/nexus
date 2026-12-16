@@ -400,7 +400,9 @@ impl CodeView {
             self.user_images.keep(seq, pending.images);
         }
         self.agents = agents_at(&blocks);
-        self.subsessions.index_blocks(&blocks);
+        for row in self.subsessions.index_blocks(&blocks) {
+            self.list.remeasure_items(row..row + 1);
+        }
         self.blocks = blocks;
         self.starts = starts;
         self.texts = texts;

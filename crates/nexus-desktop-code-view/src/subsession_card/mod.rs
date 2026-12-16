@@ -66,6 +66,13 @@ pub struct Fold {
     pub turn: u64,
 }
 
+impl Fold {
+    /// Whether the entrance animation may still start.
+    pub fn opened_recently(self) -> bool {
+        self.open && self.at.elapsed() < OPENED_WINDOW
+    }
+}
+
 /// A child's log as read so far: folded, the session rule each of its requests offers, its plan and its last words.
 pub struct ChildLog {
     pub folder: CrewFolder,
@@ -154,7 +161,7 @@ pub struct Look {
     pub said: bool,
     pub tools: bool,
     pub plan: usize,
-    pub summary: bool,
+    pub tests: bool,
     pub branch: bool,
     pub actions: usize,
 }
@@ -164,9 +171,10 @@ pub const OPENED_WINDOW: Duration = Duration::from_millis(600);
 
 impl Cards {
     /// Read where each subsession's card is, and the results each one sent, from the blocks just read.
-    pub fn index_blocks(&mut self, blocks: &[Block]) {
+    /// Return the open rows whose results changed so the transcript can measure their new height.
+    pub fn index_blocks(&mut self, blocks: &[Block]) -> Vec<usize> {
         self.starts.clear();
-        self.results.clear();
+        let old_results = std::mem::take(&mut self.results);
         for (ix, block) in blocks.iter().enumerate() {
             match block.inner() {
                 Block::Tool { call, .. } => {
@@ -190,6 +198,11 @@ impl Cards {
             }
         }
         self.live.retain(|child, _| self.starts.contains_key(child));
+        self.starts
+            .iter()
+            .filter(|(child, _)| self.is_open(child) && self.results.get(*child) != old_results.get(*child))
+            .map(|(_, &row)| row)
+            .collect()
     }
 
     /// Whether subsession `child` has a card in this transcript.
@@ -210,7 +223,7 @@ impl Cards {
 
     /// Whether `child`'s block is open. Every block begins folded to its head row; only the person opens it.
     pub fn is_open(&self, child: &str) -> bool {
-        self.folds.get(child).is_some_and(|fold| fold.open)
+        self.open_fold(child).is_some()
     }
 
     /// Open `child`'s block if it is folded, or fold it.
@@ -227,12 +240,9 @@ impl Cards {
         );
     }
 
-    /// The turn of `child`'s block if the person opened it just now: its body fades in under that id.
-    pub fn opened_now(&self, child: &str) -> Option<u64> {
-        self.folds
-            .get(child)
-            .filter(|fold| fold.open && fold.at.elapsed() < OPENED_WINDOW)
-            .map(|fold| fold.turn)
+    /// The current opening, so its body can keep its identity after the entrance animation ends.
+    pub fn open_fold(&self, child: &str) -> Option<Fold> {
+        self.folds.get(child).copied().filter(|fold| fold.open)
     }
 
     /// Show the whole prompt on `child`'s task card, or one line again.
@@ -253,16 +263,13 @@ pub struct Card {
     pub time: Option<String>,
     pub branch: Option<String>,
     pub changes: Option<Changes>,
-    pub summary: Option<String>,
     pub tests: Option<String>,
     pub actions: Vec<SubsessionCardAction>,
     /// Its approval is being answered.
     pub answering: bool,
-    /// Its block is open: the person opened it (every block begins folded).
-    pub open: bool,
-    /// The person opened it just now: its body fades in under this turn.
-    pub opened_now: Option<u64>,
-    /// It finished just now: its summary fades in.
+    /// The person's current opening. Every block begins folded.
+    pub open: Option<Fold>,
+    /// It finished just now: its result fades in.
     pub finished_now: bool,
     /// The task the parent started it with, and whether its card shows all of it.
     pub prompt: Option<String>,
@@ -273,5 +280,5 @@ pub struct Card {
     pub said: Option<String>,
 }
 
-/// How long after a child finished its summary may still fade in.
+/// How long after a child finished its result may still fade in.
 pub const FINISHED_WINDOW: i64 = 600;
