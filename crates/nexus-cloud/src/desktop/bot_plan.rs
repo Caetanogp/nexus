@@ -53,7 +53,8 @@ pub struct BotAccounts {
 /// What the claims keep while the app is open.
 #[derive(Default)]
 pub(super) struct BotRuns {
-    /// The account of each machine a claim started, until the machine is saved here.
+    /// The account of each machine a claim or a session's start made, until the machine is saved here. A start whose
+    /// machine Gateway did not name yet keeps it by the session's id.
     accounts: Mutex<HashMap<String, String>>,
     /// Until when each account has no allowance left (unix ms), as the app last read it.
     used_up: Mutex<HashMap<String, i64>>,
@@ -62,6 +63,13 @@ pub(super) struct BotRuns {
 }
 
 impl BotRuns {
+    /// Keeps the account a start picked, by the id of its machine or of its session, until the machine is saved here.
+    pub(super) fn keep_account(&self, id: &str, account: &str) {
+        if let Ok(mut accounts) = self.accounts.lock() {
+            accounts.insert(id.to_string(), account.to_string());
+        }
+    }
+
     pub(super) fn take_account(&self, machine: &str) -> Option<String> {
         self.accounts.lock().ok()?.remove(machine)
     }

@@ -179,6 +179,7 @@ fn team_api_start(start: &CloudStart) -> CloudStart {
         waiting,
         run,
         memory: None,
+        account: start.account.clone(),
     }
 }
 
@@ -211,6 +212,7 @@ mod tests {
             waiting: Waiting::default(),
             run: crate::cloud::run_of("acme/api"),
             memory: None,
+            account: None,
         };
         let _ = old.waiting.push(crate::cloud::waiting::Message {
             id: 1,

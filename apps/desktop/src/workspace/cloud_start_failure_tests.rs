@@ -41,6 +41,7 @@ pub(in crate::workspace) fn pending(cx: &mut TestAppContext) -> (Entity<Workspac
             waiting: Waiting::default(),
             run: project_start::ProjectRun::repo("acme/web"),
             memory: None,
+            account: None,
         };
         let mut message = Message {
             text: "Check the tests".into(),

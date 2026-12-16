@@ -15,8 +15,15 @@ const OLD_HOST: &str =
     "This machine's Nexus host can't take another account yet. Update the host on the machine, then try again.";
 const NOT_WRITTEN: &str = "The machine could not save that account. Try again.";
 
+/// The id a machine that runs on another account knows the main token by, for a session there to move to it: such a
+/// machine gets the main token only then. It is no saved account's id, which holds the time it was made.
+pub const MAIN: &str = "c_0";
+
 /// The keychain entry of account `id`'s token.
 fn entry(id: &str) -> String {
+    if id == MAIN {
+        return CLAUDE_ACCOUNT.into();
+    }
     format!("{CLAUDE_ACCOUNT}:{id}")
 }
 
@@ -26,6 +33,14 @@ pub(super) fn forget(vault: &Vault, account: &CloudAccountSetting) -> Result<(),
         .claude_accounts
         .iter()
         .try_for_each(|extra| vault.delete(&entry(&extra.id)))
+}
+
+/// Whether `account` still has account `id`.
+fn has(account: &CloudAccountSetting, id: &str) -> bool {
+    match id {
+        MAIN => account.claude_hint.is_some(),
+        _ => account.claude_accounts.iter().any(|extra| extra.id == id),
+    }
 }
 
 /// What a machine's answer to the setup says about account `id`.
@@ -166,8 +181,7 @@ impl Inner {
     pub(super) fn saved_token(&self, owner: Owner, id: &str) -> Option<String> {
         let tag = owner_tag(&self.client_of(owner)?);
         let account = self.env.settings().cloud?;
-        let known = account.owner.as_deref() == Some(tag.as_str())
-            && account.claude_accounts.iter().any(|extra| extra.id == id);
+        let known = account.owner.as_deref() == Some(tag.as_str()) && has(&account, id);
         known.then(|| self.env.vault().get(&entry(id))).flatten()
     }
 
@@ -191,7 +205,7 @@ impl Inner {
                 .unwrap_or_default()
                 .into_iter()
                 .filter_map(|id| {
-                    let kept = account.claude_accounts.iter().any(|extra| extra.id == id);
+                    let kept = has(&account, &id);
                     let token = match kept {
                         true => Some(self.saved_token(owner, &id)?),
                         false => None,

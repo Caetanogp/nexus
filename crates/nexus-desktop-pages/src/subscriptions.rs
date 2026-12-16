@@ -793,11 +793,17 @@ impl gpui::Global for FixtureBackend {}
 
 #[cfg(any(test, feature = "test-support"))]
 pub fn fixture_backend(cx: &mut App) {
+    fixture_cloud_backend(cloud_step::Ops::inert(), cx);
+}
+
+/// [`fixture_backend`], with the cloud approval's work given.
+#[cfg(any(test, feature = "test-support"))]
+pub fn fixture_cloud_backend(cloud: cloud_step::Ops, cx: &mut App) {
     cx.set_global(FixtureBackend(Backend {
         probe: Rc::new(|_| Box::pin(async { Ok(()) })),
         remove: Rc::new(|_, _, _| panic!("unexpected login removal")),
         sign_in: sign_in::Ops::inert(),
-        cloud: cloud_step::Ops::inert(),
+        cloud,
     }));
 }
 

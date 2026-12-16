@@ -8,6 +8,7 @@ use std::rc::Rc;
 use core::prelude::v1::test;
 use futures::channel::mpsc::{UnboundedSender, unbounded};
 use gpui_kit::{AppContext as _, Entity, TestAppContext};
+use nexus_cloud::desktop::{ClaudeAccount, CloudAccount, CloudAvailability, GithubAccount};
 use nexus_workbench::cloud_approval::{End, Event};
 use nexus_workbench::event::SessionAgent;
 use nexus_workbench::plans::PlanUsage;
@@ -24,6 +25,28 @@ fn claude(account: Option<&str>, email: &str) -> PlanUsage {
         email: Some(email.into()),
         signed_in: true,
         ..nexus_workbench::plans::read_claude(None, &serde_json::json!({}), None)
+    }
+}
+
+/// The cloud setup a save answers.
+fn setup() -> CloudAccount {
+    CloudAccount {
+        availability: CloudAvailability {
+            available: true,
+            reason: None,
+        },
+        claude: ClaudeAccount {
+            connected: false,
+            hint: None,
+            saved_at: None,
+        },
+        claude_accounts: Vec::new(),
+        github: GithubAccount {
+            connected: false,
+            user: None,
+            saved_at: None,
+            via: None,
+        },
     }
 }
 
@@ -52,7 +75,7 @@ impl Fake {
             }),
             save: Rc::new(move |account, label, token| {
                 saved.borrow_mut().push((account, label, token == TOKEN));
-                Box::pin(async { Ok(()) })
+                Box::pin(async { Ok(setup()) })
             }),
             ready: Rc::new(move |_| {
                 let ready = ready.borrow().clone();
@@ -60,7 +83,7 @@ impl Fake {
             }),
             forget: Rc::new(move |account| {
                 forgotten.borrow_mut().push(account);
-                Box::pin(async { Ok(()) })
+                Box::pin(async { Ok(None) })
             }),
         };
         let backend = Backend {

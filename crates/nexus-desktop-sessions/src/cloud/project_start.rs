@@ -197,6 +197,7 @@ pub fn ask(start: &CloudStart, run: &ProjectRun) -> SessionStart {
         key: run.key(&start.request_id),
         payer: payer(start.new.via),
         app_creation_id: super::first_message::creation_id(&start.new.attachments),
+        account: start.account.clone(),
     }
 }
 

@@ -50,6 +50,7 @@ mod cloud_row_state;
 #[cfg(test)]
 #[path = "cloud_stale_tests.rs"]
 mod cloud_stale_tests;
+mod cloud_start_account;
 mod cloud_starts;
 mod cloud_view;
 pub(crate) use crate::ui::code_block;

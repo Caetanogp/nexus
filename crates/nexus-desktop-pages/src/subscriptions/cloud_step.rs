@@ -15,12 +15,14 @@ use futures::StreamExt;
 use futures::channel::mpsc::UnboundedReceiver;
 use futures::future::LocalBoxFuture;
 use gpui_kit::*;
+use nexus_desktop_sessions::cloud::CloudAccount;
 use nexus_workbench::accounts;
 use nexus_workbench::cloud_approval::{self, Approval, End, Event};
 use nexus_workbench::event::SessionAgent;
 use nexus_workbench::plans::PlanUsage;
 
 use super::{Load, Plans, login_key, login_name};
+use crate::CloudAccountSaved;
 
 /// Where an approval is.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -72,9 +74,9 @@ pub struct CloudApprovals {
 }
 
 type Start = Rc<dyn Fn(Option<String>) -> Result<(Option<Approval>, UnboundedReceiver<Event>), String>>;
-type Save = Rc<dyn Fn(Option<String>, String, String) -> LocalBoxFuture<'static, Result<(), String>>>;
+type Save = Rc<dyn Fn(Option<String>, String, String) -> LocalBoxFuture<'static, Result<CloudAccount, String>>>;
 type Ready = Rc<dyn Fn(Vec<Option<String>>) -> LocalBoxFuture<'static, HashSet<Option<String>>>>;
-type Forget = Rc<dyn Fn(Option<String>) -> LocalBoxFuture<'static, Result<(), String>>>;
+type Forget = Rc<dyn Fn(Option<String>) -> LocalBoxFuture<'static, Result<Option<CloudAccount>, String>>>;
 
 /// The approval's work off the page. Tests give their own, so no agent runs and no keychain changes.
 #[derive(Clone)]
@@ -83,11 +85,11 @@ pub struct Ops {
     pub available: Rc<dyn Fn() -> bool>,
     /// Start `claude setup-token` for a plan account.
     pub start: Start,
-    /// Save an approval's token for a plan account, named by its email.
+    /// Save an approval's token for a plan account, named by its email. Answers the cloud setup with it.
     pub save: Save,
     /// Which of these plan accounts have an approval saved.
     pub ready: Ready,
-    /// Remove a plan account's approval.
+    /// Remove a plan account's approval. Answers the cloud setup without it; None when there was none.
     pub forget: Forget,
 }
 
@@ -115,7 +117,7 @@ impl Ops {
             save: Rc::new(move |account, label, token| {
                 Box::pin(super::off_thread(move || {
                     let cloud = cloud().ok_or(NOT_HERE)?;
-                    cloud.claude_approve(account.as_deref(), &label, &token).map(drop)
+                    cloud.claude_approve(account.as_deref(), &label, &token)
                 }))
             }),
             ready: Rc::new(move |accounts| {
@@ -138,10 +140,10 @@ impl Ops {
                     let cloud = cloud().ok_or(NOT_HERE)?;
                     match cloud.claude_approval(account.as_deref()) {
                         Some(nexus_desktop_core::cloud::Approval::Extra(id)) => {
-                            cloud.claude_account_remove(&id).map(drop)
+                            cloud.claude_account_remove(&id).map(Some)
                         }
-                        Some(nexus_desktop_core::cloud::Approval::Default) => cloud.claude_clear().map(drop),
-                        None => Ok(()),
+                        Some(nexus_desktop_core::cloud::Approval::Default) => cloud.claude_clear().map(Some),
+                        None => Ok(None),
                     }
                 }))
             }),
@@ -184,6 +186,116 @@ pub fn failure(end: &End) -> String {
 /// The note once an account works on Cloud.
 pub fn allowed_note(name: &str) -> String {
     format!("{name} works on Cloud now. Cloud sessions on it need nothing more.")
+}
+
+/// The cloud setup after a change here, announced to New session.
+fn publish(account: Option<CloudAccount>, cx: &mut App) {
+    if let Some(account) = account {
+        CloudAccountSaved::publish(account, cx);
+    }
+}
+
+/// A [`StartApproval`] was approved and saved: the cloud setup with it.
+pub struct Approved(pub CloudAccount);
+
+/// The approval a new cloud session waits for when its account has none yet (board S1). New session holds it; dropping
+/// it cancels `claude setup-token`.
+pub struct StartApproval {
+    pub approving: Approving,
+    ops: Ops,
+    _run: Option<Task<()>>,
+}
+
+impl EventEmitter<Approved> for StartApproval {}
+
+impl StartApproval {
+    /// Starts the approval of plan account `account` (None: Claude Code's own login), to approve as `email`.
+    pub fn start(account: Option<String>, email: Option<String>, cx: &mut Context<Self>) -> Self {
+        let ops = Ops::local();
+        #[cfg(any(test, feature = "test-support"))]
+        let ops = cx
+            .try_global::<super::FixtureBackend>()
+            .map_or(ops, |fixture| fixture.0.cloud.clone());
+        let mut this = StartApproval {
+            approving: Approving {
+                account,
+                email,
+                step: Step::Waiting,
+                link: None,
+                after_sign_in: false,
+                handle: None,
+                run: 0,
+            },
+            ops,
+            _run: None,
+        };
+        this.run(cx);
+        this
+    }
+
+    /// Try again after it failed.
+    pub fn again(&mut self, cx: &mut Context<Self>) {
+        if !self.approving.running() {
+            self.run(cx);
+        }
+    }
+
+    fn run(&mut self, cx: &mut Context<Self>) {
+        self.approving.step = Step::Waiting;
+        self.approving.link = None;
+        match (self.ops.start)(self.approving.account.clone()) {
+            Err(error) => self.approving.step = Step::Failed(error),
+            Ok((handle, mut events)) => {
+                self.approving.handle = handle;
+                self._run = Some(cx.spawn(async move |this, cx| {
+                    while let Some(event) = events.next().await {
+                        let Ok(saving) = this.update(cx, |this, cx| this.on_event(event, cx)) else {
+                            return;
+                        };
+                        let Some(saving) = saving else { continue };
+                        let saved = saving.await;
+                        this.update(cx, |this, cx| this.on_saved(saved, cx)).ok();
+                        return;
+                    }
+                }));
+            }
+        }
+        cx.notify();
+    }
+
+    /// What the approval said; the save that follows once it is approved.
+    fn on_event(
+        &mut self,
+        event: Event,
+        cx: &mut Context<Self>,
+    ) -> Option<LocalBoxFuture<'static, Result<CloudAccount, String>>> {
+        cx.notify();
+        match event {
+            Event::Link(link) => self.approving.link = Some(link),
+            Event::Ended(end) => {
+                self.approving.handle = None;
+                self.approving.step = Step::Failed(failure(&end));
+            }
+            Event::Approved(token) => {
+                self.approving.handle = None;
+                self.approving.step = Step::Saving;
+                let (account, email) = (self.approving.account.clone(), self.approving.email.clone());
+                return Some((self.ops.save)(account, email.unwrap_or_default(), token));
+            }
+        }
+        None
+    }
+
+    fn on_saved(&mut self, saved: Result<CloudAccount, String>, cx: &mut Context<Self>) {
+        match saved {
+            Ok(account) => {
+                CloudAccountSaved::publish(account.clone(), cx);
+                cx.emit(Approved(account));
+            }
+            Err(error) => self.approving.step = Step::Failed(error),
+        }
+        cx.notify();
+    }
 }
 
 impl Plans {
@@ -297,12 +409,16 @@ impl Plans {
         cx.notify();
     }
 
-    fn on_saved(&mut self, run: u64, saved: Result<(), String>, cx: &mut Context<Self>) {
+    fn on_saved(&mut self, run: u64, saved: Result<CloudAccount, String>, cx: &mut Context<Self>) {
+        // New session starts on it at once, even when this card closed meanwhile.
+        if let Ok(account) = &saved {
+            CloudAccountSaved::publish(account.clone(), cx);
+        }
         let Some(approving) = self.cloud.approving.as_mut().filter(|each| each.run == run) else {
             return;
         };
         match saved {
-            Ok(()) => {
+            Ok(_) => {
                 let key = approving.key();
                 let name = approving.email.clone().unwrap_or_else(|| "This Claude account".into());
                 self.cloud.approving = None;
@@ -347,13 +463,15 @@ impl Plans {
         }
         let forgetting = (self.backend.cloud.forget)(account);
         cx.spawn(async move |this, cx| {
-            if let Err(error) = forgetting.await {
-                this.update(cx, |page, cx| {
-                    page.problem = Some(error);
-                    cx.notify();
-                })
-                .ok();
-            }
+            let done = forgetting.await;
+            this.update(cx, |page, cx| {
+                match done {
+                    Ok(account) => publish(account, cx),
+                    Err(error) => page.problem = Some(error),
+                }
+                cx.notify();
+            })
+            .ok();
         })
         .detach();
         true
@@ -368,7 +486,8 @@ impl Plans {
             let done = forgetting.await;
             this.update(cx, |page, cx| {
                 match done {
-                    Ok(()) => {
+                    Ok(account) => {
+                        publish(account, cx);
                         page.cloud.ready.remove(&key);
                         page.cloud.note = Some(format!("{name} no longer runs cloud sessions."));
                     }

@@ -63,6 +63,7 @@ mod repos;
 pub mod sessions;
 
 pub use bot_plan::BotAccounts;
+pub use plan_accounts::MAIN as MAIN_ACCOUNT;
 pub use repos::RepositoryList;
 
 use std::collections::{HashMap, HashSet};
@@ -2257,7 +2258,10 @@ impl Inner {
                 sleeping_since: machine.sleeping_since.filter(|_| state == CloudState::Sleeping),
                 created_at: machine.created_at.unwrap_or_else(now_ms),
                 claude_accounts: Vec::new(),
-                claude_primary: self.bot_runs.take_account(&machine.id),
+                claude_primary: self.bot_runs.take_account(&machine.id).or_else(|| {
+                    let session = machine.session_id.as_deref()?;
+                    self.bot_runs.take_account(session)
+                }),
             }),
         };
         let mut saved = None;

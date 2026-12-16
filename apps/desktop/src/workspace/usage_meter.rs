@@ -151,7 +151,7 @@ impl Workspace {
             .connection
             .as_ref()
             .map_or(picked, |connection| connection.selected_account.as_deref());
-        cloud_accounts::rows(cloud_accounts::choices(account), running, picked)
+        cloud_accounts::rows(cloud_accounts::choices_for(account, machine), running, picked)
     }
 
     /// The open cloud session runs on `account` from its next turn, once its machine has it. A refusal shows as the
@@ -244,8 +244,7 @@ impl Workspace {
                 .child(text)
         };
         let accounts_page = match (&accounts, &cloud) {
-            (_, Some(_)) => Some(crate::pages::PageId::Cloud),
-            (Some(_), None) => Some(crate::pages::PageId::Agents),
+            (Some(_), _) | (_, Some(_)) => Some(crate::pages::PageId::Agents),
             (None, None) => None,
         };
         let manage = accounts_page.map(|page| {

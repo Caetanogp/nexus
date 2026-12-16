@@ -48,6 +48,29 @@ pub(super) fn choices(account: &CloudAccount) -> Vec<Choice> {
     first.into_iter().chain(extras).collect()
 }
 
+/// [`choices`] on a machine that runs on account `primary` (`""`: the one every machine gets) from its creation: that
+/// one is the machine's own, and the one every machine gets goes there only when it is picked.
+pub(super) fn choices_on(account: &CloudAccount, primary: &str) -> Vec<Choice> {
+    let mut all = choices(account);
+    // A removed one: the machine is back on the one every machine gets.
+    let Some(at) = all.iter().position(|choice| choice.id.as_deref() == Some(primary)) else {
+        return all;
+    };
+    for choice in all.iter_mut().filter(|choice| choice.id.is_none()) {
+        choice.id = Some(nexus_cloud::desktop::MAIN_ACCOUNT.into());
+    }
+    let mut own = all.remove(at);
+    own.id = None;
+    all.insert(0, own);
+    all
+}
+
+/// [`choices`] for a session on machine `machine`.
+pub(super) fn choices_for(account: &CloudAccount, machine: &str) -> Vec<Choice> {
+    let primary = crate::cloud::get().and_then(|cloud| cloud.machine_account(machine));
+    choices_on(account, &primary.unwrap_or_default())
+}
+
 /// One account in the popover.
 #[derive(Debug, Clone, PartialEq)]
 pub(super) struct Row {
@@ -112,7 +135,7 @@ pub(super) fn render_fork(
     palette: Palette,
     cx: &mut Context<Workspace>,
 ) -> Option<AnyElement> {
-    workspace.cloud_machine_id(id)?;
+    let machine = workspace.cloud_machine_id(id)?;
     let line = |text: &str| {
         h_flex()
             .flex_wrap()
@@ -128,7 +151,7 @@ pub(super) fn render_fork(
         Some(Err(error)) => return Some(line(error).into_any_element()),
         Some(Ok(account)) => account,
     };
-    let accounts = choices(account);
+    let accounts = choices_for(account, &machine);
     let add = |label: &'static str| {
         link("fork-cloud-account-add", label, palette)
             .debug_selector(|| "fork-cloud-account-add".into())

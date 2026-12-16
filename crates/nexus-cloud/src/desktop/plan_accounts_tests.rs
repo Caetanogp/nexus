@@ -277,3 +277,67 @@ async fn another_sign_in_forgets_every_account() {
     assert_eq!(rig.env.vault.get(&entry(&work)), None);
     assert!(rig.cloud.account_now().claude_accounts.is_empty());
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_session_starts_its_machine_on_the_account_it_names_and_gateway_is_not_told() {
+    let rig = Rig::start().await;
+    let work = rig.add("Work", &work_token());
+    let start = |key: &str, account: Option<String>| sessions::SessionStart {
+        target: sessions::Target::Repo("acme/web".into()),
+        agent: "claude".into(),
+        model: None,
+        permission_mode: "default".into(),
+        effort: None,
+        prompt: "Fix the login".into(),
+        title: "Fix the login".into(),
+        key: key.into(),
+        payer: "plan",
+        app_creation_id: None,
+        account,
+    };
+    let env = |token: &str| Some(format!("CLAUDE_CODE_OAUTH_TOKEN={token}\n"));
+    let owner = rig.cloud.inner.owner().expect("signed in");
+    let mut machines = Vec::new();
+    for (key, account, token) in [("req-1", Some(work.clone()), work_token()), ("req-2", None, first())] {
+        let started = rig
+            .cloud
+            .start_session(&start(key, account.clone()))
+            .await
+            .expect("started");
+        let machine = started.machine.expect("its machine").machine.id;
+        assert_eq!(rig.cloud.machine_account(&machine), Some(account.unwrap_or_default()));
+        let setup = rig.cloud.inner.provision_for(owner, &machine).await.expect("a setup");
+        assert_eq!(setup.agent_env, env(&token));
+        machines.push(machine);
+    }
+    let sent = format!("{:?}", rig.gateway.calls());
+    assert!(!sent.contains(&work) && !sent.contains(&work_token()), "{sent}");
+
+    // A session there can move to the main account, under an id of its own on that machine.
+    let inner = &rig.cloud.inner;
+    inner.update_cloud(&machines[0], |cloud| cloud.claude_accounts.push(MAIN.into()));
+    let sent = |inner: &Inner| inner.plan_accounts(owner, &machines[0]).expect("accounts");
+    assert_eq!(sent(inner)[0].token, Some(first()));
+    rig.cloud.claude_clear().expect("cleared");
+    assert_eq!(sent(inner)[0].token, None, "removed there too");
+}
+
+/// Gateway may name a start's machine only later: the list brings it, with the session it is for.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_machine_the_list_brings_later_gets_its_sessions_account() {
+    let rig = Rig::start().await;
+    let work = rig.add("Work", &work_token());
+    let body = json!({ "repo": "acme/web", "agent": "claude", "prompt": "Fix the login" });
+    let session = rig
+        .env
+        .gateway()
+        .expect("signed in")
+        .post("/v1/sessions", body)
+        .await
+        .expect("a session");
+    let id = session["id"].as_str().expect("its id");
+    rig.cloud.inner.bot_runs.keep_account(id, &work);
+    rig.cloud.sync().await.expect("the machine list");
+    let machine = session["machine"]["id"].as_str().expect("its machine");
+    assert_eq!(rig.cloud.machine_account(machine), Some(work));
+}

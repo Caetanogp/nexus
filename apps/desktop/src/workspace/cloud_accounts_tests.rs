@@ -101,6 +101,26 @@ fn a_waiting_pick_marks_this_turn_and_the_next() {
 }
 
 #[test]
+fn a_machine_made_on_another_account_has_that_one_as_its_own() {
+    let ids = |all: Vec<Choice>| -> Vec<(Option<String>, String)> {
+        all.into_iter().map(|choice| (choice.id, choice.label)).collect()
+    };
+    let account = saved(&[("c_1", "Work"), ("c_2", "Spare")]);
+    assert_eq!(
+        ids(choices_on(&account, "c_2")),
+        [
+            (None, "Spare".to_string()),
+            (Some("c_0".into()), FIRST.into()),
+            (Some("c_1".into()), "Work".into()),
+        ]
+    );
+    // Its account was removed, or it has none of its own: the one every machine gets.
+    for primary in ["", "c_9"] {
+        assert_eq!(choices_on(&account, primary), choices(&account));
+    }
+}
+
+#[test]
 fn an_account_of_another_device_shows_only_while_the_session_is_on_it() {
     let all = || choices(&saved(&[]));
     let on_it = rows(all(), Some("c_9"), Some("c_9")).expect("the saved one and the other");

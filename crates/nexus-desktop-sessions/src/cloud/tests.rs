@@ -244,6 +244,7 @@ fn start(session_id: &str) -> CloudStart {
         waiting: Waiting::default(),
         run: crate::cloud::run_of(repo),
         memory: None,
+        account: None,
     }
 }
 

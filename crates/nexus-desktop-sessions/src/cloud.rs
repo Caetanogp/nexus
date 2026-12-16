@@ -188,6 +188,8 @@ pub struct CloudStart {
     /// (`workspace/cloud_memory.rs`). None: no note goes, as while shared memory or the project's Memory is off, and an
     /// empty copy clears what an earlier attempt left on the machine.
     pub memory: Option<nexus_agent_memory::CloudNotes>,
+    /// The saved Claude account its machine runs on; None: the one every machine gets.
+    pub account: Option<String>,
 }
 
 impl CloudStart {

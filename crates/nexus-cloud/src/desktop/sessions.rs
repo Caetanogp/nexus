@@ -43,6 +43,9 @@ pub struct SessionStart {
     /// attachments. Gateway then waits for that thread before it starts one, and its answer names the id it keeps
     /// ([`CloudSession::app_creation_id`]). None: Gateway starts the thread with the prompt alone.
     pub app_creation_id: Option<String>,
+    /// The saved Claude account its machine runs on ([`super::CloudSetting::claude_primary`]); None: the one every
+    /// machine gets. It stays on this computer: Gateway is not told.
+    pub account: Option<String>,
 }
 
 impl SessionStart {
@@ -155,6 +158,11 @@ impl Cloud {
         };
         let repo = session.repo.as_deref().map(|repo| format!("https://github.com/{repo}"));
         let made = session.machine.as_ref().and_then(GatewayMachine::from_json);
+        // Before the machine is saved, so its first connect already brings this account.
+        if let Some(account) = &start.account {
+            let id = made.as_ref().map_or(session.id.as_str(), |made| made.id.as_str());
+            inner.bot_runs.keep_account(id, account);
+        }
         let machine = match &made {
             None => None,
             Some(made) => {
@@ -208,6 +216,7 @@ mod tests {
             key: "req-1".into(),
             payer: "nexus",
             app_creation_id: None,
+            account: None,
         }
     }
 
