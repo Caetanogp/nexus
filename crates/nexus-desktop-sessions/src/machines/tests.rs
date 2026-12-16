@@ -489,15 +489,18 @@ fn a_server_sessions_notice_names_it_its_project_and_the_server() {
         { "id": "p1", "name": "nexus", "path": "/srv/nexus", "branch": null, "addedAt": 1 }
     ]))
     .expect("a project");
-    let (title, body) = notice_on(&threads, &projects, "build-box", "t1", "Finished after 38 s");
+    let (title, body) = notice_on(&threads, &projects, Some("build-box"), "t1", "Finished after 38 s");
     assert_eq!(title, "fix-auth-flaky \u{b7} nexus on build-box");
     assert_eq!(body, format!("Finished after 38 s\n{label}"));
     // A session the server has not pushed yet: still named by its server, with no agent line.
-    let (title, body) = notice_on(&threads, &projects, "build-box", "t9", "Finished");
+    let (title, body) = notice_on(&threads, &projects, Some("build-box"), "t9", "Finished");
     assert_eq!(
         (title.as_str(), body.as_str()),
         ("Untitled session \u{b7} on build-box", "Finished")
     );
+    // A cloud machine runs one session and is named after its first prompt: the title leaves it out.
+    let (title, _) = notice_on(&threads, &projects, None, "t1", "Finished");
+    assert_eq!(title, "fix-auth-flaky \u{b7} nexus");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
