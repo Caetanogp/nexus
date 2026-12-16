@@ -6,6 +6,7 @@ use crate::workspace::sign_in_view::SignInEvent;
 
 #[gpui_kit::test]
 fn the_sign_in_pages_own_events_reach_the_window(cx: &mut TestAppContext) {
+    let _agents = crate::code_run::fixture_agents(vec![]);
     let backend = BackendProbe::new();
     let (workspace, cx) = fixture(cx, &backend);
     let view = workspace.update(cx, |workspace, cx| {

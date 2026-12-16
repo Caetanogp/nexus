@@ -30,6 +30,7 @@ fn bot_reads(backend: &BackendProbe) -> Vec<String> {
 
 #[gpui_kit::test]
 fn with_the_flag_off_there_is_no_bots_model_and_no_bot_call(cx: &mut TestAppContext) {
+    let _agents = crate::code_run::fixture_agents(vec![]);
     // The test process has no `NEXUS_UI_BOTS`: the switch is off by default.
     assert!(!crate::services::config::bots_enabled());
     let backend = BackendProbe::new();
@@ -49,6 +50,7 @@ fn with_the_flag_off_there_is_no_bots_model_and_no_bot_call(cx: &mut TestAppCont
 
 #[gpui_kit::test]
 fn with_the_flag_on_bots_follow_what_gateway_serves_the_sign_in(cx: &mut TestAppContext) {
+    let _agents = crate::code_run::fixture_agents(vec![]);
     let backend = BackendProbe::new();
     let (workspace, cx) = fixture(cx, &backend);
     // The flag on: the window holds the model, as `Workspace::new` makes it with `NEXUS_UI_BOTS=1`.
@@ -95,6 +97,7 @@ fn bot_json(id: &str, name: &str, owner: &str) -> Value {
 
 #[gpui_kit::test]
 fn a_bot_row_opens_its_page_and_rows_read_their_state(cx: &mut TestAppContext) {
+    let _agents = crate::code_run::fixture_agents(vec![]);
     let backend = BackendProbe::new();
     backend.answers.lock().expect("fixture answers").push((
         crate::gateway::Verb::Get,
@@ -167,6 +170,7 @@ fn click(cx: &mut VisualTestContext, selector: &'static str) {
 
 #[gpui_kit::test]
 fn a_click_on_the_bots_head_folds_the_group_and_another_opens_it(cx: &mut TestAppContext) {
+    let _agents = crate::code_run::fixture_agents(vec![]);
     use crate::workspace::overlay::OverlaySlot;
     use crate::workspace::sidebar_bots::FOLD;
     let _settings = crate::paths::IsolatedAppSettings::new();
@@ -223,6 +227,7 @@ fn a_click_on_the_bots_head_folds_the_group_and_another_opens_it(cx: &mut TestAp
 
 #[gpui_kit::test]
 fn new_bot_checks_the_form_makes_the_bot_and_opens_it(cx: &mut TestAppContext) {
+    let _agents = crate::code_run::fixture_agents(vec![]);
     use crate::workspace::overlay::OverlaySlot;
     let backend = BackendProbe::new();
     {
@@ -295,6 +300,7 @@ fn new_bot_checks_the_form_makes_the_bot_and_opens_it(cx: &mut TestAppContext) {
 
 #[gpui_kit::test]
 fn the_nexus_row_hides_while_bots_show(cx: &mut TestAppContext) {
+    let _agents = crate::code_run::fixture_agents(vec![]);
     let backend = BackendProbe::new();
     let (workspace, cx) = fixture(cx, &backend);
     let serve = |served: bool, cx: &mut VisualTestContext| {

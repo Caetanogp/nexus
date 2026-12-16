@@ -5,6 +5,7 @@ use gpui_kit::TestAppContext;
 
 #[gpui_kit::test]
 fn opening_a_session_unpicks_the_project_just_made(cx: &mut TestAppContext) {
+    let _agents = crate::code_run::fixture_agents(vec![]);
     let backend = BackendProbe::new();
     let (workspace, cx) = fixture(cx, &backend);
     workspace.update_in(cx, |workspace, window, cx| {

@@ -659,6 +659,7 @@ fn local_settings_keeps_gateway_rows_searchable_and_labels_disabled_controls(cx:
 
 #[gpui_kit::test]
 fn signed_out_policy_and_budgets_show_inert_native_actions(cx: &mut TestAppContext) {
+    let _agents = crate::code_run::fixture_agents(vec![]);
     let backend = BackendProbe::new();
     let (workspace, cx) = fixture(cx, &backend);
     for (page, selector) in [

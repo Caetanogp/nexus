@@ -42,6 +42,12 @@ fn make(window: &mut Window, cx: &mut Context<Workspace>, backend: &BackendProbe
     workspace
 }
 fn fixture<'a>(cx: &'a mut TestAppContext, backend: &BackendProbe) -> (Entity<Workspace>, &'a mut VisualTestContext) {
+    // With no fake, the workspace reads the agents on the code runtime's own thread. That thread wakes the test
+    // executor, and GPUI's scheduler panics as "not deterministic" when the read ends mid-test.
+    assert!(
+        crate::code_run::agent_catalog_is_fixture(),
+        "install `code_run::fixture_agents` before the workspace fixture"
+    );
     cx.update(gpui_kit::init);
     cx.add_window_view(|window, cx| make(window, cx, backend))
 }

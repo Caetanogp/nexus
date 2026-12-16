@@ -83,6 +83,7 @@ fn click(cx: &mut VisualTestContext, selector: &'static str) {
 
 #[gpui_kit::test]
 fn a_members_company_bot_offers_open_and_their_own_bot_rename_pause_delete(cx: &mut TestAppContext) {
+    let _agents = crate::code_run::fixture_agents(vec![]);
     let backend = BackendProbe::new();
     let (workspace, cx) = listed(cx, &backend);
 
@@ -110,6 +111,7 @@ fn a_members_company_bot_offers_open_and_their_own_bot_rename_pause_delete(cx: &
 
 #[gpui_kit::test]
 fn delete_asks_first_then_the_bot_and_its_open_page_go(cx: &mut TestAppContext) {
+    let _agents = crate::code_run::fixture_agents(vec![]);
     let backend = BackendProbe::new();
     let (workspace, cx) = listed(cx, &backend);
     workspace.update_in(cx, |workspace, window, cx| {
