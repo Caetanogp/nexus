@@ -117,9 +117,19 @@ fn main() {
         }
         _ => fail(USAGE),
     };
+    end(runtime);
     if let Err(error) = result {
         fail(&error);
     }
+}
+
+/// How long the process waits for blocking work once its command is over.
+const LAST_WORK: std::time::Duration = std::time::Duration::from_secs(3);
+
+/// Ends the runtime. Dropping it would wait for every blocking task, and one that never ends (a read on a pipe nobody
+/// closes) would keep a stopped host's process beside the next host's.
+fn end(runtime: tokio::runtime::Runtime) {
+    runtime.shutdown_timeout(LAST_WORK);
 }
 
 fn fail(message: &str) -> ! {
@@ -493,5 +503,32 @@ async fn live_status(paths: &Paths) -> Result<Value, String> {
             .map_err(|e| e.to_string())?;
         let mut connection = nexus_host::client::connect(stream, token).await?;
         connection.call("host_status", Value::Null).await.0
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_blocking_task_that_never_ends_does_not_keep_the_process() {
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+            .unwrap_or_else(|e| panic!("{e}"));
+        let (release, stuck) = std::sync::mpsc::channel::<()>();
+        let (started, running) = std::sync::mpsc::channel();
+        runtime.spawn_blocking(move || {
+            let _ = started.send(());
+            let _ = stuck.recv();
+        });
+        assert!(running.recv().is_ok());
+        let (ended, waited) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            end(runtime);
+            let _ = ended.send(());
+        });
+        assert!(waited.recv_timeout(LAST_WORK * 3).is_ok(), "the process waits for it");
+        drop(release);
     }
 }
