@@ -141,6 +141,10 @@ pub fn composer_surface() -> Div {
 /// shares that line's middle.
 pub const LINE_TOOL_LIFT: f32 = 5.;
 
+/// The height of every round button on the composer's line and toolbar (attach, mic, voice, stop, send): one height,
+/// so their middles share the text's last line.
+pub const TOOL_SIZE: f32 = 28.;
+
 /// The composer's one line: attach, the text, then the buttons that act on it. The text grows upward; the buttons
 /// stay on its last line.
 pub fn composer_line() -> Div {
@@ -288,7 +292,7 @@ pub fn composer_body(minimal: bool, body: ComposerBody) -> Vec<AnyElement> {
 pub fn attach_ring(id: impl Into<ElementId>, open: bool, palette: Palette) -> Stateful<Div> {
     div()
         .id(id)
-        .size(px(28.))
+        .size(px(TOOL_SIZE))
         .flex_none()
         .rounded_full()
         .flex()
@@ -317,7 +321,7 @@ pub fn attach_ring(id: impl Into<ElementId>, open: bool, palette: Palette) -> St
 pub fn send_circle(id: impl Into<ElementId>, enabled: bool, palette: Palette) -> Stateful<Div> {
     div()
         .id(id)
-        .size(px(28.))
+        .size(px(TOOL_SIZE))
         .ml(px(4.))
         .flex_none()
         .rounded_full()
@@ -343,7 +347,7 @@ pub fn send_circle(id: impl Into<ElementId>, enabled: bool, palette: Palette) ->
 pub fn queue_pill(id: impl Into<ElementId>, icon: Lucide, label: SharedString, palette: Palette) -> Stateful<Div> {
     h_flex()
         .id(id)
-        .h(px(28.))
+        .h(px(TOOL_SIZE))
         .ml(px(4.))
         .pl(px(10.))
         .pr(px(12.))

@@ -14,8 +14,6 @@ pub enum ComposerEvent {
     /// Enter, Send or a chat's Queue: send or queue as the open view does (`submit_now`). `now` is Ctrl+Enter or
     /// Cmd+Enter, which sends a chat's message at once.
     Send { now: bool },
-    /// A running Code session's Send now (its bolt pill, Ctrl+Shift+Enter): into the turn under way (`send_now.rs`).
-    SendNow,
     /// Stop the answer, the turn or the focused sub-agent.
     Stop,
     /// A row of the model panel: an agent and its model, for the open session or the new one.

@@ -605,7 +605,7 @@ pub fn button(id: &'static str, in_call: bool, palette: nexus_desktop_ui::palett
     div()
         .id(id)
         .debug_selector(move || id.to_string())
-        .size(px(30.))
+        .size(px(nexus_desktop_ui::composer_parts::TOOL_SIZE))
         .flex_none()
         .rounded_full()
         .flex()

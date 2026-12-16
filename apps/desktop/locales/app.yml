@@ -599,9 +599,6 @@ _version: 2
 "Send now":
   es: "Enviar ahora"
   pt-BR: "Enviar agora"
-"Send now: the agent reads it at its next step ({keys})":
-  es: "Enviar ahora: el agente lo lee en su siguiente paso ({keys})"
-  pt-BR: "Enviar agora: o agente lê na próxima etapa ({keys})"
 "Reply to the agent":
   es: "Responde al agente"
   pt-BR: "Responda ao agente"

@@ -65,6 +65,22 @@ fn the_classic_composer_keeps_its_toolbar(cx: &mut TestAppContext) {
     crate::paths::set_minimal_composer_in_memory(true);
 }
 
+/// The line's buttons share one middle with attach and the text's last line.
+#[gpui_kit::test]
+fn the_lines_buttons_share_one_middle(cx: &mut TestAppContext) {
+    let _agents = crate::code_run::fixture_agents(Vec::new());
+    crate::paths::set_minimal_composer_in_memory(true);
+    let (host, cx) = home(cx);
+    draw_at(&host, 760., cx);
+    let middle = |bounds: Bounds<Pixels>| f32::from(bounds.origin.y) + f32::from(bounds.size.height) / 2.;
+    let attach = bounds(cx, "composer-attach-icon");
+    let mic = bounds(cx, "mic-button");
+    assert!(
+        (middle(attach) - middle(mic)).abs() < 0.5,
+        "attach and the mic share one middle: {attach:?} {mic:?}"
+    );
+}
+
 /// A Home composer `760px` wide, with a long project and two plan accounts.
 fn home(cx: &mut TestAppContext) -> (Entity<Host>, &mut VisualTestContext) {
     cx.update(gpui_kit::init);

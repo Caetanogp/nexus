@@ -31,7 +31,7 @@ use crate::motion;
 use crate::palette::Palette;
 pub(super) use nexus_desktop_composer::attachment_chips::{artifact_chips, attachment_chips};
 #[rustfmt::skip]
-pub(super) use crate::ui::composer_parts::{drop_overlay, toolbar_slot, HALO_WIDTH, halo_room, composer_frame, composer_tray, composer_shell, LINE_TOOL_LIFT, composer_line, composer_line_input, composer_line_tools, composer_stack, composer_stack_input, composer_stack_row, line_stacks, classic_input, classic_toolbar, attach_ring, send_circle, queue_pill, stop_ring, composer_note_line};
+pub(super) use crate::ui::composer_parts::{drop_overlay, toolbar_slot, HALO_WIDTH, halo_room, composer_frame, composer_tray, composer_shell, LINE_TOOL_LIFT, composer_line, composer_line_input, composer_line_tools, composer_stack, composer_stack_input, composer_stack_row, line_stacks, classic_input, classic_toolbar, attach_ring, send_circle, stop_ring, composer_note_line};
 
 /// Whether the composer's session works or waits on the person.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -128,9 +128,6 @@ impl Workspace {
     pub(super) fn on_composer_event(&mut self, event: &ComposerEvent, window: &mut Window, cx: &mut Context<Self>) {
         match event {
             ComposerEvent::Send { now } => self.submit_now(*now, window, cx),
-            ComposerEvent::SendNow => {
-                self.submit_forced(window, cx);
-            }
             ComposerEvent::Stop => self.stop(window, cx),
             ComposerEvent::PickModel(row) => self.pick_model_row(row.clone(), window, cx),
             ComposerEvent::PickAnyAgent => self.pick_auto_any(window, cx),
@@ -478,14 +475,6 @@ impl Workspace {
                             arriving(self.render_queue(palette, cx).into_any_element()),
                         ))
                     })
-                    // A Code turn takes a message while it runs: Send now (into the turn) and Send (queued) by Stop.
-                    .when(session, |bar| {
-                        bar.child(toolbar_slot(
-                            "code-queue-slot",
-                            busy && enabled && !trading && !editing,
-                            arriving(self.render_code_queue(palette).into_any_element()),
-                        ))
-                    })
                     .child(toolbar_slot("send-slot", (send || trading) && !editing, send_button))
                     .when(open_session, |bar| {
                         bar.child(toolbar_slot(
@@ -546,15 +535,6 @@ impl Workspace {
                             "queue-slot",
                             busy && !trading,
                             arriving(self.render_queue(palette, cx).into_any_element()),
-                        ))
-                    })
-                    // A Code turn takes a message while it runs: once there is one, Send now (into the turn)
-                    // and Send (queued for after it) stand beside Stop.
-                    .when(session, |tools| {
-                        tools.child(toolbar_slot(
-                            "code-queue-slot",
-                            busy && self.composer_send_enabled(cx) && !trading && !editing,
-                            arriving(self.render_code_queue(palette).into_any_element()),
                         ))
                     })
                     .map(|tools| {
@@ -1092,17 +1072,6 @@ impl Workspace {
         send_circle("send", enabled, palette)
             .tooltip(move |window, cx| Tooltip::new(title.clone()).build(window, cx))
             .on_click(self.composer.ask(ComposerEvent::Send { now: false }))
-    }
-
-    /// A running Code session's Send now: a hairline 28px pill with the bolt glyph, beside Send (which queues). The
-    /// message goes into the turn under way, and the agent reads it at its next step (`send_now.rs`).
-    fn render_code_queue(&self, palette: Palette) -> impl IntoElement {
-        let title: SharedString = tr("Send now: the agent reads it at its next step ({keys})")
-            .replace("{keys}", super::send_now::force_keys())
-            .into();
-        queue_pill("code-queue", Lucide::Zap, tr("Send now"), palette)
-            .tooltip(move |window, cx| Tooltip::new(title.clone()).build(window, cx))
-            .on_click(self.composer.ask(ComposerEvent::SendNow))
     }
 
     /// Queue (`.wb-composer-queue`): a filled 28px pill with the list glyph, faded while there is nothing to queue.
