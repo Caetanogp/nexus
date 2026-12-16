@@ -10,7 +10,7 @@
 //! session that started it, so a child read on another device nests under its parent here, with no row of this
 //! computer's own.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use nexus_client::sessions::Session;
 use nexus_workbench::event::ThreadSummary;
@@ -89,6 +89,8 @@ pub struct GatewayTree {
     scope: Option<String>,
     rows: Vec<Session>,
     next: Option<std::time::Instant>,
+    /// The sessions ended here, under each id they had. A read that began before the end can still list one.
+    ended: HashSet<String>,
 }
 
 impl GatewayTree {
@@ -116,11 +118,33 @@ impl GatewayTree {
     pub fn answered(&mut self, rows: Option<Vec<Session>>) {
         if let Some(rows) = rows {
             self.rows = rows;
+            self.drop_ended();
         }
     }
 
-    /// Files `projects` with the rows it holds.
+    /// The sessions `ids` ended here, with their machine: no read shows them again.
+    pub fn ended(&mut self, ids: impl IntoIterator<Item = String>) {
+        self.ended.extend(ids);
+        self.drop_ended();
+    }
+
+    fn drop_ended(&mut self) {
+        let ended = &self.ended;
+        let is_ended = |id: &str| ended.contains(id);
+        self.rows
+            .retain(|row| !is_ended(&row.id) && !row.thread_id.as_deref().is_some_and(is_ended));
+    }
+
+    /// Files `projects` with the rows it holds, less the sessions ended here.
     pub fn nest(&self, projects: &mut Vec<CodeProject>) {
+        if !self.ended.is_empty() {
+            projects.retain_mut(|project| {
+                let before = project.sessions.len();
+                project.sessions.retain(|session| !self.ended.contains(&session.id));
+                // A cloud project is there for its sessions only.
+                project.machine.is_none() || !project.sessions.is_empty() || before == 0
+            });
+        }
         nest(projects, &self.rows);
     }
 

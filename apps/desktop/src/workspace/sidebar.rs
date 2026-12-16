@@ -925,7 +925,11 @@ impl Workspace {
                 super::session_order::arrange(active, &order)
             };
             // Rows do not move under the pointer, and glide when they move (`sidebar_hold.rs`). The count stays live.
-            let live = active.len();
+            // A row on its way out no longer counts.
+            let live = active
+                .iter()
+                .filter(|session| !sb.row_exits.leaving(&session.id))
+                .count();
             let moment = cx.background_executor().now();
             let active = if filtering {
                 active

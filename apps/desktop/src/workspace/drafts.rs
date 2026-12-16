@@ -612,6 +612,25 @@ impl Workspace {
         let store = cx.try_global::<ComposerDrafts>()?.scopes.get(&owner.scope)?;
         store.slots.get(&store.key(&owner.key))?.problem.clone().map(Into::into)
     }
+    /// The sessions `ids` are gone: their drafts go too, on disk as well.
+    pub(super) fn forget_drafts(&mut self, ids: &std::collections::HashSet<String>, cx: &mut Context<Self>) {
+        let Some(owner) = self.draft_owner(cx) else {
+            return;
+        };
+        for id in ids {
+            let gone = DraftOwner {
+                key: id.clone(),
+                ..owner.clone()
+            };
+            ensure_scope(&gone, false, cx);
+            cx.update_global::<ComposerDrafts, _>(|global, _| {
+                if let Some(store) = global.scopes.get_mut(&gone.scope) {
+                    store.put(id, ParkedDraft::default(), true);
+                }
+            });
+        }
+        schedule_save(true, cx);
+    }
     pub(super) fn rename_draft(&mut self, from: &str, to: &str, cx: &mut Context<Self>) {
         let Some(owner) = self.draft_slot.at.clone() else {
             return;

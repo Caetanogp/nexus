@@ -663,6 +663,8 @@ struct Inner {
     options: Options,
     runtime: tokio::runtime::Handle,
     live: Mutex<HashMap<String, Arc<Live>>>,
+    /// The machines deleted here. A list that Gateway made before the delete can still name one; ids are never reused.
+    deleted: Mutex<HashSet<String>>,
     /// Held by a sync and by a create, so a sync never forgets a machine a create is saving.
     sync_lock: tokio::sync::Mutex<()>,
     /// When the last sync started.
@@ -970,6 +972,7 @@ impl Cloud {
                 options,
                 runtime,
                 live: Mutex::new(HashMap::new()),
+                deleted: Mutex::default(),
                 sync_lock: tokio::sync::Mutex::new(()),
                 synced: Mutex::new(None),
                 bound: Mutex::new(None),
@@ -1368,6 +1371,9 @@ impl Cloud {
         }
         inner
             .while_owner(owner, || {
+                if let Ok(mut deleted) = inner.deleted.lock() {
+                    deleted.insert(id.to_string());
+                }
                 inner.forget(id, &machine)?;
                 let mut gone = machine;
                 gone.state = CloudState::Gone;
@@ -2371,6 +2377,10 @@ impl Inner {
                 if !creating {
                     self.apply_gateway(owner, machine);
                 }
+                continue;
+            }
+            // Read before the delete, applied after it: the machine would come back, with no session in it.
+            if self.deleted.lock().is_ok_and(|deleted| deleted.contains(&machine.id)) {
                 continue;
             }
             let Ok(setting) = self.add(machine, None) else { continue };

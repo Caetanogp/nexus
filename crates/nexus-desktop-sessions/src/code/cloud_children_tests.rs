@@ -62,7 +62,7 @@ pub fn session(id: &str, project: &str, parent: Option<&str>) -> CodeSession {
     )
 }
 
-fn project(id: &str, machine: Option<&str>, mut sessions: Vec<CodeSession>) -> CodeProject {
+pub fn project(id: &str, machine: Option<&str>, mut sessions: Vec<CodeSession>) -> CodeProject {
     for session in &mut sessions {
         session.machine = machine.map(str::to_string);
     }
@@ -406,4 +406,42 @@ fn a_child_on_another_computer_gets_no_row_here() {
     let gateway = gateway_rows(&[(2, Some("t_b"), Some(1), None), (1, Some("t_a"), None, None)]);
     nest(&mut projects, &gateway);
     assert_eq!(projects[0].sessions.len(), 1);
+}
+
+#[test]
+fn a_session_ended_here_is_in_no_later_list() {
+    let mut tree = GatewayTree::default();
+    tree.ended(["t_1".to_string(), id(1)]);
+    // This answer was on its way when the session ended.
+    tree.answered(Some(gateway_rows(&[
+        (1, Some("t_1"), None, Some("cm_1")),
+        (2, Some("t_2"), Some(1), Some("cm_2")),
+    ])));
+    assert_eq!(
+        tree.rows().iter().map(|row| row.id.clone()).collect::<Vec<_>>(),
+        [id(2)]
+    );
+
+    let mut projects = vec![
+        project("cloud", Some("cm_1"), vec![session("t_1", "cloud", None)]),
+        project(
+            "here",
+            None,
+            vec![session("t_1", "here", None), session("t_9", "here", None)],
+        ),
+    ];
+    tree.nest(&mut projects);
+    assert_eq!(
+        projects.len(),
+        1,
+        "the machine's own project goes with its last session"
+    );
+    assert_eq!(
+        projects[0]
+            .sessions
+            .iter()
+            .map(|one| one.id.as_str())
+            .collect::<Vec<_>>(),
+        ["t_9"]
+    );
 }

@@ -29,6 +29,11 @@ impl Outgoing {
         }
     }
 
+    /// `session` is gone: nothing is on its way to it.
+    pub(super) fn forget(&mut self, session: &str) {
+        self.by_session.remove(session);
+    }
+
     /// The messages still on their way to `session`, oldest first.
     pub(super) fn waiting(&self, session: &str) -> impl Iterator<Item = &str> {
         self.by_session
