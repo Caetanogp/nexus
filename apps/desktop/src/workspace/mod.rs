@@ -2356,6 +2356,8 @@ impl Workspace {
         if cloud_starts::CloudStarts::reopen(self, id, window, cx) {
             return;
         }
+        // Gateway keeps a cloud session's history under its own id: by the other (`cs_…`) it opens with no messages.
+        let id: &str = &self.change_target(id);
         if !self.journal.restoring {
             self.returns.clear();
             self.reopen_commands(id, cx);

@@ -634,6 +634,33 @@ impl Workspace {
         true
     }
 
+    /// The open cloud session was opened by Gateway's id (`cs_…`), and its own (`t_…`) is known now: the view goes on
+    /// under that one, with its draft, and reads its history. A message on its way goes by the first id, so it lands
+    /// first.
+    pub(super) fn settle_open_id(&mut self, cx: &mut Context<Self>) {
+        let View::Code(view) = &self.view else {
+            return;
+        };
+        let (from, to) = (view.id.clone(), self.change_target(&view.id));
+        if from == to || self.cloud_delivering(&from) {
+            return;
+        }
+        if let View::Code(view) = &mut self.view {
+            view.id = to.clone();
+            view.reading = None;
+        }
+        self.code_state.voice.renamed(&from, &to);
+        self.rename_draft(&from, &to, cx);
+        let place = Place::Code(to);
+        for kept in &mut self.journal.places {
+            if *kept == Place::Code(from.clone()) {
+                *kept = place.clone();
+            }
+        }
+        self.remember_place(&place, cx);
+        self.read_code_transcript(cx);
+    }
+
     /// The session could not be made: the draft view says why, if it is open.
     pub(super) fn pending_failed(&mut self, draft: &str, error: &str) -> bool {
         let View::Code(view) = &mut self.view else {
