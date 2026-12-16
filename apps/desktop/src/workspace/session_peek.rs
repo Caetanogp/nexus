@@ -251,7 +251,7 @@ impl Workspace {
             (Status::Scheduled | Status::ScheduledUnread, Some(wake)) => {
                 Some(super::session_peek_wake::state_word(wake, now, palette))
             }
-            _ => session_state_word(mark, session.background_count(), palette),
+            _ => session_state_word(mark, session.waiting_count(), palette),
         };
         let wake = super::session_peek_wake::section(session.wake.as_ref(), mark, now, palette);
         let background = super::session_peek_background::section(

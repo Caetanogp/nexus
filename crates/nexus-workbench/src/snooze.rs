@@ -60,14 +60,14 @@ pub fn settles(summary: &ThreadSummary, number: u64) -> bool {
 }
 
 /// Whether the session still has work it committed to, from its live fields: a wait on its subsessions, their unread
-/// results, background work, a wake-up it set, or a start choice the person has not answered. An orchestrator is idle
-/// while it waits on these, so idle alone does not mean done.
+/// results, background work it waits on, a wake-up it set, or a start choice the person has not answered. An orchestrator is idle
+/// while it waits on these, so idle alone does not mean done. A command that only runs, such as a dev server, holds
+/// nothing: the list puts what the agent waits on first, so the cap (`BACKGROUND_LISTED`) never hides it.
 pub fn committed(summary: &ThreadSummary) -> bool {
     !summary.waits_on.is_empty()
         || summary.pending_results > 0
         || summary.in_background
-        || summary.background_total > 0
-        || !summary.background.is_empty()
+        || summary.background.iter().any(|work| work.waits)
         || summary.wake.is_some()
         || !summary.start_choices.is_empty()
 }
@@ -239,11 +239,10 @@ mod tests {
         let idle = summary();
         assert!(free(&idle, &[]), "nothing left: free");
         type Case = (&'static str, fn(&mut ThreadSummary));
-        let cases: [Case; 6] = [
+        let cases: [Case; 5] = [
             ("a wait on subsessions", |t| t.waits_on = vec!["t_2".into()]),
             ("unread results", |t| t.pending_results = 1),
             ("a background hold", |t| t.in_background = true),
-            ("background work counted", |t| t.background_total = 2),
             ("background work listed", |t| {
                 t.background = vec![crate::event::BackgroundWork {
                     kind: crate::event::BackgroundKind::Agent,
@@ -266,6 +265,15 @@ mod tests {
             assert!(committed(&thread), "{what}");
             assert!(!free(&thread, &[]), "{what} keeps it");
         }
+        let mut server = summary();
+        server.background_total = 1;
+        server.background = vec![crate::event::BackgroundWork {
+            kind: crate::event::BackgroundKind::Shell,
+            title: "npm run dev".into(),
+            started_at: None,
+            waits: false,
+        }];
+        assert!(free(&server, &[]), "a server only runs: it keeps nothing");
     }
 
     #[test]

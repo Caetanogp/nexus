@@ -353,9 +353,12 @@ _version: 2
 "Working":
   es: "Trabajando"
   pt-BR: "Trabalhando"
-"In background · {count}":
-  es: "En segundo plano · {count}"
-  pt-BR: "Em segundo plano · {count}"
+"Waiting on 1 task":
+  es: "Espera 1 tarea"
+  pt-BR: "Aguardando 1 tarefa"
+"Waiting on {count} tasks":
+  es: "Espera {count} tareas"
+  pt-BR: "Aguardando {count} tarefas"
 "In background":
   es: "En segundo plano"
   pt-BR: "Em segundo plano"

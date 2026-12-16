@@ -56,8 +56,8 @@ fn row(data: &std::path::Path, id: &str) -> (CodeSession, Status) {
         .expect("the session's row");
     let one = CodeSession::of(store.summary(id).expect("one row").expect("in scope"));
     assert_eq!(
-        one.background_count(),
-        session.background_count(),
+        one.waiting_count(),
+        session.waiting_count(),
         "one row reads as the list does"
     );
     let mark = attention::mark_of(Some(session.activity.status), None);
@@ -80,8 +80,8 @@ fn a_pushed_background_command_shows_on_the_stored_row_until_an_empty_push() {
     let (session, status) = row(&data, &stored.id);
     assert_eq!(status, Status::Background);
     assert_eq!(
-        state_text(status, session.background_count()).as_deref(),
-        Some("In background · 1")
+        state_text(status, session.waiting_count()).as_deref(),
+        Some("Waiting on 1 task")
     );
     let (card, more) = lines(&session, 2, |_| None);
     assert_eq!(
@@ -94,7 +94,7 @@ fn a_pushed_background_command_shows_on_the_stored_row_until_an_empty_push() {
     crate::code_run::push_thread_for_test(stored.clone());
     let (session, status) = row(&data, &stored.id);
     assert_eq!(status, Status::Idle);
-    assert_eq!(state_text(status, session.background_count()), None);
+    assert_eq!(state_text(status, session.waiting_count()), None);
     let _ = std::fs::remove_dir_all(data);
 }
 

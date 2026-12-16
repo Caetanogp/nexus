@@ -101,7 +101,7 @@ pub enum Mark {
     Failed,
     /// A hollow ring.
     Idle,
-    /// A faint ring with a dot going round it: the turn ended, and work its agent started still runs.
+    /// A faint ring with a dot going round it: the turn ended, and work its agent waits on still runs.
     Background,
     /// [`Mark::Background`] with a dot in its middle: also a reply the person has not read.
     BackgroundUnread,
@@ -112,10 +112,11 @@ pub enum Mark {
     ScheduledUnread,
 }
 
-/// Whether a session's agent left work running past its turn, from its summary: its listed background work, a
-/// background sub-agent or an owed turn (`in_background`, which older hosts also send), or linked sessions it waits on.
+/// Whether a session's agent waits on work past its turn, from its summary: listed background work whose end wakes it
+/// (`BackgroundWork::waits`), a background sub-agent or an owed turn (`in_background`, which older hosts also send), or
+/// linked sessions it waits on. A command that only runs, such as a dev server, does not count: the session is idle.
 pub fn busy_in_background(thread: &ThreadSummary) -> bool {
-    !thread.background.is_empty() || thread.in_background || !thread.waits_on.is_empty()
+    thread.background.iter().any(|work| work.waits) || thread.in_background || !thread.waits_on.is_empty()
 }
 
 /// The mark once background work counts (desktop design "Sessions working in the background"): it outranks an

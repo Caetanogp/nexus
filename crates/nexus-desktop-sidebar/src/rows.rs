@@ -273,27 +273,28 @@ pub fn state_word(status: Status, palette: Palette) -> Option<AnyElement> {
     session_state_word(status, 0, palette)
 }
 
-/// [`state_word`] for a Code session whose agent left `background` things running: "In background · 2". The hover
+/// [`state_word`] for a Code session whose agent waits on `waiting` things: "Waiting on 2 tasks". The hover
 /// card says it; the session's row in the list says no word at all, only its mark.
-pub fn session_state_word(status: Status, background: usize, palette: Palette) -> Option<AnyElement> {
+pub fn session_state_word(status: Status, waiting: usize, palette: Palette) -> Option<AnyElement> {
     Some(
         div()
             .flex_none()
             .text_size(px(11.5))
             .font_weight(FontWeight::MEDIUM)
             .text_color(palette.muted)
-            .child(state_text(status, background)?)
+            .child(state_text(status, waiting)?)
             .into_any_element(),
     )
 }
 
 /// The words of [`session_state_word`].
-pub fn state_text(status: Status, background: usize) -> Option<SharedString> {
+pub fn state_text(status: Status, waiting: usize) -> Option<SharedString> {
     Some(match status {
         Status::Running => tr("Working"),
         Status::NeedsYou => tr("Needs you"),
-        Status::Background | Status::BackgroundUnread if background > 0 => tr("In background · {count}")
-            .replace("{count}", &background.to_string())
+        Status::Background | Status::BackgroundUnread if waiting == 1 => tr("Waiting on 1 task"),
+        Status::Background | Status::BackgroundUnread if waiting > 1 => tr("Waiting on {count} tasks")
+            .replace("{count}", &waiting.to_string())
             .into(),
         Status::Background | Status::BackgroundUnread => tr("In background"),
         Status::Scheduled | Status::ScheduledUnread => tr("Scheduled"),
@@ -536,10 +537,10 @@ mod tests {
     }
 
     #[test]
-    fn the_hover_card_counts_what_runs_in_the_background() {
+    fn the_hover_card_counts_what_the_agent_waits_on() {
         use Status::*;
-        assert_eq!(state_text(Background, 2).as_deref(), Some("In background · 2"));
-        assert_eq!(state_text(BackgroundUnread, 1).as_deref(), Some("In background · 1"));
+        assert_eq!(state_text(Background, 2).as_deref(), Some("Waiting on 2 tasks"));
+        assert_eq!(state_text(BackgroundUnread, 1).as_deref(), Some("Waiting on 1 task"));
         // An older host sends no list: no count.
         assert_eq!(state_text(Background, 0).as_deref(), Some("In background"));
         assert_eq!(state_text(Running, 3).as_deref(), Some("Working"));
