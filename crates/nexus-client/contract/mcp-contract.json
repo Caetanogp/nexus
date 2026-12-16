@@ -160,7 +160,7 @@
             "required": true,
             "schema": {
               "type": "string",
-              "pattern": "^[a-z]+$"
+              "pattern": "^[a-z]+(?:-[a-z]+)*$"
             },
             "description": "The key's provider (`anthropic`, `openai`)"
           },
@@ -247,7 +247,7 @@
             "required": true,
             "schema": {
               "type": "string",
-              "pattern": "^[a-z]+$"
+              "pattern": "^[a-z]+(?:-[a-z]+)*$"
             },
             "description": "The key's provider (`anthropic`, `openai`)"
           },
@@ -334,7 +334,7 @@
             "required": true,
             "schema": {
               "type": "string",
-              "pattern": "^[a-z]+$"
+              "pattern": "^[a-z]+(?:-[a-z]+)*$"
             },
             "description": "The key's provider (`anthropic`, `openai`)"
           },
@@ -421,7 +421,7 @@
             "required": true,
             "schema": {
               "type": "string",
-              "pattern": "^[a-z]+$"
+              "pattern": "^[a-z]+(?:-[a-z]+)*$"
             },
             "description": "The key's provider (`anthropic`, `openai`)"
           },
@@ -2235,6 +2235,11 @@
                   "expect": {
                     "type": "integer",
                     "description": "Required to send more than one invitation: how many you confirmed."
+                  },
+                  "addSeats": {
+                    "type": "boolean",
+                    "default": false,
+                    "description": "Buy the seats the invitations need (`seats.needed` of a dry run) on the per-seat plan, prorated and at once, before sending. Needs an owner or a billing manager."
                   }
                 }
               }
@@ -2243,7 +2248,7 @@
         },
         "responses": {
           "200": {
-            "description": "OK",
+            "description": "OK. In an organization whose seats have a limit, a dry run also names `seats`.",
             "content": {
               "application/json": {
                 "schema": {
@@ -2268,6 +2273,57 @@
                   "counts": {
                     "sent": 1,
                     "already_member": 1
+                  }
+                }
+              }
+            }
+          },
+          "402": {
+            "description": "The seat purchase of `addSeats: true` failed (`payment_failed`); nothing was sent.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`addSeats: true` from someone who is neither an owner nor a billing manager (`seats_need_billing`); nothing was sent.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "example": {
+                  "error": {
+                    "message": "adding seats needs an owner or a billing manager; ask one to add seats",
+                    "type": "permission_error",
+                    "code": "seats_need_billing"
+                  }
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The invitations need more seats than are available and the send did not buy them (`no_free_seat`): no `addSeats`, or the seats cannot be bought. `error.nexus` is a `SeatNumbers`. Nothing was sent. Also `count_changed`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "example": {
+                  "error": {
+                    "message": "this organization needs 2 more seats; ask its owner to add them",
+                    "type": "invalid_request_error",
+                    "code": "no_free_seat",
+                    "nexus": {
+                      "needed": 2,
+                      "free": 1,
+                      "pending": 1,
+                      "available": 0,
+                      "canBuy": true
+                    }
                   }
                 }
               }
@@ -5133,6 +5189,19 @@
                 "me"
               ]
             }
+          },
+          {
+            "name": "product",
+            "in": "query",
+            "required": false,
+            "description": "Only the calls of one product, under every groupBy: a key of the report by product, `<product>/<capability>` (`cloud/compute`) or `<product>` (that product's calls with no capability). The totals then equal that product's group in the report by product. Empty is no filter. A product no call names gives an empty report. A value that is not slugs in that shape is a 400 `invalid_product`. The filter narrows the caller's scope and never widens it.",
+            "schema": {
+              "type": "string",
+              "pattern": "^([a-z][a-z0-9-]{0,63}(/[a-z][a-z0-9-]{0,63})?)?$",
+              "examples": [
+                "cloud/compute"
+              ]
+            }
           }
         ],
         "responses": {
@@ -6485,7 +6554,7 @@
           "Nexus Gateway › Orgs"
         ],
         "operationId": "setOrgSettings",
-        "summary": "Change the organization's settings (owners and admins). chatRetentionDays: 1 to 3650, or null for the default; a shorter window deletes expired messages at once. cloudIdleMinutes: 5 to 240 in a team organization, or null for the default (5); a number out of range answers 400 cloud_idle_out_of_range, and a number in a personal organization 403 cloud_idle_teams_only. Audited as org.settings_changed.",
+        "summary": "Change the organization's settings (owners and admins). chatRetentionDays: 1 to 3650, or null for the default; a shorter window deletes expired messages at once. cloudIdleMinutes: 5 to 240 in a team organization, or null for the default (5); a number out of range answers 400 cloud_idle_out_of_range, and a number in a personal organization 403 cloud_idle_teams_only. cloudEgress: { mode: open or allow, hosts: [...] } in a team organization, or null to inherit the Gateway's own egress setting; a host or a list the rules refuse answers 400 cloud_egress_invalid, and a value in a personal organization 403 cloud_egress_teams_only. Audited as org.settings_changed, with the keys the body changed.",
         "parameters": [
           {
             "$ref": "#/components/parameters/IdempotencyKey"
@@ -6735,6 +6804,31 @@
                     "minimum": 5,
                     "maximum": 240,
                     "description": "Minutes a cloud machine's agent stays idle before the machine sleeps and keeps its disk; null for the default, 5. Only a team organization sets a number: a personal one answers 403 cloud_idle_teams_only. Out of 5 to 240 answers 400 cloud_idle_out_of_range. A running machine takes a change at its host's next report"
+                  },
+                  "cloudEgress": {
+                    "type": [
+                      "object",
+                      "null"
+                    ],
+                    "required": [
+                      "mode"
+                    ],
+                    "properties": {
+                      "mode": {
+                        "type": "string",
+                        "enum": [
+                          "open",
+                          "allow"
+                        ]
+                      },
+                      "hosts": {
+                        "type": "array",
+                        "items": {
+                          "type": "string"
+                        }
+                      }
+                    },
+                    "description": "Whether the organization's cloud machines are held to an egress allow list, and the hosts it adds after Gateway's default list. open clears the organization's own half only; allow holds its machines to the list even while the Gateway is open. null inherits the Gateway's own egress setting. Each host is a lowercase bare host or *.domain (two labels or more), an IPv4 or IPv6 address, or a CIDR; a local or private address, a scheme, a port, a path, a single-label name, and the internal and local suffixes are refused. Only a team organization sets it: a personal one answers 403 cloud_egress_teams_only, and a host or a list that does not fit answers 400 cloud_egress_invalid. A change reaches new machines only"
                   },
                   "webSessionViewer": {
                     "type": [
@@ -7212,7 +7306,7 @@
           "Nexus Gateway › Pages"
         ],
         "operationId": "listPageComments",
-        "summary": "The comments on a page, oldest first, with whether you own it. Whoever may open the page: its owner, or anyone who may open one of its active shares (a comment is a read: the shares have no comment role). A public link alone is not enough. Anyone else: 404 page_not_found. A reader of a pinned share sees the threads on the versions it shows.",
+        "summary": "The comments on a page, oldest first, with whether you own it. Whoever may open the page: its owner, or anyone who may open one of its active shares, whatever its role (a view reader reads the comments and posts none). A public link alone is not enough. Anyone else: 404 page_not_found. A reader of a pinned share sees the threads on the versions it shows.",
         "parameters": [
           {
             "name": "id",
@@ -8511,7 +8605,7 @@
               "subscription",
               "ori"
             ],
-            "description": "nexus: every model call through Gateway's agent gateway; subscription: the person's own plan (Claude Code on their Claude login, Codex on their ChatGPT login), calls straight to the vendor, usage as the agent reported it; ori: sessions from before the agent gateway"
+            "description": "nexus: every model call through Gateway's agent gateway; subscription: the person's own plan in Claude Code, Codex, Antigravity, OpenCode or Grok. The agent calls the vendor directly and reports usage to Gateway; ori: sessions from before the agent gateway"
           },
           "access": {
             "type": "string",
@@ -8880,6 +8974,7 @@
               "project.member_removed",
               "secret.set",
               "secret.deleted",
+              "secret.delivered",
               "project.setup_saved",
               "subscription.changed",
               "subscription.status_changed",
@@ -8898,7 +8993,13 @@
               "cloud.runner_token_created",
               "cloud.runner_token_revoked",
               "cloud.bootstrap_token_reused",
-              "cloud.placement_changed"
+              "cloud.placement_changed",
+              "cloud_session.steered",
+              "room.member_added",
+              "room.member_removed",
+              "room.role_changed",
+              "room.ownership_offered",
+              "room.ownership_accepted"
             ],
             "description": "Stable and dotted"
           },
@@ -9338,6 +9439,10 @@
             "type": "string",
             "description": "Available referral and promotional credit, excluding the welcome free start."
           },
+          "planCancelable": {
+            "type": "boolean",
+            "description": "True when the owner can cancel this Stripe plan at the period's end in Nexus (`POST /v1/billing/plan/change` with `plan: \"free\"`) and undo it (`DELETE`). Absent otherwise."
+          },
           "additionalPaymentMethod": {
             "oneOf": [
               {
@@ -9498,6 +9603,37 @@
               }
             ],
             "description": "A change for the period's end; null without one."
+          },
+          "discount": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/PlanDiscount"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The discount on the plan, from a promotion code at Checkout or a team discount; null without one. Gateway reads it from Stripe."
+          },
+          "discountError": {
+            "type": "object",
+            "required": [
+              "code",
+              "message"
+            ],
+            "properties": {
+              "code": {
+                "type": "string",
+                "enum": [
+                  "stripe_error",
+                  "stripe_timeout"
+                ]
+              },
+              "message": {
+                "type": "string"
+              }
+            },
+            "description": "Why Gateway could not read the discount from Stripe this time; discount is then null. Absent when it read it."
           }
         },
         "required": [
@@ -9778,6 +9914,18 @@
               null
             ],
             "description": "The plan chosen for after `endsAt`; null before a choice. An organization that makes none moves to Free."
+          },
+          "choiceInterval": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "enum": [
+              "month",
+              "year",
+              null
+            ],
+            "description": "How often a paid choice bills; null for no choice and for Free. A paid choice saved without one bills every month. Absent from an older Gateway."
           }
         }
       },
@@ -10689,9 +10837,78 @@
           "agentSessionAudit": {
             "type": "boolean",
             "description": "Coding agent sessions write agent_session.started and agent_session.ended audit events. An older Gateway leaves it out: off."
+          },
+          "bots": {
+            "type": "boolean",
+            "description": "Bots: `/v1/bots` and `/v1/policies/bots`, `nexus bots` and the bot tools. Sent only when on; left out, off."
           }
         },
         "description": "The products a Gateway can turn off. Clients hide what is off."
+      },
+      "InvitationSeats": {
+        "type": "object",
+        "description": "On a dry run of an organization whose seats have a limit: the seats the invitations need. A pending invitation or pending team membership holds a seat, so `available` is `free` less `pending`.",
+        "required": [
+          "limit",
+          "free",
+          "pending",
+          "available",
+          "needed",
+          "canBuy",
+          "perSeatUsd",
+          "amountDueUsd",
+          "interval"
+        ],
+        "properties": {
+          "limit": {
+            "type": "integer"
+          },
+          "free": {
+            "type": "integer",
+            "description": "The limit less the members who hold a seat."
+          },
+          "pending": {
+            "type": "integer",
+            "description": "People invited or pending in a team who are not members yet, each email once."
+          },
+          "available": {
+            "type": "integer",
+            "description": "max(0, free - pending): the seats new invitations may take."
+          },
+          "needed": {
+            "type": "integer",
+            "description": "The seats to buy before these invitations can be sent; 0 sends as before."
+          },
+          "canBuy": {
+            "type": "boolean",
+            "description": "The seats come from a Stripe plan that is not ending, outside a contract. A partner-code grant cannot buy."
+          },
+          "perSeatUsd": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The plan's recurring price of one seat for `interval`, a decimal string; null when `canBuy` is false."
+          },
+          "amountDueUsd": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The prorated amount due now for `needed` more seats, a decimal string; null when `canBuy` is false."
+          },
+          "interval": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "enum": [
+              "month",
+              "year",
+              null
+            ]
+          }
+        }
       },
       "InvitationsResponse": {
         "type": "object",
@@ -10753,6 +10970,13 @@
             "additionalProperties": {
               "type": "integer"
             }
+          },
+          "seats": {
+            "$ref": "#/components/schemas/InvitationSeats"
+          },
+          "seatsAdded": {
+            "type": "integer",
+            "description": "The seats this send bought (`addSeats: true`); 0 when it bought none."
           }
         },
         "required": [
@@ -10761,7 +10985,8 @@
           "checkedClerk",
           "toSend",
           "results",
-          "counts"
+          "counts",
+          "seatsAdded"
         ]
       },
       "Member": {
@@ -10874,15 +11099,18 @@
                 "enum": [
                   "effort",
                   "budget",
-                  "none"
+                  "none",
+                  "always_on"
                 ],
-                "description": "How a call steers it: an effort level (`efforts`), a token budget (Anthropic extended thinking, `budget_tokens`), or not at all (the model does not reason)"
+                "description": "How the model reasons. `effort` takes an effort level and `budget` takes a token budget. `none` means the model does not reason. `always_on` means it always reasons and accepts no reasoning controls."
               },
               "efforts": {
                 "type": "array",
                 "items": {
                   "type": "string",
                   "enum": [
+                    "none",
+                    "minimal",
                     "low",
                     "medium",
                     "high",
@@ -10890,7 +11118,7 @@
                     "max"
                   ]
                 },
-                "description": "The values the provider's effort setting takes (Anthropic `output_config.effort`, OpenAI `reasoning.effort`), lowest first; empty unless `mode` is `effort`"
+                "description": "The values the provider's effort setting takes (Anthropic `output_config.effort`, OpenAI `reasoning.effort`), lowest first; empty unless `mode` is `effort`. `none` asks for the least reasoning, and it turns reasoning off only where `can_disable` is true. A model with `mode` `none` does not reason at all"
               },
               "default_effort": {
                 "type": [
@@ -10909,6 +11137,8 @@
                   "null"
                 ],
                 "enum": [
+                  "none",
+                  "minimal",
                   "low",
                   "medium",
                   "high",
@@ -11902,6 +12132,12 @@
               "cloudIdleMinutes": {
                 "type": "integer"
               },
+              "cloudEgress": {
+                "type": [
+                  "object",
+                  "null"
+                ]
+              },
               "webSessionViewer": {
                 "type": "boolean"
               },
@@ -12064,6 +12300,32 @@
             "maximum": 240,
             "description": "Minutes a cloud machine's agent stays idle before the machine sleeps, keeping its disk. 5 by default, and always 5 in a personal organization; owners and admins of a team organization set 5 to 240"
           },
+          "cloudEgress": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "required": [
+              "mode",
+              "hosts"
+            ],
+            "properties": {
+              "mode": {
+                "type": "string",
+                "enum": [
+                  "open",
+                  "allow"
+                ]
+              },
+              "hosts": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "The organization's own egress setting for its cloud machines, or null while it follows the Gateway's the Gateway's own egress setting. allow holds the organization's machines to the allow list (the Gateway's own host, the git hosts and the package registries, then its own hosts) even while the Gateway is open; open clears only the organization's half, since the two sides are ORed and an organization cannot loosen what the Gateway holds. Always null in a personal organization"
+          },
           "webSessionViewer": {
             "type": "boolean",
             "description": "Whether Nexus UI in a browser opens the organization's synced sessions. True by default. Off, Nexus UI's credential (its session token or its server's secret) gets 403 web_session_viewer_off for sealed events, key copies and a new device"
@@ -12071,6 +12333,13 @@
           "personalConnectors": {
             "type": "boolean",
             "description": "Whether members' personal accounts (their own Gmail, Drive, Figma…) serve them and their own agents in this organization. True by default, and always true in a personal organization. Off, a member's own connection to a personal account's connector does not serve here; it still serves in their other organizations"
+          },
+          "personalLocks": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PersonalLock"
+            },
+            "description": "The personal settings an owner or admin locks for every member, each with who locked it. Absent when nothing is locked. PUT /v1/orgs/settings does not change it: PUT and DELETE /v1/orgs/settings/personal-locks/{setting} do"
           }
         },
         "description": "The organization's settings (owners and admins change them; PUT takes any subset, null resets a setting to its default; audited as org.settings_changed). Web search is on until an owner or admin sets webSearch.engine to off."
@@ -12872,6 +13141,124 @@
           "atLimit",
           "overspendsPrevented"
         ]
+      },
+      "PersonalLock": {
+        "type": "object",
+        "required": [
+          "setting",
+          "lockedBy"
+        ],
+        "properties": {
+          "setting": {
+            "type": "string",
+            "enum": [
+              "singleSignOn",
+              "directoryName",
+              "localSessions",
+              "crashReports",
+              "apiKeyExpiry",
+              "personalMemory"
+            ],
+            "description": "The locked personal setting"
+          },
+          "value": {
+            "type": "boolean",
+            "description": "For an on/off setting, the locked value. Absent when the lock names no value. While personalMemory is locked and value is not true, Gateway refuses writes to a person's agent memory with 403 memory_locked"
+          },
+          "lockedBy": {
+            "type": "object",
+            "required": [
+              "userId",
+              "name"
+            ],
+            "properties": {
+              "userId": {
+                "type": "string"
+              },
+              "name": {
+                "type": "string",
+                "description": "The person's name now, or \"An admin\" when they have none or are gone"
+              }
+            },
+            "description": "The owner or admin who set the lock"
+          }
+        },
+        "description": "One locked personal setting",
+        "examples": [
+          {
+            "setting": "personalMemory",
+            "value": false,
+            "lockedBy": {
+              "userId": "u_ana",
+              "name": "Ana Souza"
+            }
+          }
+        ]
+      },
+      "PlanDiscount": {
+        "type": "object",
+        "description": "A discount on a plan: a percent or an amount off each invoice, until endsAt",
+        "required": [
+          "percentOff",
+          "amountOff",
+          "currency",
+          "endsAt",
+          "code",
+          "name"
+        ],
+        "properties": {
+          "percentOff": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "description": "Percent off, such as 20; null for an amount off"
+          },
+          "amountOff": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "pattern": "^[0-9]+\\.[0-9]{2}$",
+            "description": "Amount off each invoice, a decimal string in currency; null for a percent off",
+            "examples": [
+              "5.00"
+            ]
+          },
+          "currency": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The lowercase ISO currency of amountOff, such as usd; null for a percent off"
+          },
+          "endsAt": {
+            "oneOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "When the discount ends; null for a discount that lasts forever"
+          },
+          "code": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The promotion code that the customer typed at Checkout; null for a coupon that staff or Nexus set"
+          },
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The coupon's name in Stripe"
+          }
+        }
       },
       "PolicyRuleRef": {
         "type": "object",
@@ -14710,7 +15097,7 @@
               },
               "overspendPrevented": {
                 "type": "object",
-                "description": "The refused calls a spend limit stopped in the period, and what they asked to hold (`amountMicros` of the record's `overspendPrevented`, not what they would have cost), in all and by the level whose limit refused them. A refusal at a level other than these four counts nowhere. Zeros, not `null`, when no limit stopped a call. It equals the spend file's rows with an `overspendLevel` over the same days.",
+                "description": "The refused calls a spend limit stopped in the period, and what they asked to hold (`amountMicros` of the record's `overspendPrevented`, not what they would have cost), in all and by the level whose limit refused them. With `product`, only that product's refusals. A refusal at a level other than these four counts nowhere. Zeros, not `null`, when no limit stopped a call. It equals the spend file's rows with an `overspendLevel` over the same days.",
                 "properties": {
                   "calls": {
                     "type": "integer"
@@ -15023,6 +15410,10 @@
           "depth": {
             "type": "integer",
             "description": "Rollups: the depth shown, from the top level."
+          },
+          "product": {
+            "type": "string",
+            "description": "The `product` filter the report covers, as sent. Absent without one."
           },
           "under": {
             "type": "object",
