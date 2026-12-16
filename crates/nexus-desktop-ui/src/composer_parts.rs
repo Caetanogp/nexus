@@ -1,6 +1,7 @@
 //! The composer's drawing pieces: its box, ring, shadow and tray, the one-line and classic layouts, and the attach, send,
 //! queue and stop buttons. The app's composer (`workspace/composer.rs`) builds the box from them. They hold no state.
 
+use std::cell::Cell;
 use std::rc::Rc;
 
 use gpui_kit::assets::IconName as Lucide;
@@ -253,6 +254,10 @@ pub fn classic_toolbar() -> Div {
 /// What a composer lays out around its text, outside the session page.
 pub struct ComposerBody {
     pub textarea: Textarea,
+    /// The text is empty: a stacked box goes back to one line.
+    pub empty: bool,
+    /// Whether the one-line box has stacked ([`line_stacks`]). The composer keeps it from frame to frame.
+    pub stacked: Rc<Cell<bool>>,
     pub attach: Option<AnyElement>,
     /// The classic toolbar's chips, after attach. A minimal composer has them in the strip under its box.
     pub chips: Option<AnyElement>,
@@ -261,19 +266,45 @@ pub struct ComposerBody {
 }
 
 /// The rows of a composer's box that hold its text: one line with attach, the text and the tools (`minimal`), or the
-/// text over a toolbar (Settings › Appearance › Minimal composer off).
+/// text over a toolbar (Settings › Appearance › Minimal composer off). The one line stacks once its text wraps, as the
+/// session's ([`line_stacks`]).
 pub fn composer_body(minimal: bool, body: ComposerBody) -> Vec<AnyElement> {
     if minimal {
-        return vec![
-            composer_line()
-                .children(
-                    body.attach
-                        .map(|attach| div().flex_none().pb(px(LINE_TOOL_LIFT)).child(attach)),
-                )
-                .child(composer_line_input(body.textarea))
-                .child(composer_line_tools().children(body.tools))
-                .into_any_element(),
-        ];
+        let stacked = line_stacks(body.stacked.get(), body.empty, 0.);
+        body.stacked.set(stacked);
+        let attach = body.attach.map(|attach| {
+            div()
+                .flex_none()
+                .when(!stacked, |slot| slot.pb(px(LINE_TOOL_LIFT)))
+                .child(attach)
+        });
+        let tools = composer_line_tools().children(body.tools);
+        if stacked {
+            let row = composer_stack_row()
+                .children(attach)
+                .child(div().flex_1())
+                .child(tools.pb_0());
+            let stack = composer_stack().child(composer_stack_input(body.textarea)).child(row);
+            return vec![stack.into_any_element()];
+        }
+        // The text's height says when it wraps: the box stacks from the next frame.
+        let (empty, stacks) = (body.empty, body.stacked);
+        let measure = canvas(
+            move |bounds, window, cx| {
+                if line_stacks(false, empty, f32::from(bounds.size.height)) {
+                    stacks.set(true);
+                    window.defer(cx, |window, _| window.refresh());
+                }
+            },
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .size_full();
+        let line = composer_line()
+            .children(attach)
+            .child(composer_line_input(body.textarea).relative().child(measure))
+            .child(tools);
+        return vec![line.into_any_element()];
     }
     vec![
         classic_input(body.textarea).into_any_element(),

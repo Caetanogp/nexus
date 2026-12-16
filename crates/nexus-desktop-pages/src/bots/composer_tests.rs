@@ -20,6 +20,40 @@ fn the_box_is_the_session_composer_in_its_column(cx: &mut TestAppContext) {
     assert!(surface.size.width <= px(STANDARD_PX));
 }
 
+/// The one-line box stacks once its text wraps, as the session's, and is one line again once the text is gone.
+#[gpui_kit::test]
+fn the_box_stacks_once_its_text_wraps(cx: &mut TestAppContext) {
+    crate::paths::set_minimal_composer_in_memory(true);
+    let (page, _, cx) = open(cx, bot(None), vec![]);
+    cx.simulate_input("triage");
+    draw(cx);
+    assert!(
+        cx.debug_bounds("composer-line").is_some(),
+        "one line of text keeps the line"
+    );
+
+    cx.simulate_input(&" today's issues".repeat(20));
+    draw(cx);
+    assert!(
+        cx.debug_bounds("composer-line").is_none(),
+        "wrapped text leaves the line"
+    );
+    let input = cx.debug_bounds("composer-input").expect("the text");
+    let row = cx.debug_bounds("composer-stacked-row").expect("the buttons' row");
+    assert!(row.top() >= input.bottom(), "the buttons sit under the text");
+
+    page.update_in(cx, |page, window, cx| {
+        let input = page.composer.as_ref().expect("the box").input.clone();
+        input.update(cx, |input, cx| input.set_value("", window, cx));
+        cx.notify();
+    });
+    draw(cx);
+    assert!(
+        cx.debug_bounds("composer-line").is_some(),
+        "empty, it is one line again"
+    );
+}
+
 #[gpui_kit::test]
 fn enter_sends_and_the_box_empties_once_the_message_landed(cx: &mut TestAppContext) {
     let (page, gateway, cx) = open(cx, bot(None), vec![]);

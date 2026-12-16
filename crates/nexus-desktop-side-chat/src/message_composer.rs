@@ -378,6 +378,8 @@ impl SideChat {
                     .bordered(false)
                     .on_paste(paste),
             ),
+            empty: self.input.read(cx).value().trim().is_empty(),
+            stacked: self.stacked.clone(),
             attach: Some(self.render_attach(p, cx).into_any_element()),
             chips: (!minimal).then(|| self.render_chips(p, cx).into_any_element()),
             tools,
