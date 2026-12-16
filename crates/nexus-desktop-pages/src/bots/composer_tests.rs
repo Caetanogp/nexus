@@ -16,6 +16,7 @@ fn the_box_is_the_session_composer_in_its_column(cx: &mut TestAppContext) {
     assert_eq!(dock.size.width, px(STANDARD_PX + GUTTERS));
     assert_eq!(column.size.width, dock.size.width);
     assert_eq!(dock.center().x, px(700.));
+    assert_eq!(column.center().x, dock.center().x, "the chat sits over its composer");
     assert!(surface.size.width <= px(STANDARD_PX));
 }
 

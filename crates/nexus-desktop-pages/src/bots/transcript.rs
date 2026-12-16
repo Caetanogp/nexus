@@ -205,21 +205,25 @@ impl BotPage {
             .mx_auto()
             .px(px(GUTTERS / 2.))
             .when(ix == 0, |column| column.pt(px(28.)));
-        if let Some((place, _)) = self
+        let place = self
             .transcript
             .list
             .row(ix)
             .filter(|_| ix < self.transcript.chat.blocks.len())
-        {
-            let place = place.clone();
-            let row = transcript::item(self, ix, &place, p, cx);
-            let foot = self.foot_at(ix, cx).map(|foot| self.render_foot(foot, p, cx));
-            return column.child(row).children(foot).into_any_element();
-        }
-        column
-            .children(self.render_working(p, cx))
-            .child(div().h(self.dock_height.room() + px(20.)).flex_none())
-            .into_any_element()
+            .map(|(place, _)| place.clone());
+        let column = match place {
+            Some(place) => {
+                let row = transcript::item(self, ix, &place, p, cx);
+                let foot = self.foot_at(ix, cx).map(|foot| self.render_foot(foot, p, cx));
+                column.child(row).children(foot)
+            }
+            None => column
+                .children(self.render_working(p, cx))
+                .child(div().h(self.dock_height.room() + px(20.)).flex_none()),
+        };
+        // The list lays each item out as a root, where auto margins do nothing: the column centres in a full-width
+        // parent, as the session's rows do.
+        div().w_full().child(column).into_any_element()
     }
 
     /// The foot of the run whose last row is `ix`.
