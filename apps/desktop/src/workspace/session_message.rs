@@ -192,6 +192,8 @@ impl Workspace {
         let group = format!("session-result-{seq}-{child}");
         let id = |part| SharedString::from(format!("{group}-{part}"));
         let shown = matches!(&self.view, View::Code(view) if view.hovered_result == Some((seq, child)));
+        let pageable = (result.availability == nexus_workbench::session_results::ResultAvailability::Pageable)
+            .then(|| result.clone());
         // Open fades in and out on the same motion as a single message's actions.
         let head = fold_head(group.clone(), Some(open), palette)
             .child(status_mark(result.status, palette))
@@ -218,7 +220,22 @@ impl Workspace {
                     cx.notify();
                 }
             }))
-            .on_click(cx.listener(move |this, _, _, cx| this.toggle_message(ix, seq, Some(child), cx)));
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.toggle_message(ix, seq, Some(child), cx);
+                if let Some(result) = &pageable
+                    && matches!(&this.view, View::Code(view) if view.messages_turned.contains(&(seq, Some(child))))
+                {
+                    super::session_result_body::opened(
+                        this,
+                        nexus_desktop_code_view::result_bodies::Place::Frame {
+                            message: seq,
+                            index: child,
+                        },
+                        result.clone(),
+                        cx,
+                    );
+                }
+            }));
         let preview = (!open).then(|| {
             rail(palette)
                 .child(
@@ -232,7 +249,17 @@ impl Workspace {
         let full = open.then(|| {
             rail(palette)
                 .pt(px(4.))
-                .child(session_message_body::render(id("body"), &result.text, palette))
+                .child(super::session_result_body::render(
+                    self,
+                    nexus_desktop_code_view::result_bodies::Place::Frame {
+                        message: seq,
+                        index: child,
+                    },
+                    id("body"),
+                    result,
+                    palette,
+                    cx,
+                ))
                 .into_any_element()
         });
         v_flex()
@@ -297,8 +324,20 @@ impl Workspace {
     /// Open or fold message `seq` (list row `ix`), or its batch's child `child`.
     fn toggle_message(&mut self, ix: usize, seq: i64, child: Option<usize>, cx: &mut Context<Self>) {
         if let View::Code(view) = &mut self.view {
-            if !view.messages_turned.remove(&(seq, child)) {
+            let removed = view.messages_turned.remove(&(seq, child));
+            if !removed {
                 view.messages_turned.insert((seq, child));
+            }
+            match child {
+                Some(index) if removed => view
+                    .result_bodies
+                    .close(&nexus_desktop_code_view::result_bodies::Place::Frame { message: seq, index }),
+                None if !removed => {
+                    view.messages_turned
+                        .retain(|(message, child)| *message != seq || child.is_none());
+                    view.result_bodies.close_batch(seq);
+                }
+                _ => {}
             }
             view.list.remeasure_items(ix..ix + 1);
             cx.notify();

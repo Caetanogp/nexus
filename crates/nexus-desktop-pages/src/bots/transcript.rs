@@ -389,11 +389,14 @@ impl BotPage {
             let (id, label) = match act {
                 Act::TakeBack => ("bot-run-take-back", "Take back"),
                 Act::SendAgain => ("bot-run-send-again", "Send again"),
+                Act::SwitchAccount => ("bot-run-switch-account", "Switch account"),
+                Act::Connect => ("bot-run-connect", "Connect"),
+                Act::UsePlan => ("bot-run-use-plan", "Use Claude plan"),
             };
             let target = run.to_string();
             ghost_button(SharedString::from(format!("{id}-{run}")), label, p)
                 .debug_selector(move || id.into())
-                .on_click(cx.listener(move |this, _, _, cx| this.act(act, &target, cx)))
+                .on_click(cx.listener(move |this, _, window, cx| this.act(act, &target, window, cx)))
         });
         h_flex()
             .debug_selector(|| "bot-run-note".into())
@@ -419,10 +422,22 @@ impl BotPage {
         match act {
             Act::TakeBack => bots.takes_back() && !bots.taking_back(run),
             Act::SendAgain => self.composing(cx).ready,
+            Act::SwitchAccount | Act::Connect => true,
+            // Only where the strip lets the person pick the plan.
+            Act::UsePlan => bots
+                .bot(&self.id)
+                .and_then(|bot| self.pay_strip(bot, cx))
+                .is_some_and(|strip| strip.locked.is_none()),
         }
     }
 
-    fn act(&mut self, act: Act, run: &str, cx: &mut Context<Self>) {
+    fn act(&mut self, act: Act, run: &str, window: &mut Window, cx: &mut Context<Self>) {
+        match act {
+            Act::SwitchAccount => return self.open_accounts(cx),
+            Act::Connect => return self.open_page(crate::PageId::Cloud, window, cx),
+            Act::UsePlan => return self.use_plan(cx),
+            Act::TakeBack | Act::SendAgain => {}
+        }
         let id = self.id.clone();
         self.bots.update(cx, |bots, cx| match act {
             Act::TakeBack => bots.take_back(&id, run, false, cx),
@@ -438,6 +453,7 @@ impl BotPage {
                     let _ = bots.send(&id, &text, cx);
                 }
             }
+            Act::SwitchAccount | Act::Connect | Act::UsePlan => {}
         });
     }
 

@@ -45,6 +45,8 @@ pub(crate) const UPLOAD_GAP: Duration = Duration::from_secs(10);
 const KEY_REFRESH_INTERVAL: Duration = Duration::from_secs(15);
 pub(crate) const MAX_IDLE_THREADS: usize = 2;
 
+mod approval;
+pub use approval::ApprovalKeys;
 pub mod approver;
 pub(crate) mod archive;
 mod contract;

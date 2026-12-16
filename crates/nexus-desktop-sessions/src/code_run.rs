@@ -397,6 +397,7 @@ where
 
 mod active_secrets;
 pub mod app_hooks;
+mod mcp_setup;
 mod projects;
 pub mod secret_request;
 mod service_handoff;
@@ -678,6 +679,10 @@ impl CodeRunner {
     pub fn source_guard(&self) -> crate::services::browser_calls::Guard {
         source_guard(&self.host)
     }
+
+    pub(crate) fn result_revision(&self, thread: &str, seq: i64) -> crate::services::browser_calls::Guard {
+        self.host.result_revisions.watch("", thread, seq)
+    }
     /// Stable locator for presentation; no runner address or credential.
     pub fn store_source(&self) -> (PathBuf, String) {
         (self.host.data.clone(), self.host.scope())
@@ -762,6 +767,7 @@ impl CodeRunner {
             })),
             scope: Arc::new(RwLock::new(SessionScope::from(scope))),
             source_generation: std::sync::atomic::AtomicU64::new(0),
+            result_revisions: Default::default(),
             data: data.clone(),
             prices: Arc::default(),
             agent_models: Arc::default(),
@@ -769,6 +775,7 @@ impl CodeRunner {
             titles: Mutex::default(),
             agents: crate::notify::AgentNames::default(),
             app: OnceLock::new(),
+            mcp_setup: Default::default(),
             sync: Arc::default(),
         });
         let home = home();
@@ -957,6 +964,7 @@ impl CodeRunner {
             })),
             scope: Arc::new(RwLock::new(SessionScope::from(scope))),
             source_generation: std::sync::atomic::AtomicU64::new(0),
+            result_revisions: Default::default(),
             data: data.clone(),
             prices: Arc::default(),
             agent_models: Arc::default(),
@@ -964,6 +972,7 @@ impl CodeRunner {
             titles: Mutex::default(),
             agents: crate::notify::AgentNames::default(),
             app: OnceLock::new(),
+            mcp_setup: Default::default(),
             sync: Arc::default(),
         });
         let mut local = local(&host)?;
@@ -1133,6 +1142,7 @@ impl CodeRunner {
     /// The person signed out: the service stops with its agents, which ran on the sign-in that is gone. The next
     /// sign-in starts it again.
     pub fn signed_out(&self) {
+        self.host.mcp_setup.clear();
         if self.host.local_providers_opt_in.enabled() {
             if self.host.launch_client().1 {
                 self.retire_service_after_sign_out();
@@ -1178,6 +1188,26 @@ impl CodeRunner {
             // `renew`, not `retry_unavailable`: a ready backend holds the old key, and its device is revoked or expired.
             host.sync.renew();
             hand_sign_in(&api, &host, &runtime);
+        })
+    }
+
+    /// What Settings › Devices calls before it approves a device: this computer's session keys sealed for it
+    /// (`Workbench::approval_keys`), on the runner's runtime. The page sends them in the approval.
+    #[allow(clippy::type_complexity)]
+    pub fn approval_keys(
+        &self,
+    ) -> std::rc::Rc<
+        dyn Fn(
+            nexus_workbench::session_sync::ApprovalDevice,
+        ) -> std::pin::Pin<
+            Box<dyn std::future::Future<Output = Option<nexus_workbench::session_sync::ApprovalKeys>> + Send>,
+        >,
+    > {
+        let (api, runtime) = (self.api.clone(), self.runtime.clone());
+        std::rc::Rc::new(move |device| {
+            let workbench = api.workbench().clone();
+            let sealed = runtime.spawn(async move { workbench.approval_keys(device).await });
+            Box::pin(async move { sealed.await.ok().flatten() })
         })
     }
 
@@ -1345,6 +1375,7 @@ impl CodeRunner {
     }
 
     fn apply_scope(&self, scope: &str) {
+        self.host.mcp_setup.leave_other_scope(scope);
         if let Ok(mut current) = self.host.scope.write()
             && current.as_str() != scope
         {
@@ -1525,6 +1556,7 @@ impl CodeRunner {
     /// Files over one piece go up in pieces first (`attachments::sendable_files`). Messages to one session leave in
     /// the order they were sent (`outbox`); one that fails comes back as [`CodeEvent::Unsent`].
     pub fn send(&self, thread_id: String, text: String, attachments: crate::attachments::Draft, queued: bool) {
+        let authority = self.host.mcp_setup.authority();
         let mut place = crate::outbox::join(&thread_id);
         let (api, events) = (self.api.clone(), self.host.events());
         self.runtime.spawn(async move {
@@ -1532,7 +1564,8 @@ impl CodeRunner {
             let sent = async {
                 let files = upload(&api, &thread_id, &attachments).await?;
                 let images = crate::attachments::session_images(&attachments);
-                api.send_files_as(&thread_id, &text, images, files, queued).await
+                let send = api.send_files_as(&thread_id, &text, images, files, queued);
+                nexus_workbench::app_actions::mcp::with_desktop_input(authority, send).await
             };
             let event = match sent.await {
                 Ok(()) => CodeEvent::Changed,
@@ -1733,7 +1766,30 @@ impl CodeRunner {
 
     /// Rewrite a queued message before the agent reads it.
     pub fn queue_edit(&self, thread_id: String, seq: i64, text: String) {
-        self.run(move |api| async move { api.queue_edit(thread_id, seq, text).await.map(|()| None) });
+        let authority = self.host.mcp_setup.authority();
+        self.run(move |api| async move {
+            nexus_workbench::app_actions::mcp::with_desktop_input(authority, api.queue_edit(thread_id, seq, text))
+                .await
+                .map(|()| None)
+        });
+    }
+
+    pub(crate) fn queue_edit_attached(
+        &self,
+        thread_id: String,
+        seq: i64,
+        text: String,
+        images: Vec<nexus_workbench::event::Image>,
+        files: Vec<nexus_workbench::attachments::FileInput>,
+    ) -> Answer<()> {
+        let authority = self.host.mcp_setup.authority();
+        self.ask(move |api| async move {
+            nexus_workbench::app_actions::mcp::with_desktop_input(
+                authority,
+                api.queue_edit_attached(thread_id, seq, text, images, files),
+            )
+            .await
+        })
     }
 
     /// Move a queued message just before the queued message `before`, or last when `before` is None.
@@ -1883,6 +1939,7 @@ impl CodeRunner {
 
     /// Make a session and send its first message, for draft view `draft`: its answer names that view.
     pub fn create(&self, draft: String, mut new: NewSession) {
+        let authority = self.host.mcp_setup.authority();
         // Over the service, a new worktree's branch takes the person's prefix.
         let prefix = self.api.remote().and_then(|_| (self.settings)().branch_prefix);
         let guarded = self.host.local_providers_opt_in.enabled();
@@ -1917,33 +1974,32 @@ impl CodeRunner {
                 } else {
                     vec![]
                 };
-                let thread = api
-                    .thread_create_at_scope(
-                        CreateArgs {
-                            request_id: (!files.is_empty()).then_some(request),
-                            project_id: new.project_id,
-                            agent: new.agent.as_str().to_string(),
-                            model: new.model,
-                            permission_mode: new.permission_mode,
-                            effort: new.effort.map(|effort| effort.as_str().to_string()),
-                            via: new.via.as_str().to_string(),
-                            provider: new.provider.clone(),
-                            images: crate::attachments::session_images(&new.attachments),
-                            text: new.text,
-                            files,
-                            worktree: (new.provider.is_none() && new.worktree).then(|| WorktreeArgs {
-                                review: new.review,
-                                base: new.base,
-                                ..WorktreeArgs::default()
-                            }),
-                            orchestration: None,
-                            name: None,
-                        },
-                        prefix,
-                        guarded.then_some(&source),
-                        guarded.then_some(&current as &(dyn Fn() -> bool + Send + Sync)),
-                    )
-                    .await?;
+                let create = api.thread_create_at_scope(
+                    CreateArgs {
+                        request_id: (!files.is_empty()).then_some(request),
+                        project_id: new.project_id,
+                        agent: new.agent.as_str().to_string(),
+                        model: new.model,
+                        permission_mode: new.permission_mode,
+                        effort: new.effort.map(|effort| effort.as_str().to_string()),
+                        via: new.via.as_str().to_string(),
+                        provider: new.provider.clone(),
+                        images: crate::attachments::session_images(&new.attachments),
+                        text: new.text,
+                        files,
+                        worktree: (new.provider.is_none() && new.worktree).then(|| WorktreeArgs {
+                            review: new.review,
+                            base: new.base,
+                            ..WorktreeArgs::default()
+                        }),
+                        orchestration: None,
+                        name: None,
+                    },
+                    prefix,
+                    guarded.then_some(&source),
+                    guarded.then_some(&current as &(dyn Fn() -> bool + Send + Sync)),
+                );
+                let thread = nexus_workbench::app_actions::mcp::with_desktop_input(authority, create).await?;
                 Ok::<_, String>(thread.id)
             }
             .await;
@@ -2198,6 +2254,7 @@ pub struct GpuiHost {
     scope: Arc<RwLock<SessionScope>>,
     /// Advances on every actual source change, so A → B → A cannot revive old local owners.
     source_generation: std::sync::atomic::AtomicU64,
+    result_revisions: crate::result_revisions::Revisions,
     /// Where Codex's catalog is written.
     data: PathBuf,
     prices: Arc<RwLock<Catalog>>,
@@ -2213,6 +2270,7 @@ pub struct GpuiHost {
     agents: crate::notify::AgentNames,
     /// The built-in server's socket: each run gets a credential for it at launch, which ends with the run.
     app: OnceLock<Arc<AppSocket>>,
+    mcp_setup: mcp_setup::Slot,
     /// Session sync's backend for the current sign-in.
     sync: Arc<session_sync::Slot>,
 }
@@ -2439,6 +2497,12 @@ fn with_saved_owner(
 }
 
 impl Host for GpuiHost {
+    fn mcp_setup(&self) -> Option<Arc<dyn nexus_workbench::app_actions::mcp::Store>> {
+        self.mcp_setup
+            .current()
+            .map(|owner| owner as Arc<dyn nexus_workbench::app_actions::mcp::Store>)
+    }
+
     /// This app's own windows (`windows/agent.rs`).
     fn window(
         &self,
@@ -2993,6 +3057,7 @@ impl Host for GpuiHost {
                 return;
             }
             Emit::Event(stored) => {
+                self.result_revisions.event("", stored);
                 crate::stream::event(&stored.thread_id, &stored.event);
             }
             // The store did not change; the open views show the plan book's news on their next tick.
@@ -3029,6 +3094,7 @@ fn fixture_host(client: crate::backend::SessionClient) -> GpuiHost {
         })),
         scope: Arc::default(),
         source_generation: std::sync::atomic::AtomicU64::new(0),
+        result_revisions: Default::default(),
         data: PathBuf::new(),
         prices: Arc::default(),
         agent_models: Arc::default(),
@@ -3036,6 +3102,7 @@ fn fixture_host(client: crate::backend::SessionClient) -> GpuiHost {
         titles: Mutex::default(),
         agents: Default::default(),
         app: OnceLock::new(),
+        mcp_setup: Default::default(),
         sync: Arc::default(),
     }
 }
@@ -3260,6 +3327,9 @@ impl nexus_remote::machine::Sink for ServiceSink {
 
     fn status(&self, status: &nexus_remote::machine::Status) {
         use nexus_remote::machine::Status;
+        if !matches!(status, Status::Connected { .. }) {
+            self.host.result_revisions.disconnected("");
+        }
         let changed = {
             let mut shown = self.status.lock().unwrap_or_else(|error| error.into_inner());
             update_presented_service_status(&mut shown, status)

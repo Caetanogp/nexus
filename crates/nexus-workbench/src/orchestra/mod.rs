@@ -47,6 +47,14 @@ pub(crate) fn logged_app_tool(name: &str) -> Option<&str> {
     }
 }
 
+/// Whether Claude Code's approval names a Nexus terminal tool that can execute commands.
+pub(crate) fn claude_terminal_operation(tool: &str) -> Option<&str> {
+    tool.strip_prefix("mcp__")
+        .and_then(|qualified| qualified.split_once("__"))
+        .filter(|(server, name)| *server == SERVER && crate::terminal::EXECUTION_TOOLS.contains(name))
+        .and_then(|(_, name)| name.strip_prefix("terminal_"))
+}
+
 /// The variable that carries the run's token to the agent. Never in its arguments.
 pub const TOKEN_VAR: &str = nexus_credentials::loopback_grant::ORCHESTRA_ENV;
 /// The variable that carries the run's send token ([`Grant::send_token`]): in the agent's environment and in each
@@ -198,10 +206,10 @@ pub(crate) fn definitions(
 /// Include loopback in both proxy exclusions so the credential reaches the app directly.
 /// Claude Code and Codex pre-approve every crew tool but [`tools::ASKS`], which the person approves each call.
 pub fn inject(spawn: &mut Spawn, agent: SessionAgent, grant: &Grant, port: u16) -> Option<Value> {
-    inject_tools(spawn, harness(agent).app_tools(), grant, port)
+    inject_tools(spawn, agent, harness(agent).app_tools(), grant, port)
 }
 
-fn inject_tools(spawn: &mut Spawn, tools: AppTools, grant: &Grant, port: u16) -> Option<Value> {
+fn inject_tools(spawn: &mut Spawn, agent: SessionAgent, tools: AppTools, grant: &Grant, port: u16) -> Option<Value> {
     let url = format!("http://127.0.0.1:{port}/mcp/{}", grant.agent_id);
     let timeout = TOOL_TIMEOUT.as_secs();
     let entry = match tools {
@@ -227,6 +235,9 @@ fn inject_tools(spawn: &mut Spawn, tools: AppTools, grant: &Grant, port: u16) ->
                 allowed.extend(
                     crate::terminal::NAMES
                         .iter()
+                        .filter(|name| {
+                            agent != SessionAgent::Claude || !crate::terminal::EXECUTION_TOOLS.contains(name)
+                        })
                         .map(|name| format!("mcp__{SERVER}__{name}")),
                 );
             }
@@ -542,7 +553,7 @@ impl Workbench {
             grant.choice_identity = self.inner.host.session_choice_identity();
             grant.clone()
         };
-        let server = inject_tools(spawn, tools, &grant, port);
+        let server = inject_tools(spawn, summary.agent, tools, &grant, port);
         self.inner
             .host
             .remember_app_tool_credential(summary.agent, &grant.token);
@@ -993,13 +1004,43 @@ mod terminal_routing_tests {
                 claude.args.iter().any(|arg| arg == "--disallowedTools=Bash,KillShell"),
                 terminal
             );
-            assert_eq!(
-                claude
-                    .args
-                    .iter()
-                    .any(|arg| arg.contains("mcp__nexus_app__terminal_run")),
-                terminal
-            );
+            let allowed = claude
+                .args
+                .iter()
+                .find_map(|arg| arg.strip_prefix("--allowedTools="))
+                .expect("terminal tool allow-list");
+            let terminal_grants: Vec<_> = allowed
+                .split(',')
+                .filter(|name| name.starts_with("mcp__nexus_app__terminal_"))
+                .collect();
+            let expected = [
+                "mcp__nexus_app__terminal_read",
+                "mcp__nexus_app__terminal_request_user",
+                "mcp__nexus_app__terminal_list",
+                "mcp__nexus_app__terminal_interrupt",
+                "mcp__nexus_app__terminal_stop",
+            ];
+            assert_eq!(terminal_grants, if terminal { &expected[..] } else { &[] });
+            let mut nexus = Spawn {
+                program: "nexus".into(),
+                args: vec!["__agent".into()],
+                env: HashMap::new(),
+                cwd: PathBuf::from("/tmp"),
+            };
+            inject(&mut nexus, SessionAgent::Nexus, &grant, 1234);
+            let nexus_allowed = nexus
+                .args
+                .iter()
+                .find_map(|arg| arg.strip_prefix("--allowedTools="))
+                .expect("terminal tool allow-list");
+            for name in crate::terminal::NAMES {
+                assert_eq!(
+                    nexus_allowed
+                        .split(',')
+                        .any(|tool| tool == format!("mcp__{SERVER}__{name}")),
+                    terminal
+                );
+            }
             let mut codex = Spawn {
                 program: "codex".into(),
                 args: vec!["app-server".into()],

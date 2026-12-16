@@ -199,6 +199,8 @@ pub struct Ctx {
     pub email: String,
     /// Settings › Cloud's "Start a session": New session with Cloud picked.
     pub new_cloud_session: Rc<dyn Fn(&mut Window, &mut App)>,
+    /// Settings › Cloud's Codex "Use Team API instead": Codex sessions run on Team API, and New session opens on Cloud.
+    pub codex_team_api: Rc<dyn Fn(&mut Window, &mut App)>,
     /// The sidebar's presence poll as it stands now, for Settings › Members.
     pub team: Rc<dyn Fn(&App) -> members_presence::Team>,
     /// Open a teammate's shared sessions, by user id.
@@ -236,7 +238,19 @@ pub struct CodeAccess {
     /// Settings › Devices made or replaced the device key: session sync takes it up
     /// (`CodeRunner::device_key_changed`). None without a runner.
     pub device_key_changed: Option<Rc<dyn Fn()>>,
+    /// Settings › Devices' approval: this computer's session keys sealed for the device it approves
+    /// (`CodeRunner::approval_keys`). None without a runner.
+    pub approval_keys: Option<ApprovalKeysFn>,
 }
+
+/// [`CodeAccess::approval_keys`].
+pub type ApprovalKeysFn = Rc<
+    dyn Fn(
+        nexus_workbench::session_sync::ApprovalDevice,
+    ) -> std::pin::Pin<
+        Box<dyn std::future::Future<Output = Option<nexus_workbench::session_sync::ApprovalKeys>> + Send>,
+    >,
+>;
 
 impl Ctx {
     /// Open a Nexus UI page of the organization (`/app/<org>/<path>`) in the browser: for what is not drawn here.

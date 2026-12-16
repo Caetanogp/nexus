@@ -8,6 +8,7 @@
 
 mod accounts;
 mod checklist;
+mod cloud_card;
 mod computer_setup;
 mod opencode_reads;
 mod plans_off;

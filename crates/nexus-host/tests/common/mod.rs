@@ -121,7 +121,8 @@ impl Machine for TestMachine {
     }
 
     fn switch_refusal(&self, target: &nexus_workbench::agent_switch::AgentSwitch) -> Option<String> {
-        self.cloud.as_ref()?.switch_refusal(target)
+        // No home: no agent has signed in on this fixture machine itself.
+        self.cloud.as_ref()?.switch_refusal(target, &Default::default())
     }
 }
 

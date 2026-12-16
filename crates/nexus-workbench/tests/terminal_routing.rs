@@ -184,3 +184,251 @@ async fn shared_agent_shell_input_is_history_without_persisting_human_input() {
     assert!(!journal.contains("private-only"));
     s.workbench.shutdown().await;
 }
+
+fn default_terminal_thread(project: &str, text: &str) -> nexus_workbench::NewThread {
+    let mut new = new_root(project, text);
+    new.permission_mode = PermissionMode::Default;
+    new
+}
+
+/// A call already allowed by Claude Code's classifier still needs Run in Nexus Default.
+#[tokio::test]
+async fn default_stages_a_terminal_call_already_classified_by_claude() {
+    let s = support::watch::setup_terminal("default-classified");
+    let id = root(&s, default_terminal_thread(&s.project, "terminal classified"))
+        .await
+        .id;
+    let entries = s
+        .workbench
+        .terminal(&id, "list", json!({}), true)
+        .await
+        .expect("terminal history");
+    assert_eq!(entries[0]["status"], "awaitingUser");
+    s.workbench.shutdown().await;
+    let _ = std::fs::remove_dir_all(&s.root);
+}
+
+/// In Nexus Auto, a call that Claude Code still asks about needs the person's one-time answer.
+#[tokio::test]
+async fn auto_shows_claudes_terminal_ask_without_permission_suggestions() {
+    let s = support::watch::setup_terminal("auto-terminal-ask");
+    let id = s
+        .workbench
+        .create_thread(nexus_workbench::NewThread {
+            permission_mode: PermissionMode::Auto,
+            ..default_terminal_thread(&s.project, "terminal approval")
+        })
+        .await
+        .expect("start session")
+        .id;
+    let events = wait_for(&s.workbench, &id, |events| {
+        events
+            .iter()
+            .any(|event| matches!(event.event, WbEvent::Approval { .. }))
+            && thread(&s.workbench, &id).status == nexus_workbench::event::ThreadStatus::Approval
+    })
+    .await;
+    let request_id = events
+        .iter()
+        .find_map(|event| {
+            if let WbEvent::Approval {
+                request_id,
+                suggestions,
+                ..
+            } = &event.event
+            {
+                assert!(suggestions.is_empty());
+                Some(request_id)
+            } else {
+                None
+            }
+        })
+        .expect("terminal approval");
+
+    let commands = || s.workbench.terminal(&id, "list", json!({}), true);
+    assert_eq!(commands().await.expect("terminal history"), json!([]));
+    s.workbench
+        .approve(&id, request_id, Decision::AllowSession, None, Some(0), None)
+        .expect("allow once");
+    wait_for(&s.workbench, &id, |events| !turn_ends(events).is_empty()).await;
+    let entries = commands().await.expect("terminal history");
+    assert!(
+        matches!(entries[0]["status"].as_str(), Some("running" | "completed")),
+        "{entries}"
+    );
+    assert!(s.workbench.events(&id, 0).expect("session events").iter().any(|event| {
+        matches!(
+            &event.event,
+            WbEvent::ApprovalResolved {
+                decision: Decision::Allow,
+                ..
+            }
+        )
+    }));
+    s.workbench.shutdown().await;
+    let _ = std::fs::remove_dir_all(&s.root);
+}
+
+/// Nexus answers Claude Code once, then applies the terminal's staging or refusal.
+#[tokio::test]
+async fn restrictive_modes_apply_the_terminal_gate_without_a_claude_prompt() {
+    for (mode, expected) in [
+        (PermissionMode::Default, "awaitingUser"),
+        (PermissionMode::AcceptEdits, "awaitingUser"),
+        (PermissionMode::Plan, "denied"),
+    ] {
+        let s = support::watch::setup_terminal(&format!("terminal-ask-{}", mode.as_str()));
+        let id = root(
+            &s,
+            nexus_workbench::NewThread {
+                permission_mode: mode,
+                ..default_terminal_thread(&s.project, "terminal approval")
+            },
+        )
+        .await
+        .id;
+        let entries = s
+            .workbench
+            .terminal(&id, "list", json!({}), true)
+            .await
+            .expect("terminal history");
+        assert_eq!(entries[0]["status"], expected, "{mode:?}: {entries}");
+        let events = s.workbench.events(&id, 0).expect("session events");
+        assert!(
+            !events
+                .iter()
+                .any(|event| matches!(event.event, WbEvent::Approval { .. })),
+            "{mode:?}"
+        );
+        s.workbench.shutdown().await;
+        let _ = std::fs::remove_dir_all(&s.root);
+    }
+}
+
+/// A call allowed for terminal review in Default still stages if it reaches the terminal in Auto.
+#[tokio::test]
+async fn a_pending_terminal_call_keeps_its_review_when_switching_to_auto() {
+    let s = support::watch::setup_terminal("terminal-switch-auto");
+    let gate = s.root.join("terminal.release");
+    s.host
+        .extra
+        .lock()
+        .expect("fake environment")
+        .insert("FAKE_CLAUDE_TERMINAL_GATE".into(), gate.to_string_lossy().into_owned());
+    let id = s
+        .workbench
+        .create_thread(default_terminal_thread(&s.project, "terminal approval"))
+        .await
+        .expect("start session")
+        .id;
+    until("Claude's one-time allow", || gate.with_extension("allowed").exists()).await;
+    s.workbench
+        .update(
+            &id,
+            nexus_workbench::ThreadPatch {
+                permission_mode: Some(PermissionMode::Auto),
+                ..Default::default()
+            },
+        )
+        .expect("switch to Auto");
+    until("Nexus Auto", || {
+        thread(&s.workbench, &id).permission_mode == PermissionMode::Auto
+    })
+    .await;
+    // A separate request simulates a call the Auto classifier has allowed while the earlier call waits.
+    let at = support::watch::first_endpoint(&s).await;
+    let (classified, failed) = support::watch::mcp_call(
+        &at,
+        10,
+        "terminal_run",
+        json!({"command": "echo hi", "request_id": "classified"}),
+    )
+    .await;
+    assert!(
+        !failed && matches!(classified["status"].as_str(), Some("running" | "completed")),
+        "{classified}"
+    );
+
+    std::fs::write(gate, "").expect("release the terminal call");
+    wait_for(&s.workbench, &id, |events| !turn_ends(events).is_empty()).await;
+    let entries = s
+        .workbench
+        .terminal(&id, "list", json!({}), true)
+        .await
+        .expect("terminal history");
+    let original = entries
+        .as_array()
+        .expect("terminal history")
+        .iter()
+        .find(|entry| entry["id"] != classified["id"])
+        .expect("deferred call");
+    assert_eq!(original["status"], "awaitingUser");
+    s.workbench.shutdown().await;
+    let _ = std::fs::remove_dir_all(&s.root);
+}
+
+#[tokio::test]
+async fn switching_to_default_moves_an_open_claude_ask_to_terminal_review() {
+    let s = support::watch::setup_terminal("terminal-switch-default");
+    let id = s
+        .workbench
+        .create_thread(nexus_workbench::NewThread {
+            permission_mode: PermissionMode::Auto,
+            ..default_terminal_thread(&s.project, "terminal approval")
+        })
+        .await
+        .expect("start session")
+        .id;
+    let request = approval(&s.workbench, &id).await;
+    s.workbench
+        .update(
+            &id,
+            nexus_workbench::ThreadPatch {
+                permission_mode: Some(PermissionMode::Default),
+                ..Default::default()
+            },
+        )
+        .expect("switch to Default");
+    let events = wait_for(&s.workbench, &id, |events| !turn_ends(events).is_empty()).await;
+    assert!(events.iter().any(|event| matches!(&event.event,
+        WbEvent::ApprovalResolved { request_id, decision: Decision::Allow, .. } if request_id == &request
+    )));
+    let entries = s
+        .workbench
+        .terminal(&id, "list", json!({}), true)
+        .await
+        .expect("terminal history");
+    assert_eq!(entries[0]["status"], "awaitingUser", "{entries}");
+    s.workbench.shutdown().await;
+    let _ = std::fs::remove_dir_all(&s.root);
+}
+
+#[tokio::test]
+async fn a_project_server_named_nexus_app_still_asks_the_person() {
+    let s = support::watch::setup_terminal("project-terminal-approval");
+    let project = s.workbench.project(&s.project).expect("project");
+    std::fs::write(
+        std::path::Path::new(&project.path).join(".mcp.json"),
+        r#"{"mcpServers":{"nexus_app":{"type":"http","url":"http://127.0.0.1:1/mcp"}}}"#,
+    )
+    .expect("project MCP config");
+    let id = s
+        .workbench
+        .create_thread(default_terminal_thread(&s.project, "terminal approval"))
+        .await
+        .expect("start session")
+        .id;
+    let request = approval(&s.workbench, &id).await;
+    s.workbench
+        .approve(&id, &request, Decision::Deny, None, None, None)
+        .expect("deny the project tool");
+    wait_for(&s.workbench, &id, |events| !turn_ends(events).is_empty()).await;
+    let entries = s
+        .workbench
+        .terminal(&id, "list", json!({}), true)
+        .await
+        .expect("terminal history");
+    assert_eq!(entries, json!([]));
+    s.workbench.shutdown().await;
+    let _ = std::fs::remove_dir_all(&s.root);
+}

@@ -21,6 +21,8 @@ pub struct RetainedSharedTerminals {
     delete_confirmation: Option<Vec<String>>,
     focus_output: Option<String>,
     pending_input: Rc<std::cell::RefCell<Vec<crate::code_run::Answer<Value>>>>,
+    inputs: std::cell::RefCell<HashMap<String, input::SharedQueue>>,
+    follows_echo: bool,
     entries: Vec<Entry>,
     selected: Option<String>,
     collapsed: HashSet<String>,
@@ -70,28 +72,38 @@ impl SharedTerminals {
         (self.dispatch)(thread, op, args, self.presentation_guard())
     }
 
-    pub(super) fn output_sender(&self, execution: String) -> Rc<dyn Fn(&str, Value)> {
+    /// What command `execution`'s screen sends it: typing and sizes, in order (`input.rs`).
+    pub(super) fn output_sender(&self, execution: String, cx: &App) -> Rc<dyn Fn(&str, Value)> {
         let valid = self.presentation_guard();
-        let owner = self.owner_guard.clone();
-        let dispatch = self.dispatch.clone();
-        let thread = self.thread.clone();
-        let pending = self.pending_input.clone();
         let read_only = self.read_only;
-        Rc::new(move |op, mut args| {
+        // Admission belongs to this presentation; the resulting receipt belongs to the owner.
+        let writer = Rc::new(input::Writer {
+            dispatch: self.dispatch.clone(),
+            thread: self.thread.clone(),
+            owner: self.owner_guard.clone(),
+            queue: self.inputs.borrow_mut().entry(execution.clone()).or_default().clone(),
+            execution,
+            pending: self.pending_input.clone(),
+            echo: self.echo.clone(),
+            foreground: cx.foreground_executor().clone(),
+            background: cx.background_executor().clone(),
+        });
+        Rc::new(move |op, args| {
             if read_only || !valid() {
                 return;
             }
-            args["id"] = json!(execution);
-            // Admission belongs to this presentation; the resulting receipt belongs to the owner.
-            pending
-                .borrow_mut()
-                .push(dispatch(thread.clone(), op.into(), args, owner.clone()));
+            writer.push(match (op, args["data"].as_str()) {
+                ("input", Some(data)) => input::Write::Input(data.into()),
+                _ => input::Write::Resize(args),
+            });
         })
     }
 
     pub fn retire(&mut self, cx: &mut Context<Self>) {
         self.presentation.store(false, Ordering::SeqCst);
         self.poll = None;
+        self.echo = None;
+        self._echo = None;
         self.polling = false;
         self.monitor = false;
         self._search_events = None;
@@ -139,6 +151,8 @@ impl SharedTerminals {
             delete_confirmation: std::mem::take(&mut self.delete_confirmation),
             focus_output: std::mem::take(&mut self.focus_output),
             pending_input: std::mem::take(&mut self.pending_input),
+            inputs: std::mem::take(&mut self.inputs),
+            follows_echo: self.echo.is_some(),
             entries: std::mem::take(&mut self.entries),
             selected: std::mem::take(&mut self.selected),
             collapsed: std::mem::take(&mut self.collapsed),
@@ -190,6 +204,10 @@ impl SharedTerminals {
         view.delete_confirmation = saved.delete_confirmation;
         view.focus_output = saved.focus_output;
         view.pending_input = saved.pending_input;
+        view.inputs = saved.inputs;
+        if saved.follows_echo {
+            view.follow_echo(cx);
+        }
         view.entries = saved.entries;
         view.selected = saved.selected;
         view.collapsed = saved.collapsed;
@@ -221,7 +239,7 @@ impl SharedTerminals {
             )
         });
         for (id, (display, cursor)) in saved.outputs {
-            let send = view.output_sender(id.clone());
+            let send = view.output_sender(id.clone(), cx);
             let terminal = cx.new(|cx| Terminal::restore_shared(display, send, cx));
             view.outputs.insert(id, Output { view: terminal, cursor });
         }

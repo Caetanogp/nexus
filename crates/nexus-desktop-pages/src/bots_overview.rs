@@ -312,7 +312,7 @@ impl Render for BotSchedules {
         };
         v_flex()
             .w_full()
-            .max_w(px(620.))
+            .max_w(px(COLUMN))
             .gap(px(6.))
             .child(head)
             .children(body)
@@ -340,6 +340,16 @@ impl BotPage {
                 schedules
             }
         };
+        // Who pays, as under the chat's message box: the same chips and menus.
+        let pays = self.render_pay_strip(bot, palette, cx).map(|strip| {
+            h_flex()
+                .debug_selector(|| "bot-overview-pays".into())
+                .w_full()
+                .max_w(px(COLUMN))
+                .gap(px(12.))
+                .child(div().text_size(px(13.)).text_color(palette.muted).child("Who pays"))
+                .child(div().flex_1().child(strip))
+        });
         v_flex()
             .id("bot-overview")
             .size_full()
@@ -349,7 +359,11 @@ impl BotPage {
             .pb(px(32.))
             .gap(px(24.))
             .child(self.render_intro(bot, None, palette))
+            .children(pays)
             .child(schedules)
             .into_any_element()
     }
 }
+
+/// The Overview's column: Who pays and When it runs.
+const COLUMN: f32 = 620.;

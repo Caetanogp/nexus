@@ -1,9 +1,12 @@
-//! Settings › Cloud, as the Nexus app's `cloud-settings.tsx`: the two sign-ins every new cloud session's machine gets
-//! from this computer, as a checklist (Claude: a setup token pasted, and more accounts a session can move to; GitHub: the person's GitHub connector, this
-//! computer's own `gh` sign-in, or GitHub's device code on a running machine), and one line counting the person's cloud
-//! sessions, running and asleep.
+//! Settings › Cloud, as the Nexus app's `cloud-settings.tsx`: the sign-ins every new cloud session's machine gets
+//! from this computer, as a checklist, and one line counting the person's cloud sessions, running and asleep.
+//!
+//! Claude needs nothing here (page `pag_XCayg1FnmUri`, board A3): each Claude account gets its cloud approval when it
+//! is added under Agents and plans, or when a cloud session first starts on it. The step only says which accounts work
+//! on Cloud, with a way to manage them. GitHub: the person's GitHub connector, this computer's own `gh` sign-in, or
+//! GitHub's device code on a running machine.
 //! Nexus holds the provider account, so there is no provider key and no machine to make here: a machine starts with
-//! its session. Once both steps are done, a line says so with a way to start a session. When this Nexus offers no
+//! its session. Once GitHub is set up, a line says so with a way to start a session. When this Nexus offers no
 //! cloud machines to the person, one line says why instead.
 //!
 //! Every step goes through the cloud machines (`nexus_desktop_sessions::cloud`, `nexus_cloud::desktop`), so a token is kept for the
@@ -12,12 +15,11 @@
 //! session's machine and its state.
 
 use futures::StreamExt as _;
-use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use nexus_credentials::person_github::KEYCHAIN_ACCOUNT as GITHUB_ACCOUNT;
-use nexus_credentials::plan_sign_in::{ANTHROPIC_ACCOUNT as CLAUDE_ACCOUNT, looks_like_setup_token};
+use nexus_credentials::plan_sign_in::ANTHROPIC_ACCOUNT as CLAUDE_ACCOUNT;
 use nexus_desktop_core::settings::Settings;
 
 use super::desktop_app::{off_thread, read_only_note};
@@ -49,34 +51,8 @@ impl Global for CloudAccountSaved {}
 /// The GitHub step's Settings anchor, for a setup line that opens it (`Fix::open_at`).
 pub const GITHUB_ANCHOR: &str = "cloud-github";
 
-pub fn build(ctx: Ctx, window: &mut Window, cx: &mut App) -> Option<AnyView> {
-    let view = cx.new(|cx| {
-        let token = cx.new(|cx| InputState::new(window, cx).masked(true).placeholder("sk-ant-oat01-…"));
-        let subscription = cx.subscribe_in(
-            &token,
-            window,
-            |this: &mut CloudPage, input, event: &InputEvent, window, cx| match event {
-                InputEvent::PressEnter { .. } => this.save_claude(window, cx),
-                InputEvent::Change => {
-                    this.typed = input.read(cx).value().to_string();
-                    cx.notify();
-                }
-                _ => {}
-            },
-        );
-        let extra_label = cx.new(|cx| InputState::new(window, cx).placeholder("Name, such as Work"));
-        let extra_token = cx.new(|cx| InputState::new(window, cx).masked(true).placeholder("sk-ant-oat01-…"));
-        let extra_typed = [&extra_label, &extra_token].map(|input| {
-            cx.subscribe_in(
-                input,
-                window,
-                |this: &mut CloudPage, _, event: &InputEvent, window, cx| match event {
-                    InputEvent::PressEnter { .. } => this.add_account(window, cx),
-                    InputEvent::Change => cx.notify(),
-                    _ => {}
-                },
-            )
-        });
+pub fn build(ctx: Ctx, _window: &mut Window, cx: &mut App) -> Option<AnyView> {
+    let view = cx.new(|cx: &mut Context<CloudPage>| {
         // The cloud machines as they change, and a GitHub code on its way.
         let changes = cx.spawn(async move |this, cx| {
             let mut changes = crate::machines::get().subscribe();
@@ -95,20 +71,12 @@ pub fn build(ctx: Ctx, window: &mut Window, cx: &mut App) -> Option<AnyView> {
             account: None,
             saved: Setup::default(),
             machines: crate::machines::get().cloud(),
-            token,
-            typed: String::new(),
-            replacing: false,
-            extra_label,
-            extra_token,
-            adding: false,
             confirm: None,
             busy: None,
             error: None,
             error_at: ErrorAt::Page,
             code: None,
             signing_on: None,
-            _subscription: subscription,
-            _extra_typed: extra_typed,
             _changes: changes,
         };
         page.load(cx);
@@ -146,12 +114,11 @@ impl Setup {
     }
 }
 
-/// Which sign-in a Remove is for.
+/// Which sign-in a Remove is for. A Claude account's cloud approval is removed from its menu under Agents and plans.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Secret {
-    Claude,
-    /// One more Claude account, by its id.
-    Extra(String),
+    /// A Claude token pasted here before approvals came with accounts, by its id: no account's menu has it.
+    Pasted(String),
     Github,
 }
 
@@ -162,16 +129,6 @@ struct CloudPage {
     /// The setup as the Nexus app saved it, while it runs the cloud machines.
     saved: Setup,
     machines: Vec<CloudView>,
-    /// The Claude setup token as pasted; never read back.
-    token: Entity<InputState>,
-    typed: String,
-    /// The Claude step's form is open over a saved token.
-    replacing: bool,
-    /// One more Claude account: its name, and its setup token as pasted, never read back.
-    extra_label: Entity<InputState>,
-    extra_token: Entity<InputState>,
-    /// The form for it is open.
-    adding: bool,
     /// The sign-in whose Remove was pressed once.
     confirm: Option<Secret>,
     /// The action on its way: `save`, `remove`, `local` or `code`.
@@ -185,8 +142,6 @@ struct CloudPage {
     signing_on: Option<String>,
     /// The switch that copies the person's own instructions and skills to the machines.
     personal: Entity<super::cloud_personal::CloudPersonal>,
-    _subscription: Subscription,
-    _extra_typed: [Subscription; 2],
     _changes: Task<()>,
 }
 
@@ -381,11 +336,7 @@ impl CloudPage {
             this.busy = None;
             this.confirm = None;
             match done {
-                Ok(account) => {
-                    this.account_arrived(Ok(account), cx);
-                    this.replacing = false;
-                    this.adding = false;
-                }
+                Ok(account) => this.account_arrived(Ok(account), cx),
                 Err(error) => {
                     this.error = Some(error.into());
                     this.error_at = ErrorAt::of(what);
@@ -393,45 +344,6 @@ impl CloudPage {
             }
         });
         cx.notify();
-    }
-
-    fn save_claude(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let token = self.typed.trim().to_string();
-        if !looks_like_setup_token(&token) {
-            return;
-        }
-        self.token.update(cx, |state, cx| state.set_value("", window, cx));
-        self.typed.clear();
-        self.act(
-            "save",
-            move |cloud| Box::pin(async move { cloud.claude_set(&token) }),
-            cx,
-        );
-    }
-
-    /// The name and token typed for one more account, when both can be saved.
-    fn typed_account(&self, cx: &App) -> Option<(String, String)> {
-        let label = self.extra_label.read(cx).value().trim().to_string();
-        let token = self.extra_token.read(cx).value().trim().to_string();
-        (!label.is_empty() && looks_like_setup_token(&token)).then_some((label, token))
-    }
-
-    fn add_account(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some((label, token)) = self.typed_account(cx).filter(|_| self.busy.is_none()) else {
-            return;
-        };
-        self.clear_account_form(window, cx);
-        self.act(
-            "add",
-            move |cloud| Box::pin(async move { cloud.claude_account_add(&label, &token) }),
-            cx,
-        );
-    }
-
-    fn clear_account_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        for input in [&self.extra_label, &self.extra_token] {
-            input.update(cx, |state, cx| state.set_value("", window, cx));
-        }
     }
 
     fn remove(&mut self, secret: Secret, cx: &mut Context<Self>) {
@@ -445,8 +357,7 @@ impl CloudPage {
             move |cloud| {
                 Box::pin(async move {
                     match secret {
-                        Secret::Claude => cloud.claude_clear(),
-                        Secret::Extra(id) => cloud.claude_account_remove(&id),
+                        Secret::Pasted(id) => cloud.claude_account_remove(&id),
                         Secret::Github => cloud.github_clear(),
                     }
                 })
@@ -505,11 +416,10 @@ impl CloudPage {
     }
 
     fn remove_button(&self, secret: Secret, palette: Palette, cx: &mut Context<Self>) -> AnyElement {
-        let id = SharedString::from(match &secret {
-            Secret::Claude => "cloud-claude-remove".to_string(),
-            Secret::Extra(id) => format!("cloud-claude-remove-{id}"),
-            Secret::Github => "cloud-github-remove".to_string(),
-        });
+        let id: SharedString = match &secret {
+            Secret::Pasted(id) => format!("cloud-claude-remove-{id}").into(),
+            Secret::Github => "cloud-github-remove".into(),
+        };
         if self.busy.is_some() {
             return ui::disabled_button(id, "Remove", palette).into_any_element();
         }
@@ -587,156 +497,60 @@ impl CloudPage {
             )
     }
 
+    /// Claude (board A3): which accounts work on Cloud, and a way to manage them. Nothing to do here: an account gets
+    /// its cloud approval when it is added, or when a cloud session first starts on it.
     fn render_claude(&self, account: &CloudAccount, palette: Palette, cx: &mut Context<Self>) -> Div {
-        let claude = &account.claude;
         let now = now_ms();
-        let valid = looks_like_setup_token(&self.typed);
-        let save = if valid && self.busy.is_none() {
-            ui::primary_button(
-                "cloud-claude-save",
-                if self.busy == Some("save") { "Saving…" } else { "Save" },
-                palette,
-            )
-            .on_click(cx.listener(|this, _, window, cx| this.save_claude(window, cx)))
-            .into_any_element()
-        } else {
-            ui::disabled_button("cloud-claude-save", "Save", palette).into_any_element()
-        };
-        let form = v_flex()
-            .gap(px(8.))
-            .pl(px(32.))
-            .pt(px(8.))
-            .child(ui::note("Run this in a terminal, then paste what it prints:", palette))
-            .child(Self::command("claude setup-token", palette))
-            .child(
-                h_flex()
-                    .gap(px(8.))
-                    .child(ui::input_box(&self.token, palette).font_family(ui::MONO))
-                    .child(save),
-            )
-            .when(!self.typed.trim().is_empty() && !valid, |form| {
-                form.child(ui::note(
-                    "That isn't a setup token. It starts with sk-ant-oat.",
-                    palette,
-                ))
-            })
-            .child(ui::note(
-                "Kept in this computer's keychain and on your cloud machines only. Nexus never sees it.",
-                palette,
-            ));
-        if !claude.connected {
-            return v_flex()
-                .child(Self::step(
-                    1,
-                    false,
-                    "Claude",
-                    "Claude sessions on Cloud run on your own Claude plan.".into(),
-                    div().into_any_element(),
-                    palette,
-                ))
-                .child(form);
-        }
-        let mut summary = format!("Your Claude plan, token {}", claude.hint.clone().unwrap_or_default());
-        if let Some(at) = claude.saved_at {
-            summary.push_str(&format!(" · saved {}", short_date(at, now)));
-        }
-        let warning = words::token_warning(claude.saved_at, now);
-        let actions = h_flex()
-            .gap(px(6.))
-            .child(
-                self.button(
-                    "cloud-claude-replace",
-                    if self.replacing { "Cancel" } else { "Replace" },
-                    false,
-                    palette,
-                )
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.replacing = !this.replacing;
-                    cx.notify();
-                })),
-            )
-            .child(self.remove_button(Secret::Claude, palette, cx));
+        let manage = self
+            .button("cloud-claude-manage", "Manage accounts", false, palette)
+            .on_click(cx.listener(|this, _, window, cx| {
+                let navigate = this.ctx.navigate.clone();
+                navigate(super::PageId::Agents, window, cx);
+            }));
         v_flex()
             .child(Self::step(
                 1,
                 true,
                 "Claude",
-                summary,
-                actions.into_any_element(),
+                claude_summary(&claude_names(account)),
+                manage.into_any_element(),
                 palette,
             ))
-            .children(warning.map(|warning| div().pl(px(32.)).child(ui::error_line(warning, palette))))
-            .when(self.replacing, |step| step.child(form))
-            .child(self.render_more_accounts(account, palette, cx))
+            .children(
+                account
+                    .claude_accounts
+                    .iter()
+                    .filter(|extra| extra.local.is_none())
+                    .map(|extra| {
+                        h_flex()
+                            .pl(px(32.))
+                            .pt(px(8.))
+                            .gap(px(12.))
+                            .justify_between()
+                            .child(ui::note(format!("{}, added here by hand", extra.label), palette))
+                            .child(self.remove_button(Secret::Pasted(extra.id.clone()), palette, cx))
+                    }),
+            )
+            .children(
+                expiring(account, now)
+                    .into_iter()
+                    .map(|line| div().pl(px(32.)).child(ui::error_line(line, palette))),
+            )
     }
 
-    /// The other Claude accounts a cloud session can fork onto or switch to, and the form for one more.
-    fn render_more_accounts(&self, account: &CloudAccount, palette: Palette, cx: &mut Context<Self>) -> Div {
-        let now = now_ms();
-        let rows: Vec<Div> = account
-            .claude_accounts
-            .iter()
-            .map(|extra| {
-                let detail = format!("Token {} · saved {}", extra.hint, short_date(extra.saved_at, now));
-                ui::row(palette)
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w(px(0.))
-                            .child(ui::two_lines(extra.label.clone(), detail, palette)),
-                    )
-                    .child(self.remove_button(Secret::Extra(extra.id.clone()), palette, cx))
-            })
-            .collect();
-        let toggle = self
-            .button(
-                "cloud-claude-add",
-                if self.adding {
-                    "Cancel"
-                } else {
-                    "Add another Claude account"
-                },
-                false,
-                palette,
-            )
-            .when(self.busy.is_none(), |button| {
-                button.on_click(cx.listener(|this, _, window, cx| {
-                    this.adding = !this.adding;
-                    this.clear_account_form(window, cx);
-                    cx.notify();
-                }))
-            });
-        let save = match self.typed_account(cx).filter(|_| self.busy.is_none()) {
-            Some(_) => ui::primary_button("cloud-claude-add-save", "Save", palette)
-                .on_click(cx.listener(|this, _, window, cx| this.add_account(window, cx)))
-                .into_any_element(),
-            None => ui::disabled_button("cloud-claude-add-save", "Save", palette).into_any_element(),
-        };
-        let form = v_flex()
-            .gap(px(8.))
-            .child(ui::note(
-                "Sign in to the other account when this command opens the browser, then paste what it prints:",
-                palette,
-            ))
-            .child(Self::command("claude setup-token", palette))
-            .child(
-                h_flex()
-                    .gap(px(8.))
-                    .child(ui::input_box(&self.extra_label, palette))
-                    .child(ui::input_box(&self.extra_token, palette).font_family(ui::MONO))
-                    .child(save),
-            )
-            .child(ui::note(
-                "Kept in this computer's keychain. It goes to a cloud machine only when you pick it for a session there.",
-                palette,
-            ));
-        v_flex()
-            .pl(px(32.))
-            .pt(px(8.))
-            .gap(px(8.))
-            .children(rows)
-            .when(self.adding, |more| more.child(form))
-            .child(h_flex().child(toggle))
+    /// Codex needs nothing set up here: each new machine signs in to the person's ChatGPT plan with a code.
+    fn render_codex(&self, palette: Palette) -> Div {
+        let team_api = self.ctx.codex_team_api.clone();
+        let action = ui::button("cloud-codex-team-api", "Use Team API instead", palette)
+            .on_click(move |_, window, cx| team_api(window, cx));
+        Self::step(
+            3,
+            true,
+            "Codex",
+            "Your ChatGPT plan. Each new cloud machine shows a code to sign in once.".into(),
+            action.into_any_element(),
+            palette,
+        )
     }
 
     fn render_github(&self, account: &CloudAccount, palette: Palette, cx: &mut Context<Self>) -> Div {
@@ -907,6 +721,54 @@ impl CloudPage {
     }
 }
 
+/// The default approval's name: it is the one for the agent's own Claude Code login.
+const OWN_LOGIN: &str = "your Claude Code login";
+
+/// The Claude accounts that work on Cloud, by name: the agent's own login first, then each extra approval.
+fn claude_names(account: &CloudAccount) -> Vec<String> {
+    let own = account.claude.connected.then(|| OWN_LOGIN.to_string());
+    own.into_iter()
+        .chain(account.claude_accounts.iter().map(|extra| extra.label.clone()))
+        .collect()
+}
+
+/// The Claude step's line (board A3).
+fn claude_summary(names: &[String]) -> String {
+    match names {
+        [] => "Allowed when you add an account or start a cloud session.".into(),
+        [one] => format!("1 account works on Cloud: {one}."),
+        many => format!("{} accounts work on Cloud: {}.", many.len(), many.join(", ")),
+    }
+}
+
+/// A line for each approval close to its end, so the person allows it again before a session stops on it.
+fn expiring(account: &CloudAccount, now: i64) -> Vec<String> {
+    let own = account
+        .claude
+        .saved_at
+        .filter(|_| account.claude.connected)
+        .map(|at| (OWN_LOGIN.to_string(), at));
+    own.into_iter()
+        .chain(
+            account
+                .claude_accounts
+                .iter()
+                .map(|extra| (extra.label.clone(), extra.saved_at)),
+        )
+        .filter_map(|(name, at)| {
+            let left = words::approval_days_left(at, now)?;
+            Some(if left > 0 {
+                format!(
+                    "The cloud approval for {name} ends in {left} day{}. Allow it on Cloud again in its menu.",
+                    if left == 1 { "" } else { "s" }
+                )
+            } else {
+                format!("The cloud approval for {name} ended. Allow it on Cloud again in its menu.")
+            })
+        })
+        .collect()
+}
+
 fn start_button(palette: Palette, enabled: bool) -> Stateful<Div> {
     if enabled {
         ui::primary_button("cloud-start", "Start a session", palette)
@@ -936,8 +798,9 @@ impl Render for CloudPage {
                 (Some(_), Some(blocker)) => page = page.child(self.render_blocked(&blocker, palette, cx)),
                 (Some(Err(_)), None) => {}
                 (Some(Ok(account)), None) => {
-                    let done = usize::from(account.claude.connected) + usize::from(account.github.connected);
-                    if done == 2 {
+                    // Claude is allowed per account as it is added or first used, so only GitHub is left to do.
+                    let ready = account.github.connected;
+                    if ready {
                         let start = self.ctx.new_cloud_session.clone();
                         page = page.child(
                             h_flex()
@@ -958,9 +821,7 @@ impl Render for CloudPage {
                             h_flex()
                                 .justify_between()
                                 .child(ui::section_head("Set up", palette))
-                                .when(done < 2, |head| {
-                                    head.child(ui::note(format!("{done} of 2 done"), palette))
-                                }),
+                                .when(!ready, |head| head.child(ui::note("GitHub left", palette))),
                         )
                         .child(self.render_claude(&account, palette, cx))
                         // The project menu's "GitHub isn't connected" opens here (`GITHUB_ANCHOR`).
@@ -968,11 +829,7 @@ impl Render for CloudPage {
                             let step = self.render_github(&account, palette, cx);
                             self.ctx.settings_fields.field(GITHUB_ANCHOR, step, None, cx)
                         })
-                        .child(div().pt(px(12.)).child(ui::note(
-                            "Codex needs nothing here: on Cloud it runs on Team API. Your ChatGPT sign-in stays on \
-                             this computer.",
-                            palette,
-                        )))
+                        .child(self.render_codex(palette))
                         .child(ui::section_head("Your agent setup", palette))
                         .child(self.personal.clone());
                 }
@@ -1032,6 +889,66 @@ mod tests {
         assert_eq!(setup.github.as_deref(), Some("octo"));
         // A hint whose secret left the keychain is not shown.
         assert_eq!(Setup::read(&settings, false, true).claude, None);
+    }
+
+    fn cloud_account(own: bool, extras: &[(&str, i64)]) -> CloudAccount {
+        CloudAccount {
+            availability: nexus_cloud::desktop::CloudAvailability {
+                available: true,
+                reason: None,
+            },
+            claude: nexus_cloud::desktop::ClaudeAccount {
+                connected: own,
+                hint: own.then(|| "sk-ant-oat…0123".into()),
+                saved_at: own.then_some(0),
+            },
+            claude_accounts: extras
+                .iter()
+                .map(|(label, at)| nexus_desktop_core::settings::CloudClaudeAccount {
+                    id: format!("c_{at}"),
+                    label: (*label).into(),
+                    hint: "sk-ant-oat…9999".into(),
+                    saved_at: *at,
+                    local: Some("a_1".into()),
+                })
+                .collect(),
+            github: nexus_cloud::desktop::GithubAccount {
+                connected: false,
+                user: None,
+                saved_at: None,
+                via: None,
+            },
+        }
+    }
+
+    #[test]
+    fn the_claude_step_names_the_accounts_that_work_on_cloud() {
+        let none = cloud_account(false, &[]);
+        assert_eq!(
+            claude_summary(&claude_names(&none)),
+            "Allowed when you add an account or start a cloud session."
+        );
+        let both = cloud_account(true, &[("Work", 5)]);
+        assert_eq!(
+            claude_summary(&claude_names(&both)),
+            "2 accounts work on Cloud: your Claude Code login, Work."
+        );
+        assert_eq!(
+            claude_summary(&claude_names(&cloud_account(false, &[("Work", 5)]))),
+            "1 account works on Cloud: Work."
+        );
+    }
+
+    #[test]
+    fn an_approval_near_its_end_is_named() {
+        const DAY: i64 = 86_400_000;
+        let account = cloud_account(true, &[("Work", 300 * DAY)]);
+        // Day 360 for the own login (saved at 0), day 60 for Work.
+        assert_eq!(
+            expiring(&account, 360 * DAY),
+            vec!["The cloud approval for your Claude Code login ends in 5 days. Allow it on Cloud again in its menu."]
+        );
+        assert!(expiring(&account, 10 * DAY).is_empty());
     }
 
     #[test]

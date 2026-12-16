@@ -12,6 +12,7 @@ Linux notifications also share one D-Bus connection.
 The copies omit upstream examples, benches, tests, and their manifest entries.
 Nexus adds Linux notification regression tests. Every other change has a comment that starts with "Nexus":
 
+- `gpui-pre/src/app.rs`: a write counter lets delayed Copy actions detect newer clipboard writes from the app.
 - `gpui-pre/src/elements/animation.rs`: `animate_with_reduced_motion()` lets the sidebar pulse its active marks in place.
 - `gpui-pre/src/svg_renderer.rs`: `SvgSize::Contain` centers artwork in a device-pixel box and preserves its aspect ratio.
   `colored_mark` in `apps/desktop/src/workspace/logo.rs` uses it to draw marks at the window's scale.

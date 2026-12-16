@@ -1,6 +1,6 @@
 import type { ChatSessionSummary } from "@nexus/kit";
 import * as Clipboard from "expo-clipboard";
-import { Stack, router, useFocusEffect, useIsFocused, type Href } from "expo-router";
+import { Stack, router, useFocusEffect, useIsFocused, useLocalSearchParams, type Href } from "expo-router";
 import { useCallback, useMemo, useState } from "react";
 import { ActivityIndicator, Platform, Pressable, ScrollView, SectionList, StyleSheet, Text, View, useWindowDimensions } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -11,7 +11,8 @@ import type { DrawerOrganization } from "@/drawer-organization";
 import { CONFIRM_HREF, confirmLabel, UNCONFIRMED_TEXT } from "@/code-sessions";
 import { useCloudRowActions } from "@/cloud-row-menu";
 import { cloudHref, STALE, type CloudListRow } from "@/cloud-sessions";
-import { allEntries, drawerAgents, entrySections, filterCloudSessions, filterDrawerSessions, stateWord, type DrawerEntry } from "@/drawer-groups";
+import { allEntries, drawerAgents, entrySections, filterCloudSessions, filterDrawerSessions, lockedSession, stateWord, type DrawerEntry } from "@/drawer-groups";
+import { CONFIRM_FIRST } from "@/recovery-unlock";
 import { useCloud } from "@/cloud-store";
 import { Glass } from "@/glass";
 import { haptic } from "@/haptics";
@@ -63,6 +64,8 @@ export default function Sessions() {
   const pins = useSessionPins(core, focused, layout.load()?.pinned ?? []);
   const [scope, setScope] = useState<"all" | "mine">("all");
   const [agent, setAgent] = useState<string | null>(null);
+  // From the drawer's "N locked sessions" row: only the sessions this phone cannot open.
+  const locked = useLocalSearchParams<{ locked?: string }>().locked === "1";
   const [options, setOptions] = useState(false);
   const history = useSessionHistory(core, 50, scope === "all");
   const [menu, setMenu] = useState<{ chat: ChatSessionSummary; start: "rename" | "delete" } | null>(null);
@@ -73,10 +76,11 @@ export default function Sessions() {
   const agents = drawerAgents(history.sessions, cloud.rows);
   const sections = useMemo(() => {
     const sessions = filterDrawerSessions(history.sessions, agent ?? "");
+    if (locked) return entrySections(allEntries(sessions.filter((session) => lockedSession(session, history.titles)), history.titles));
     // Cloud sessions belong to the signed-in person, so they appear in both Mine and All.
     const cloudSessions = filterCloudSessions(cloud.rows, agent ?? "");
     return entrySections(allEntries(sessions, history.titles, cloudSessions));
-  }, [history.sessions, history.titles, cloud.rows, agent]);
+  }, [history.sessions, history.titles, cloud.rows, agent, locked]);
   const open = (href: Href) => {
     haptic("tap");
     router.dismissTo(href);
@@ -111,7 +115,7 @@ export default function Sessions() {
       { key: "delete", label: "Delete", icon: { ios: "trash", android: "delete" }, destructive: true, onPress: () => openStep(chat, "delete") },
     ];
   };
-  const filtered = scope === "mine" || agent !== null;
+  const filtered = scope === "mine" || agent !== null || locked;
   const choose = (next: () => void) => { haptic("selection"); next(); setOptions(false); };
 
   if (searching) return <SearchPanel recentSessions={history.sessions} recentTitles={history.titles} recentError={history.error} cloudRows={cloud.rows} onClose={() => setSearching(false)} onNavigate={open} />;
@@ -190,7 +194,7 @@ export default function Sessions() {
 
   return <>
     <Stack.Screen options={{
-      headerTitle: "Recents",
+      headerTitle: locked ? "Locked sessions" : "Recents",
       // A bare icon: iOS 26 sets a bar button in its own glass, and Android's top app bar keeps its actions bare. The dot
       // says a filter is on.
       headerRight: () => (
@@ -223,16 +227,23 @@ export default function Sessions() {
         <View>
           {/* What the list holds while a filter is on, with a tap that clears it. */}
           {filtered ? (
-            <Pressable style={[styles.chip, { backgroundColor: theme.fill }]} onPress={() => { haptic("tap"); setScope("all"); setAgent(null); }}
-              accessibilityRole="button" accessibilityLabel={`Showing ${[scope === "mine" ? "your sessions" : null, agent].filter(Boolean).join(", ")}. Clear filters`}>
-              <Text style={[styles.chipText, { color: theme.foreground }]} numberOfLines={1}>{[scope === "mine" ? "Mine" : null, agent].filter(Boolean).join(" · ")}</Text>
+            <Pressable style={[styles.chip, { backgroundColor: theme.fill }]} onPress={() => { haptic("tap"); setScope("all"); setAgent(null); if (locked) router.setParams({ locked: "" }); }}
+              accessibilityRole="button" accessibilityLabel={`Showing ${[scope === "mine" ? "your sessions" : null, locked ? "locked sessions" : null, agent].filter(Boolean).join(", ")}. Clear filters`}>
+              <Text style={[styles.chipText, { color: theme.foreground }]} numberOfLines={1}>{[scope === "mine" ? "Mine" : null, locked ? "Locked" : null, agent].filter(Boolean).join(" · ")}</Text>
               <Icon name="close" size={12} color={theme.muted} />
             </Pressable>
           ) : null}
           {history.error ? <Text style={[styles.note, { color: theme.danger }]}>{history.error}</Text> : null}
           {cloud.error ? <Text style={[styles.note, { color: theme.muted }]} accessibilityLiveRegion="polite">{`${STALE} Pull down to try again.`}</Text> : null}
           {/* Trusted on Gateway, approver not confirmed here: every computer session stays locked until it is. */}
-          {history.approver ? (
+          {locked && history.approver ? (
+            <Pressable style={styles.notice} onPress={() => { haptic("tap"); router.push(CONFIRM_HREF); }} accessibilityRole="button">
+              <Text style={[styles.noticeAction, { color: theme.primary }]}>{CONFIRM_FIRST}</Text>
+            </Pressable>
+          ) : locked && history.recoveryCode ? (
+            <NavRow leading={<NavIcon name="keys" />} label="Recover history" accessibilityHint="Unlocks your sessions with your recovery code"
+              onPress={() => { haptic("tap"); router.push("/recover-history"); }} />
+          ) : history.approver ? (
             <Pressable style={styles.notice} onPress={() => { haptic("tap"); router.push(CONFIRM_HREF); }} accessibilityRole="button"
               accessibilityLabel={`${UNCONFIRMED_TEXT} ${confirmLabel(history.approver.name)}`}>
               <Text style={[styles.noticeText, { color: theme.muted }]}>{UNCONFIRMED_TEXT}</Text>
@@ -252,7 +263,7 @@ export default function Sessions() {
       ) : undefined}
       ListEmptyComponent={history.loading ? <ActivityIndicator color={theme.muted} /> : (
         <Text style={[styles.note, { color: theme.muted }]}>
-          {agent ? `No sessions by ${agent}.` : "Your Chat, computer and cloud sessions appear here."}
+          {locked ? "No locked sessions." : agent ? `No sessions by ${agent}.` : "Your Chat, computer and cloud sessions appear here."}
         </Text>
       )}
       renderSectionHeader={({ section }) => <Text accessibilityRole="header" style={[styles.shelf, { color: theme.tertiary }]} maxFontSizeMultiplier={ACCESSIBILITY_FONT_SCALE}>{section.title}</Text>}

@@ -213,6 +213,16 @@ pub fn seatbelt_profile(plan: &Plan) -> String {
     if !filters.is_empty() {
         profile.push_str(&format!("(deny file-read* file-write*\n  {})\n", filters.join("\n  ")));
     }
+    // Seatbelt checks connections to Unix sockets separately from file access.
+    if !plan.files.is_empty() {
+        let sockets = plan
+            .files
+            .iter()
+            .map(|path| format!("(remote unix-socket (path-literal {}))", seatbelt_string(path)))
+            .collect::<Vec<_>>()
+            .join("\n  ");
+        profile.push_str(&format!("(deny network-outbound\n  {sockets})\n"));
+    }
     if !plan.open.is_empty() {
         let open: Vec<String> = plan
             .open

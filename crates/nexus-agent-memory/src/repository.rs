@@ -9,13 +9,19 @@ pub struct Repository(String);
 impl Repository {
     pub fn discover(cwd: &Path) -> Option<Self> {
         let common = git(cwd, &["rev-parse", "--path-format=absolute", "--git-common-dir"])?;
-        // A relative origin is shared in the common Git config. Resolve it from the main checkout.
-        let git_dir = Path::new(&common);
-        let primary = git_dir.parent().filter(|_| git_dir.ends_with(".git")).unwrap_or(cwd);
-        let key = git(cwd, &["remote", "get-url", "origin"])
-            .and_then(|remote| origin(primary, &remote))
-            .unwrap_or_else(|| format!("git:{}", common));
-        Some(Self(key))
+        let remote = git(cwd, &["remote", "get-url", "origin"]);
+        Some(Self::from_verified_git(cwd, Path::new(&common), remote.as_deref()))
+    }
+
+    /// Derive the memory identity from Git metadata the caller already verified.
+    pub fn from_verified_git(checkout: &Path, common: &Path, remote: Option<&str>) -> Self {
+        // A relative origin in the common config resolves from the parent of a directory named .git.
+        // Use that parent even when the Git directory lives apart from the checkout.
+        let primary = common.parent().filter(|_| common.ends_with(".git")).unwrap_or(checkout);
+        let key = remote
+            .and_then(|url| origin(primary, url))
+            .unwrap_or_else(|| format!("git:{}", common.display()));
+        Self(key)
     }
 
     /// The repository at the hosted remote `url` (`https://github.com/o/r`, `git@github.com:o/r.git`), keyed as a

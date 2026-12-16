@@ -31,9 +31,10 @@
 //!   browser in `mcp.json`, [`AGENT_INSTRUCTIONS`] in `~/.claude/CLAUDE.md` and Codex's `~/.codex/AGENTS.md`, git's
 //!   name and email from this computer, and the GitHub token for `gh` and git. A token changed in Settings reaches the
 //!   machine on the next connect; setting or clearing it reconnects the connected machines at once.
-//! - **Codex runs through Nexus**. No ChatGPT sign-in goes to a machine: OpenAI permits a ChatGPT plan on
-//!   a hosted machine only through its Sign in with ChatGPT partner program. The machine's host starts Codex on Team
-//!   API with its own Nexus key, and refuses Codex on a plan. [`agent_env`] is where that program's token would join.
+//! - **Codex signs in on the machine**. This computer's ChatGPT sign-in never goes to a machine: its refresh token
+//!   rotates, so a copy would sign this computer out. A Codex session on the plan runs `codex login --device-auth` on
+//!   its new machine over SSH ([`Cloud::codex_sign_in`], `cloud:codex`), and the person enters the code. The machine
+//!   keeps that sign-in while it sleeps. On Team API, the host starts Codex with its own Nexus key.
 //! - **Sleep is Gateway's.** The machine's host tells Gateway what its sessions do every minute, and Gateway decides
 //!   when the machine sleeps. Archiving a cloud session deletes its machine ([`Cloud::delete`]).
 //! - **GitHub, repos, ports, previews** over SSH to the machine (the target the last connect reached).
@@ -52,6 +53,8 @@
 //! Nothing here takes a UI toolkit ([`CloudEnv`]), so the tests drive the same code against the fake Gateway (over the
 //! fake boat server) and a local sshd (desktop-gpui's src/cloud/tests.rs).
 
+mod bot_plan;
+pub mod codex_sign_in;
 pub mod files;
 pub mod gateway;
 pub mod history;
@@ -59,6 +62,7 @@ mod plan_accounts;
 mod repos;
 pub mod sessions;
 
+pub use bot_plan::BotAccounts;
 pub use repos::RepositoryList;
 
 use std::collections::{HashMap, HashSet};
@@ -679,6 +683,7 @@ struct Inner {
     /// The last successful read of the person's GitHub connection for this sign-in.
     github: Mutex<GithubCache>,
     loops: Mutex<Vec<tokio::task::AbortHandle>>,
+    bot_runs: bot_plan::BotRuns,
     /// [`HOST_ONLINE_WAIT`], in milliseconds; shorter in tests ([`Cloud::set_host_online_wait`]).
     host_wait: AtomicU64,
     me: Weak<Inner>,
@@ -722,8 +727,7 @@ pub fn playwright_config() -> String {
 
 /// The machine's `agent.env` from the plan sign-ins kept on this device, or None with none. One line per agent plan,
 /// named by the agent's plan credential (nexus-host's `agent_files::plan_credential` reads the same names).
-/// Only Claude's today: a ChatGPT plan never goes to a cloud machine until Nexus can use Sign in with ChatGPT, and then
-/// its token is one more line here.
+/// Only Claude's: a ChatGPT plan signs in on the machine itself ([`Cloud::codex_sign_in`]).
 pub fn agent_env(claude: Option<String>) -> Option<String> {
     let lines: String = [(SessionAgent::Claude, claude)]
         .into_iter()
@@ -980,6 +984,7 @@ impl Cloud {
                 unavailable: Mutex::new(None),
                 github: Mutex::default(),
                 loops: Mutex::new(Vec::new()),
+                bot_runs: bot_plan::BotRuns::default(),
                 host_wait: AtomicU64::new(millis(HOST_ONLINE_WAIT)),
                 me: me.clone(),
             }),
@@ -1012,6 +1017,9 @@ impl Cloud {
                 loop {
                     if let Some(inner) = weak.upgrade() {
                         let _ = inner.sync().await;
+                        if let Err(error) = inner.claim_bot_runs().await {
+                            eprintln!("nexus-desktop: bot runs on the plan: {error}");
+                        }
                     } else {
                         return;
                     }
@@ -2265,6 +2273,7 @@ impl Inner {
                 sleeping_since: machine.sleeping_since.filter(|_| state == CloudState::Sleeping),
                 created_at: machine.created_at.unwrap_or_else(now_ms),
                 claude_accounts: Vec::new(),
+                claude_primary: self.bot_runs.take_account(&machine.id),
             }),
         };
         let mut saved = None;
@@ -2632,7 +2641,7 @@ impl Inner {
         let personal = personal_files(self.env.settings().cloud_personal_files_on()).await;
         self.still(owner)?;
         Ok(Provision {
-            agent_env: agent_env(secrets.claude),
+            agent_env: agent_env(self.machine_sign_in(owner, id, secrets.claude)),
             keep_agent_env: !secrets.account.claude_cleared,
             mcp_json: Some(playwright_config()),
             git_name: git("user.name").await,
@@ -3186,6 +3195,10 @@ impl Owned {
 
     async fn machine(&self, id: &str) -> Result<GatewayMachine, CloudError> {
         self.gateway()?.machine(id).await
+    }
+
+    async fn claim_bot_run(&self, body: &Value) -> Result<Option<bot_plan::Claimed>, CloudError> {
+        self.gateway()?.claim_bot_run(body).await
     }
 }
 

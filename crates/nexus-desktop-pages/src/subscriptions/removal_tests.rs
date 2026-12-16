@@ -73,6 +73,7 @@ impl Fake {
                 Box::pin(async move { wait.await.unwrap_or_else(|_| Err("stopped".into())) })
             }),
             sign_in: super::sign_in::Ops::inert(),
+            cloud: super::cloud_step::Ops::inert(),
         };
         let saved = self.saved.clone();
         cx.new(|_| {

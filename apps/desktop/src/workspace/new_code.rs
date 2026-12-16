@@ -3005,7 +3005,7 @@ pub(super) struct UsageParts {
 
 /// The limit the donut shows: the plan's 5-hour limit, else the tightest one the session's `model` works against. None
 /// when the plan cannot be read, as [`nexus_workbench::allowance::limiting_for`] decides.
-fn five_hour<'a>(
+pub(super) fn five_hour<'a>(
     plan: Option<&'a nexus_workbench::plans::PlanUsage>,
     model: Option<&str>,
     now: i64,
@@ -3021,7 +3021,7 @@ fn five_hour<'a>(
 }
 
 /// The donut's hover: each shared limit, how much is used and when it resets; or why the plan cannot be read.
-fn usage_hint(source: nexus_workbench::allowance::Source, read: PlanRead<'_>, now: i64) -> String {
+pub(super) fn usage_hint(source: nexus_workbench::allowance::Source, read: PlanRead<'_>, now: i64) -> String {
     use nexus_workbench::allowance::{self, Allowance};
     let name = source.name();
     let plan = match read {

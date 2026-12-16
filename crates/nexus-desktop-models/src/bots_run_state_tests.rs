@@ -154,3 +154,49 @@ fn a_message_taken_back_is_gone_and_a_cancelled_run_is_not() {
     let begun = card(json!({ "status": "cancelled", "startedAt": "2026-12-15T10:00:10Z" }));
     assert_eq!(alone(&Bot::default(), &begun, after(2)).place, Place::Chat);
 }
+
+#[test]
+fn a_run_that_waits_for_the_plan_says_what_it_waits_for_at_once() {
+    let bot = Bot::default();
+    let used_up = card(json!({ "reason": { "code": "plan_used_up", "untilMs": after(90) } }));
+    let line = note(alone(&bot, &used_up, after(0)));
+    assert!(
+        line.title.starts_with("Your Claude plan is used up until "),
+        "{}",
+        line.title
+    );
+    assert_eq!(line.act, Some(Act::SwitchAccount));
+    let no_plan = note(alone(&bot, &card(json!({ "reason": { "code": "no_plan" } })), after(0)));
+    assert_eq!(
+        (no_plan.title.as_str(), no_plan.act),
+        ("Connect your Claude plan to start this", Some(Act::Connect))
+    );
+    let off = note(alone(
+        &bot,
+        &card(json!({ "reason": { "code": "waiting_for_computer" } })),
+        after(30),
+    ));
+    assert_eq!((off.title.as_str(), off.act), ("Waiting for your computer", None));
+    // A reason this app does not know leaves the usual line.
+    let other = alone(&bot, &card(json!({ "reason": { "code": "later" } })), after(0));
+    assert_eq!(other.line, Line::Starting);
+}
+
+#[test]
+fn a_run_the_budget_refused_says_so_once_and_offers_the_plan() {
+    let refused = card(json!({
+        "status": "failed",
+        "reason": { "code": "budget_limit", "level": "person", "limitMicros": 1_500_000 },
+    }));
+    let line = note(alone(&Bot::default(), &refused, after(1)));
+    assert_eq!(line.title, "You've reached your monthly limit");
+    assert_eq!(line.detail.as_deref(), Some("Your limit is $1.50 a month."));
+    assert_eq!(line.act, Some(Act::UsePlan));
+    // Another level's limit is not the person's to read.
+    let team = card(json!({
+        "status": "failed",
+        "reason": { "code": "budget_limit", "level": "team", "limitMicros": 9_000_000 },
+    }));
+    let line = note(alone(&Bot::default(), &team, after(1)));
+    assert_eq!(line.detail.as_deref(), Some("A Nexus budget refused this run."));
+}

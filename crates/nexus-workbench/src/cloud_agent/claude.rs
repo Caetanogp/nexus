@@ -31,6 +31,11 @@ impl CloudAgent for Claude {
         Some(Kind::PlanSignIn(nexus_credentials::Provider::Anthropic))
     }
 
+    /// False: the machine gets the plan's setup token from this computer.
+    fn device_sign_in(&self) -> bool {
+        false
+    }
+
     /// `~/.claude.json`: onboarding done, so Claude Code starts without its welcome, and its own updates off.
     fn first_run(&self) -> Option<FirstRun> {
         Some(FirstRun {

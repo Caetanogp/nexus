@@ -83,6 +83,16 @@ impl AccountGateway {
         }
     }
 
+    /// Whether both handles belong to the same accepted sign-in.
+    pub fn same_sign_in(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.backend, &other.backend)
+            && match (&self.credential, &other.credential) {
+                (AccountCredential::SignedIn(a), AccountCredential::SignedIn(b)) => a.same_read(b),
+                (AccountCredential::Fixture, AccountCredential::Fixture) => true,
+                _ => false,
+            }
+    }
+
     pub fn url(&self) -> &str {
         self.backend.url()
     }

@@ -9,6 +9,14 @@ use crate::session_sync::{
 
 type Checked<T> = std::result::Result<T, FailureKind>;
 
+impl Store {
+    /// Session sync's tests set a thread's times directly.
+    #[cfg(test)]
+    pub(crate) fn sync_test_write(&self, statement: &str, values: impl rusqlite::Params) {
+        self.db.execute(statement, values).expect("test write");
+    }
+}
+
 pub(super) const SCHEMA: &str = "
 create table if not exists session_sync_threads (
   thread_id text primary key,

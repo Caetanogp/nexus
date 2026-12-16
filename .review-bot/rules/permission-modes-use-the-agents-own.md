@@ -10,6 +10,8 @@ If Nexus implements Auto by approving permission requests, it grants Full access
 
 ## What to flag
 
+- Pre-allowing a tool that runs commands or changes state for an agent with its own Auto check.
+  For example, `--allowedTools` can let a tool skip Claude Code's Auto classifier.
 - An Antigravity grant to a tool that is not read-only: a grant skips Antigravity's check, at least in Auto and Default.
 - A new automatic answer to a coding agent's permission request. Use the agent's own Auto mechanism.
 - An answer that grants more than the person chose, such as a session grant after a one-time approval.
@@ -27,6 +29,7 @@ Account policy can override the requested mode.
 Report once when the agent cannot confirm the mode.
 
 - Claude Code uses [`permission_mode`](../../crates/nexus-workbench/src/harness/claude.rs).
+  Its Auto classifier checks the shared terminal tools that start processes or send input.
 - Codex uses [`policy`, `reviewer`, `sandbox_policy` and `collaboration_mode`](../../crates/nexus-workbench/src/harness/codex.rs).
 - Antigravity uses [`tool_permission`, `sandboxed`, `mode_id` and `acp_mode_id`](../../crates/nexus-workbench/src/harness/antigravity.rs).
   Antigravity applies its own permission mode to `run_command` and the `nexus_app` subsession tools.
@@ -50,4 +53,8 @@ Check the results against `every_agents_mode_settings` in [the mode tests](../..
 - Edits to existing answer paths that add no path or permission.
   See `answers_ask` in `driver.rs`, `Harness::answers_asks` and `allow_pending` in the workbench crate.
 - Claude Code's `--allow-dangerously-skip-permissions` flag in `crates/nexus-workbench/src/claude.rs` by itself.
-- Nexus tools that already obey the session mode, such as its terminal.
+- Nexus terminal execution in Plan, Default and Accept Edits, where Nexus stages or refuses each command.
+  In Auto, the agent's own Auto mechanism must gate execution.
+- A one-time allow for Claude Code's `can_use_tool` request for `terminal_run`, `terminal_open` or `terminal_input`
+  when the run has Nexus's terminal grant and Nexus is in Plan, Default or Accept Edits.
+  The terminal still stages or refuses the call.

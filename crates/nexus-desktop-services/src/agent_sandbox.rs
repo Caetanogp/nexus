@@ -116,8 +116,15 @@ fn plan(home: &Path, session: Option<&Path>) -> Plan {
     if cfg!(unix)
         && let Some(data) = crate::paths::data_dir()
     {
+        use nexus_desktop_core::{service, settings::APP_IDENTIFIER};
         plan.files
             .extend(["token", "outside-access.json"].map(|name| data.join(name)));
+        let fallback = service::socket(APP_IDENTIFIER, &data, None);
+        let current = service::socket_here(APP_IDENTIFIER, &data);
+        if current != fallback {
+            plan.files.push(current);
+        }
+        plan.files.push(fallback);
     }
     let (plan, dropped) = policy::without_escaping_open(&plan, &|path| path.canonicalize().ok());
     if !dropped.is_empty() {

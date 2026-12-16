@@ -18,14 +18,16 @@ const CONNECT_POLL_MS = 3000;
 /**
  * An approved computer, as connected only once Gateway lists it and this phone verifies it. Until then it waits; past
  * {@link CONNECT_WAIT_MS} it says why (`computer-status.ts`). `celebrate`: the success haptic when it connects.
+ * `openWhenReady`: once it is awake with Remote control on, open it with `onOpen`, with no tap.
  */
-export function ConnectedComputer({ target, name, onOpen, onDone, waiting, celebrate }: {
+export function ConnectedComputer({ target, name, onOpen, onDone, waiting, celebrate, openWhenReady }: {
   target: Target;
   name: string;
   onOpen?: (computerId: string) => void;
   onDone?: () => void;
   waiting?: ReactNode;
   celebrate?: boolean;
+  openWhenReady?: boolean;
 }) {
   const computers = useComputers();
   const theme = useTheme();
@@ -52,6 +54,12 @@ export function ConnectedComputer({ target, name, onOpen, onDone, waiting, celeb
     celebrated.current = true;
     haptic("success");
   }, [computer, celebrate]);
+  const opened = useRef(false);
+  useEffect(() => {
+    if (!openWhenReady || !onOpen || !ready || !computer || opened.current) return;
+    opened.current = true;
+    onOpen(computer.computerId);
+  }, [openWhenReady, onOpen, ready, computer]);
 
   let message = `Waiting for ${name} to appear in this organization.`;
   if (computer) {

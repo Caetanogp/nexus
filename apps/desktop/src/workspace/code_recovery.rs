@@ -91,6 +91,7 @@ impl Workspace {
             return;
         }
         self.code_state.gateway_tree.answered(sessions);
+        self.learn_threads(cx);
         let mut projects = std::mem::take(&mut self.projects);
         self.code_state.gateway_tree.nest(&mut projects);
         self.projects = projects;
@@ -214,6 +215,7 @@ impl Workspace {
                     this.repick_project_after_overview();
                     // What the person sent a cloud session is in this list (`cloud_view.rs`).
                     this.settle_sent();
+                    this.settle_open_id(cx);
                 }
                 if let Some(store) = reopened {
                     this.code = Some(store);
@@ -378,6 +380,9 @@ impl Workspace {
                 }
                 view.commands = commands;
                 view.set(read, cx);
+                if view.pending.is_none() {
+                    self.cloud_ui.starts.recorded(&view.id);
+                }
                 // A spoken turn hears its answer so far (`session_voice.rs`).
                 let streaming = crate::stream::text(&view.id);
                 self.code_state

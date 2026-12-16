@@ -70,6 +70,19 @@ Every trusted device and recovery key gets a copy of every epoch, so a device pa
 A recovery key (a passkey or a recovery code) has no signing key: it receives copies and approves nothing.
 Bind encryption to the UUIDv7 thread identifier, key epoch, and zero-based event number, as ADR I1 specifies.
 
+## Keys at approval
+
+A device that approves another one sends keys in the approval itself (`POST /v1/devices/{id}/approve`'s `keys`), as the
+phone does when it approves a computer. No device asks for keys: they arrive.
+The desktop's Settings › Devices, its Connect phone and `nexus devices phone` seal every version of the synced threads
+in their own key store (`Backend::approval_keys`): the running threads first, then the most recently updated, a whole
+thread at a time, at most 100 copies (`APPROVAL_KEYS`, the most one `PUT /v1/threads/{threadId}/keys` takes; Gateway
+documents no limit for the approval).
+Each copy's recipient is recorded before the approval goes, as `publish` records it, so revoking that device makes
+the thread's next write rotate, as for any copy this computer gave.
+Once Gateway takes the approval, the versions sent count as held, and the trust change runs the backfill at once for
+the rest. A confirmed approver counts as a trust change too.
+
 ## The organization's recovery key
 
 Under `user_and_org`, the runner also locks each epoch for the organization's recovery key (ADR I7).
@@ -169,7 +182,8 @@ It is on by default, as in the desktop, and `NEXUS_SESSION_SYNC=0` turns it off.
 The managed `AllowLocalCache`, the content policy and the trust checks still apply.
 Under Gateway's device trust, `nexus auth login` registers the computer, as the desktop does after a sign-in.
 A run that finds no key registers it too.
-Under approvals, `nexus devices pair` makes the computer a trusted device, as before.
+Under approvals, `nexus auth login` registers the person's first device (no trusted or revoked device yet), which
+Gateway trusts at once, as the desktop does after a sign-in. Any other computer runs `nexus devices pair`, as before.
 The CLI follows the same trust pin as the desktop (`KeyStore::settle_trust`).
 A CLI opts in to Gateway's trust with `nexus devices trust gateway`, a new one too.
 Session sync and Phone control need a person's sign-in: an API key's sign-in cannot use them.

@@ -15,6 +15,7 @@ use crate::desktop_settings::Changed;
 use crate::palette::Palette;
 
 mod default_computer;
+mod runs_on;
 mod watch_notice;
 use watch_notice::WatchNoticeInput;
 
@@ -27,6 +28,7 @@ pub(super) fn build(device: DeviceCtx, account: Option<Ctx>, window: &mut Window
         let mut page = SubsessionsPage::new(window, cx);
         // Signed in: the computer that runs local subsessions, which Gateway keeps.
         page.default_computer = account.map(|account| cx.new(|cx| default_computer::DefaultComputer::new(account, cx)));
+        page.read_cloud(cx);
         page._subscriptions
             .push(cx.observe_global_in::<Changed>(window, |this, window, cx| {
                 if this.device.is_some() && !this.saving {
@@ -70,6 +72,8 @@ struct SubsessionsPage {
     checking_overrides: bool,
     service_restart_needed: bool,
     default_computer: Option<Entity<default_computer::DefaultComputer>>,
+    /// Why cloud machines can't start for the person, as Gateway said: "Where new sessions run" greys Cloud.
+    cloud_closed: Option<&'static str>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -88,6 +92,7 @@ impl SubsessionsPage {
             checking_overrides: false,
             service_restart_needed: false,
             default_computer: None,
+            cloud_closed: None,
             _subscriptions: subscriptions,
         }
     }
@@ -251,11 +256,14 @@ impl SubsessionsPage {
             .as_ref()
             .and_then(|result| result.as_ref().err())
             .map(|error| ui::error_line(error.clone(), palette));
+        let [runs_on, cloud_reason] = self.runs_on_rows(palette, cx);
         v_flex()
             .child(ui::group_head("When an agent hands off work", palette))
             .child(ui::group(
                 [
                     Some(ui::setting_row("Default for projects", detail, control, palette).into_any_element()),
+                    runs_on,
+                    cloud_reason,
                     overrides,
                 ],
                 palette,

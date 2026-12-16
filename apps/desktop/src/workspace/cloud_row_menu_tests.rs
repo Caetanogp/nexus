@@ -48,22 +48,19 @@ fn drawn(cx: &mut VisualTestContext, selector: &'static str) -> Option<Bounds<Pi
 }
 
 /// What works before the machine is read, and what never shows for a cloud session.
-fn assert_unread_menu(cx: &mut VisualTestContext, open: bool, change: bool) {
-    for selector in ["session-copy-id-cs_1", "session-archive-cs_1", "session-delete-cs_1"] {
-        assert!(drawn(cx, selector).is_some(), "{selector} shows");
+fn assert_unread_menu(cx: &mut VisualTestContext, id: &str, open: bool, change: bool) {
+    let mut shows = |item: &str| {
+        let selector: &'static str = Box::leak(format!("session-{item}-{id}").into_boxed_str());
+        drawn(cx, selector).is_some()
+    };
+    for item in ["copy-id", "archive", "delete"] {
+        assert!(shows(item), "{item} shows");
     }
-    assert_eq!(drawn(cx, "session-open-cs_1").is_some(), open, "Open");
-    assert_eq!(drawn(cx, "session-rename-cs_1").is_some(), change, "Rename");
-    assert_eq!(drawn(cx, "session-pin-cs_1").is_some(), change, "Pin");
-    for selector in [
-        "session-open-editor-cs_1",
-        "session-keep-awake-cs_1",
-        "session-fork-cs_1",
-        "session-export-cs_1",
-        "session-snooze-cs_1",
-        "session-select-cs_1",
-    ] {
-        assert!(drawn(cx, selector).is_none(), "{selector} does not show");
+    assert_eq!(shows("open"), open, "Open");
+    assert_eq!(shows("rename"), change, "Rename");
+    assert_eq!(shows("pin"), change, "Pin");
+    for item in ["open-editor", "keep-awake", "fork", "export", "snooze", "select"] {
+        assert!(!shows(item), "{item} does not show");
     }
 }
 
@@ -74,7 +71,7 @@ fn a_right_click_on_a_sleeping_cloud_row_opens_its_menu(cx: &mut TestAppContext)
     assert!(drawn(cx, "session-menu-cs_1").is_none() && drawn(cx, "session-delete-cs_1").is_none());
     cx.simulate_mouse_down(row.center(), MouseButton::Right, Modifiers::none());
     // Without the machine's own session id, Rename and Pin cannot reach it.
-    assert_unread_menu(cx, true, false);
+    assert_unread_menu(cx, "cs_1", true, false);
     assert!(
         drawn(cx, "session-more-cs_1").is_some(),
         "\"…\" stays while its menu is open"
@@ -84,15 +81,15 @@ fn a_right_click_on_a_sleeping_cloud_row_opens_its_menu(cx: &mut TestAppContext)
 #[gpui_kit::test]
 fn the_more_button_shows_on_hover_and_opens_the_menu(cx: &mut TestAppContext) {
     let (_, cx) = fixture(cx, Some("t_1"));
-    let row = drawn(cx, "code-cs_1-title").expect("its row");
+    let row = drawn(cx, "code-t_1-title").expect("its row");
     assert!(drawn(cx, "cloud-asleep-cm_1").is_some(), "the moon at rest");
     cx.simulate_mouse_move(row.center(), None, Modifiers::none());
-    let more = drawn(cx, "session-more-cs_1").expect("\"…\" on hover");
+    let more = drawn(cx, "session-more-t_1").expect("\"…\" on hover");
     assert!(more.left() >= row.left(), "\"…\" sits after the title");
-    assert!(drawn(cx, "session-delete-cs_1").is_none(), "a hover opens nothing");
+    assert!(drawn(cx, "session-delete-t_1").is_none(), "a hover opens nothing");
     cx.simulate_mouse_down(more.center(), MouseButton::Left, Modifiers::none());
     // The machine's own session id is known: Rename and Pin wake it.
-    assert_unread_menu(cx, true, true);
+    assert_unread_menu(cx, "t_1", true, true);
 }
 
 #[gpui_kit::test]
@@ -107,5 +104,5 @@ fn the_top_bar_title_opens_the_same_menu_for_a_session_not_read_yet(cx: &mut Tes
     let title = drawn(cx, "code-title").expect("the open session's title");
     cx.simulate_mouse_down(title.center(), MouseButton::Left, Modifiers::none());
     // It is open already: no Open.
-    assert_unread_menu(cx, false, false);
+    assert_unread_menu(cx, "cs_1", false, false);
 }

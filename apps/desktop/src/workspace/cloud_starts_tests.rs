@@ -4,7 +4,10 @@ use std::sync::Arc;
 
 use gpui_kit::{Entity, TestAppContext, VisualTestContext};
 
+use nexus_workbench::event::WbEvent;
+
 use super::Starting;
+use crate::code::Transcript;
 use crate::code_run::CodeEvent;
 use crate::project_groups::Home;
 use crate::workspace::cloud_view::start_failure_tests::pending;
@@ -35,6 +38,7 @@ fn another(workspace: &mut Workspace, draft: &str, home: Option<Home>) {
         draft: draft.into(),
         start,
         home,
+        since: std::time::Instant::now(),
         failed: None,
     });
 }
@@ -146,4 +150,47 @@ fn each_cloud_start_takes_its_own_answer(cx: &mut TestAppContext) {
     // Another session opens: the failed one keeps its row, and Try again and Edit in it.
     workspace.update_in(cx, |workspace, window, cx| workspace.open_new_code(window, cx));
     assert!(row(cx, &first));
+}
+
+/// It said "Nothing in this session yet" to a person who came back before the machine recorded the message.
+#[gpui_kit::test]
+fn a_session_made_meanwhile_opens_with_its_first_message(cx: &mut TestAppContext) {
+    let _agents = crate::code_run::fixture_agents(vec![]);
+    let (workspace, cx, draft) = pending(cx);
+    let since = workspace.update_in(cx, |workspace, window, cx| {
+        let since = workspace.cloud_ui.starts.iter().next().expect("a start").since;
+        workspace.open_new_code(window, cx);
+        since
+    });
+    created(&workspace, &draft, "t_1", cx);
+    workspace.update_in(cx, |workspace, window, cx| {
+        for _ in 0..2 {
+            workspace.open_new_code(window, cx);
+            workspace.open_cloud_session("t_1", window, cx);
+            let view = open(workspace);
+            assert_eq!(view.id, "t_1");
+            assert_eq!(view.pending.as_ref().expect("its message").new.text, "Fix the login");
+            assert_eq!(view.working_since, Some(since), "its clock goes on");
+            // The machine answers before it recorded anything.
+            workspace.land_code_transcript(Some(Ok((Some(Transcript::of(vec![])), None))), false, cx);
+            assert!(open(workspace).pending.is_some(), "the message stays");
+        }
+        let message = WbEvent::User {
+            text: "Fix the login".into(),
+            images: Vec::new(),
+            from: None,
+            inbox_ids: vec![],
+        };
+        workspace.land_code_transcript(Some(Ok((Some(Transcript::of(vec![(1, 0, message)])), None))), false, cx);
+        assert!(
+            open(workspace).pending.is_none(),
+            "the session's own message took its place"
+        );
+        workspace.open_new_code(window, cx);
+        workspace.open_cloud_session("t_1", window, cx);
+        assert!(
+            open(workspace).pending.is_none(),
+            "nothing is kept once it was recorded"
+        );
+    });
 }

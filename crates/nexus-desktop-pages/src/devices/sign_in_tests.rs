@@ -1,4 +1,4 @@
-//! A signed-in computer registers itself once in gateway mode, and does nothing in approvals mode.
+//! A signed-in computer registers itself once in gateway mode, and in approvals mode only as the person's first device.
 
 #[path = "../budgets_test_support.rs"]
 #[allow(dead_code)] // The shared fixture has fields these tests do not read.
@@ -181,16 +181,81 @@ fn a_revoked_computer_stays_revoked(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn approvals_mode_changes_nothing_and_reads_no_key(cx: &mut TestAppContext) {
+fn approvals_mode_with_a_trusted_or_revoked_device_changes_nothing_and_reads_no_key(cx: &mut TestAppContext) {
     init(cx);
-    for directory in [json!({ "trust": "approvals", "devices": [] }), json!({ "devices": [] })] {
-        let run = start(cx, DeviceKey::generate(), true, true);
-        support::answer(run.gateway.take("/v1/devices"), directory, cx);
-        assert_eq!(finished(&run, cx), Ok(Registration::Approvals));
-        assert!(!run.keyed.load(Ordering::SeqCst), "the keychain is not read");
-        assert!(run.gateway.pending.lock().unwrap().is_empty(), "nothing is registered");
-        assert_eq!(run.handed.get(), 0);
+    for state in ["trusted", "revoked"] {
+        let other = listed(&DeviceKey::generate(), state);
+        for directory in [
+            json!({ "trust": "approvals", "devices": [other.clone()] }),
+            json!({ "devices": [other] }),
+        ] {
+            let run = start(cx, DeviceKey::generate(), true, true);
+            support::answer(run.gateway.take("/v1/devices"), directory, cx);
+            assert_eq!(finished(&run, cx), Ok(Registration::Approvals), "{state}");
+            assert!(!run.keyed.load(Ordering::SeqCst), "the keychain is not read");
+            assert!(run.gateway.pending.lock().unwrap().is_empty(), "nothing is registered");
+            assert_eq!(run.handed.get(), 0);
+        }
     }
+}
+
+#[gpui_kit::test]
+fn approvals_mode_registers_the_first_device_with_no_click(cx: &mut TestAppContext) {
+    // No device is trusted or revoked: the same registration "Trust this computer" sends, which Gateway trusts at once.
+    init(cx);
+    let other_pending = listed(&DeviceKey::generate(), "pending");
+    for (devices, trust) in [
+        (json!([]), Some("approvals")),
+        (json!([]), None),
+        (json!([other_pending]), Some("approvals")),
+    ] {
+        let key = DeviceKey::generate();
+        let encryption_key = e2e::b64u(&key.encryption_key());
+        let run = start(cx, key, true, true);
+        let mut directory = json!({ "devices": devices });
+        if let Some(trust) = trust {
+            directory["trust"] = json!(trust);
+        }
+        support::answer(run.gateway.take("/v1/devices"), directory, cx);
+        let registration = posted(&run.gateway, cx).expect("the first device registers with no click");
+        let body = registration.body.clone().expect("a registration body");
+        assert_eq!(body["encryptionKey"], encryption_key);
+        assert!(body["name"].as_str().is_some_and(|name| !name.is_empty()));
+        support::answer(registration, json!({ "id": "dev_me", "state": "trusted" }), cx);
+        assert_eq!(finished(&run, cx), Ok(Registration::FirstDevice));
+        assert_eq!(run.handed.get(), 1, "session sync takes up the new key");
+        assert!(run.gateway.pending.lock().unwrap().is_empty(), "nothing else is sent");
+    }
+}
+
+#[gpui_kit::test]
+fn approvals_mode_first_device_that_gateway_keeps_pending_waits(cx: &mut TestAppContext) {
+    // Another device became trusted between the read and the registration: Gateway decides, and this one waits.
+    init(cx);
+    let run = start(cx, DeviceKey::generate(), true, true);
+    support::answer(
+        run.gateway.take("/v1/devices"),
+        json!({ "trust": "approvals", "devices": [] }),
+        cx,
+    );
+    let registration = posted(&run.gateway, cx).expect("a registration");
+    support::answer(registration, json!({ "id": "dev_me", "state": "pending" }), cx);
+    assert_eq!(finished(&run, cx), Ok(Registration::Waiting));
+}
+
+#[gpui_kit::test]
+fn approvals_mode_registers_nothing_for_a_key_gateway_lists(cx: &mut TestAppContext) {
+    init(cx);
+    let key = DeviceKey::generate();
+    let row = listed(&key, "pending");
+    let run = start(cx, key, false, true);
+    support::answer(
+        run.gateway.take("/v1/devices"),
+        json!({ "trust": "approvals", "devices": [row] }),
+        cx,
+    );
+    assert_eq!(finished(&run, cx), Ok(Registration::Listed));
+    assert!(run.gateway.pending.lock().unwrap().is_empty());
 }
 
 #[gpui_kit::test]

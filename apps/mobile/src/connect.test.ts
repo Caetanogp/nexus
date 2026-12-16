@@ -132,12 +132,10 @@ it.each(["legacy", "valid", "expired after submission", "different keys"])(
       return;
     }
 
-    await vi.waitFor(async () => { await act(async () => {}); expect(host.textContent).toContain("Computer connected"); });
-    expect(host.querySelector("input")).toBeNull();
+    // Approved, listed and awake with Remote control on: the computer opens with no tap.
+    await vi.waitFor(async () => { await act(async () => {}); expect(fixture.replace).toHaveBeenCalled(); });
     expect(vi.mocked(haptic).mock.calls.filter(([effect]) => effect === "success")).toHaveLength(1);
-    const open = [...host.querySelectorAll("button")].find((button) => button.textContent === "Start a session");
-    expect(open).toBeDefined();
-    await act(async () => open?.click());
+    expect(fixture.replace).toHaveBeenCalledOnce();
     expect(fixture.replace).toHaveBeenCalledWith({ pathname: "/session/[id]", params: { id: "new", computer: "computer_selected" } });
     expect(connectionIntent()).toBeUndefined();
     expect(fixture.chosen.save).toHaveBeenLastCalledWith("computer_selected");
@@ -176,12 +174,17 @@ it.each(["pending", "approved", "cancelled", "different request"])(
     keepConnectionIntent("nexus://connect#invite=one");
     await act(async () => { root.render(createElement(Connect)); });
 
-    const expected = scenario === "approved" ? "Start a session" :
-      scenario === "cancelled" ? "The computer cancelled" :
+    if (scenario === "approved") {
+      await vi.waitFor(async () => { await act(async () => {}); expect(fixture.replace).toHaveBeenCalled(); });
+      expect(fixture.replace).toHaveBeenCalledWith({ pathname: "/session/[id]", params: { id: "new", computer: "computer_selected" } });
+      return;
+    }
+    const expected = scenario === "cancelled" ? "The computer cancelled" :
       scenario === "different request" ? "response could not be verified" :
       "Approve on your computer";
     await vi.waitFor(async () => { await act(async () => {}); expect(host.textContent).toContain(expected); });
-    if (scenario !== "approved") expect(host.textContent).not.toContain("Start a session");
+    expect(host.textContent).not.toContain("Start a session");
+    expect(fixture.replace).not.toHaveBeenCalled();
   },
 );
 
@@ -206,7 +209,7 @@ it("keeps waiting when the request is absent from the inbox but the exact receip
   expect(host.textContent).not.toContain("Computer connected");
 });
 
-it("shows the computer’s control setting before offering to open it", async () => {
+it("shows the computer’s control setting, and opens it once Remote control is on", async () => {
   const phone = await generateDeviceKey();
   const self: E2eDevice = {
     id: "dev_phone", name: "Phone", kind: "device", state: "trusted",
@@ -227,13 +230,15 @@ it("shows the computer’s control setting before offering to open it", async ()
   await act(async () => { root.render(createElement(Connect)); });
   expect(host.textContent).toContain("Turn on Remote control");
   expect(host.textContent).not.toContain("Start a session");
+  expect(fixture.replace).not.toHaveBeenCalled();
 
   fixture.computers.mockReturnValue({
     computers: [{ computerId: "computer_selected", runnerDeviceId: "dev_computer", enabled: true }],
     issues: [], refresh: vi.fn(), awake: () => true,
   });
   await act(async () => { root.render(createElement(Connect)); });
-  expect(host.textContent).toContain("Start a session");
+  expect(fixture.replace).toHaveBeenCalledOnce();
+  expect(fixture.replace).toHaveBeenCalledWith({ pathname: "/session/[id]", params: { id: "new", computer: "computer_selected" } });
 });
 
 it("says connected only once the computer is listed and verified, and why not when it is late", async () => {
@@ -274,8 +279,8 @@ it("says connected only once the computer is listed and verified, and why not wh
     issues: [], refresh, awake: () => true,
   });
   await act(async () => { root.render(createElement(Connect)); });
-  expect(host.textContent).toContain("Computer connected");
   expect(vi.mocked(haptic).mock.calls.filter(([effect]) => effect === "success")).toHaveLength(1);
+  expect(fixture.replace).toHaveBeenCalledWith({ pathname: "/session/[id]", params: { id: "new", computer: "computer_selected" } });
 });
 
 it("discards the previous connection when the active account changes", async () => {
@@ -291,6 +296,11 @@ it("discards the previous connection when the active account changes", async () 
   fixture.paired.mockResolvedValueOnce({
     deviceId: self.id, holder: phone, computerId: "computer_selected", envelope: { id: "request_one" }, code: "phone_code",
   }).mockRejectedValueOnce(new Error("Use the same Nexus account as the computer, then scan again."));
+  // Remote control is off, so the connected computer stays on screen and does not open.
+  fixture.computers.mockReturnValue({
+    computers: [{ computerId: "computer_selected", runnerDeviceId: "dev_computer", enabled: false }],
+    issues: [], refresh: vi.fn(), awake: () => false,
+  });
   keepConnectionIntent("nexus://connect#invite=one");
   await act(async () => { root.render(createElement(Connect)); });
   expect(host.textContent).toContain("Computer connected");
@@ -474,7 +484,7 @@ it.each(["unchanged", "lost response", "changed keys"])("checks the computer app
   expect(fixture.paired).not.toHaveBeenCalled();
 });
 
-it("resumes the Run on action only when the person opens the approved computer", async () => {
+it("resumes the Run on action once the approved computer opens", async () => {
   const phone = await generateDeviceKey();
   const self: E2eDevice = {
     id: "dev_phone", name: "Phone", kind: "device", state: "trusted",
@@ -493,10 +503,7 @@ it("resumes the Run on action only when the person opens the approved computer",
   keepConnectionIntent("nexus://connect#invite=one");
   await act(async () => { root.render(createElement(Connect)); });
 
-  const open = [...host.querySelectorAll("button")].find((button) => button.textContent === "Start a session");
-  expect(open).toBeDefined();
-  expect(resume).not.toHaveBeenCalled();
-  await act(async () => open?.click());
+  await vi.waitFor(async () => { await act(async () => {}); expect(fixture.replace).toHaveBeenCalled(); });
   expect(resume).toHaveBeenCalledOnce();
   expect(fixture.replace).toHaveBeenCalledWith({ pathname: "/session/[id]", params: { id: "new", computer: "computer_selected" } });
 });

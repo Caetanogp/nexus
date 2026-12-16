@@ -354,6 +354,7 @@ fn opencode_uses_the_steering_extension_only_when_advertised() {
         cwd: "/project",
         rewind: None,
         rewind_required: false,
+        on_subscription: false,
         instructions: None,
         prompt: None,
         name: None,

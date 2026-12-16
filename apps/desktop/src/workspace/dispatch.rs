@@ -241,7 +241,7 @@ impl Workspace {
                         }),
                         cx,
                     ),
-                    SessionAction::CopyBranch(branch) => cx.write_to_clipboard(ClipboardItem::new_string(branch)),
+                    SessionAction::CopyBranch(branch) => crate::ui::clipboard::write(branch, cx),
                     SessionAction::Stop => self.stop(window, cx),
                     SessionAction::Snooze(at) => self.change_session(
                         args(UpdateArgs {

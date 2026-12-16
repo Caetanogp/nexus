@@ -247,6 +247,7 @@ impl GatewayBackend {
             && !memory.anchors.contains_key(&mine.id)
         {
             self.keys.confirm_approver(&self.owner, &mine.id, &approver)?;
+            self.trust_changed();
         }
         let trusted = self.directory_now().await?;
         if trusted.me.id != sender_id || !trusted.holders.contains(peer) {
@@ -304,7 +305,8 @@ impl GatewayBackend {
         if trusted.me.id != sender_id {
             return Err(INVALID.into());
         }
-        let body = self.pairing_approval(recipient, &trusted)?;
+        // No thread order here: the backfill gives this computer's own threads' keys once the other one is trusted.
+        let (body, sent) = self.pairing_approval(recipient, &trusted, &[]).await?;
         if envelope.expires_at <= crate::now_ms() {
             return Err(EXPIRED.into());
         }
@@ -314,7 +316,7 @@ impl GatewayBackend {
             .await
         {
             Ok(_) => {
-                self.directory_changed();
+                self.approval_stood(&recipient.id, &sent);
                 Ok(())
             }
             Err(ClientError::Core(error)) if error.code.as_deref() == Some("device_not_pending") => {

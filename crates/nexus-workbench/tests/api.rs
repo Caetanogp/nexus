@@ -110,6 +110,18 @@ struct Setup {
     root: PathBuf,
 }
 
+pub(super) fn api_for(workbench: Workbench, home: PathBuf) -> Api {
+    Api::new(
+        workbench,
+        Arc::new(TestMachine {
+            home,
+            calls: Default::default(),
+            discoveries: Default::default(),
+            list_models: false,
+        }),
+    )
+}
+
 fn setup(name: &str) -> Setup {
     setup_with_models(name, false)
 }
@@ -1421,6 +1433,10 @@ async fn every_shared_command_takes_the_contracts_arguments() {
             "wb_thread_page",
             json!({ "threadId": t, "beforeSeq": null, "limit": 400 }),
         ),
+        (
+            "wb_session_result_snapshot",
+            json!({ "threadId": t, "childId": "child", "turnEndSeq": 42 }),
+        ),
         ("wb_search", json!({ "query": "words" })),
         ("wb_send", json!({ "threadId": t, "text": "hi", "images": [] })),
         (
@@ -1499,6 +1515,27 @@ async fn every_shared_command_takes_the_contracts_arguments() {
     }
     s.api.workbench().shutdown().await;
     let _ = std::fs::remove_dir_all(&s.root);
+}
+
+#[tokio::test]
+async fn a_result_snapshot_command_refuses_a_missing_parent_and_invalid_sequence() {
+    use nexus_workbench::session_results::snapshot::{CALL, Failure, Reply};
+
+    let s = setup("result-page");
+    let mut args = json!({ "threadId": "missing", "childId": "another", "turnEndSeq": 22 });
+    let response = s.api.call(CALL, args.clone()).await.expect("typed refusal");
+    assert_eq!(
+        serde_json::from_value::<Reply>(response).expect("parsed refusal"),
+        Err(Failure::Unavailable)
+    );
+    args["turnEndSeq"] = json!(-22);
+    assert!(
+        s.api
+            .call(CALL, args)
+            .await
+            .expect_err("negative turn sequence")
+            .starts_with("Invalid arguments")
+    );
 }
 
 /// A machine with no setup of its own answers `idle`, with the fields contract.ts's `CloudSetup` declares.

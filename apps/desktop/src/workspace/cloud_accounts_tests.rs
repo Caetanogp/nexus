@@ -62,6 +62,7 @@ fn saved(extras: &[(&str, &str)]) -> CloudAccount {
                 label: (*label).into(),
                 hint: "more…hint".into(),
                 saved_at: 1,
+                local: None,
             })
             .collect(),
         github: GithubAccount {

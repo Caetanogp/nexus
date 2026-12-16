@@ -21,6 +21,9 @@ use super::{
 };
 use crate::Result;
 
+mod approval;
+#[cfg(test)]
+mod approval_tests;
 mod cache;
 mod computer;
 mod control;
@@ -86,6 +89,8 @@ pub struct GatewayBackend {
 struct Holders {
     /// How many times a read found one not named before ([`Backend::holders_gained`]).
     gained: u64,
+    /// A trust change made here (an approval, a confirmed approver): the next verified read counts as gained too.
+    changed: bool,
     ids: BTreeSet<String>,
     /// The ones other than this device that may send it commands ([`Backend::controllers`]).
     controllers: Vec<String>,
@@ -423,7 +428,14 @@ impl GatewayBackend {
     /// the next check reads it again. Tests call it for a change made through another connection, as
     /// [`DIRECTORY_FRESH`] passing does.
     pub(crate) fn directory_changed(&self) {
+        self.trust_changed();
         self.cache.age_devices(DIRECTORY_FRESH);
+    }
+
+    /// The next verified read of the directory gives every synced thread's keys again ([`Backend::holders_gained`]),
+    /// even when it names no device not seen before: a confirmed approver or a handover can make a listed device trusted.
+    pub(super) fn trust_changed(&self) {
+        self.holders.lock().unwrap_or_else(|p| p.into_inner()).changed = true;
     }
 
     /// The directory, read from Gateway now and verified: for pairing, where a device approved a moment ago must show,
@@ -497,7 +509,7 @@ impl GatewayBackend {
             return;
         };
         let ids: BTreeSet<String> = trusted.holders.iter().map(|holder| holder.id.clone()).collect();
-        if seen.gained == 0 || !ids.is_subset(&seen.ids) {
+        if seen.gained == 0 || !ids.is_subset(&seen.ids) || std::mem::take(&mut seen.changed) {
             seen.gained += 1;
         }
         seen.ids = ids;
@@ -889,6 +901,31 @@ impl Backend for GatewayBackend {
 
     fn link_peers(&self, linked: bool) {
         self.cache.linked(linked);
+    }
+
+    fn approval_keys<'a>(
+        &'a self,
+        device: &'a super::ApprovalDevice,
+        order: &'a [String],
+    ) -> BoxFuture<'a, Result<super::SealedApproval>> {
+        Box::pin(async move {
+            let raw = |text: &str| -> std::result::Result<[u8; 32], String> {
+                trust::key32(text).ok_or_else(|| INVALID_ANSWER.to_string())
+            };
+            let recipient = Holder {
+                id: device.id.clone(),
+                keys: Keys {
+                    encryption: raw(&device.encryption_key)?,
+                    signing: Some(raw(&device.signing_key)?),
+                },
+            };
+            let trusted = self.directory().await?;
+            self.seal_approval(&recipient, &trusted, order).await
+        })
+    }
+
+    fn approved(&self, device: &str, sent: &[(String, u64)]) {
+        self.approval_stood(device, sent);
     }
 
     fn identity(&self) -> &Identity {

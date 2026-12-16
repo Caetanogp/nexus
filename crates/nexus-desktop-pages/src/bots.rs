@@ -25,11 +25,16 @@ mod closed_line;
 mod composer;
 #[cfg(test)]
 mod fixture;
+mod pay_strip;
+mod plan_claim;
 mod queue;
 mod run_blocks;
 mod transcript;
+mod who_pays;
 use composer::BotComposer;
+pub use pay_strip::{OpenPage, PayLinks};
 use transcript::BotChat;
+pub use who_pays::{BudgetWords, PayFacts, PlanWords};
 
 /// The title row's height, as the other pages' heads.
 const HEAD: f32 = 44.;
@@ -57,6 +62,9 @@ pub struct BotPage {
     transcript: BotChat,
     /// The waiting message under the pointer, which shows whole.
     queue_hovered: Option<String>,
+    plan_asks: plan_claim::Asks,
+    /// Who pays: the strip under the message box (`pay_strip.rs`).
+    pay: pay_strip::PayState,
     /// Overview's When it runs, made on its first draw (`bots_overview.rs`).
     schedules: Option<Entity<overview::BotSchedules>>,
     _watch: Subscription,
@@ -70,6 +78,7 @@ impl BotPage {
                 // What each run did: the newest runs and the live ones, read while the page shows.
                 let id = id.clone();
                 this.bots.update(cx, |bots, cx| bots.follow_runs(&id, cx));
+                this.ask_for_plan_runs(cx);
                 cx.notify();
             }
             BotsEvent::TakenBack { id, text } if *id == this.id => {
@@ -95,6 +104,8 @@ impl BotPage {
             dock_height: DockHeight::default(),
             transcript: BotChat::default(),
             queue_hovered: None,
+            plan_asks: plan_claim::Asks::default(),
+            pay: pay_strip::PayState::default(),
             schedules: None,
             _watch: watch,
         }
@@ -267,7 +278,8 @@ impl BotPage {
             .pt(px(8.))
             .pb(px(28.))
             .child(self.render_queue(palette, cx))
-            .child(self.render_composer(palette, window, cx));
+            .child(self.render_composer(palette, window, cx))
+            .children(self.render_pay_strip(bot, palette, cx));
         let dock = floating_dock(dock, self.dock_height.clone(), palette, cx, |_, cx| cx.notify());
         v_flex()
             .relative()

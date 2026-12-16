@@ -302,6 +302,7 @@ pub const COMMANDS: &[&str] = &[
     "wb_thread_events",
     "wb_thread_stream",
     "wb_thread_page",
+    crate::session_results::snapshot::CALL,
     "wb_search",
     "wb_send",
     "wb_attachment_chunk",
@@ -1148,7 +1149,11 @@ impl Api {
                 if args.request_id.is_none() {
                     return Err("A session creation ID is required.".into());
                 }
-                json(self.thread_create(args).await)
+                let created = self.thread_create(args).await;
+                if created.is_ok() {
+                    self.setup.session_created();
+                }
+                json(created)
             }
             "wb_pull_requests" => {
                 let a: ProjectArg = args_of(name, args)?;
@@ -1337,6 +1342,11 @@ impl Api {
             "wb_thread_events" => {
                 let a: EventsArgs = args_of(name, args)?;
                 json(self.thread_events(a.thread_id, a.after_seq).await)
+            }
+            crate::session_results::snapshot::CALL => {
+                let request: crate::session_results::snapshot::Request = args_of(name, args)?;
+                let workbench = self.wb.clone();
+                blocking(move || json(Ok(request.read(&workbench)))).await
             }
             "wb_thread_page" => {
                 let a: PageArgs = args_of(name, args)?;
