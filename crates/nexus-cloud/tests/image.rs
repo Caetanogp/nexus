@@ -270,6 +270,9 @@ async fn builds_the_image_saves_it_twice_keeps_three_versions_and_deletes_every_
         apt.contains("libgtk-3-dev") && apt.contains("clang"),
         "the build packages: {apt}"
     );
+    // Cargo's user config turns off the incremental cache that filled cloud disks.
+    let cargo = std::fs::read_to_string(home.join(".cargo/config.toml")).unwrap_or_default();
+    assert!(cargo.contains("[build]\nincremental = false\n"), "{cargo}");
     // The Nexus CLI, in the installer's layout and on the agents' PATH, not signed in.
     let nexus = nexus_workbench::process::command(home.join(".local/bin/nexus"))
         .arg("--version")

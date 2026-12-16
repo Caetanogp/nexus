@@ -296,6 +296,19 @@ exit 0
 HOOK
 chmod 700 "$HOME/.boat/pre-stop"
 
+# 6b. Cargo's user config: no incremental cache. Agents build many branches and worktrees, and each adds incremental
+# folders cargo never removes: one machine's target/debug/incremental reached 51 GB and filled the disk. Cargo's own
+# setting reaches every build here (an agent's, a terminal's, a script's) in a project under the home folder, and a
+# project's .cargo/config.toml or CARGO_INCREMENTAL=1 still overrides it. A base image's own [build] table is kept.
+mkdir -p "$HOME/.cargo"
+cargo_config="$HOME/.cargo/config.toml"
+if grep -qs '^\[build\]' "$cargo_config"; then
+  log "$cargo_config already has a [build] table: left as it is"
+else
+  printf '%s\n' '' '# Written by the Nexus cloud image. Incremental caches filled cloud disks; a project may turn it on.' \
+    '[build]' 'incremental = false' >> "$cargo_config"
+fi
+
 # 7. What the snapshot leaves out: caches and logs that only make the image larger and the first start slower.
 cat > "$HOME/.boatignore" <<'IGNORE'
 .cache/
