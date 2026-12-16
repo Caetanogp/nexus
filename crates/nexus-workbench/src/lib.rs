@@ -6198,6 +6198,7 @@ impl Workbench {
             None
         };
         let run = driver::Start {
+            on_subscription: record.summary.via == Via::Subscription && record.summary.provider.is_none(),
             mode: record.summary.permission_mode,
             model: record.summary.model.as_deref(),
             effort: record.summary.effort,

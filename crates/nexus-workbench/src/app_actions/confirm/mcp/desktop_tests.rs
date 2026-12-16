@@ -956,6 +956,7 @@ async fn check_opencode_steer_order(timing: AcpSteerTiming) {
             cwd: "/work/repo",
             rewind: None,
             rewind_required: false,
+            on_subscription: false,
             instructions: None,
             prompt: None,
             name: None,

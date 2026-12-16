@@ -499,6 +499,8 @@ pub trait Protocol: Send {
 /// How a session's agent process starts.
 #[derive(Debug, Clone, Copy)]
 pub struct Start<'a> {
+    /// The run uses the person's own sign-in.
+    pub on_subscription: bool,
     pub mode: PermissionMode,
     pub model: Option<&'a str>,
     pub effort: Option<Effort>,
@@ -680,6 +682,7 @@ mod tests {
                 cwd: "/work",
                 rewind: None,
                 rewind_required: false,
+                on_subscription: false,
                 instructions: None,
                 prompt: None,
                 name: None,
@@ -716,6 +719,7 @@ mod tests {
             cwd: "/work",
             rewind: None,
             rewind_required: false,
+            on_subscription: false,
             instructions: None,
             prompt: None,
             name: None,
@@ -958,6 +962,7 @@ mod tests {
                     cwd: "/work/repo",
                     rewind,
                     rewind_required: false,
+                    on_subscription: false,
                     instructions: Some(&file),
                     prompt: None,
                     name: Some("orchestrator"),

@@ -511,6 +511,35 @@ mod launch {
             .collect()
     }
 
+    #[test]
+    fn claude_enables_artifacts_only_for_its_own_sign_in() {
+        const ARTIFACT: &str = "CLAUDE_CODE_ARTIFACT";
+        let launch = |route, env| {
+            let credential = credential(route, "https://gateway.invalid", "nx_test", "sess_1", None);
+            nexus_client::agents::subscription_launch(
+                nexus_agents::Agent::Claude,
+                credential,
+                None,
+                vec!["-p".into()],
+                env,
+            )
+            .1
+        };
+        let subscription = launch(Route::Subscription, HashMap::new());
+        assert_eq!(subscription.get(ARTIFACT).map(String::as_str), Some("1"));
+
+        let gateway = launch(Route::Gateway, HashMap::new());
+        assert!(!gateway.contains_key(ARTIFACT));
+
+        let override_env = HashMap::from([(ARTIFACT.into(), "0".into())]);
+        for route in [Route::Subscription, Route::Gateway] {
+            assert_eq!(
+                launch(route, override_env.clone()).get(ARTIFACT),
+                override_env.get(ARTIFACT)
+            );
+        }
+    }
+
     /// Every harness that takes a Nexus key runs on its session key, Codex as Claude Code: the sign-in's key is
     /// nowhere in its environment.
     #[tokio::test]
