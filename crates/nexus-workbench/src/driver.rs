@@ -265,6 +265,8 @@ pub enum Say {
         text: String,
         images: Vec<Image>,
         person: bool,
+        /// Desktop settings authority attached to this exact message by Workbench.
+        mcp_setup: Option<String>,
     },
     /// A linked session's message or inbox nudge. Its refusal leaves the message in the inbox.
     LinkedSteer {
@@ -325,14 +327,15 @@ pub enum Say {
 /// Who supplied the input that must run in a reserved turn.
 #[derive(Debug, Clone, PartialEq)]
 pub enum QueuedTurn {
-    Person,
+    /// A person's input already queued in the driver, with its own Desktop authority.
+    DriverInput(Option<String>),
     Notice(String),
 }
 
 impl QueuedTurn {
-    pub(crate) fn steer(person: bool, text: &str) -> Self {
+    pub(crate) fn steer(person: bool, text: &str, mcp_setup: Option<String>) -> Self {
         if person {
-            Self::Person
+            Self::DriverInput(mcp_setup)
         } else {
             Self::Notice(text.into())
         }
@@ -460,6 +463,11 @@ pub trait Protocol: Send {
     fn require_launch_model(&mut self, _model: &str) {}
     /// What starts the conversation, before any message.
     fn open(&mut self) -> Vec<Out>;
+    /// This protocol can run a steer as a new prompt without reserving its own turn.
+    fn can_run_unreserved_steer(&self) -> bool {
+        false
+    }
+
     fn say(&mut self, say: Say) -> Vec<Out>;
     /// One line of the agent's stdout.
     fn read(&mut self, line: &str) -> Vec<Out>;

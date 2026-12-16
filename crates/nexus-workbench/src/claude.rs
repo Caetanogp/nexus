@@ -905,6 +905,10 @@ impl Protocol for Translator {
         vec![Out::Reply(initialize())]
     }
 
+    fn can_run_unreserved_steer(&self) -> bool {
+        true
+    }
+
     fn say(&mut self, say: Say) -> Vec<Out> {
         if let Say::ForgetInspection { request } = &say {
             self.task_asks.remove(request);

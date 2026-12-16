@@ -1932,17 +1932,23 @@ impl Protocol for Driver {
                 text,
                 person: false,
                 images,
+                ..
             } if images.is_empty() && self.steering.supports_steering() && (self.running || self.own_turn) => {
                 self.steer(SteerOrigin::Notice, text)
             }
-            Say::Steer { text, images, person } if self.running => {
-                let queued = crate::driver::QueuedTurn::steer(person, &text);
+            Say::Steer {
+                text,
+                images,
+                person,
+                mcp_setup,
+            } if self.running => {
+                let queued = crate::driver::QueuedTurn::steer(person, &text, mcp_setup);
                 self.waiting.push_back((text, images));
                 vec![Out::TurnQueued(queued)]
             }
             Say::User { text, images } if self.running => {
                 self.waiting.push_back((text, images));
-                vec![Out::TurnQueued(crate::driver::QueuedTurn::Person)]
+                vec![Out::TurnQueued(crate::driver::QueuedTurn::DriverInput(None))]
             }
             Say::User { text, images } | Say::Steer { text, images, .. } => self.prompt(text, images),
             Say::Interrupt { request } => {

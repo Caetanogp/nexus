@@ -100,8 +100,14 @@ enum Asked {
 }
 
 enum Steer {
-    FollowUp { input: Value, person: bool },
-    Linked { input: Value, seq: i64 },
+    FollowUp {
+        input: Value,
+        retry: crate::driver::QueuedTurn,
+    },
+    Linked {
+        input: Value,
+        seq: i64,
+    },
 }
 
 impl Steer {
@@ -618,7 +624,10 @@ impl Driver {
         let mut out = Vec::new();
         for steer in self.steers.drain(..) {
             match steer {
-                Steer::FollowUp { input, .. } => self.queue.push_back(input),
+                Steer::FollowUp { input, retry } => {
+                    self.queue.push_back(input);
+                    out.push(Out::TurnQueued(retry));
+                }
                 Steer::Linked { seq, .. } => out.push(Out::LinkedSteer { seq, taken: false }),
             }
         }
@@ -848,18 +857,9 @@ impl Driver {
                 None => vec![],
             },
             // The turn ended first, or can't be steered: the message is not lost, it runs next.
-            (Asked::Steer(Steer::FollowUp { input, person }), Some(_)) => {
-                let queued = crate::driver::QueuedTurn::steer(
-                    person,
-                    input
-                        .as_array()
-                        .and_then(|parts| parts.last())
-                        .and_then(|part| part.get("text"))
-                        .and_then(Value::as_str)
-                        .unwrap_or_default(),
-                );
+            (Asked::Steer(Steer::FollowUp { input, retry }), Some(_)) => {
                 self.queue.push_back(input);
-                let mut out = vec![Out::TurnQueued(queued)];
+                let mut out = vec![Out::TurnQueued(retry)];
                 out.extend(self.next_turn());
                 out
             }
@@ -1540,15 +1540,21 @@ impl Protocol for Driver {
                     Turn::Idle => vec![Out::LinkedSteer { seq, taken: false }],
                 }
             }
-            Say::Steer { text, images, person } => {
+            Say::Steer {
+                text,
+                images,
+                person,
+                mcp_setup,
+            } => {
                 let steer = input(&text, &images);
+                let retry = crate::driver::QueuedTurn::steer(person, &text, mcp_setup);
                 match &self.turn {
                     Turn::Running { id } => {
                         let id = id.clone();
-                        vec![self.steer(&id, Steer::FollowUp { input: steer, person })]
+                        vec![self.steer(&id, Steer::FollowUp { input: steer, retry })]
                     }
                     Turn::Starting { .. } => {
-                        self.steers.push(Steer::FollowUp { input: steer, person });
+                        self.steers.push(Steer::FollowUp { input: steer, retry });
                         vec![]
                     }
                     // No turn: one waiting for the thread takes it in; otherwise it starts one.
@@ -2602,6 +2608,7 @@ mod tests {
             text: text.into(),
             images: vec![],
             person: true,
+            mcp_setup: None,
         }
     }
 
@@ -2616,6 +2623,7 @@ mod tests {
             text: text.into(),
             images: vec![],
             person: false,
+            mcp_setup: None,
         };
         assert!(c.say(notice("before the name")).is_empty());
         lines(&mut c, &[json!({"id":3,"result":{"turn":{"id":"turn_1"}}})]);
@@ -2636,12 +2644,48 @@ mod tests {
                 "before the name".into()
             ))]
         );
-        assert_eq!(refused(&mut c, 5), [Out::TurnQueued(crate::driver::QueuedTurn::Person)]);
+        assert_eq!(
+            refused(&mut c, 5),
+            [Out::TurnQueued(crate::driver::QueuedTurn::DriverInput(None))]
+        );
         assert_eq!(
             refused(&mut c, 6),
             [Out::TurnQueued(crate::driver::QueuedTurn::Notice(
                 "after the name".into()
             ))]
+        );
+    }
+
+    #[test]
+    fn refused_steers_report_their_own_desktop_origin() {
+        let mut c = codex(false);
+        running(&mut c);
+        c.say(user("one"));
+        lines(&mut c, &[json!({"id":3,"result":{"turn":{"id":"turn_1"}}})]);
+        let mut verified = steer("local Desktop follow-up");
+        let Say::Steer { ref mut mcp_setup, .. } = verified else {
+            panic!("steer input")
+        };
+        *mcp_setup = Some("desktop-authority".into());
+        c.say(verified);
+        c.say(steer("wire follow-up"));
+        // Replies need not arrive in the order the inputs were sent.
+        let queued = lines(
+            &mut c,
+            &[
+                json!({"id":5,"error":{"code":-32600,"message":"no active turn to steer"}}),
+                json!({"id":4,"error":{"code":-32600,"message":"no active turn to steer"}}),
+            ],
+        )
+        .into_iter()
+        .filter(|out| matches!(out, Out::TurnQueued(_)))
+        .collect::<Vec<_>>();
+        assert_eq!(
+            queued,
+            [
+                Out::TurnQueued(crate::driver::QueuedTurn::DriverInput(None)),
+                Out::TurnQueued(crate::driver::QueuedTurn::DriverInput(Some("desktop-authority".into()))),
+            ]
         );
     }
 

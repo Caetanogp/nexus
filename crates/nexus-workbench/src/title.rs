@@ -164,6 +164,10 @@ impl Protocol for Titled {
         self.filter(out)
     }
 
+    fn can_run_unreserved_steer(&self) -> bool {
+        self.inner.can_run_unreserved_steer()
+    }
+
     fn say(&mut self, mut say: Say) -> Vec<Out> {
         if self.ask
             && let Say::User { text, .. } = &mut say

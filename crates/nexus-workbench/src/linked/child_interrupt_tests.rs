@@ -57,6 +57,7 @@ fn turn(phase: TurnPhase) -> Turn {
         editing: false,
         seq: None,
         person: false,
+        mcp_setup: None,
         notice: false,
         watch_turn: false,
         spontaneous: false,
@@ -277,6 +278,7 @@ async fn a_deferred_interrupt_waits_for_its_prompt_after_an_older_steer() {
                     text: "older steer".into(),
                     images: vec![],
                     person: false,
+                    mcp_setup: None,
                 },
             );
             let prompt = if seq.is_none() {
@@ -322,4 +324,82 @@ fn a_run_that_stops_before_release_gets_neither_prompt_nor_child_interrupt() {
     let state = live.state();
     assert_eq!(state.unsent.len(), 1, "the unread prompt remains for finish");
     assert!(state.interrupt_after_release.is_none());
+}
+
+#[test]
+fn a_spend_notice_waits_for_a_deferred_steer_and_prefixes_only_one_prompt() {
+    let (wb, live, mut input) = fixture(TurnPhase::Active);
+    {
+        let mut state = live.state();
+        state.spend_notice_pending = true;
+        state.line_up(
+            Some(3),
+            Say::Steer {
+                text: "first prompt".into(),
+                images: vec![],
+                person: true,
+                mcp_setup: Some("desktop".into()),
+            },
+        );
+        state.turns.front_mut().expect("current turn").phase = TurnPhase::ResultReady;
+    }
+    wb.send_lined_up("child", &live).expect("defer the late steer");
+    assert!(matches!(input.try_recv(), Err(mpsc::error::TryRecvError::Empty)));
+    {
+        let mut state = live.state();
+        assert!(state.spend_notice_pending, "a deferred steer has not used the notice");
+        state.turns.pop_front();
+        let next = state.turns.front_mut().expect("deferred turn");
+        assert_eq!(next.mcp_setup.as_deref(), Some("desktop"));
+        let seq = next.seq;
+        let prompt = next.held.take().expect("deferred prompt");
+        state.line_up(seq, prompt);
+    }
+    wb.send_lined_up("child", &live).expect("release the deferred prompt");
+    assert!(matches!(input.try_recv(), Ok(Input::Line(line))
+        if line == format!("{}\n\nfirst prompt", crate::linked::spend::STOP_NOTICE)));
+
+    {
+        let mut state = live.state();
+        state.turns.pop_front();
+        let mut next = turn(TurnPhase::Waiting);
+        next.seq = Some(4);
+        state.turns.push_back(next);
+        state.line_up(
+            Some(4),
+            Say::User {
+                text: "second prompt".into(),
+                images: vec![],
+            },
+        );
+    }
+    wb.send_lined_up("child", &live).expect("send the next ordinary prompt");
+    assert!(matches!(input.try_recv(), Ok(Input::Line(line)) if line == "second prompt"));
+    assert!(!live.state().spend_notice_pending);
+}
+
+#[test]
+fn a_late_steer_receipt_cannot_restore_a_known_turn_order() {
+    let mut steers = crate::UnreservedSteers::default();
+    steers.sent(Some(3), "first");
+    steers.taken(&[], &[(3, false)]);
+    steers.ended_turn();
+    assert!(!steers.crossed_result);
+
+    steers.sent(Some(4), "second");
+    steers.ended_turn();
+    assert!(steers.crossed_result);
+    steers.taken(&[], &[(4, false)]);
+    steers.ended_turn();
+    assert!(steers.crossed_result);
+}
+
+#[test]
+fn a_person_receipt_cannot_acknowledge_a_notice_with_the_same_text() {
+    let mut steers = crate::UnreservedSteers::default();
+    steers.sent(None, "same");
+    steers.sent(Some(3), "same");
+    steers.taken(&["same".into()], &[(3, false)]);
+    steers.ended_turn();
+    assert!(steers.crossed_result);
 }

@@ -19,6 +19,7 @@
 //! Agents read and change only the settings on an allowlist ([`settings`]), in a window too.
 
 mod confirm;
+pub mod mcp;
 mod outside;
 mod owned;
 pub mod settings;

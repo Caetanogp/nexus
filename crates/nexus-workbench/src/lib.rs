@@ -205,7 +205,7 @@ use crate::agents::{Take, TaskBook};
 pub use crate::branch_changes::{BranchChanges, ChangedFile, DiffStat};
 use crate::changes_source::{checkpoint_prefix, seq_of};
 pub use crate::diff_source::{Commit, DiffSource, DiffTargets};
-use crate::driver::{Background, Out, Protocol, Say};
+use crate::driver::{Background, Out, Protocol, QueuedTurn, Say};
 use crate::event::{
     AgentCapabilities, Decision, Delta, Effort, Image, LimitStop, Pending, PermissionMode, Project, Sender,
     SessionAgent, SetupStatus, StoredEvent, TaskOutput, TaskStatus, ThreadStatus, ThreadSummary, TurnStatus, Usage,
@@ -897,6 +897,8 @@ struct Turn {
     /// Its message is the person's, not a linked session's (`WbEvent::User::from`): a notice that it went unread is
     /// for them.
     person: bool,
+    /// The Desktop settings authority captured from this turn's original prompt.
+    mcp_setup: Option<String>,
     /// Reserved for Nexus's notice whose steer the agent refused (`Out::TurnQueued`): when it begins,
     /// a halt or a spend trip interrupts it at once (`Workbench::notice_turn_begun`).
     notice: bool,
@@ -906,6 +908,67 @@ struct Turn {
     spontaneous: bool,
     /// This input waits while a steered notice can still open a turn.
     parked_for_notice: bool,
+}
+
+#[derive(Clone)]
+struct LinedInput {
+    seq: Option<i64>,
+    say: Say,
+    steer_turn: Option<String>,
+}
+
+/// Inputs whose driver might run them after the turn they were sent to.
+#[derive(Default)]
+struct UnreservedSteers {
+    person: HashSet<i64>,
+    notices: Vec<String>,
+    crossed_result: bool,
+}
+
+impl UnreservedSteers {
+    fn sent(&mut self, seq: Option<i64>, text: &str) {
+        if self.crossed_result {
+            return;
+        }
+        match seq {
+            Some(seq) => {
+                self.person.insert(seq);
+            }
+            None => self.notices.push(text.to_owned()),
+        }
+    }
+
+    fn taken(&mut self, texts: &[String], read: &[(i64, bool)]) {
+        for (seq, _) in read {
+            self.person.remove(seq);
+        }
+        // The protocol reports text only. A person's receipt cannot also confirm a notice.
+        if read.is_empty() {
+            for text in texts {
+                if let Some(index) = self.notices.iter().position(|notice| notice.trim() == text.trim()) {
+                    self.notices.remove(index);
+                }
+            }
+        }
+    }
+
+    fn ended_turn(&mut self) {
+        if !self.person.is_empty() || !self.notices.is_empty() {
+            // After an unreserved prompt crosses a result, subsequent results no longer
+            // identify whose queued prompt ran. A fresh process starts with known order.
+            self.crossed_result = true;
+            self.person.clear();
+            self.notices.clear();
+        }
+    }
+}
+
+impl Turn {
+    fn restrict_mcp_setup(&mut self, origin: Option<&str>) {
+        if self.mcp_setup.as_deref() != origin {
+            self.mcp_setup = None;
+        }
+    }
 }
 
 impl LiveState {
@@ -1066,7 +1129,8 @@ struct LiveState {
     spend_notice_pending: bool,
     /// Messages lined up for the agent, in the order they go out, each with its `User` event's number; the first
     /// stays until it is out (`line_up`, `Workbench::send_lined_up`).
-    unsent: VecDeque<(Option<i64>, Say)>,
+    unsent: VecDeque<LinedInput>,
+    unreserved_steers: UnreservedSteers,
     /// The person's messages the agent was given and has not said it read (`Out::Taken`, `read_back`), oldest first: each `User`
     /// event's number and its text.
     unread: VecDeque<(i64, String)>,
@@ -1142,7 +1206,11 @@ impl LiveState {
     /// sends the line (`Workbench::send_lined_up`). Otherwise whoever is sending the line sends this one too, after
     /// the ones before it.
     fn line_up(&mut self, seq: Option<i64>, say: Say) -> bool {
-        self.unsent.push_back((seq, say));
+        let steer_turn = match &say {
+            Say::Steer { .. } => self.turns.front().map(|turn| turn.id.clone()),
+            _ => None,
+        };
+        self.unsent.push_back(LinedInput { seq, say, steer_turn });
         self.unsent.len() == 1
     }
 
@@ -1283,11 +1351,24 @@ impl Live {
     /// [`Live::tell`], numbering the line: `ready` sees the run's state and the number first and may call it off
     /// (None). Under the protocol lock until the lines are out, so the numbers follow the order the agent reads.
     fn tell_if(&self, say: Say, ready: impl FnOnce(&mut LiveState, u64) -> bool) -> Option<(u64, Vec<Out>)> {
+        self.tell_before_output(
+            say,
+            |state, n, _, _| ready(state, n),
+            |queued| Some(Out::TurnQueued(queued)),
+        )
+    }
+
+    fn tell_before_output(
+        &self,
+        mut say: Say,
+        ready: impl FnOnce(&mut LiveState, u64, &mut Say, bool) -> bool,
+        mut reserve: impl FnMut(QueuedTurn) -> Option<Out>,
+    ) -> Option<(u64, Vec<Out>)> {
         let mut protocol = self.protocol();
         let n = {
             let mut state = self.state();
             let n = state.said + 1;
-            if !ready(&mut state, n) {
+            if !ready(&mut state, n, &mut say, protocol.can_run_unreserved_steer()) {
                 return None;
             }
             state.said = n;
@@ -1302,6 +1383,8 @@ impl Live {
                     self.send(line);
                     None
                 }
+                // A response can release the driver's queued prompt as soon as this lock drops.
+                Out::TurnQueued(turn) => reserve(turn),
                 out => Some(out),
             })
             .collect();
@@ -4969,6 +5052,11 @@ impl Workbench {
             })
         {
             Gated::gate(self).check_saved_provider_start(thread_id, creating)?;
+            if let Some(live) = self.live(thread_id)
+                && let Some(turn) = live.state().turns.front_mut()
+            {
+                turn.mcp_setup = None;
+            }
             return self.send_native_command(thread_id, name, text, images).map(|()| None);
         }
         // Until `start` has handed the message over, a revert waits its turn (it is refused), and the other way round.
@@ -5035,6 +5123,7 @@ impl Workbench {
                 text: said,
                 images: images.clone(),
                 person: true,
+                mcp_setup: None,
             }
         } else {
             Say::User {
@@ -5154,34 +5243,115 @@ impl Workbench {
         }
     }
 
-    /// Sends the line numbered `seq` and handles its output. None when the run stopped before the send.
-    fn say(&self, thread_id: &str, live: &Live, seq: Option<i64>, say: Say) -> Option<Result<()>> {
+    /// Sends a lined-up input and handles its output. None when the run stopped before the send.
+    fn say(&self, thread_id: &str, live: &Live, input: LinedInput) -> Option<Result<()>> {
+        use steered_notices::TurnCause;
+        let LinedInput { seq, say, steer_turn } = input;
         let linked_seq = match &say {
             Say::LinkedSteer { seq, .. } => Some(*seq),
             _ => None,
         };
         let opens_turn = matches!(say, Say::User { .. } | Say::Compact { .. });
         let mut started = None;
-        let sent = live.tell_if(say, |state, _| {
-            if let Some(seq) = linked_seq {
-                return state.linked_steer_current(seq) && self.message_refusal(thread_id).is_none();
-            }
-            if !state.can_send_input() {
-                return false;
-            }
-            let armed = state.interrupt_after_release.is_some();
-            if let Some(turn) = state.turns.front_mut()
-                && turn.phase == TurnPhase::Waiting
-                && opens_turn
-                && turn.seq == seq
-            {
-                turn.phase = TurnPhase::Active;
-                if armed {
-                    started = Some(turn.id.clone());
+        let mut reservation = Ok(());
+        let mut deferred = None;
+        let sent = live.tell_before_output(
+            say,
+            |state, _, say, can_run_unreserved_steer| {
+                if let Some(seq) = linked_seq {
+                    if !state.linked_steer_current(seq) || self.message_refusal(thread_id).is_some() {
+                        return false;
+                    }
+                    if let Some(turn) = state.turns.front_mut() {
+                        turn.mcp_setup = None;
+                    }
+                } else if !state.can_send_input() {
+                    return false;
                 }
-            }
-            true
-        });
+                if let Say::Steer {
+                    text,
+                    person,
+                    images,
+                    mcp_setup,
+                } = say
+                {
+                    let turn = state.turns.front();
+                    // The driver can accept a new prompt as soon as it decodes a result.
+                    if turn.map(|turn| &turn.id) != steer_turn.as_ref()
+                        || turn.is_some_and(|turn| turn.phase == TurnPhase::ResultReady)
+                    {
+                        if let Some(seq) = seq {
+                            state.steering.remove(&seq);
+                        }
+                        if !*person {
+                            state.steered_notices.sent(text);
+                        }
+                        let prompt = Say::User {
+                            text: std::mem::take(text),
+                            images: std::mem::take(images),
+                        };
+                        deferred = Some((prompt, *person, mcp_setup.take()));
+                        return false;
+                    }
+                    if !*person {
+                        state.steered_notices.sent(text);
+                    } else if let Some(turn) = state.turns.front_mut() {
+                        turn.restrict_mcp_setup(mcp_setup.as_deref());
+                    }
+                }
+                if let (Some(seq), Say::User { text, .. } | Say::Steer { text, .. } | Say::LinkedSteer { text, .. }) =
+                    (seq, &mut *say)
+                {
+                    if linked_seq.is_none()
+                        && state.spend_notice_pending
+                        && !state
+                            .interrupt_after_release
+                            .as_ref()
+                            .is_some_and(|deferred| state.turns.front().is_some_and(|turn| deferred.applies_to(turn)))
+                        && !text.trim_start().starts_with('/')
+                    {
+                        *text = format!("{}\n\n{text}", linked::spend::STOP_NOTICE);
+                        state.spend_notice_pending = false;
+                    }
+                    state.unread.push_back((seq, text.clone()));
+                }
+                if can_run_unreserved_steer && let Say::Steer { text, .. } | Say::LinkedSteer { text, .. } = say {
+                    state.unreserved_steers.sent(seq, text);
+                }
+                let armed = state.interrupt_after_release.is_some();
+                if let Some(turn) = state.turns.front_mut()
+                    && turn.phase == TurnPhase::Waiting
+                    && opens_turn
+                    && turn.seq == seq
+                {
+                    turn.phase = TurnPhase::Active;
+                    if armed {
+                        started = Some(turn.id.clone());
+                    }
+                }
+                true
+            },
+            |queued| {
+                let result = self.reserve_turn(thread_id, live, queued);
+                if reservation.is_ok() {
+                    reservation = result;
+                }
+                None
+            },
+        );
+        if let Some((prompt, person, authority)) = deferred {
+            let notice = match &prompt {
+                Say::User { text, .. } if !person => Some(text.clone()),
+                _ => None,
+            };
+            let cause = notice
+                .as_deref()
+                .map_or(TurnCause::DeferredInput(authority.as_deref()), TurnCause::QueuedNotice);
+            return Some(
+                self.begin_turn_if(thread_id, live, true, Some(prompt), seq, person, |_| true, cause)
+                    .map(drop),
+            );
+        }
         let outs = match (sent, linked_seq) {
             (Some((_, outs)), _) => outs,
             (None, Some(seq)) => vec![Out::LinkedSteer { seq, taken: false }],
@@ -5191,7 +5361,7 @@ impl Workbench {
         if let Some(id) = started {
             linked::child_interrupt::interrupt_released(self, thread_id, live, &id);
         }
-        Some(result)
+        Some(reservation.and(result))
     }
 
     fn outs(&self, thread_id: &str, live: &Live, outs: Vec<Out>) -> Result<()> {
@@ -5286,6 +5456,10 @@ impl Workbench {
     ) -> Result<bool> {
         use steered_notices::TurnCause;
         let turn_id = format!("turn_{}", short_id());
+        let mcp_setup = match cause {
+            TurnCause::DriverInput(authority) | TurnCause::DeferredInput(authority) => authority.map(str::to_owned),
+            _ => (person && seq.is_some()).then(app_actions::mcp::direct_input).flatten(),
+        };
         // Nexus's notice (`steer_notice`): logged as a `Notice` once a turn took it, before the agent gets it. A refused
         // one leaves no row, and the agent's first events come after it.
         let notice_text = match (&say, person, seq) {
@@ -5301,7 +5475,7 @@ impl Workbench {
         // A failed write costs only the row: the agent still gets the notice, so the caller must not send it again.
         let log_notice = || {
             if let Some(text) = &notice_text
-                && let Err(error) = self.append(thread_id, WbEvent::Notice { text: text.clone() })
+                && let Err(error) = self.append_from(thread_id, live, WbEvent::Notice { text: text.clone() })
             {
                 eprintln!("nexus-workbench: {thread_id}: {error}");
             }
@@ -5370,12 +5544,19 @@ impl Workbench {
                     let first_in_line = state.line_up(seq, say);
                     (false, first_in_line, None, None)
                 }
-                (false, person, Some(seq), Some(Say::Steer { text, images, .. })) if steerable => {
+                (false, person, Some(seq), Some(Say::Steer { text, images, .. }))
+                    if steerable
+                        && !state
+                            .turns
+                            .front()
+                            .is_some_and(|turn| turn.phase == TurnPhase::ResultReady) =>
+                {
                     if person {
                         cleared_halt = self.person_turn_begins(thread_id);
                     }
                     if let Some(turn) = state.turns.front_mut() {
                         turn.person |= person;
+                        turn.restrict_mcp_setup(mcp_setup.as_deref());
                         turn.watch_turn = false;
                         turn.spontaneous = false;
                     }
@@ -5385,7 +5566,15 @@ impl Workbench {
                         SteerSource::Linked
                     };
                     state.steering.insert(seq, source);
-                    let first_in_line = state.line_up(Some(seq), Say::Steer { text, images, person });
+                    let first_in_line = state.line_up(
+                        Some(seq),
+                        Say::Steer {
+                            text,
+                            images,
+                            person,
+                            mcp_setup,
+                        },
+                    );
                     (false, false, Some((seq, first_in_line)), None)
                 }
                 // A notice joins the running turn without opening a new turn or changing the person's halt.
@@ -5423,6 +5612,7 @@ impl Workbench {
                         editing: false,
                         seq,
                         person,
+                        mcp_setup,
                         notice,
                         watch_turn,
                         spontaneous: matches!(cause, TurnCause::Own),
@@ -5431,7 +5621,9 @@ impl Workbench {
                     if first {
                         state.paused = false;
                         state.turns.push_front(turn);
-                    } else if notice && let Some(at) = state.turns.iter().position(|turn| turn.held.is_some()) {
+                    } else if (notice || matches!(cause, TurnCause::DriverInput(_)))
+                        && let Some(at) = state.turns.iter().position(|turn| turn.held.is_some())
+                    {
                         state.turns.insert(at, turn);
                     } else {
                         state.paused |= park_message && !has_open_turn;
@@ -5511,7 +5703,7 @@ impl Workbench {
     fn send_lined_up(&self, thread_id: &str, live: &Live) -> Result<()> {
         let mut result = Ok(());
         loop {
-            let (seq, say) = {
+            let input = {
                 let mut state = live.state();
                 if !state.can_send_input() {
                     state.releasing = false;
@@ -5527,36 +5719,12 @@ impl Workbench {
                 }
                 state.releasing = false;
                 state.release_queued = false;
-                let Some((seq, mut say)) = state.unsent.front().cloned() else {
+                let Some(input) = state.unsent.front().cloned() else {
                     return result;
                 };
-                // Noted before it goes out, so an echo that comes back at once finds it.
-                let linked = matches!(say, Say::LinkedSteer { .. });
-                if let (Some(seq), Say::User { text, .. } | Say::Steer { text, .. } | Say::LinkedSteer { text, .. }) =
-                    (seq, &mut say)
-                {
-                    if !linked
-                        && state.spend_notice_pending
-                        && !state
-                            .interrupt_after_release
-                            .as_ref()
-                            .is_some_and(|deferred| state.turns.front().is_some_and(|turn| deferred.applies_to(turn)))
-                        && !text.trim_start().starts_with('/')
-                    {
-                        *text = format!("{}\n\n{text}", linked::spend::STOP_NOTICE);
-                        state.spend_notice_pending = false;
-                    }
-                    state.unread.push_back((seq, text.clone()));
-                }
-                if let Say::Steer {
-                    text, person: false, ..
-                } = &say
-                {
-                    state.steered_notices.sent(text);
-                }
-                (seq, say)
+                input
             };
-            let Some(sent) = self.say(thread_id, live, seq, say) else {
+            let Some(sent) = self.say(thread_id, live, input) else {
                 continue;
             };
             result = result.and(sent);
@@ -5614,13 +5782,13 @@ impl Workbench {
 
     /// Rewrites the queued message numbered `seq` before the agent gets it. Its images stay.
     pub fn queue_edit(&self, thread_id: &str, seq: i64, text: &str) -> Result<()> {
-        self.queue_edit_as(thread_id, seq, text, "", Vec::new())
+        self.queue_edit_as(thread_id, seq, text, "", Vec::new(), None)
     }
 
     /// [`Workbench::queue_edit`] that also adds `images` to the message's own, as the person attached them while
     /// rewriting it in the composer.
     pub fn queue_edit_adding(&self, thread_id: &str, seq: i64, text: &str, images: Vec<Image>) -> Result<()> {
-        self.queue_edit_as(thread_id, seq, text, "", images)
+        self.queue_edit_as(thread_id, seq, text, "", images, None)
     }
 
     /// [`Workbench::queue_edit`] for another session's message: the agent gets `lead` (who wrote it and how to
@@ -5633,6 +5801,7 @@ impl Workbench {
         text: &str,
         lead: &str,
         added: Vec<Image>,
+        desktop_authority: Option<String>,
     ) -> Result<()> {
         let text = text.trim_end();
         if commands::native_name(text).is_some() {
@@ -5651,6 +5820,8 @@ impl Workbench {
             }
             // The rewrite is saved: it holds the queue no longer (`queue_hold.rs`).
             state.turns[at].editing = false;
+            let turn = &mut state.turns[at];
+            turn.mcp_setup = if turn.person { desktop_authority } else { None };
         }
         // The rewritten text no longer holds the results said in front of it.
         self.release_message(thread_id, seq);
@@ -5725,9 +5896,17 @@ impl Workbench {
                 drop(state);
                 return self.resume_queue(thread_id, &live, true);
             }
-            let Some(Say::User { text, images }) = state.turns.remove(at).and_then(|turn| turn.held) else {
+            let Some(queued) = state.turns.remove(at) else {
                 return Ok(());
             };
+            let Some(Say::User { text, images }) = queued.held else {
+                return Ok(());
+            };
+            if let Some(turn) = state.turns.front_mut()
+                && turn.mcp_setup != queued.mcp_setup
+            {
+                turn.mcp_setup = None;
+            }
             state.steering.insert(seq, SteerSource::Person);
             state.line_up(
                 Some(seq),
@@ -5735,6 +5914,7 @@ impl Workbench {
                     text,
                     images,
                     person: true,
+                    mcp_setup: queued.mcp_setup,
                 },
             )
         };
@@ -5772,6 +5952,7 @@ impl Workbench {
             text: text.into(),
             images: vec![],
             person: false,
+            mcp_setup: None,
         };
         // `begin_turn_if` logs the `Notice` row once a turn took it.
         if !self.begin_turn_if(
@@ -6061,6 +6242,7 @@ impl Workbench {
                 settling_turn: false,
                 spend_notice_pending: linked::spend::notice_pending(&events),
                 unsent: VecDeque::new(),
+                unreserved_steers: UnreservedSteers::default(),
                 unread: VecDeque::new(),
                 steering: HashMap::new(),
                 linked_steers: HashMap::new(),
@@ -7210,6 +7392,7 @@ impl Workbench {
                     };
                     state.confirmed += turn_cost;
                     state.estimate = 0.0;
+                    state.unreserved_steers.ended_turn();
                     if state
                         .interrupt_after_release
                         .as_ref()
@@ -7518,6 +7701,7 @@ impl Workbench {
                         paused,
                         linked_steers,
                         steering,
+                        unreserved_steers,
                         ..
                     } = &mut *state;
                     let turn = if *paused { None } else { turns.front_mut() };
@@ -7530,6 +7714,7 @@ impl Workbench {
                             (seq, linked_steers.contains_key(&seq))
                         })
                         .collect::<Vec<_>>();
+                    unreserved_steers.taken(&texts, &read);
                     if let Some(turn) = turn {
                         turn.watch_turn |= watch_turn;
                         if !read.is_empty() {
@@ -7678,10 +7863,8 @@ impl Workbench {
             unread.extend(
                 unsent
                     .drain(..)
-                    .filter(|(seq, say)| {
-                        !matches!(say, Say::LinkedSteer { .. }) && !turns.iter().any(|t| seq.is_some() && t.seq == *seq)
-                    })
-                    .filter_map(|(seq, _)| seq),
+                    .filter(|input| !matches!(input.say, Say::LinkedSteer { .. }))
+                    .filter_map(|input| input.seq.filter(|seq| !turns.iter().any(|turn| turn.seq == Some(*seq)))),
             );
             let had_turn = state.has_open_turn();
             (
