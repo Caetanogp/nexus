@@ -1,7 +1,8 @@
 /**
  * The drawer's sessions as the desktop's sidebar groups them (GPUI `sidebar_groups.rs`): Projects, then
  * Recent. A Code session whose title this phone opened sits under its project; a chat, and a Code session whose title
- * is locked or still opening, sit in Recent. A session is in one place, never two. No React Native, so vitest runs it.
+ * is locked or still opening, sit in Recent. Locked ones at rest share one row there. A session is in one place, never
+ * two. No React Native, so vitest runs it.
  */
 import { originLabel, type UnifiedSession } from "@nexus/kit/session-history";
 import { cloudTrees, type CloudListRow } from "./cloud-sessions";
@@ -26,6 +27,16 @@ const active = (state: RowState) => state === "working" || state === "needsYou";
 
 /** A session that works or waits on you by its readable status alone: the drawer loads every one of them. */
 export const activeSession = (session: UnifiedSession): boolean => active(rowState(session, {}));
+
+/** A computer session this phone holds no key for, or whose key did not open. */
+export function lockedSession(session: UnifiedSession, titles: Record<string, TitleState>): boolean {
+  const state = session.source === "synced" ? titles[session.id]?.state : undefined;
+  return state === "no-key" || state === "unreadable";
+}
+
+/** A locked session at rest: Recents counts it in one "N locked sessions" row instead of a row of its own. */
+const foldsLocked = (session: UnifiedSession, titles: Record<string, TitleState>) =>
+  lockedSession(session, titles) && !active(rowState(session, titles));
 /** How often the list reads ahead for them past its first page, besides when the drawer opens. */
 export const READ_AHEAD_MS = 60_000;
 export const aheadDue = (last: number, now: number): boolean => now - last >= READ_AHEAD_MS;
@@ -80,6 +91,14 @@ export interface ProjectGroup {
 /** How many sessions at rest Recent shows before See all. Working and needs-you sessions always show. */
 export const RECENT_ROWS = 8;
 
+export interface DrawerGroups {
+  projects: ProjectGroup[];
+  recent: UnifiedSession[];
+  more: boolean;
+  /** Locked sessions at rest, left out of Recent: its last row counts them. */
+  locked: number;
+}
+
 /**
  * `sessions` (newest first) as Projects and Recent. Projects are in the order of their newest session; Recent keeps
  * every working or needs-you session and the first `recentRows` of the rest, and `more` says whether it held more.
@@ -88,10 +107,15 @@ export function drawerGroups(
   sessions: readonly UnifiedSession[],
   titles: Record<string, TitleState>,
   recentRows = RECENT_ROWS,
-): { projects: ProjectGroup[]; recent: UnifiedSession[]; more: boolean } {
+): DrawerGroups {
   const projects = new Map<string, ProjectGroup>();
   const recent: UnifiedSession[] = [];
+  let locked = 0;
   for (const session of sessions) {
+    if (foldsLocked(session, titles)) {
+      locked += 1;
+      continue;
+    }
     const name = projectOf(session, titles);
     if (!name) {
       recent.push(session);
@@ -102,7 +126,7 @@ export function drawerGroups(
     else projects.set(name, { name, sessions: [session] });
   }
   const { kept, more } = capIdle(recent, (session) => rowState(session, titles), recentRows);
-  return { projects: [...projects.values()], recent: kept, more };
+  return { projects: [...projects.values()], recent: kept, more, locked };
 }
 
 function projectOf(session: UnifiedSession, titles: Record<string, TitleState>): string | null {
@@ -132,12 +156,12 @@ export function groupDrawerSessions(
   sessions: readonly UnifiedSession[],
   titles: Record<string, TitleState>,
   grouping: DrawerGrouping,
-): { projects: ProjectGroup[]; recent: UnifiedSession[]; more: boolean } {
+): DrawerGroups {
   switch (grouping) {
     case "folder":
       return drawerGroups(sessions, titles);
     case "none":
-      return { projects: [], recent: [...sessions], more: false };
+      return { projects: [], recent: [...sessions], more: false, locked: 0 };
     case "status": {
       const sections = new Map<string, UnifiedSession[]>([["Waiting on you", []], ["Working", []], ["Idle and done", []]]);
       for (const session of sessions) {
@@ -145,7 +169,7 @@ export function groupDrawerSessions(
         const name = state === "needsYou" ? "Waiting on you" : state === "working" ? "Working" : "Idle and done";
         sections.get(name)?.push(session);
       }
-      return { projects: [...sections].flatMap(([name, rows]) => rows.length ? [{ name, sessions: rows }] : []), recent: [], more: false };
+      return { projects: [...sections].flatMap(([name, rows]) => rows.length ? [{ name, sessions: rows }] : []), recent: [], more: false, locked: 0 };
     }
     case "machine": {
       const machines = new Map<string, ProjectGroup>();
@@ -159,7 +183,7 @@ export function groupDrawerSessions(
         if (group) group.sessions.push(session);
         else machines.set(key, { key, name, sessions: [session] });
       }
-      return { projects: [...machines.values()], recent: [], more: false };
+      return { projects: [...machines.values()], recent: [], more: false, locked: 0 };
     }
     default: {
       const exhaustive: never = grouping;
@@ -212,7 +236,7 @@ export function drawerEntries(
   grouping: DrawerGrouping,
   cloud: readonly CloudListRow[] = [],
   recentRows = RECENT_ROWS,
-): { projects: EntryGroup[]; recent: DrawerEntry[]; more: boolean } {
+): { projects: EntryGroup[]; recent: DrawerEntry[]; more: boolean; locked: number } {
   const base = grouping === "folder" ? drawerGroups(sessions, titles, Number.MAX_SAFE_INTEGER) : groupDrawerSessions(sessions, titles, grouping);
   const projects = base.projects.map((group): EntryGroup => ({ ...(group.key ? { key: group.key } : {}), name: group.name, entries: group.sessions.map((session) => sessionEntry(session, titles)) }));
   const recent = base.recent.map((session) => sessionEntry(session, titles));
@@ -237,6 +261,7 @@ export function drawerEntries(
     projects: projects.map((group) => ({ ...group, entries: needsYouFirst(group.entries) })),
     recent: kept,
     more: base.more || more,
+    locked: base.locked,
   };
 }
 

@@ -4,6 +4,7 @@ import { useCallback, useMemo, useRef, useState } from "react";
 import { useHeldThreads, useReader, useTitles, useUnconfirmedApprover } from "./code-reader";
 import { accessOf, STATUS_WORDS, titleText, type TitleState } from "./code-sessions";
 import { aheadDue } from "./drawer-groups";
+import { hasRecoveryCode } from "./recovery-unlock";
 import { visibleSessions } from "./team-sessions";
 import { useHiddenAuthors } from "./use-hidden-authors";
 
@@ -82,11 +83,11 @@ export function useSessionHistory(core: Core, limit = 50, includeTeam = false, k
   // A hidden person's sessions leave the list at once (`team-sessions.ts`).
   const { hidden } = useHiddenAuthors();
   const sessions = useMemo(() => visibleSessions(active.sessions, hidden), [active.sessions, hidden]);
-  const { titles, approver } = useHistoryReader(core, sessions);
+  const { titles, approver, recoveryCode } = useHistoryReader(core, sessions);
   const remove = (session: Pick<UnifiedSession, "source" | "id">) => setState((previous) => previous.owner === pager ? { ...previous, sessions: previous.sessions.filter((row) => sessionKey(row) !== sessionKey(session)) } : previous);
   // `approver`: only while a computer session is listed, since only those lock.
   const locked = sessions.some((session) => session.source === "synced") ? approver : undefined;
-  return { ...active, sessions, loading, titles, approver: locked, remove, refresh: useCallback(() => { void load(true); }, [load]), refreshQuiet: useCallback((readAhead = false) => { void load(true, true, readAhead); }, [load]), loadMore: () => active.more && void load(false) };
+  return { ...active, sessions, loading, titles, approver: locked, recoveryCode, remove, refresh: useCallback(() => { void load(true); }, [load]), refreshQuiet: useCallback((readAhead = false) => { void load(true, true, readAhead); }, [load]), loadMore: () => active.more && void load(false) };
 }
 
 /** Opens titles through the current account’s existing key cache. */
@@ -101,5 +102,12 @@ function useHistoryReader(core: Core, sessions: readonly UnifiedSession[]) {
   const threads = useMemo(() => sessions.flatMap((s) => s.source === "synced" ? [s.thread] : []), [sessions]);
   const held = useHeldThreads(core, ready?.reader, threads);
   const approver = useUnconfirmedApprover(ready);
-  return { titles: useTitles(core, ready, threads, (thread) => accessOf(thread, held) === "sealed", held), approver };
+  const opened = useTitles(core, ready, threads, (thread) => accessOf(thread, held) === "sealed", held);
+  // A thread this phone holds no copy for reads as `no-key` once the held set is known, so the drawer can fold it.
+  const titles = useMemo(() => {
+    if (!held) return opened;
+    const unheld = threads.filter((thread) => accessOf(thread, held) === "no-key").map((thread) => [thread.threadId, { state: "no-key" } as const]);
+    return { ...Object.fromEntries(unheld), ...opened } as Record<string, TitleState>;
+  }, [opened, threads, held]);
+  return { titles, approver, recoveryCode: !!ready && hasRecoveryCode(ready.devices) };
 }

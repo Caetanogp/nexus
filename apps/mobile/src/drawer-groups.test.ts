@@ -94,8 +94,27 @@ describe("the drawer's groups: Projects, then Recent", () => {
       ["nexus", ["a", "c"]],
       ["site", ["b"]],
     ]);
-    expect(groups.recent.map((s) => s.id)).toEqual(["c1", "locked"]);
+    expect(groups.recent.map((s) => s.id)).toEqual(["c1"]);
     expect(groups.more).toBe(false);
+    expect(groups.locked).toBe(1);
+  });
+
+  it("folds locked sessions at rest into one count, and keeps running or needs-you ones as rows", () => {
+    const sessions = [code("run", "running", 1), code("idle", "completed", 2), code("bad", "error", 3), code("opening", "completed", 4), chat("c", 5)];
+    const titles = { run: { state: "no-key" }, idle: { state: "no-key" }, bad: { state: "unreadable" } } as const;
+    const groups = drawerGroups(sessions, titles);
+    expect(groups.recent.map((s) => s.id)).toEqual(["run", "opening", "c"]);
+    expect(groups.locked).toBe(2);
+    const entries = drawerEntries(sessions, titles, "folder");
+    expect(entries.recent.map((entry) => entry.key)).toEqual(["synced:run", "synced:opening", "chat:c"]);
+    expect(entries.locked).toBe(2);
+  });
+
+  it("has no locked row when nothing is locked at rest", () => {
+    const sessions = [code("run", "running", 1), code("a", "completed", 2)];
+    const titles = { run: { state: "no-key" }, a: open("") } as const;
+    expect(drawerGroups(sessions, titles).locked).toBe(0);
+    expect(drawerEntries(sessions, titles, "folder").locked).toBe(0);
   });
 
   it("keeps a session whose title is still opening, or has no project name, in Recent", () => {

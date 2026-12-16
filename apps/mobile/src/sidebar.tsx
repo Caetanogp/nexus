@@ -266,6 +266,7 @@ export function Sidebar({ navigation }: { navigation: DrawerContentComponentProp
           current={(session) => pathname === `/session/${session.id}`}
           onOpen={(session) => go(sessionHref(session), true)}
           onSeeAll={() => go("/chats")}
+          onLocked={() => go({ pathname: "/chats", params: { locked: "1" } })}
           onSyncedDeleted={(id, title) => {
             history.remove({ source: "synced", id });
             if (pathname === `/session/${id}`) newSession();

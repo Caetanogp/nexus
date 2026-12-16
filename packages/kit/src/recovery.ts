@@ -216,21 +216,43 @@ export async function unlockHistory(
       if (!(error instanceof DeviceTrustError)) throw error;
     }
   }
-  const byId = new Map(devices.map((device) => [device.id, device]));
   const keys: UnlockedKey[] = [];
   let skipped = 0;
+  for await (const page of unlockPages(core, devices, recoveryKey, holder, trust, { limit: 500 })) {
+    keys.push(...page.keys);
+    skipped += page.skipped;
+  }
+  if (keys.length === 0 && skipped > 0) throw new RecoveryError("empty");
+  return { keys, skipped };
+}
+
+/**
+ * {@link unlockHistory} one page of at most `limit` copies at a time, each page opened before the next is read. Only
+ * the copies `want` keeps are opened; the rest are not counted. The caller wipes each page's keys.
+ */
+export async function* unlockPages(
+  core: Pick<CoreClient, "deviceThreadKeys">,
+  devices: E2eDevice[],
+  recoveryKey: E2eDevice,
+  holder: Holder,
+  trust: DeviceTrust | undefined,
+  { limit = 100, want = () => true }: { limit?: number; want?: (copy: ThreadKey) => boolean } = {},
+): AsyncGenerator<{ keys: UnlockedKey[]; skipped: number }> {
+  const byId = new Map(devices.map((device) => [device.id, device]));
   let after: string | undefined;
   do {
-    const page = await core.deviceThreadKeys(recoveryKey.id, { after, limit: 500 });
+    const page = await core.deviceThreadKeys(recoveryKey.id, { after, limit });
+    const keys: UnlockedKey[] = [];
+    let skipped = 0;
     for (const copy of page.keys) {
+      if (!want(copy)) continue;
       const raw = await openCopy(copy, recoveryKey.id, holder, byId, trust);
       if (raw) keys.push({ threadId: copy.threadId, keyVersion: copy.keyVersion, raw });
       else skipped += 1;
     }
+    yield { keys, skipped };
     after = page.nextAfter ?? undefined;
   } while (after);
-  if (keys.length === 0 && skipped > 0) throw new RecoveryError("empty");
-  return { keys, skipped };
 }
 
 async function openCopy(
