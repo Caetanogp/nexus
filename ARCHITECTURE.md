@@ -44,6 +44,11 @@ flowchart LR
   The host runs the same `nexus-workbench` with no window (`crates/nexus-host/src/lib.rs`).
   A cloud machine's host is reached through Gateway instead (`crates/nexus-remote/src/relay.rs`).
   Gateway makes a machine for a session's start; `nexus-cloud` wakes and sleeps it.
+- **[Secrets for coding agents](docs/guides/secrets.md).** Desktop collects consent for one run.
+  The local runner or remote `nexus-host` owns the file and its timer through `nexus-workbench`.
+  File permissions alone cannot isolate processes that share an operating system account.
+  Reconnecting Desktop preserves a running service's grants. Restarting the agent creates a new run outside the original consent.
+  The agent must ask again.
 - **Web pages.** The desktop app draws pages with CEF in a separate process.
   That process is the same binary, started with `--nexus-web-host` (`apps/desktop/src/web/protocol.rs`).
   Commands and events cross as JSON lines, and frames cross through shared memory.

@@ -13,6 +13,7 @@ Start with [README.md](../README.md), [ARCHITECTURE.md](../ARCHITECTURE.md) and 
 
 - [guides/contributing.md](guides/contributing.md): where code goes in each part, how to test it and how to debug.
 - [guides/forks.md](guides/forks.md): build a fork or a client on the Nexus API.
+- [guides/secrets.md](guides/secrets.md) explains how to share a secret with a coding agent and remove its file.
 - [guides/machine-runner.md](guides/machine-runner.md): the machine runner.
 - [crates/nexus-agents/ADDING-AGENTS.md](../crates/nexus-agents/ADDING-AGENTS.md): add a coding agent.
 - [crates/nexus-credentials/ADDING-CREDENTIALS.md](../crates/nexus-credentials/ADDING-CREDENTIALS.md): add a credential.
