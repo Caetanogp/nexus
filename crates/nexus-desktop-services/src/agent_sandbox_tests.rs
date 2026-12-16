@@ -55,17 +55,59 @@ fn nexus_s_own_agent_and_a_switch_left_off_start_as_before() {
         cwd: std::env::temp_dir(),
     };
     // The switch is off in tests, and Nexus's own agent is never wrapped.
-    assert_eq!(wrap(&spawn, SessionAgent::Claude), None);
-    assert_eq!(wrap(&spawn, SessionAgent::Nexus), None);
+    assert!(wrap(&spawn, SessionAgent::Claude, "session").expect("wrap").is_none());
+    assert!(wrap(&spawn, SessionAgent::Nexus, "session").expect("wrap").is_none());
+}
+
+#[cfg(unix)]
+#[test]
+fn the_old_secrets_folder_goes_only_when_no_folder_on_its_way_is_a_link() {
+    use std::os::unix::fs::symlink;
+
+    let temp = tempfile::tempdir().expect("temp dir");
+    let old_secrets = |root: &Path| root.join("nexus-desktop-gpui").join("secret-files");
+    let fill = |dir: &Path| {
+        std::fs::create_dir_all(dir.join("session")).expect("folders");
+        std::fs::write(dir.join("session").join("value"), "words").expect("file");
+    };
+
+    let plain = temp.path().join("plain");
+    fill(&old_secrets(&plain));
+    remove_unless_linked(&plain, &old_secrets(&plain));
+    assert!(!old_secrets(&plain).exists());
+    assert!(
+        plain.join("nexus-desktop-gpui").is_dir(),
+        "only the secrets folder goes"
+    );
+
+    // The app's cache folder, or the cache root itself, is a link to a folder with its own `secret-files`.
+    let elsewhere = temp.path().join("elsewhere");
+    fill(&old_secrets(&elsewhere));
+    let linked_app = temp.path().join("linked-app");
+    std::fs::create_dir(&linked_app).expect("cache root");
+    symlink(
+        elsewhere.join("nexus-desktop-gpui"),
+        linked_app.join("nexus-desktop-gpui"),
+    )
+    .expect("app link");
+    remove_unless_linked(&linked_app, &old_secrets(&linked_app));
+    let linked_root = temp.path().join("linked-root");
+    symlink(&elsewhere, &linked_root).expect("root link");
+    remove_unless_linked(&linked_root, &old_secrets(&linked_root));
+    assert!(old_secrets(&elsewhere).join("session").join("value").is_file());
+}
+
+#[cfg(unix)]
+fn command(spawn: &Spawn) -> std::process::Command {
+    let mut command = nexus_workbench::process::command(&spawn.program);
+    command.args(&spawn.args);
+    command
 }
 
 /// Runs `spawn` and returns whether it succeeded and what it printed.
 #[cfg(unix)]
 fn run(spawn: &Spawn) -> (bool, String) {
-    let output = nexus_workbench::process::command(&spawn.program)
-        .args(&spawn.args)
-        .output()
-        .expect("the sandbox starts");
+    let output = command(spawn).output().expect("the sandbox starts");
     (
         output.status.success(),
         String::from_utf8_lossy(&output.stdout).into_owned(),
@@ -175,6 +217,93 @@ fn assert_nested_starts(name: &str, inner_args: &[&str]) {
     };
     let (started, text) = run(&sandboxed(spawn, &plan));
     assert!(started && text.trim() == "nested", "{inner_args:?}: {text}");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_running_sandbox_reads_only_its_own_secret_files_through_cleanup() {
+    use std::io::{BufRead, BufReader, Write};
+    use std::process::Stdio;
+
+    use nexus_workbench::secret_files;
+
+    if !can_sandbox() {
+        return;
+    }
+    let tree = Tree::new("secret-files");
+    let base = policy::secrets_base(&tree.root);
+    let first = secret_files::write(&base, "own", "first\n").expect("first file");
+    let other = secret_files::write(&base, "other", "other\n").expect("other file");
+    let own = secret_files::session_dir(&base, "own");
+    let plan = policy::plan(Os::this(), &tree.root, &|_| None, None, false, Some(&own));
+
+    // One sandbox runs the whole time, as an agent does: it runs each line it gets as a shell command, then prints
+    // `=ok` or `=no`.
+    let agent = Spawn {
+        program: "/bin/sh".into(),
+        args: vec![
+            "-c".into(),
+            "while IFS= read -r line; do if /bin/sh -c \"$line\" 2>/dev/null; then echo =ok; else echo =no; fi; done"
+                .into(),
+        ],
+        env: Default::default(),
+        cwd: tree.root.clone(),
+    };
+    let mut agent = command(&sandboxed(agent, &plan))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .expect("sandboxed agent");
+    let mut input = agent.stdin.take().expect("agent stdin");
+    let mut output = BufReader::new(agent.stdout.take().expect("agent stdout"));
+    let mut ask = |line: String| {
+        writeln!(input, "{line}").expect("send a command");
+        let mut printed = String::new();
+        loop {
+            let mut next = String::new();
+            assert!(
+                output.read_line(&mut next).expect("agent output") > 0,
+                "the agent ended"
+            );
+            match next.as_str() {
+                "=ok\n" => return (true, printed),
+                "=no\n" => return (false, printed),
+                _ => printed.push_str(&next),
+            }
+        }
+    };
+    let quoted = |path: &Path| format!("'{}'", path.display());
+    let cat = |path: &Path| format!("/bin/cat {}", quoted(path));
+    assert!(!ask(cat(&other)).0, "the other session's file was read");
+    // Moving the closed folder or the open one aside from inside fails: the app's next files land where they were.
+    if cfg!(target_os = "linux") {
+        for (from, to) in [(&base, tree.root.join("moved")), (&own, base.join("moved"))] {
+            assert!(
+                !ask(format!("/bin/mv {} {}", quoted(from), quoted(&to))).0,
+                "{} was moved",
+                from.display()
+            );
+            assert!(from.is_dir() && !to.exists());
+        }
+    }
+    // A file the app writes for another session while this agent runs stays closed to it.
+    let other_late = secret_files::write(&base, "other", "other late\n").expect("other file after launch");
+    assert!(!ask(cat(&other_late)).0, "the other session's new file was read");
+    let mut read = |path: &Path, expected: &str| assert_eq!(ask(cat(path)), (true, expected.to_string()));
+    read(&first, "first\n");
+    let late = secret_files::write(&base, "own", "late\n").expect("file after launch");
+    read(&late, "late\n");
+    secret_files::remove(&late);
+    secret_files::remove(&first);
+    let next = secret_files::write(&base, "own", "next\n").expect("file after removal");
+    read(&next, "next\n");
+    secret_files::clear_files(&base);
+    assert!(!next.exists());
+    let final_file = secret_files::write(&base, "own", "last\n").expect("file after startup cleanup");
+    read(&final_file, "last\n");
+    assert!(!ask(cat(&other)).0, "the other session's file was read");
+    drop(input);
+    assert!(agent.wait().expect("the agent exits").success());
 }
 
 /// Codex and Claude Code start sandboxes of their own (bubblewrap or Landlock on Linux): one must still start inside

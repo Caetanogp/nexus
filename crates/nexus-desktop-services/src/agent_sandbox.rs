@@ -18,6 +18,7 @@ use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
 use nexus_desktop_core::agent_sandbox::{self as policy, Os, Plan};
+use nexus_desktop_mcp::secret_request::FOLDER;
 use nexus_workbench::event::SessionAgent;
 use nexus_workbench::process::Spawn;
 
@@ -39,17 +40,65 @@ pub fn sealed_dir() -> Option<PathBuf> {
         .map(|dir| dir.join("nexus-desktop-gpui").join("sealed"))
 }
 
-/// This computer's plan.
-pub fn plan() -> Option<Plan> {
+/// Where the app keeps requested secrets (`nexus_desktop_core::agent_sandbox::secrets_base`), one folder per session.
+/// Without a home folder, the app's cache folder: no sandbox starts then.
+pub fn secrets_dir() -> PathBuf {
+    home()
+        .map(|home| policy::secrets_base(&home))
+        .unwrap_or_else(|| crate::paths::cache_dir().join(FOLDER))
+}
+
+/// Deletes the requested secrets that earlier builds kept in the app's cache folder.
+pub fn remove_old_secret_files() {
+    let app_cache = crate::paths::cache_dir();
+    let old = app_cache.join(FOLDER);
+    if old == secrets_dir() {
+        return;
+    }
+    remove_unless_linked(app_cache.parent().unwrap_or(&app_cache), &old);
+}
+
+/// Removes `dir` with everything in it, unless `root`, `dir` or a folder between them is a link: an agent could have
+/// put one there to have another folder deleted. `remove_dir_all` itself does not follow a link inside `dir`.
+fn remove_unless_linked(root: &Path, dir: &Path) {
+    let linked = dir
+        .ancestors()
+        .take_while(|folder| folder.starts_with(root))
+        .find(|folder| std::fs::symlink_metadata(folder).is_ok_and(|meta| meta.file_type().is_symlink()));
+    if let Some(link) = linked {
+        log::warn!(
+            "agent sandbox: {} is a link, so the old requested-secrets folder {} stays",
+            link.display(),
+            dir.display()
+        );
+        return;
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// This computer's plan, with `session` the launching session's secrets folder. An open folder whose link leads out
+/// of its closed folder is left out, and logged once.
+fn plan(session: Option<&Path>) -> Option<Plan> {
     let home = home()?;
     let env = |name: &str| std::env::var(name).ok().filter(|value| !value.is_empty());
-    Some(policy::plan(
+    let plan = policy::plan(
         Os::this(),
         &home,
         &env,
         sealed_dir().as_deref(),
         cfg!(target_os = "linux") && nexus_desktop_core::secrets::linux_keyring_on(),
-    ))
+        session,
+    );
+    let (plan, dropped) = policy::without_escaping_open(&plan, &|path| path.canonicalize().ok());
+    if !dropped.is_empty() {
+        static ESCAPING: OnceLock<()> = OnceLock::new();
+        log_once(&ESCAPING, || {
+            format!(
+                "agent sandbox: these open folders lead out of their closed folder through a link, so they stay closed: {dropped:?}"
+            )
+        });
+    }
+    Some(plan)
 }
 
 /// Logs `message` once per process for each `key`.
@@ -74,36 +123,68 @@ fn ensure_folders() {
 }
 
 /// The workbench's hook: the sandboxed command for a coding agent's `spawn`, or `None` to start it as it is.
-pub fn wrap(spawn: &Spawn, agent: SessionAgent) -> Option<Spawn> {
+pub fn wrap(spawn: &Spawn, agent: SessionAgent, thread: &str) -> std::io::Result<Option<Spawn>> {
     if !policy::enabled() || agent.coding().is_none() {
-        return None;
+        return Ok(None);
     }
     if policy::left_out(Os::this(), agent) {
         static LEFT_OUT: OnceLock<()> = OnceLock::new();
         log_once(&LEFT_OUT, || {
             format!("agent sandbox: {agent:?} keeps its own sandbox here, which cannot start inside this one")
         });
-        return None;
+        return Ok(None);
     }
+    let Some(home) = home() else {
+        return Ok(None);
+    };
+    // macOS cannot start Claude Code's own Seatbelt sandbox inside this one: with it on, Claude Code keeps only its
+    // own, which then holds the same closed folders.
+    let own_sandbox = agent == SessionAgent::Claude
+        && Os::this() == Os::Mac
+        && policy::claude_sandbox_on(&claude_settings(spawn, &home));
+    let tool = if own_sandbox { None } else { Some(tool()) };
+    if tool.as_ref().is_some_and(Option::is_none) {
+        return Ok(None);
+    }
+    // A sandbox applies from here on. Its folders exist first, so bubblewrap covers and binds them.
     ensure_folders();
-    let plan = plan()?;
+    let session = if matches!(Os::this(), Os::Mac | Os::Linux) {
+        let session = nexus_workbench::secret_files::prepare_session_dir(&policy::secrets_base(&home), thread)
+            .map_err(|cause| {
+                std::io::Error::other(format!(
+                    "Nexus could not prepare the agent sandbox's secrets folder: {cause}"
+                ))
+            })?;
+        Some(session)
+    } else {
+        None
+    };
+    let Some(plan) = plan(session.as_deref()) else {
+        return Ok(None);
+    };
     let mut spawn = spawn.clone();
-    if agent == SessionAgent::Claude
-        && let Some(home) = home()
-    {
-        // macOS cannot start Claude Code's own Seatbelt sandbox inside this one: with it on, Claude Code keeps only its
-        // own, which then holds the same closed folders.
-        let own_sandbox = Os::this() == Os::Mac && policy::claude_sandbox_on(&claude_settings(&spawn, &home));
-        policy::with_claude_denies(&mut spawn.args, &plan, &home, own_sandbox);
+    if agent == SessionAgent::Claude {
+        #[cfg(target_os = "macos")]
+        let (plan, shell_only) = if own_sandbox {
+            (
+                with_resolved_paths(&plan),
+                with_resolved_spellings(vec![policy::secrets_base(&home)]),
+            )
+        } else {
+            (plan.clone(), Vec::new())
+        };
+        #[cfg(not(target_os = "macos"))]
+        let shell_only: Vec<PathBuf> = Vec::new();
+        policy::with_claude_denies(&mut spawn.args, &plan, &home, own_sandbox, &shell_only);
         if own_sandbox {
             static OWN: OnceLock<()> = OnceLock::new();
             log_once(&OWN, || {
                 "agent sandbox: Claude Code keeps its own sandbox here, with the closed folders denied".to_string()
             });
-            return Some(spawn);
+            return Ok(Some(spawn));
         }
     }
-    Some(sandboxed(spawn, &plan))
+    Ok(tool.flatten().map(|tool| sandboxed_with(spawn, &plan, tool)))
 }
 
 /// Claude Code's settings layers for `spawn`, from lowest to highest precedence: user (`CLAUDE_CONFIG_DIR` or
@@ -137,29 +218,57 @@ fn claude_settings(spawn: &Spawn, home: &Path) -> Vec<Option<serde_json::Value>>
 }
 
 #[cfg(target_os = "macos")]
+fn with_resolved_paths(plan: &Plan) -> Plan {
+    Plan {
+        closed: with_resolved_spellings(plan.closed.clone()),
+        open: with_resolved_spellings(plan.open.clone()),
+        files: with_resolved_spellings(plan.files.clone()),
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn with_resolved_spellings(mut paths: Vec<PathBuf>) -> Vec<PathBuf> {
+    // Seatbelt matches the real path: list the resolved one too when a folder is reached through a link.
+    let resolved: Vec<PathBuf> = paths
+        .iter()
+        .filter_map(|path| path.canonicalize().ok().filter(|real| real != path))
+        .collect();
+    paths.extend(resolved);
+    paths
+}
+
+/// `spawn` in the sandbox for `plan`, or as it is when this system cannot sandbox here.
+#[cfg(all(test, unix))]
 fn sandboxed(spawn: Spawn, plan: &Plan) -> Spawn {
-    const SANDBOX_EXEC: &str = "/usr/bin/sandbox-exec";
+    match tool() {
+        Some(tool) => sandboxed_with(spawn, plan, tool),
+        None => spawn,
+    }
+}
+
+#[cfg(target_os = "macos")]
+const SANDBOX_EXEC: &str = "/usr/bin/sandbox-exec";
+
+/// What starts the sandbox here: `sandbox-exec`, or `None` (logged once) when it is missing.
+#[cfg(target_os = "macos")]
+fn tool() -> Option<&'static Path> {
     static MISSING: OnceLock<()> = OnceLock::new();
     if !Path::new(SANDBOX_EXEC).is_file() {
         log_once(&MISSING, || {
             format!("agent sandbox: {SANDBOX_EXEC} is missing, so agents run unsandboxed")
         });
-        return spawn;
+        return None;
     }
-    // Seatbelt matches the real path: list the resolved one too when a folder is reached through a link.
-    let mut plan = plan.clone();
-    for list in [&mut plan.closed, &mut plan.open, &mut plan.files] {
-        let resolved: Vec<PathBuf> = list
-            .iter()
-            .filter_map(|path| path.canonicalize().ok().filter(|real| real != path))
-            .collect();
-        list.extend(resolved);
-    }
-    let mut args = vec!["-p".to_string(), policy::seatbelt_profile(&plan)];
+    Some(Path::new(SANDBOX_EXEC))
+}
+
+#[cfg(target_os = "macos")]
+fn sandboxed_with(spawn: Spawn, plan: &Plan, sandbox_exec: &'static Path) -> Spawn {
+    let mut args = vec!["-p".to_string(), policy::seatbelt_profile(&with_resolved_paths(plan))];
     args.push(spawn.program.to_string_lossy().into_owned());
     args.extend(spawn.args);
     Spawn {
-        program: SANDBOX_EXEC.into(),
+        program: sandbox_exec.to_path_buf(),
         args,
         ..spawn
     }
@@ -199,18 +308,24 @@ fn bwrap() -> Option<(&'static Path, policy::Processes)> {
     Some((bwrap, processes))
 }
 
+/// What starts the sandbox here: a working `bwrap` and the processes it gives, or `None` (logged once).
 #[cfg(target_os = "linux")]
-fn sandboxed(mut spawn: Spawn, plan: &Plan) -> Spawn {
+fn tool() -> Option<(&'static Path, policy::Processes)> {
     static MISSING: OnceLock<()> = OnceLock::new();
-    static SHARED: OnceLock<()> = OnceLock::new();
-    let Some((bwrap, processes)) = bwrap() else {
+    let found = bwrap();
+    if found.is_none() {
         log_once(&MISSING, || {
             "agent sandbox: bubblewrap (bwrap) is not installed or cannot make a sandbox here, so agents run \
              unsandboxed"
                 .into()
         });
-        return spawn;
-    };
+    }
+    found
+}
+
+#[cfg(target_os = "linux")]
+fn sandboxed_with(mut spawn: Spawn, plan: &Plan, (bwrap, processes): (&'static Path, policy::Processes)) -> Spawn {
+    static SHARED: OnceLock<()> = OnceLock::new();
     if processes == policy::Processes::Shared {
         log_once(&SHARED, || {
             "agent sandbox: bubblewrap could not make its own process namespace and /proc here, so agents share this \
@@ -234,15 +349,21 @@ fn sandboxed(mut spawn: Spawn, plan: &Plan) -> Spawn {
     }
 }
 
+/// What starts the sandbox here: this binary as the launcher, or `None` (logged once) without one.
 #[cfg(windows)]
-fn sandboxed(spawn: Spawn, _plan: &Plan) -> Spawn {
+fn tool() -> Option<PathBuf> {
     static MISSING: OnceLock<()> = OnceLock::new();
-    let Some(launcher) = SERVES.get().and_then(|()| std::env::current_exe().ok()) else {
+    let launcher = SERVES.get().and_then(|()| std::env::current_exe().ok());
+    if launcher.is_none() {
         log_once(&MISSING, || {
             "agent sandbox: no launcher in this process, so agents run unsandboxed".into()
         });
-        return spawn;
-    };
+    }
+    launcher
+}
+
+#[cfg(windows)]
+fn sandboxed_with(spawn: Spawn, _plan: &Plan, launcher: PathBuf) -> Spawn {
     let mut args = vec![OUTER.to_string(), spawn.program.to_string_lossy().into_owned()];
     args.extend(spawn.args);
     Spawn {
@@ -253,8 +374,13 @@ fn sandboxed(spawn: Spawn, _plan: &Plan) -> Spawn {
 }
 
 #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
-fn sandboxed(spawn: Spawn, _plan: &Plan) -> Spawn {
-    spawn
+fn tool() -> Option<std::convert::Infallible> {
+    None
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
+fn sandboxed_with(_spawn: Spawn, _plan: &Plan, never: std::convert::Infallible) -> Spawn {
+    match never {}
 }
 
 /// Closes `plan`'s folders to restricted processes, and opens its open ones again. Failures are logged; the agent
@@ -337,7 +463,7 @@ pub fn serve() -> Option<i32> {
 #[cfg(windows)]
 fn outer(command: Vec<String>) -> i32 {
     ensure_folders();
-    if let Some(plan) = plan() {
+    if let Some(plan) = plan(None) {
         close_folders(&plan);
     }
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);

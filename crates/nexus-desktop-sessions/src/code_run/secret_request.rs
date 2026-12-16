@@ -61,7 +61,7 @@ impl GpuiSecrets {
         changed: Arc<dyn Fn() + Send + Sync>,
         threads: Option<Threads>,
     ) -> GpuiSecrets {
-        let _ = std::fs::remove_dir_all(&base);
+        nexus_workbench::secret_files::clear_files(&base);
         GpuiSecrets(Arc::new(Held {
             secrets: Secrets::default(),
             workbench,
@@ -135,5 +135,65 @@ impl Shell for GpuiSecrets {
 
     fn spawn(&self, task: Pin<Box<dyn Future<Output = ()> + Send + 'static>>) {
         self.0.runtime.spawn(task);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use futures::future::BoxFuture;
+    use nexus_workbench::event::Usage;
+    use nexus_workbench::secret_files;
+    use nexus_workbench::{Config, Emit, Host, Launch, LaunchRequest, ProcessEnd, store::Store};
+
+    use super::*;
+
+    struct NoSessions;
+
+    impl Host for NoSessions {
+        fn launch(&self, _: LaunchRequest) -> BoxFuture<'static, Result<Launch, String>> {
+            Box::pin(async { Err("this test starts no session".into()) })
+        }
+
+        fn ended(&self, _: String, _: ProcessEnd) -> BoxFuture<'static, bool> {
+            Box::pin(async { true })
+        }
+
+        fn price(&self, _: &str, _: &Usage) -> Option<f64> {
+            None
+        }
+
+        fn emit(&self, _: Emit) {}
+    }
+
+    #[tokio::test]
+    async fn app_start_clears_old_secrets_without_removing_session_folders() {
+        let temp = tempfile::tempdir().expect("temp dir");
+        let base = temp.path().join("secret-files");
+        let file = secret_files::write(&base, "session", "old words").expect("old file");
+        let outside = secret_files::write(&temp.path().join("outside"), "target", "outside words").expect("other file");
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(outside.parent().expect("target folder"), base.join("link")).expect("session link");
+
+        let workbench = Workbench::new(
+            Store::in_memory().expect("store"),
+            Arc::new(NoSessions),
+            Config::default(),
+        )
+        .expect("workbench");
+        let _secrets = GpuiSecrets::reading(
+            workbench,
+            tokio::runtime::Handle::current(),
+            base.clone(),
+            Arc::new(|| {}),
+            Some(Arc::new(|| Ok(Vec::new()))),
+        );
+
+        assert!(!file.exists());
+        // A running sandbox (Linux, macOS) may have the session's folder mounted: it stays.
+        #[cfg(unix)]
+        assert!(secret_files::session_dir(&base, "session").is_dir());
+        assert!(outside.is_file());
+        #[cfg(unix)]
+        assert!(base.join("link").is_symlink());
     }
 }

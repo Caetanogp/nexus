@@ -1,5 +1,5 @@
 //! An agent asks the person for a secret in a private card, instead of having it pasted into the chat. The
-//! app's side (the cache folder, the commands and [`Shell`]'s implementation) is the shell's.
+//! app's side (the secrets folder, the commands and [`Shell`]'s implementation) is the shell's.
 //!
 //! The built-in `nexus` MCP server's `request_secret` tool ([`TOOL_NAME`], src/mcp.rs) reaches [`answer`] over the
 //! session's loopback socket. The app keeps the request in memory and shows it to the windows
@@ -7,7 +7,7 @@
 //! for the answer, at most [`WAIT`].
 //!
 //! The value goes from the card to the app over IPC, and from the app to one file: mode 0600, a random name, in the
-//! session's own folder (mode 0700) under the app's cache folder, never the shared /tmp. The agent gets the file's path
+//! session's own folder (mode 0700) in `~/.nexus-secrets`, never the shared /tmp. The agent gets the file's path
 //! only; it reads the value in its own shell (`"$(cat <path>)"`, a `--from-file` option), so the value enters neither
 //! the model's context nor its transcript. The value is never in the session's event log, the tool result, a
 //! notification, an event to the windows, or a log line. The file is deleted when the agent's run ends, [`TTL`] after
@@ -61,7 +61,8 @@ pub use nexus_workbench::app_tools::SECRET_TTL as TTL;
 pub use nexus_workbench::mcp_servers::SECRET_TOOLS as TOOLS;
 /// How long a call waits for the person. A card still open then closes, and the call says so.
 pub use nexus_workbench::mcp_servers::SECRET_WAIT as WAIT;
-/// The app's cache folder's subfolder that holds one folder per session.
+/// The cache folder's subfolder where earlier builds kept requested secrets, one folder per session. The app now
+/// keeps them in `~/.nexus-secrets`, and deletes this one at start.
 pub const FOLDER: &str = "secret-files";
 use nexus_workbench::app_tools::{SECRET_MAX_NAME as MAX_NAME, SECRET_MAX_REASON as MAX_REASON};
 const MAX_VALUE: usize = 64 * 1024;
@@ -434,8 +435,7 @@ mod tests {
         }
         secrets.end_run("run-a");
         assert!(!paths[0].exists());
-        // Its empty session folder goes too.
-        assert!(!paths[0].parent().expect("dir").exists());
+        assert!(paths[0].parent().expect("dir").is_dir());
         assert!(paths[1].exists());
     }
 
@@ -476,7 +476,8 @@ mod tests {
             .settle(dir.path(), &request.id, Some(VALUE))
             .expect_err("nobody waits");
         assert!(!error.contains(VALUE));
-        assert_eq!(std::fs::read_dir(dir.path()).expect("dir").count(), 0);
+        let session = session_dir(dir.path(), "a");
+        assert_eq!(std::fs::read_dir(session).expect("session folder").count(), 0);
     }
 
     #[test]

@@ -79,10 +79,16 @@ pub fn cache_dir() -> PathBuf {
         } else if cfg!(windows) {
             env_dir("LOCALAPPDATA")
         } else {
-            env_dir("XDG_CACHE_HOME").or_else(|| home().map(|home| home.join(".cache")))
+            xdg_cache_dir(env_dir("XDG_CACHE_HOME"), home())
         }
     });
     base.unwrap_or_else(std::env::temp_dir).join("nexus-desktop-gpui")
+}
+
+fn xdg_cache_dir(cache_home: Option<PathBuf>, home: Option<PathBuf>) -> Option<PathBuf> {
+    cache_home
+        .filter(|path| path.is_absolute())
+        .or_else(|| home.map(|home| home.join(".cache")))
 }
 
 /// This build's own settings, apart from the Nexus app's `settings.json` (`services/desktop_settings.rs`).
@@ -1047,6 +1053,17 @@ fn update_settings_at(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn relative_xdg_cache_home_uses_the_default() {
+        let home = std::env::temp_dir().join("home");
+        let cache = home.join("custom-cache");
+        assert_eq!(
+            super::xdg_cache_dir(Some("relative/cache".into()), Some(home.clone())),
+            Some(home.join(".cache"))
+        );
+        assert_eq!(super::xdg_cache_dir(Some(cache.clone()), Some(home)), Some(cache));
+    }
+
     /// A test's composer style stays on its thread: `cargo test` runs the others as threads of the same process.
     #[test]
     fn a_tests_composer_style_stays_on_its_thread() {

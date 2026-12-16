@@ -6494,15 +6494,14 @@ impl Workbench {
         let billing = plans::session_poll::SessionPoll::open(agent, self.inner.host.as_ref(), &launch.spawn);
         let started = Instant::now();
         // The app's sandbox, when it has one ([`agent_sandbox`]); the probes above ran on the plain spawn.
-        let start = agent_sandbox::wrapped(&launch.spawn, agent);
         // Tied: the harness ends with this process, even when it is killed ([`tied_spawn`]).
-        let spawned = if live.saved_provider {
-            local_provider::while_allowed(self.inner.host.as_ref(), || tied_spawn::spawn_tied(&start))
-                .and_then(|child| child)
-        } else {
-            tied_spawn::spawn_tied(&start)
-        };
-        drop(start);
+        let spawned = agent_sandbox::wrapped(&launch.spawn, agent, &thread_id).and_then(|start| {
+            if live.saved_provider {
+                local_provider::while_allowed(self.inner.host.as_ref(), || tied_spawn::spawn_tied(&start))?
+            } else {
+                tied_spawn::spawn_tied(&start)
+            }
+        });
         start_timing::mark("spawn");
         let mut child = match spawned {
             Ok(child) => {

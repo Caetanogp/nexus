@@ -111,7 +111,7 @@ impl Loops {
             sweep_first: cleanup::FIRST_SWEEP_AFTER,
             sweep_every: cleanup::SWEEP_EVERY,
             settings: Arc::new(crate::desktop_settings::load),
-            secret_files: crate::paths::cache_dir().join(nexus_desktop_mcp::secret_request::FOLDER),
+            secret_files: nexus_desktop_services::agent_sandbox::secrets_dir(),
             outside_socket: crate::paths::data_dir().and_then(|data| crate::outside::socket_path(&data)),
             keep_running: Arc::new(crate::service::wanted_now),
             local_cache: crate::managed::local_cache(crate::managed::policy()),
@@ -704,6 +704,8 @@ impl CodeRunner {
     ) -> Result<Option<(CodeRunner, UnboundedReceiver<CodeEvent>)>, String> {
         let data = crate::paths::data_dir().ok_or("This computer has no app data folder.")?;
         let loops = Loops::app(client, local_providers_opt_in);
+        // Earlier builds kept requested secrets in the cache folder, outside the agent sandbox's secrets folder.
+        nexus_desktop_services::agent_sandbox::remove_old_secret_files();
         #[cfg(unix)]
         {
             let (worktrees, reviews) = worktree_roots(&home(), &(loops.settings)());

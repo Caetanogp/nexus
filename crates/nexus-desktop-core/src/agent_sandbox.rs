@@ -31,15 +31,21 @@
 //!   on each closed folder ([`icacls_args`]). The person's own processes never carry that SID, so the entry changes
 //!   nothing for them.
 //!
+//! On Linux and macOS, the requested-secrets folder ([`secrets_base`], `~/.nexus-secrets`) is closed too, and only
+//! the launching session's folder in it is open. It is a folder of its own in the home folder: a closed folder is a
+//! mount point that the agent cannot rename, and its parent is the home folder, which the agent cannot rename either.
+//! On Windows, requested-secret folders stay open because all sandboxed agents share the RESTRICTED SID.
+//!
 //! Nexus's own agent is left as it is for now, as with the empty CLI config ([`crate::agent_cli_config`]). So is Codex
 //! on macOS ([`left_out`]): its own Seatbelt sandbox cannot start inside this one.
 //!
 //! Claude Code also gets read deny rules for the closed folders ([`with_claude_denies`]): permission rules for its
 //! file tools, and the same folders in its own sandbox's `sandbox.filesystem.denyRead`, with the open ones in
-//! `allowRead`. The permission rules are advisory: a shell command does not go through them. Claude Code's own sandbox
-//! does hold them for its shell commands, when the person has it on. On macOS that sandbox is Seatbelt too, so a
-//! Claude Code with its own sandbox on is left out of this one ([`claude_sandbox_on`]) and keeps its own, with these
-//! folders denied and no command allowed to leave it (`allowUnsandboxedCommands: false`).
+//! `allowRead`. The secrets folder gets only the sandbox rule: a `Read` deny rule also covers the file commands
+//! Claude Code recognises in Bash, and no allow rule beats a deny, so it would block the agent's own secret.
+//! Claude Code's own sandbox holds only its shell commands. On macOS that sandbox is Seatbelt too, so a Claude Code
+//! with its own sandbox on is left out of this one ([`claude_sandbox_on`]) and keeps its own, with these folders
+//! denied and no command allowed to leave it (`allowUnsandboxedCommands: false`).
 
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
@@ -98,9 +104,23 @@ pub fn left_out(os: Os, agent: nexus_workbench::event::SessionAgent) -> bool {
     os == Os::Mac && agent == nexus_workbench::event::SessionAgent::Codex
 }
 
+/// The folder where the desktop app keeps the secrets a person types into a `request_secret` card, one folder per
+/// session. It sits directly in `home`, so a closed sandbox covers it as a mount point that the agent cannot rename.
+pub fn secrets_base(home: &Path) -> PathBuf {
+    home.join(".nexus-secrets")
+}
+
 /// The plan for `os`. `env` reads this process's environment, `sealed` is the Windows sealed vault's folder, and
-/// `keyring` says whether the Linux sign-in is in the Secret Service.
-pub fn plan(os: Os, home: &Path, env: &dyn Fn(&str) -> Option<String>, sealed: Option<&Path>, keyring: bool) -> Plan {
+/// `keyring` says whether the Linux sign-in is in the Secret Service. `session` is the launching session's folder in
+/// [`secrets_base`]: on macOS and Linux it is the only one left open there.
+pub fn plan(
+    os: Os,
+    home: &Path,
+    env: &dyn Fn(&str) -> Option<String>,
+    sealed: Option<&Path>,
+    keyring: bool,
+    session: Option<&Path>,
+) -> Plan {
     // `/`-rooted counts too, so a plan for another system reads the same on this one (its tests).
     let absolute = |name: &str| {
         env(name)
@@ -125,7 +145,49 @@ pub fn plan(os: Os, home: &Path, env: &dyn Fn(&str) -> Option<String>, sealed: O
         Os::Windows => plan.closed.extend(sealed.map(Path::to_path_buf)),
         Os::Mac => {}
     }
+    if matches!(os, Os::Mac | Os::Linux) {
+        plan.closed.push(secrets_base(home));
+        plan.open.extend(session.map(Path::to_path_buf));
+    }
     plan
+}
+
+/// `plan` without the open folders whose real location escapes the closed folder they belong to, with those dropped.
+/// `resolve` gives a path's real location (`None` when it does not exist). An open folder stays when its real
+/// location is inside its closed folder's, is not a closed folder or holds one, holds no other open folder, and lies
+/// in no other closed folder. Otherwise a link (say `~/.nexus/pages` to another session's secrets) would open what is
+/// closed.
+pub fn without_escaping_open(plan: &Plan, resolve: &dyn Fn(&Path) -> Option<PathBuf>) -> (Plan, Vec<PathBuf>) {
+    let real = |path: &Path| resolve(path).unwrap_or_else(|| path.to_path_buf());
+    let closed: Vec<(&PathBuf, PathBuf)> = plan.closed.iter().map(|dir| (dir, real(dir))).collect();
+    let open: Vec<(&PathBuf, PathBuf)> = plan.open.iter().map(|dir| (dir, real(dir))).collect();
+    let stays = |dir: &PathBuf, at: &PathBuf| {
+        let Some((_, owner)) = closed.iter().find(|(closed, _)| dir.starts_with(closed)) else {
+            return false;
+        };
+        at.starts_with(owner)
+            && closed.iter().all(|(other, other_at)| {
+                !other_at.starts_with(at) && (!at.starts_with(other_at) || dir.starts_with(other))
+            })
+            && open
+                .iter()
+                .all(|(other, other_at)| other == &dir || !other_at.starts_with(at))
+    };
+    let (mut kept, mut dropped) = (Vec::new(), Vec::new());
+    for (dir, at) in &open {
+        if stays(dir, at) {
+            kept.push((*dir).clone());
+        } else {
+            dropped.push((*dir).clone());
+        }
+    }
+    (
+        Plan {
+            open: kept,
+            ..plan.clone()
+        },
+        dropped,
+    )
 }
 
 /// A Seatbelt string: the path between quotes, with `\` and `"` escaped.
@@ -291,15 +353,19 @@ fn claude_rule(dir: &Path, home: &Path) -> String {
 /// `--settings`, or as a `--settings` of their own. Permission rules for its file tools, and its own sandbox's
 /// `denyRead` (the closed folders and files) and `allowRead` (the open folders). With `own_sandbox`, Claude Code's
 /// sandbox is the one that holds them, so no command may leave it (`allowUnsandboxedCommands: false`).
-pub fn with_claude_denies(args: &mut Vec<String>, plan: &Plan, home: &Path, own_sandbox: bool) {
+/// [`secrets_base`], and each other spelling of it in `shell_only`, gets only the sandbox deny: a permission rule would
+/// also refuse the agent's own secret, in its open session folder, to its shell.
+pub fn with_claude_denies(args: &mut Vec<String>, plan: &Plan, home: &Path, own_sandbox: bool, shell_only: &[PathBuf]) {
+    if plan.closed.is_empty() && plan.files.is_empty() {
+        return;
+    }
+    let secrets = secrets_base(home);
     let rules: Vec<serde_json::Value> = plan
         .closed
         .iter()
+        .filter(|dir| **dir != secrets && !shell_only.contains(dir))
         .map(|dir| serde_json::Value::String(claude_rule(dir, home)))
         .collect();
-    if rules.is_empty() {
-        return;
-    }
     let existing = args.iter().position(|arg| arg == "--settings").filter(|at| {
         args.get(at + 1)
             .is_some_and(|value| value.trim_start().starts_with('{'))
@@ -309,7 +375,9 @@ pub fn with_claude_denies(args: &mut Vec<String>, plan: &Plan, home: &Path, own_
         .filter(serde_json::Value::is_object)
         .unwrap_or_else(|| serde_json::json!({}));
     let sandbox_path = |path: &PathBuf| serde_json::Value::String(claude_sandbox_path(path, home));
-    add_to(&mut settings, &["permissions", "deny"], rules);
+    if !rules.is_empty() {
+        add_to(&mut settings, &["permissions", "deny"], rules);
+    }
     add_to(
         &mut settings,
         &["sandbox", "filesystem", "denyRead"],

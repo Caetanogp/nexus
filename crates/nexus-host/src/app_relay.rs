@@ -218,7 +218,7 @@ impl AppRelay {
     pub fn end_run(&self, run: &str) {
         lock(&self.written).retain(|(of, path)| {
             if of == run {
-                secret_files::remove(path);
+                secret_files::remove_from_host(path);
             }
             of != run
         });
@@ -343,7 +343,7 @@ impl AppRelay {
         let Some(base) = self.secret_files.get() else {
             return failed("This Nexus host keeps no secret files.".into());
         };
-        let path = match secret_files::write(base, thread, &value) {
+        let path = match secret_files::write_for_host(base, thread, &value) {
             Ok(path) => path,
             Err(error) => return failed(error),
         };
@@ -351,7 +351,7 @@ impl AppRelay {
         let expired = path.clone();
         std::thread::spawn(move || {
             std::thread::sleep(SECRET_TTL);
-            secret_files::remove(&expired);
+            secret_files::remove_from_host(&expired);
         });
         secret_files::provided(&reply, &name, &path)
     }
@@ -604,6 +604,7 @@ mod tests {
         }
         relay.end_run("run_1");
         assert!(!path.exists());
+        assert!(!path.parent().expect("session folder").exists());
         assert!(lock(&relay.written).is_empty());
         let _ = std::fs::remove_dir_all(&base);
     }
