@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use futures::future::BoxFuture;
 use serde_json::json;
@@ -10,22 +10,64 @@ use crate::store::{Store, ThreadRecord};
 use crate::test_live::test_live;
 use crate::{Config, Emit, Host, Launch, LaunchRequest, ProcessEnd, StartTurn, StopReason};
 
-struct Quiet;
+type BeforeFailedLaunch = Box<dyn FnOnce(&LaunchRequest) + Send>;
+type DuringStarting = Box<dyn FnOnce() + Send>;
+
+struct CallGate {
+    entered: tokio::sync::oneshot::Sender<()>,
+    release: tokio::sync::oneshot::Receiver<()>,
+}
+
+impl CallGate {
+    async fn wait(self) {
+        self.entered.send(()).expect("test still waiting");
+        let _ = self.release.await;
+    }
+}
+
+#[derive(Default)]
+struct Quiet {
+    before_failed_launch: Mutex<Option<BeforeFailedLaunch>>,
+    during_starting: Mutex<Option<DuringStarting>>,
+    launch_gate: Mutex<Option<CallGate>>,
+    ended_gate: Mutex<Option<CallGate>>,
+}
 
 impl Host for Quiet {
-    fn launch(&self, _: LaunchRequest) -> BoxFuture<'static, Result<Launch>> {
-        Box::pin(async { Err("test host refused a fresh launch".into()) })
+    fn launch(&self, request: LaunchRequest) -> BoxFuture<'static, Result<Launch>> {
+        if let Some(before_failure) = self.before_failed_launch.lock().expect("launch hook").take() {
+            before_failure(&request);
+        }
+        let gate = self.launch_gate.lock().expect("launch gate").take();
+        Box::pin(async move {
+            if let Some(gate) = gate {
+                gate.wait().await;
+            }
+            Err("test host refused a fresh launch".into())
+        })
     }
 
     fn ended(&self, _: String, _: ProcessEnd) -> BoxFuture<'static, bool> {
-        Box::pin(async { true })
+        let gate = self.ended_gate.lock().expect("ended gate").take();
+        Box::pin(async move {
+            if let Some(gate) = gate {
+                gate.wait().await;
+            }
+            true
+        })
     }
 
     fn price(&self, _: &str, _: &Usage) -> Option<f64> {
         None
     }
 
-    fn emit(&self, _: Emit) {}
+    fn emit(&self, event: Emit) {
+        if matches!(event, Emit::Thread(summary) if summary.status == ThreadStatus::Starting)
+            && let Some(during_starting) = self.during_starting.lock().expect("starting hook").take()
+        {
+            during_starting();
+        }
+    }
 }
 
 impl Protocol for Quiet {
@@ -44,7 +86,10 @@ impl Protocol for Quiet {
 }
 
 fn fixture() -> (Workbench, Arc<Live>) {
-    let store = Store::in_memory().expect("store");
+    fixture_with(Store::in_memory().expect("store"), Arc::new(Quiet::default()))
+}
+
+fn fixture_with(store: Store, host: Arc<Quiet>) -> (Workbench, Arc<Live>) {
     let project = store.add_project(&std::env::temp_dir(), 1).expect("project");
     let summary: ThreadSummary = serde_json::from_value(json!({
         "id": "t", "projectId": project.id, "title": "Run it", "agent": "claude", "model": null,
@@ -69,8 +114,8 @@ fn fixture() -> (Workbench, Arc<Live>) {
         scope: "scope-a".into(),
         ..Config::default()
     };
-    let workbench = Workbench::new(store, Arc::new(Quiet), config).expect("workbench");
-    let (live, _input) = test_live(Quiet);
+    let workbench = Workbench::new(store, host, config).expect("workbench");
+    let (live, _input) = test_live(Quiet::default());
     workbench
         .inner
         .live
@@ -260,3 +305,173 @@ async fn a_retry_that_cannot_launch_reports_the_original_prompt_unread() {
         WbEvent::Notice { text } if text == "The agent could not start, so it did not read your last message. Send it again to continue."
     )), "{events:#?}");
 }
+
+fn queue_inbox_message(workbench: &Workbench) -> i64 {
+    let now = crate::now_ms();
+    workbench
+        .store()
+        .inbox_insert(&crate::store::NewInbox {
+            thread_id: "t",
+            sender_id: "sender",
+            sender_title: "Sender",
+            relation: crate::event::InboxRelation::Peer,
+            body: "linked message",
+            idem_key: None,
+            created_at: now,
+            expires_at: now + 60_000,
+            counted: false,
+            next_turn_only: false,
+        })
+        .expect("queue inbox message")
+}
+
+async fn checkpoint_held_inbox() -> (Workbench, Arc<Live>, tokio::sync::watch::Sender<bool>, i64, i64) {
+    let (workbench, live) = fixture();
+    let (hold, id, seq) = hold_inbox_at_checkpoint(&workbench, &live).await;
+    (workbench, live, hold, id, seq)
+}
+
+async fn hold_inbox_at_checkpoint(workbench: &Workbench, live: &Live) -> (tokio::sync::watch::Sender<bool>, i64, i64) {
+    let (hold, checkpoint) = tokio::sync::watch::channel(false);
+    {
+        let mut state = live.state();
+        state.initialized = true;
+        state.spawned = true;
+        state.checkpoint = Some(checkpoint);
+    }
+    let id = queue_inbox_message(workbench);
+    assert_eq!(workbench.pump_inbox("t").await.expect("pump inbox"), [id]);
+    let carrier = workbench.store().inbox_row(id).expect("read inbox").expect("message");
+    assert_eq!(carrier.state, crate::event::InboxStatus::Delivered);
+    assert!(
+        live.state()
+            .turns
+            .front()
+            .is_some_and(|turn| turn.phase == crate::TurnPhase::Waiting)
+    );
+    (hold, id, carrier.delivered_seq.expect("carrier seq"))
+}
+
+#[tokio::test]
+async fn quitting_before_checkpoint_delivery_restores_the_inbox_message() {
+    let (workbench, live, _hold, id, seq) = checkpoint_held_inbox().await;
+    live.state().stop = Some(StopReason::Quit);
+    workbench.finish("t", &live, (0, None), Instant::now()).await;
+
+    let message = workbench.store().inbox_row(id).expect("read inbox").expect("message");
+    assert_eq!(message.state, crate::event::InboxStatus::Pending);
+    assert_eq!(message.delivered_seq, None);
+    let events = workbench.events("t", 0).expect("events");
+    assert_eq!(
+        events
+            .iter()
+            .filter(|stored| stored.event == WbEvent::QueueCancel { seq })
+            .count(),
+        1
+    );
+}
+
+#[tokio::test]
+async fn quitting_counts_only_the_persons_steer_on_a_waiting_linked_turn() {
+    let (workbench, live, _hold, _, _) = checkpoint_held_inbox().await;
+    workbench
+        .send("t", "my follow-up")
+        .await
+        .expect("steer the linked turn");
+    assert!(live.state().turns.front().is_some_and(|turn| turn.person));
+    live.state().stop = Some(StopReason::Quit);
+    workbench.finish("t", &live, (0, None), Instant::now()).await;
+
+    let notices: Vec<_> = workbench
+        .events("t", 0)
+        .expect("events")
+        .into_iter()
+        .filter_map(|stored| match stored.event {
+            WbEvent::Notice { text } => Some(text),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        notices,
+        ["The agent stopped before it read your last message. Send it again to continue."]
+    );
+}
+
+#[tokio::test]
+async fn an_approval_on_a_reaped_run_stays_pending_for_cleanup() {
+    let (workbench, live) = fixture();
+    live.state().pending.insert(
+        "approval".into(),
+        crate::Asked {
+            tool: "Bash".into(),
+            input: json!({}),
+            owner: None,
+        },
+    );
+    live.mark_reaped();
+    assert!(
+        workbench
+            .answer_approval("t", "approval", crate::event::Decision::Allow, None, None, None)
+            .is_err()
+    );
+    assert!(live.state().pending.contains_key("approval"));
+    assert!(workbench.events("t", 0).expect("events").is_empty());
+}
+
+#[tokio::test]
+async fn a_reaped_run_refuses_task_requests() {
+    let (workbench, live) = fixture();
+    {
+        let mut state = live.state();
+        state.initialized = true;
+        state.spawned = true;
+    }
+    live.mark_reaped();
+    assert_eq!(
+        workbench.task_stop("t", "task").await.expect_err("reaped task stop"),
+        "The agent is not running."
+    );
+    assert!(live.state().task_asks.is_empty());
+}
+
+#[tokio::test]
+async fn a_reaped_run_leaves_model_changes_for_the_next_launch() {
+    let (workbench, live) = fixture();
+    live.mark_reaped();
+    let model = Some("test-model".to_string());
+    assert!(
+        !workbench
+            .tell_change("t", &live, crate::Change::Model(model.clone()), |request| Say::Model {
+                request,
+                model
+            })
+            .expect("check the live change")
+    );
+    assert!(live.state().changes.is_empty());
+}
+
+#[tokio::test]
+async fn quitting_after_the_carrier_was_sent_keeps_the_inbox_message_delivered() {
+    let (workbench, live, hold, id, seq) = checkpoint_held_inbox().await;
+    hold.send(true).expect("release checkpoint");
+    tokio::time::timeout(std::time::Duration::from_secs(1), async {
+        while live
+            .state()
+            .turns
+            .front()
+            .is_some_and(|turn| turn.phase == crate::TurnPhase::Waiting)
+        {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("send the linked prompt");
+    live.state().stop = Some(StopReason::Quit);
+    workbench.finish("t", &live, (0, None), Instant::now()).await;
+
+    let message = workbench.store().inbox_row(id).expect("read inbox").expect("message");
+    assert_eq!(message.state, crate::event::InboxStatus::Delivered);
+    assert_eq!(message.delivered_seq, Some(seq));
+}
+
+mod shutdown;

@@ -1905,7 +1905,7 @@ async fn update_restart_protects_agents_across_scopes_and_blocks_new_turns() {
     wait_for(&s.workbench, &id, |e| turn_ends(e).len() == 2).await;
     assert_eq!(s.host.launches.lock().expect("launches lock").len(), 1);
     s.workbench.reserve_update_restart().expect("reserve restart again");
-    s.workbench.shutdown().await;
+    s.workbench.shutdown_for_update().await;
     assert!(!s.workbench.is_live(&id), "idle process stops before installation");
     assert_eq!(thread(&s.workbench, &id).status, ThreadStatus::Idle);
     s.workbench.cancel_update_restart();
@@ -1996,7 +1996,7 @@ async fn update_recovery_continues_the_saved_conversation_once_and_checks_scope(
     .await;
     let saved = s.workbench.update_restart_sessions().expect("snapshot");
     s.workbench.reserve_confirmed_update_restart(&saved).expect("reserve");
-    s.workbench.shutdown().await;
+    s.workbench.shutdown_for_update().await;
     s.workbench.cancel_update_restart();
     *s.host.recovery_identity.lock().expect("recovery identity lock") = "another-person".into();
     assert!(
@@ -2043,7 +2043,7 @@ async fn update_recovery_retries_a_failed_launch_without_replaying_a_success() {
     .await;
     let saved = s.workbench.update_restart_sessions().expect("snapshot");
     s.workbench.reserve_confirmed_update_restart(&saved).expect("reserve");
-    s.workbench.shutdown().await;
+    s.workbench.shutdown_for_update().await;
     s.workbench.cancel_update_restart();
     s.host.fail_next_launch.store(true, std::sync::atomic::Ordering::SeqCst);
     assert!(s.workbench.resume_after_update(&saved[0]).await.is_err());

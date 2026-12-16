@@ -53,6 +53,10 @@ impl Resend {
         self.seq
     }
 
+    pub(crate) fn is_inbox(&self) -> bool {
+        self.turn == StartTurn::Inbox
+    }
+
     pub(crate) fn is_idle_result(&self) -> bool {
         self.turn == StartTurn::IdleResult
     }
@@ -82,7 +86,7 @@ impl Workbench {
         thread_id: String,
         resend: Resend,
         retry_unread: usize,
-    ) -> BoxFuture<'static, ()> {
+    ) -> BoxFuture<'static, bool> {
         let this = self.clone();
         Box::pin(async move {
             let Resend { say, seq, turn } = resend;
@@ -93,17 +97,22 @@ impl Workbench {
             if turn == StartTurn::IdleResult && !matches!(started, Ok(true)) {
                 this.cancel_result_resume(&thread_id, seq);
             }
+            let took_prompt = matches!(started, Ok(true));
             if let Err(text) = started {
-                eprintln!("nexus-workbench: {thread_id}: {text}");
                 if let Err(error) = this.unread(&thread_id, retry_unread, "The agent stopped before it read") {
                     eprintln!("nexus-workbench: {thread_id}: {error}");
                 }
+                if text == crate::linked::inbox::QUIT {
+                    return false;
+                }
+                eprintln!("nexus-workbench: {thread_id}: {text}");
                 let shown = this.append(&thread_id, WbEvent::Error { text, detail: None });
                 let status = this.change(&thread_id, |record| record.summary.status = ThreadStatus::Error);
                 if let Err(error) = shown.and(status) {
                     eprintln!("nexus-workbench: {thread_id}: {error}");
                 }
             }
+            took_prompt
         })
     }
 }

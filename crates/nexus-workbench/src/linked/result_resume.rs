@@ -1,11 +1,11 @@
 use super::{Tree, Workbench};
-use crate::Live;
+use crate::{Live, Shutdown};
 use std::collections::HashMap;
 use std::sync::atomic::Ordering;
 
 impl Workbench {
     pub(crate) fn shutting_down(&self) -> bool {
-        self.inner.shutting_down.load(Ordering::SeqCst)
+        self.inner.shutdown.load(Ordering::SeqCst) != Shutdown::None as u8
     }
 
     pub(crate) fn arm_live_result_resume(&self, id: &str, live: &Live) {

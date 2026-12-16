@@ -1449,7 +1449,7 @@ impl Workbench {
             }
             if let Some(mut batch) = self.reserve_result_turn(parent, results)? {
                 let say = batch.log()?;
-                batch.begun = match self.begin_idle_turn(id, &live, say, batch.row) {
+                batch.begun = match self.begin_idle_turn(id, &live, say, batch.row, crate::StartTurn::Linked) {
                     Err(error) if super::halts::is_refusal(&error) => false,
                     begun => begun?,
                 };

@@ -56,6 +56,7 @@ fn turn(phase: TurnPhase) -> Turn {
         held: None,
         editing: false,
         seq: None,
+        person_input: false,
         person: false,
         mcp_setup: None,
         notice: false,
