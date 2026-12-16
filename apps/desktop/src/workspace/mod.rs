@@ -285,6 +285,7 @@ mod project_trust_menu;
 mod project_trust_row;
 mod prompt_history;
 mod pull_card;
+mod pull_hover;
 mod pull_stack;
 mod pull_view;
 mod read_only;

@@ -21,13 +21,13 @@ use crate::motion;
 use crate::palette::Palette;
 
 /// How long the pointer rests on a row before its card opens.
-const DELAY: Duration = Duration::from_millis(500);
+pub(super) const DELAY: Duration = Duration::from_millis(500);
 /// After a card closes, the next row's card opens at once for this long: the pointer is reading down the list.
 const WARM: Duration = Duration::from_millis(300);
 const WIDTH: f32 = 280.;
 /// Pull requests get room for their titles and review text.
 const WIDE: f32 = 384.;
-const CLOSE_DELAY: Duration = Duration::from_millis(180);
+pub(super) const CLOSE_DELAY: Duration = Duration::from_millis(180);
 
 /// The session row under the pointer, and whether its card shows.
 #[derive(Default)]

@@ -71,8 +71,9 @@ pub(super) fn body(
         })
         .collect();
     let pulls = nexus_pull_requests::chip::session_pulls(watch);
-    let all = (pulls.len() > 1).then(|| {
-        crate::workspace::pull_stack::pull_list(
+    // Every pull request of the session, as the top bar chip's hover lists them (`pull_hover.rs`).
+    let all = crate::workspace::pull_hover::lists(&pulls).then(|| {
+        crate::workspace::pull_stack::counted_pull_list(
             &pulls,
             Some(&pull.url),
             crate::workspace::pull_stack::Density::Compact,

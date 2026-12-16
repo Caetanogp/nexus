@@ -29,6 +29,8 @@ pub(super) struct CodeSessionState {
     pub(super) code_page_seen: Option<(String, i64)>,
     /// How much the open Code session's top bar sheds to fit (`title_fit.rs`).
     pub(super) title_fit: code_title::title_fit::TitleFit,
+    /// The pull request chip's hover list (`pull_hover.rs`).
+    pub(super) pull_hover: super::pull_hover::PullHover,
     /// Which device controlled the open session lately, beside its title (`controlled_from.rs`).
     pub(super) controlled_from: controlled_from::ControlledFromState,
     /// The sub-agent line under each session's transcript, by session id: open or closed, Stop all asking, the row
@@ -62,6 +64,7 @@ impl CodeSessionState {
             diff_comments: HashMap::new(),
             code_page_seen: None,
             title_fit: Default::default(),
+            pull_hover: Default::default(),
             controlled_from: Default::default(),
             crew_lines: HashMap::new(),
             voice: Default::default(),

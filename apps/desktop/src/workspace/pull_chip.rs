@@ -1,6 +1,7 @@
-//! A Code session's pull requests in the top bar, as the Nexus app has them (`workbench/pull-chip.tsx`): a chip with
-//! the one that most needs the person (its state, number, what it needs, and a dot for each of the others), and a card
-//! under it with its checks, review and merge state, Push changes, and "Checks, comments and merge". A session may open
+//! A Code session's pull requests in the top bar: a chip with the one that most needs the person and a count of the
+//! others ("#1504 +3"), or "Stack of 3" when they form one stack (`pull_hover.rs`). Resting the pointer on it lists them
+//! all with their states, and a row opens its pull request. A click opens a card under it with the details: checks,
+//! review and merge state, Push changes, and "Checks, comments and merge". A session may open
 //! several pull requests, from more than one branch, and some may sit on others in a stack: the card lists them as
 //! stacks (`pull_stack.rs`), shows the one picked, and says what must merge first.
 //!
@@ -25,7 +26,8 @@ use super::git_panel::{popover, submit_button};
 use crate::code::CodeSession;
 use crate::palette::Palette;
 use crate::workspace::code_dock::{menu_box, menu_item_hover};
-use crate::workspace::pull_stack::{Density, Pick, pull_list, pull_strip, stack_callout, word_color};
+use crate::workspace::pull_hover::{chip_text, lists};
+use crate::workspace::pull_stack::{Density, Pick, counted_pull_list, pull_list, stack_callout};
 use crate::workspace::session_menu::{pull_color, pull_icon};
 use crate::workspace::{MenuTrigger, Workspace, glyph};
 
@@ -253,15 +255,19 @@ impl Workspace {
         let id = session.id.clone();
         let open = self.card_open(&id);
         let badge = Badge::of(&shown);
-        let (word, tone) = chip::word(&shown);
-        let others = pulls.iter().filter(|pull| pull.url != shown.url).count();
-        let strip = pull_strip(&pulls, &shown.url, palette);
-        let tip: SharedString = match stack::count_line(&pulls) {
-            Some(count) => format!("{} ({count})", shown.title).into(),
-            None => shown.title.clone().into(),
+        let text = chip_text(&pulls, &shown);
+        let listed = lists(&pulls);
+        // One pull request: its title and what it needs, as a tooltip. Several: the hover list says them all.
+        let (word, _) = chip::word(&shown);
+        let tip: SharedString = format!("{} · {word}", shown.title).into();
+        let icon = if text.stacked() {
+            Lucide::Layers
+        } else {
+            pull_icon(badge)
         };
         let chip = h_flex()
             .id("code-pull-chip")
+            .debug_selector(|| "code-pull-chip".into())
             .flex_none()
             .h(px(26.))
             .px(px(8.))
@@ -271,35 +277,14 @@ impl Workspace {
             .text_size(px(12.))
             .cursor_pointer()
             .hover(|style| style.bg(palette.hover))
-            .child(glyph(pull_icon(badge), pull_color(badge, palette)).size(px(13.)))
-            .child(
-                div()
-                    .text_color(palette.foreground)
-                    .child(shown.host.reference(shown.number)),
-            )
-            .child(
-                div()
-                    .max_w(px(160.))
-                    .truncate()
-                    .text_color(word_color(tone, palette))
-                    .child(word),
-            )
-            .when(others > 0, |chip| {
-                let more = div()
-                    .h(px(14.))
-                    .pl(px(6.))
-                    .flex()
-                    .items_center()
-                    .border_l_1()
-                    .border_color(palette.border)
-                    .text_color(palette.muted);
-                chip.child(match strip {
-                    Some(strip) => more.child(strip),
-                    None => more.child(format!("+{others}")),
-                })
-            })
-            .when(!open, |chip| {
+            .child(glyph(icon, pull_color(badge, palette)).size(px(13.)))
+            .child(div().text_color(palette.foreground).child(text.label()))
+            .when(!open && !listed, |chip| {
                 chip.tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+            })
+            .when(listed, |chip| {
+                let id = id.clone();
+                chip.on_hover(cx.listener(move |this, over: &bool, _, cx| this.hover_pull_chip(&id, *over, cx)))
             })
             .menu_trigger(
                 open,
@@ -310,9 +295,14 @@ impl Workspace {
                 },
                 {
                     let id = id.clone();
-                    move |this, _, cx| this.toggle_pulls_card(&id, cx)
+                    move |this, _, cx| {
+                        this.code_state.pull_hover.dismiss();
+                        this.toggle_pulls_card(&id, cx)
+                    }
                 },
             );
+        let list = (listed && self.code_state.pull_hover.shows(&id) && self.overlay.is_none())
+            .then(|| self.render_pull_hover_list(&id, linked, &shown, &pulls, palette, cx));
         let card = match self.overlay.code_top() {
             Some(TopPanel::Pulls(card)) if card.id == id => {
                 let picked = card.picked.as_deref();
@@ -325,7 +315,93 @@ impl Workspace {
             }
             _ => None,
         };
-        div().relative().child(chip).children(card).into_any_element()
+        div()
+            .relative()
+            .child(chip)
+            .children(card)
+            .children(list)
+            .into_any_element()
+    }
+
+    /// The pointer came onto session `id`'s chip, or left it: the list opens after the sidebar card's delay, and closes
+    /// once the pointer is on neither the chip nor the list (`pull_hover.rs`).
+    fn hover_pull_chip(&mut self, id: &str, over: bool, cx: &mut Context<Self>) {
+        self.code_state.pull_hover.chip(id, over);
+        self.wait_pull_hover(id, over, cx);
+    }
+
+    /// The pointer came onto the hover list, or left it.
+    fn hover_pull_list(&mut self, id: &str, over: bool, cx: &mut Context<Self>) {
+        self.code_state.pull_hover.list(over);
+        if !over {
+            self.wait_pull_hover(id, false, cx);
+        }
+    }
+
+    /// Time the list: open it after `DELAY` while the pointer rests on the chip, close it `CLOSE_DELAY` after it left.
+    fn wait_pull_hover(&mut self, id: &str, opening: bool, cx: &mut Context<Self>) {
+        let id = id.to_string();
+        let delay = if opening {
+            super::super::session_peek::DELAY
+        } else {
+            super::super::session_peek::CLOSE_DELAY
+        };
+        self.code_state.pull_hover.wait = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(delay).await;
+            if let Err(error) = this.update(cx, |this, cx| {
+                let hover = &mut this.code_state.pull_hover;
+                let changed = if opening { hover.ripen(&id) } else { hover.settle() };
+                if changed {
+                    cx.notify();
+                }
+            }) {
+                eprintln!("nexus-desktop-gpui: timing the pull request list: {error}");
+            }
+        }));
+    }
+
+    /// The chip's hover list: a line that counts them, then each pull request with its state, each stack grouped and
+    /// indented under "Stack of N". A row opens its pull request.
+    fn render_pull_hover_list(
+        &self,
+        id: &str,
+        linked: &str,
+        shown: &PullRequestStatus,
+        pulls: &[PullRequestStatus],
+        palette: Palette,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let weak = cx.weak_entity();
+        let (session, linked) = (id.to_string(), linked.to_string());
+        let pick: Pick = std::rc::Rc::new(move |url, window, cx| {
+            if let Err(error) = weak.update(cx, |this, cx| this.open_listed_pull(&session, &linked, url, window, cx)) {
+                eprintln!("nexus-desktop-gpui: opening a listed pull request: {error}");
+            }
+        });
+        let hover_id = id.to_string();
+        let body = menu_box("pull-hover-list", 360., palette)
+            .debug_selector(|| "pull-hover-list".into())
+            .p(px(6.))
+            .on_hover(cx.listener(move |this, over: &bool, _, cx| this.hover_pull_list(&hover_id, *over, cx)))
+            .child(counted_pull_list(
+                pulls,
+                Some(&shown.url),
+                Density::Card,
+                palette,
+                Some(pick),
+            ));
+        popover(body, palette)
+    }
+
+    /// A row of the hover list: its pull request's page in the app when the host has one, else in the browser.
+    fn open_listed_pull(&mut self, id: &str, linked: &str, url: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.code_state.pull_hover.dismiss();
+        if crate::pull_page::has_page(&url) {
+            self.open_pull_at(id, (url != linked).then_some(url), window, cx);
+        } else {
+            crate::external_link::open(&url, cx);
+        }
+        cx.notify();
     }
 
     fn render_pulls_card(
