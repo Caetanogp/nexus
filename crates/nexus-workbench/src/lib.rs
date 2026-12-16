@@ -49,6 +49,7 @@ pub mod cleanup;
 pub mod cli_log;
 pub mod clone;
 pub mod cloud_agent;
+pub mod cloud_approval;
 pub mod cloud_setup;
 pub mod codex;
 mod codex_computer_use;

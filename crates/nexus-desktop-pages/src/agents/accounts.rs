@@ -21,6 +21,7 @@ use super::super::subscriptions::{
     row_folds, switches, tightest, used_pct, vendor, window_label,
 };
 use super::super::{Load, palette, row, ui};
+use super::cloud_card;
 use super::sign_in_card::{self, Shown};
 use super::{Access, AgentEntry, AgentsPage, plan_locked};
 use crate::motion;
@@ -70,6 +71,14 @@ struct Seen {
     reduce_motion: bool,
     /// The logins left out of switching, by `fold_key` (`Settings::rotation_skips`).
     skips: HashSet<String>,
+    /// This build runs the cloud machines, so Claude logins are offered for Cloud.
+    cloud_here: bool,
+    /// The Claude logins that work on Cloud, by `fold_key`.
+    cloud_ready: HashSet<String>,
+    /// A cloud approval's card, under its row.
+    approving: Option<cloud_card::Shown>,
+    /// What the last approval or removal from Cloud did.
+    cloud_note: Option<String>,
 }
 
 impl Seen {
@@ -129,6 +138,10 @@ fn seen(page: &AgentsPage, cx: &App) -> Seen {
         removed_note: plans.removed_note.clone(),
         reduce_motion: cx.reduce_motion(),
         skips: HashSet::new(),
+        cloud_here: plans.cloud_here(),
+        cloud_ready: plans.cloud.ready.clone(),
+        approving: plans.cloud.approving.as_ref().map(cloud_card::Shown::of),
+        cloud_note: plans.cloud.note.clone(),
     }
 }
 
@@ -283,7 +296,11 @@ pub(super) fn section(
         let state = seen.row_state(plan);
         let shows = shown[ix];
         let card_under = under_row.as_deref() == Some(key.as_str());
-        let edge = ui::CardEdge::among(&shown, ix).above(parts_below || card_under);
+        let approval = seen
+            .approving
+            .as_ref()
+            .filter(|approving| approving.key == key && shows);
+        let edge = ui::CardEdge::among(&shown, ix).above(parts_below || card_under || approval.is_some());
         part(
             format!("plans-row-{key}"),
             shows,
@@ -298,6 +315,15 @@ pub(super) fn section(
             .filter(|_| here)
             .map(|shown| sign_in_card::card(page, shown, seen.copied.as_deref(), false, seen.reduce_motion, cx));
         part(format!("plans-sign-in-slot-{key}"), here, false, content, false);
+        // The cloud approval's card, under its row (`cloud_card.rs`).
+        let content = approval.map(|shown| cloud_card::card(page, shown, seen.reduce_motion, cx));
+        part(
+            format!("plans-cloud-slot-{key}"),
+            content.is_some(),
+            false,
+            content,
+            false,
+        );
     }
     let switch_row = (accounts > 1).then(|| {
         let on = switches(&settings, agent);
@@ -401,6 +427,9 @@ pub(super) fn section(
             )
         });
     }
+    if let Some(note) = seen.cloud_note.clone().filter(|_| agent == SessionAgent::Claude) {
+        notes.push(note);
+    }
     if use_plan && signed_in > 0 {
         notes.push(format!(
             "{} pays with Nexus now. Click Use this plan to pay with your {} plan.",
@@ -476,6 +505,9 @@ fn account_row(
         }
         if choosing && seen.skips.contains(&key) {
             detail.push_str(" · Not in switching");
+        }
+        if seen.cloud_ready.contains(&key) {
+            detail.push_str(" · Works on Cloud");
         }
         detail
     } else if plan.error.is_some() {
@@ -852,6 +884,45 @@ fn menu(
     let menu_open = page.menu.as_deref() == Some(key);
     let id = |what: &str| row_id(what, key);
     let mut items: Vec<AnyElement> = Vec::new();
+    // Claude on Cloud (`cloud_card.rs`): allow it, or stop cloud sessions from using it.
+    let approving = seen.approving.is_some();
+    if seen.cloud_here && agent == SessionAgent::Claude && plan.signed_in && !approving {
+        let plans = page.plans.clone();
+        let target = plan.clone();
+        let ready = seen.cloud_ready.contains(key);
+        if ready {
+            // An approval lasts a year: a new one takes the old one's place.
+            let (plans, target) = (plans.clone(), target.clone());
+            items.push(
+                row::menu_item(id("cloud-again"), "Allow on Cloud again", false, 0, palette)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.menu = None;
+                        plans.update(cx, |plans, cx| plans.allow_on_cloud(&target, false, cx));
+                    }))
+                    .into_any_element(),
+            );
+        }
+        items.push(
+            row::menu_item(
+                id("cloud"),
+                if ready { "Remove from Cloud" } else { "Allow on Cloud" },
+                false,
+                0,
+                palette,
+            )
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.menu = None;
+                plans.update(cx, |plans, cx| {
+                    if ready {
+                        plans.remove_from_cloud(&target, cx)
+                    } else {
+                        plans.allow_on_cloud(&target, false, cx)
+                    }
+                });
+            }))
+            .into_any_element(),
+        );
+    }
     // agy signs in on its own first start; Nexus has no sign-in command to run for it.
     if plan.signed_in && !seen.busy && keeps_accounts(agent) {
         let plans = page.plans.clone();

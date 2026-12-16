@@ -201,13 +201,15 @@ pub const SENDS_WHEN_READY: &str = "Sends when the machine is ready";
 const TOKEN_DAYS: i64 = 365;
 const TOKEN_WARN_DAYS: i64 = 335;
 
+/// The days a cloud approval saved at `saved_at` has left (0 or less once ended), from its last month on; None before.
+pub fn approval_days_left(saved_at: i64, now: i64) -> Option<i64> {
+    let age = (now - saved_at).div_euclid(DAY);
+    (age >= TOKEN_WARN_DAYS).then_some(TOKEN_DAYS - age)
+}
+
 /// When the saved Claude token needs replacing: None while it is fine.
 pub fn token_warning(saved_at: Option<i64>, now: i64) -> Option<String> {
-    let age = (now - saved_at?).div_euclid(DAY);
-    if age < TOKEN_WARN_DAYS {
-        return None;
-    }
-    let left = TOKEN_DAYS - age;
+    let left = approval_days_left(saved_at?, now)?;
     Some(if left > 0 {
         format!(
             "Expires in {left} day{}, make a new one.",

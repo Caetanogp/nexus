@@ -1,4 +1,4 @@
-//! A cloud session's Claude accounts: the ones saved in Settings › Cloud, which its fork page (`session_menu.rs`) and
+//! A cloud session's Claude accounts: the ones allowed on Cloud in Agents and plans, which its fork page (`session_menu.rs`) and
 //! its usage popover (`usage_meter.rs`) offer as they offer this computer's accounts for a session here. A pick puts
 //! that account on the session's machine first (`nexus_cloud`'s `use_claude_account`), then asks the machine's
 //! workbench for the fork or the switch. The machine reports no usage for an account and moves no session by itself,
@@ -135,11 +135,11 @@ pub(super) fn render_fork(
             .on_click(cx.listener(|this, _, window, cx| {
                 cx.stop_propagation();
                 this.overlay.close_session_menu();
-                this.open_settings(SettingsSection::Page(PageId::Cloud), window, cx);
+                this.open_settings(SettingsSection::Page(PageId::Agents), window, cx);
             }))
     };
     if accounts.len() < 2 {
-        let text = "A cloud session forks onto an account saved in Settings › Cloud.";
+        let text = "A cloud session forks onto an account that works on Cloud.";
         return Some(line(text).child(add("Add an account")).into_any_element());
     }
     let rows: Vec<AnyElement> = accounts

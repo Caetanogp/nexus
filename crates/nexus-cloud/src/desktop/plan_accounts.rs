@@ -1,4 +1,4 @@
-//! More Claude accounts for cloud sessions. Settings › Cloud keeps each one's setup token in the keychain
+//! More Claude accounts for cloud sessions. Agents and plans keeps each one's setup token in the keychain
 //! (`cloud-claude:<id>`) and its label in settings.json, for the sign-in that saved it. A token goes to a machine only
 //! when the person picks its account for a session there ([`Cloud::use_claude_account`]). The machine's setting keeps
 //! the ids it got, so each later connect brings a removed account's removal.
@@ -9,7 +9,7 @@ use nexus_workbench::provision::{CALL, PLAN_ACCOUNTS_REPORT, PlanAccount};
 use super::*;
 
 const NO_LABEL: &str = "Give this account a name, so you can tell it from the others.";
-const NOT_SAVED: &str = "That Claude account is no longer saved in Settings › Cloud.";
+const NOT_SAVED: &str = "That Claude account no longer works on Cloud. Allow it again under Agents and plans.";
 const OWN_SERVER: &str = "This server runs on its own sign-ins, so it takes no account from this computer.";
 const OLD_HOST: &str =
     "This machine's Nexus host can't take another account yet. Update the host on the machine, then try again.";
@@ -47,13 +47,18 @@ impl Cloud {
         if !looks_like_setup_token(token) {
             return Err(saved::NOT_A_SETUP_TOKEN.into());
         }
+        self.claude_account_new(label, token, None)
+    }
+
+    /// Saves a new extra account's token, approved for plan account `local` when it was.
+    fn claude_account_new(&self, label: &str, token: &str, local: Option<&str>) -> Result<CloudAccount, String> {
         let owner = self.inner.owner()?;
         let now = now_ms();
         let id = saved::next_claude_account(&self.inner.secrets(owner)?.account, now);
         let done = self.inner.change_secret(
             owner,
             |vault| vault.set(&entry(&id), token),
-            |account| saved::claude_account_added(account, &id, label, token, now),
+            |account| saved::claude_account_added(account, &id, label, token, now, local),
         );
         if let Err(error) = done {
             // No setting names it: the token must not stay behind.
@@ -61,6 +66,48 @@ impl Cloud {
             return Err(error);
         }
         Ok(self.account_now())
+    }
+
+    /// Saves the cloud approval Claude made for plan account `local` (None: the agent's own login), named `label` (its
+    /// email). The own login's becomes the token every machine gets. Another account's replaces the approval made for
+    /// it before, under the same id, so machines that have it get the new one at their next connect; else it is a new
+    /// extra account.
+    pub fn claude_approve(&self, local: Option<&str>, label: &str, token: &str) -> Result<CloudAccount, String> {
+        let token = token.trim();
+        if !looks_like_setup_token(token) {
+            return Err(saved::NOT_A_SETUP_TOKEN.into());
+        }
+        let Some(local) = local else {
+            return self.claude_set(token);
+        };
+        let label = match label.trim() {
+            "" => "Claude",
+            label => label,
+        };
+        let owner = self.inner.owner()?;
+        let account = self.inner.secrets(owner)?.account;
+        let Some(saved::Approval::Extra(id)) = saved::approval_slot(&account, Some(local)) else {
+            return self.claude_account_new(label, token, Some(local));
+        };
+        self.inner.change_secret(
+            owner,
+            |vault| vault.set(&entry(&id), token),
+            |account| saved::claude_account_renewed(account, &id, label, token, now_ms()),
+        )?;
+        self.inner.reconnect_connected();
+        Ok(self.account_now())
+    }
+
+    /// The cloud approval saved for plan account `local` (None: the agent's own login), for the sign-in now. None
+    /// when there is none yet, or its token left the keychain.
+    pub fn claude_approval(&self, local: Option<&str>) -> Option<saved::Approval> {
+        let owner = self.inner.owner().ok()?;
+        let secrets = self.inner.secrets(owner).ok()?;
+        let approval = saved::approval_of(&secrets.account, local, secrets.claude.is_some())?;
+        match &approval {
+            saved::Approval::Extra(id) => self.inner.env.vault().get(&entry(id)).map(|_| approval),
+            saved::Approval::Default => Some(approval),
+        }
     }
 
     /// Forgets account `id` here. The connected machines that have it lose it now, the others on their next connect.

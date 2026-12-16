@@ -680,6 +680,11 @@ pub struct CloudClaudeAccount {
     pub label: String,
     pub hint: String,
     pub saved_at: i64,
+    /// The plan account on this computer it was approved for (`a_<digits>`, `nexus_workbench::accounts::valid_id`).
+    /// None: pasted in Settings › Cloud before approvals came with accounts. The agent's own login has the token
+    /// every machine gets instead (`CloudAccountSetting::claude_hint`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub local: Option<String>,
 }
 
 /// `settings.json`'s `cloud`: when the Claude token was saved, and its hint.
