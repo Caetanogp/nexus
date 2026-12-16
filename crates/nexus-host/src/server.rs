@@ -90,6 +90,15 @@ fn working(status: ThreadStatus) -> bool {
     matches!(status, ThreadStatus::Starting | ThreadStatus::Running)
 }
 
+/// Whether work outside a turn holds the machine awake: a sub-agent or a command left running, a wake-up the agent set,
+/// or a session waiting on its subsessions. A turn's own hold is left out: [`working`] counts turns, and a turn that
+/// waits for the person's answer is idle.
+fn background_work(holds: &[nexus_workbench::awake::Hold]) -> bool {
+    holds
+        .iter()
+        .any(|hold| hold.activity != nexus_workbench::awake::Activity::Turn)
+}
+
 fn now_ms() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -119,6 +128,8 @@ struct Activity {
     working: HashSet<String>,
     /// Unix ms: when the host started, or when an agent was last seen to stop working.
     agent_since: i64,
+    /// Background work ran at the last heartbeat: a sub-agent, a command, a wake-up or a wait on subsessions.
+    background: bool,
     /// Unix ms: the last call from a client that was the person using the machine. None until the first one.
     interacted: Option<i64>,
 }
@@ -143,6 +154,7 @@ impl Activity {
             since: now,
             working: HashSet::new(),
             agent_since: now,
+            background: false,
             interacted: None,
         }
     }
@@ -166,8 +178,16 @@ impl Activity {
         quiet_since(&mut self.busy, &mut self.since, running, now)
     }
 
-    /// `agentIdleSince` given how many agents are working right now: None while any is.
-    fn agent_idle_since(&mut self, working: usize, now: i64) -> Option<i64> {
+    /// `agentIdleSince` given how many agents are working right now and whether background work runs: None while
+    /// either does. When background work ends, the idle time starts then, not at the turn that left it running.
+    fn agent_idle_since(&mut self, working: usize, background: bool, now: i64) -> Option<i64> {
+        if background {
+            self.background = true;
+            return None;
+        }
+        if std::mem::take(&mut self.background) {
+            self.agent_since = now;
+        }
         quiet_since(&mut self.working, &mut self.agent_since, working, now)
     }
 }
@@ -175,7 +195,7 @@ impl Activity {
 /// What a cloud machine's heartbeat says about its sessions ([`crate::cloud`]).
 #[derive(Debug, Clone, PartialEq)]
 pub struct Heartbeat {
-    /// An agent is working now (a turn waiting for a permission answer is not).
+    /// An agent is working now, or its background work runs (a turn waiting for a permission answer is idle).
     pub busy: bool,
     /// Unix ms: when the last agent stopped working. None while one works.
     pub agent_idle_since: Option<i64>,
@@ -723,14 +743,15 @@ impl Server {
         let threads = self.api.workbench().threads()?;
         let next_run_at = self.api.workbench().next_schedule_at();
         let working_now = threads.iter().filter(|t| working(t.status)).count();
+        let background = background_work(&self.api.workbench().holds());
         let mut activity = self
             .hub
             .activity
             .lock()
             .map_err(|_| "The host's activity is unavailable.")?;
         Ok(Heartbeat {
-            busy: working_now > 0,
-            agent_idle_since: activity.agent_idle_since(working_now, now_ms()),
+            busy: working_now > 0 || background,
+            agent_idle_since: activity.agent_idle_since(working_now, background, now_ms()),
             interacted_at: activity.interacted,
             next_run_at,
         })
@@ -1399,16 +1420,40 @@ mod tests {
     #[test]
     fn a_permission_prompt_counts_as_an_idle_agent() {
         let mut activity = Activity::new(100);
-        assert_eq!(activity.agent_idle_since(0, 150), Some(100));
+        assert_eq!(activity.agent_idle_since(0, false, 150), Some(100));
         activity.seen("a", ThreadStatus::Running, 200);
-        assert_eq!(activity.agent_idle_since(1, 250), None);
+        assert_eq!(activity.agent_idle_since(1, false, 250), None);
         activity.seen("a", ThreadStatus::Approval, 300);
-        assert_eq!(activity.agent_idle_since(0, 350), Some(300));
+        assert_eq!(activity.agent_idle_since(0, false, 350), Some(300));
         assert_eq!(activity.idle_since(1, 350), None);
         activity.seen("a", ThreadStatus::Running, 400);
         activity.seen("a", ThreadStatus::Idle, 500);
-        assert_eq!(activity.agent_idle_since(0, 550), Some(500));
+        assert_eq!(activity.agent_idle_since(0, false, 550), Some(500));
         assert_eq!(activity.idle_since(0, 550), Some(500));
+    }
+
+    /// A sub-agent or a command left running after the turn keeps the machine up; its idle time starts when it ends.
+    #[test]
+    fn background_work_keeps_the_agent_busy_until_it_ends() {
+        let mut activity = Activity::new(100);
+        activity.seen("a", ThreadStatus::Running, 200);
+        activity.seen("a", ThreadStatus::Idle, 300);
+        assert_eq!(activity.agent_idle_since(0, true, 350), None);
+        assert_eq!(activity.agent_idle_since(0, true, 900), None);
+        assert_eq!(activity.agent_idle_since(0, false, 1_000), Some(1_000));
+        assert_eq!(activity.agent_idle_since(0, false, 1_100), Some(1_000));
+    }
+
+    #[test]
+    fn only_work_outside_a_turn_counts_as_background() {
+        use nexus_workbench::awake::{Activity as Held, Hold};
+        let hold = |activity| Hold {
+            activity,
+            ..serde_json::from_value(serde_json::json!({"thread": "a", "activity": "turn"})).expect("a hold")
+        };
+        assert!(!background_work(&[]));
+        assert!(!background_work(&[hold(Held::Turn)]));
+        assert!(background_work(&[hold(Held::Turn), hold(Held::Subagent)]));
     }
 
     /// Only the person's calls move `interactedAt`; the app's own background reads do not.
