@@ -208,6 +208,7 @@ async fn unsupported_groups_and_http_capability_fail_closed() {
         (&["terminal"][..], "protected Desktop terminal"),
         (&["app", "memory", "terminal"][..], "protected Desktop terminal"),
         (&["subsessions"][..], "inherited grants"),
+        (&["app", "memory", "subsessions"][..], "inherited grants"),
     ] {
         let fixture = fixture(true);
         fixture.approve_profile(false, request(true, groups));
@@ -232,6 +233,55 @@ async fn unsupported_groups_and_http_capability_fail_closed() {
         assert!(format!("{saved:?}").contains("does not advertise authenticated ACP HTTP MCP support"));
         assert!(!fixture.trace().iter().any(|record| record["method"] == "session/new"));
     }
+}
+
+#[tokio::test]
+async fn authenticated_local_callers_cannot_reach_subsessions_or_result_pages() {
+    use crate::SessionAgent;
+    use crate::orchestra::{self, Toolsets, tools};
+
+    let fixture = fixture(true);
+    fixture.approve_profile(false, request(true, &["memory", "app"]));
+    let (wb, project) = desktop(&fixture);
+    let mut peer = launch(&fixture, &wb, &project);
+    ready(&mut peer).await;
+
+    let inventory = call(&fixture, &mut peer, json!({"method": "tools/list"})).await;
+    let listed = inventory["body"]["result"]["tools"].as_array().expect("tool list");
+    let subsessions = orchestra::definitions(
+        Toolsets {
+            crew: true,
+            report: true,
+            ..Toolsets::default()
+        },
+        false,
+        crate::linked::SubsessionAgents::all(),
+    );
+    assert!(
+        subsessions
+            .iter()
+            .any(|tool| tool["name"] == tools::READ_SESSION_RESULT)
+    );
+    for definition in subsessions {
+        let name = definition["name"].as_str().expect("built-in tool name");
+        assert!(listed.iter().all(|tool| tool["name"] != name), "{name}");
+        let arguments = match name {
+            tools::START => json!({"agent": "codex", "prompt": "Open a child."}),
+            tools::READ_SESSION_RESULT => json!({"session_id": "child", "turn_end_seq": 1, "offset": 0}),
+            _ => json!({}),
+        };
+        let denied = call(&fixture, &mut peer, tool(name, arguments)).await;
+        assert_eq!(denied["body"]["error"]["code"], -32602, "{name}");
+    }
+    for target in [SessionAgent::Acp.as_str().to_owned(), fixture.id.to_string()] {
+        let arguments = json!({"agent": target, "prompt": "Open a custom child."});
+        let denied = call(&fixture, &mut peer, tool(tools::START, arguments)).await;
+        assert_eq!(denied["body"]["error"]["code"], -32602, "{target}");
+    }
+
+    memory_result(&call(&fixture, &mut peer, tool("recall", json!({}))).await);
+    memory_result(&call(&fixture, &mut peer, tool(orchestra::actions::FIND, json!({}))).await);
+    peer.stop().await.expect("stop the peer");
 }
 
 #[tokio::test]
