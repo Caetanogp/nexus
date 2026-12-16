@@ -10,6 +10,12 @@ pub struct Acp;
 
 pub const LOCAL_ONLY: &str = "Custom ACP sessions require an approved local profile in Nexus Desktop.";
 pub const UNAVAILABLE: &str = "Custom ACP sessions are unavailable in this build.";
+
+/// An account check for a grant request must not wait behind an account transition.
+pub enum GrantOwnerError {
+    Busy,
+    Withdrawn,
+}
 const SELECTION_OWNER_CHANGED: &str = "The active account changed after selecting the local ACP profile.";
 
 /// Refuse custom identities before using any built-in launch services or storage.
@@ -62,12 +68,14 @@ pub struct LaunchRequest {
     profile: ProfileId,
     revision: Uuid,
     scope: HistoryScope,
+    owner_epoch: u64,
 }
 
 /// The approval projected for one session. Refresh it from the registry at admission.
 pub struct Start<'a> {
     pub(crate) profile: ApprovedProfile<'a>,
     pub(crate) scope: HistoryScope,
+    owner_epoch: u64,
     pub(crate) native_id: Option<String>,
 }
 
@@ -108,10 +116,11 @@ impl LaunchRequest {
         self,
         scope: HistoryScope,
         owner: LocalScope,
+        owner_epoch: u64,
         profiles: &'a mut Profiles,
         native_id: Option<String>,
     ) -> crate::Result<Start<'a>> {
-        if self.scope != scope {
+        if self.scope != scope || self.owner_epoch != owner_epoch {
             return Err(SELECTION_OWNER_CHANGED.into());
         }
         let profile = approved(profiles, self.profile, owner)?;
@@ -121,12 +130,17 @@ impl LaunchRequest {
         Ok(Start {
             profile,
             scope,
+            owner_epoch,
             native_id,
         })
     }
 }
 
+#[cfg(target_os = "linux")]
+mod cwd;
 mod history;
+#[cfg(target_os = "linux")]
+pub use cwd::CwdIdentity;
 mod runtime;
 #[cfg(target_os = "linux")]
 pub(crate) use runtime::DispatchedApproval;
@@ -136,6 +150,8 @@ pub use runtime::{LocalEvent, LocalProcess, StartLocal};
 mod spawn;
 #[cfg(target_os = "linux")]
 use history::AccessError;
+#[cfg(target_os = "linux")]
+pub(crate) mod tool_grant;
 pub(crate) use history::Recovery;
 pub use history::{History, Run};
 

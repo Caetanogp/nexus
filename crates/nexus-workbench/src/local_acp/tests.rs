@@ -9,10 +9,14 @@ use std::sync::{Arc, Mutex};
 struct TestHost(Mutex<LocalScope>);
 
 impl Host for TestHost {
-    fn with_local_acp_owner(&self, f: &mut dyn FnMut(&str, LocalScope)) -> Result<()> {
+    fn with_local_acp_owner(&self, f: &mut dyn FnMut(&str, LocalScope, u64)) -> Result<()> {
         let owner = self.0.lock().expect("owner");
-        f("shared-org", *owner);
+        f("shared-org", *owner, 0);
         Ok(())
+    }
+
+    fn with_local_acp_publication(&self, publish: &mut dyn FnMut(&str, LocalScope, u64)) -> Result<()> {
+        self.with_local_acp_owner(publish)
     }
 
     fn launch(&self, _: crate::LaunchRequest) -> BoxFuture<'static, Result<Launch>> {
@@ -108,10 +112,15 @@ mod unix {
         }
 
         fn approve(&mut self, id: ProfileId, name: &str) -> Result<()> {
+            self.approve_with_tools(id, name, &[])
+        }
+
+        fn approve_with_tools(&mut self, id: ProfileId, name: &str, groups: &[&str]) -> Result<()> {
             let profile = Profile::parse(
                 &json!({
                     "version": 1, "name": name, "command": self.executable,
-                    "protocol": "acp", "args": [name], "env": ["MODE"]
+                    "protocol": "acp", "args": [name], "env": ["MODE"],
+                    "nexusTools": {"enabled": !groups.is_empty(), "groups": groups},
                 })
                 .to_string(),
             )?;
@@ -201,13 +210,21 @@ mod unix {
         let history = wb.custom_acp_history();
         let first = ProfileId::generate();
         let second = ProfileId::generate();
-        fixture.approve(first, "First")?;
+        fixture.approve_with_tools(first, "First", &["memory"])?;
         fixture.approve(second, "Second")?;
         let start = fixture.start(&wb, first)?;
         assert_harness(&Acp, &start, "First");
+        assert!(
+            start
+                .profile
+                .declaration()
+                .tools
+                .contains(&crate::acp_profile::ToolGroup::Memory)
+        );
         let run1 = history.record_start(&start, "project", "First")?;
         let start = fixture.start(&wb, second)?;
         assert_harness(&Acp, &start, "Second");
+        assert!(start.profile.declaration().tools.is_empty());
         let run2 = history.record_start(&start, "project", "Second")?;
         assert_ne!(run1.id(), run2.id());
         let record = |run: &Run, value: &str| -> Result<()> {

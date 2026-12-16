@@ -98,7 +98,7 @@ impl Fixture {
         })
         .await
         .expect("account transition must reach the drain gate");
-        assert!(self.host.local_acp_owner(|_, _| ()).is_err());
+        assert!(self.host.local_acp_owner(|_, _, _| ()).is_err());
     }
 
     async fn assert_second_account_registry(&self) {
@@ -254,7 +254,7 @@ async fn panicking_callbacks_do_not_skip_the_next_account_drain() {
 
     let host = fixture.host.clone();
     let panic = tokio::task::spawn_blocking(move || {
-        host.local_acp_owner(|_, _| -> () { panic!("synthetic launch callback panic") })
+        host.local_acp_owner(|_, _, _| -> () { panic!("synthetic launch callback panic") })
     })
     .await
     .expect_err("launch callback panicked");
@@ -262,14 +262,14 @@ async fn panicking_callbacks_do_not_skip_the_next_account_drain() {
     assert!(fixture.owner().in_flight.is_poisoned());
 
     let transition = fixture.switch("account B");
-    assert!(fixture.host.local_acp_owner(|_, _| ()).is_err());
+    assert!(fixture.host.local_acp_owner(|_, _, _| ()).is_err());
     timeout(LIMIT, transition)
         .await
         .expect("drain both gates")
         .expect("B transition task")
         .expect("activate B");
     assert_eq!(
-        fixture.host.local_acp_owner(|_, owner| owner.user).expect("admit B"),
+        fixture.host.local_acp_owner(|_, owner, _| owner.user).expect("admit B"),
         crate::services::local_acp::person_id("account B")
     );
     fixture.assert_second_account_registry().await;
@@ -281,7 +281,7 @@ async fn local_publication_keeps_the_validated_account_until_the_callback_return
     let owner = fixture.owner();
     fixture
         .host
-        .local_acp_publication(|scope, publishing_owner| {
+        .local_acp_publication(|scope, publishing_owner, _| {
             assert_eq!(scope, SCOPE);
             assert_eq!(
                 publishing_owner.user,
@@ -298,7 +298,7 @@ async fn local_publication_keeps_the_validated_account_until_the_callback_return
     assert!(
         fixture
             .host
-            .local_acp_publication(|_, _| panic!("publication admitted during withdrawal"))
+            .local_acp_publication(|_, _, _| panic!("publication admitted during withdrawal"))
             .is_err()
     );
     timeout(LIMIT, switch)
@@ -308,7 +308,7 @@ async fn local_publication_keeps_the_validated_account_until_the_callback_return
         .expect("activate account B");
     fixture
         .host
-        .local_acp_publication(|_, publishing_owner| {
+        .local_acp_publication(|_, publishing_owner, _| {
             assert_eq!(
                 publishing_owner.user,
                 crate::services::local_acp::person_id("account B")

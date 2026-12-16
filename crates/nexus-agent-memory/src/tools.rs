@@ -200,6 +200,7 @@ pub fn definitions() -> [Value; 4] {
     ]
 }
 
+#[derive(Clone)]
 pub struct Session {
     pub store: Store,
     pub repository: Option<Repository>,
@@ -211,6 +212,23 @@ pub struct Session {
 }
 
 impl Session {
+    /// Set a deadline for a scoped call. An already running filesystem operation can finish.
+    pub fn call_bounded(
+        &self,
+        name: &str,
+        args: &Value,
+        budget: std::time::Duration,
+        admit_write: impl Fn() -> std::io::Result<()> + Send + Sync + 'static,
+    ) -> Result<Value, String> {
+        let mut scoped = self.clone();
+        scoped.store.deadline = Some(
+            std::time::Instant::now()
+                .checked_add(budget)
+                .ok_or("Invalid memory call deadline.")?,
+        );
+        scoped.store.write_admission = Some(std::sync::Arc::new(admit_write));
+        scoped.call(name, args)
+    }
     /// Open the store selected by the Desktop launch, even when the agent filters its MCP environment.
     pub fn from_mcp_env(cwd: &Path, env: &dyn Fn(&str) -> Option<String>) -> Option<Self> {
         let agent = env(AGENT_ENV)?;
@@ -439,6 +457,9 @@ impl Session {
 
     /// Where a note this session can't see is kept, in plain words. None: there is no such note.
     fn where_else(&self, id: Uuid) -> Option<String> {
+        if self.store.generation.is_some() {
+            return None;
+        }
         match self.store.locate(id).ok()?? {
             // A repository with an origin is named as `owner/repo`; a local one stays unnamed, so its folder path
             // does not reach the model.

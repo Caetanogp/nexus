@@ -2435,16 +2435,31 @@ fn with_saved_owner(
 impl Host for GpuiHost {
     fn with_local_acp_owner(
         &self,
-        action: &mut dyn FnMut(&str, nexus_workbench::acp_profile::LocalScope),
+        action: &mut dyn FnMut(&str, nexus_workbench::acp_profile::LocalScope, u64),
     ) -> Result<(), String> {
         self.local_acp_owner(action)
     }
 
     fn with_local_acp_publication(
         &self,
-        publish: &mut dyn FnMut(&str, nexus_workbench::acp_profile::LocalScope),
+        publish: &mut dyn FnMut(&str, nexus_workbench::acp_profile::LocalScope, u64),
     ) -> Result<(), String> {
         self.local_acp_publication(publish)
+    }
+
+    #[cfg(target_os = "linux")]
+    fn with_local_acp_effect(
+        &self,
+        effect: &mut dyn FnMut(&str, nexus_workbench::acp_profile::LocalScope, u64),
+    ) -> Result<(), String> {
+        self.local_acp_effect(effect)
+    }
+
+    fn try_with_local_acp_owner(
+        &self,
+        action: &mut dyn FnMut(&str, nexus_workbench::acp_profile::LocalScope, u64),
+    ) -> Result<(), nexus_workbench::local_acp::GrantOwnerError> {
+        self.try_local_acp_owner(action)
     }
 
     fn protect_local_acp(
@@ -2452,6 +2467,15 @@ impl Host for GpuiHost {
         spawn: &nexus_workbench::process::Spawn,
     ) -> Result<nexus_workbench::process::Spawn, String> {
         crate::services::agent_sandbox::local_acp::protect(spawn)
+    }
+
+    #[cfg(target_os = "linux")]
+    fn protect_local_acp_grant(
+        &self,
+        spawn: &nexus_workbench::process::Spawn,
+        cwd: nexus_workbench::local_acp::CwdIdentity,
+    ) -> Result<nexus_workbench::process::Spawn, String> {
+        crate::services::agent_sandbox::local_acp::protect_grant(spawn, cwd)
     }
 
     /// This app's own windows (`windows/agent.rs`).

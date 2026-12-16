@@ -31,6 +31,7 @@ impl<'a> LaunchMemory<'a> {
         folder: &'a Path,
         sharing: Sharing,
     ) -> Option<Self> {
+        crate::local_acp::require_builtin(agent).ok()?;
         let store = store?;
         let (channel, tools) = match instructions {
             Instructions::All { .. } => (
@@ -120,6 +121,35 @@ pub(crate) fn append(prompt: &mut String, text: Option<&str>) {
         prompt.push_str("\n\n");
         prompt.push_str(text);
     }
+}
+
+#[cfg(test)]
+#[test]
+fn custom_acp_cannot_attach_startup_memory_even_with_inline_instructions() {
+    let dir = tempfile::tempdir().expect("memory fixture folder");
+    let store = Store::new(dir.path().into());
+    store.set_enabled(true).expect("enable synthetic memory");
+    let instructions = Instructions::All { file: false };
+    assert!(
+        LaunchMemory::new(
+            instructions,
+            SessionAgent::Acp,
+            Some(&store),
+            dir.path(),
+            Sharing::Shared
+        )
+        .is_none()
+    );
+    assert!(
+        LaunchMemory::new(
+            instructions,
+            SessionAgent::Claude,
+            Some(&store),
+            dir.path(),
+            Sharing::Shared
+        )
+        .is_some()
+    );
 }
 
 #[cfg(feature = "opencode")]

@@ -23,13 +23,17 @@ const TEST: &str = "agent_sandbox::local_acp::production_tests::production_acp_s
 struct DesktopFixture(LocalScope);
 
 impl Host for DesktopFixture {
-    fn with_local_acp_owner(&self, visit: &mut dyn FnMut(&str, LocalScope)) -> Result<(), String> {
-        visit(SCOPE, self.0);
+    fn with_local_acp_owner(&self, visit: &mut dyn FnMut(&str, LocalScope, u64)) -> Result<(), String> {
+        visit(SCOPE, self.0, 0);
         Ok(())
     }
 
-    fn with_local_acp_publication(&self, publish: &mut dyn FnMut(&str, LocalScope)) -> Result<(), String> {
+    fn with_local_acp_publication(&self, publish: &mut dyn FnMut(&str, LocalScope, u64)) -> Result<(), String> {
         self.with_local_acp_owner(publish)
+    }
+
+    fn with_local_acp_effect(&self, effect: &mut dyn FnMut(&str, LocalScope, u64)) -> Result<(), String> {
+        self.with_local_acp_owner(effect)
     }
 
     fn protect_local_acp(&self, spec: &Spawn) -> Result<Spawn, String> {
@@ -67,26 +71,90 @@ fn production_acp_sandbox_lifecycle() {
         return;
     }
     for scenario in ["drain", "unsupported", "startup-exit"] {
-        let root = tempfile::tempdir().expect("fixture folder");
-        let mut command = process::command(std::env::current_exe().expect("test executable"));
-        command
-            .args(["--ignored", "--exact", TEST])
+        run_isolated(TEST, scenario);
+    }
+}
+
+#[test]
+#[ignore = "requires bubblewrap and Linux user namespaces"]
+fn local_acp_verifies_the_actual_directory_inside_bubblewrap() {
+    if std::env::var(SCENARIO).as_deref() != Ok("grant-cwd") {
+        run_isolated(
+            "agent_sandbox::local_acp::production_tests::local_acp_verifies_the_actual_directory_inside_bubblewrap",
+            "grant-cwd",
+        );
+        return;
+    }
+
+    use std::{fs, os::unix::fs::MetadataExt};
+
+    let home = PathBuf::from(std::env::var_os("HOME").expect("fixture home"));
+    let checkout = home.join("checkout");
+    let other = home.join("other");
+    fs::create_dir(&checkout).expect("create approved checkout");
+    fs::create_dir(&other).expect("create another directory");
+    let metadata = checkout.metadata().expect("read checkout identity");
+    let spawn = Spawn {
+        program: "/usr/bin/printenv".into(),
+        args: vec!["ACP_FIXTURE".into()],
+        cwd: checkout,
+        env: [
+            ("HOME".into(), home.to_str().expect("UTF-8 fixture home").into()),
+            ("ACP_FIXTURE".into(), "literal value".into()),
+        ]
+        .into(),
+    };
+    let wrapped = super::protect_grant(
+        &spawn,
+        nexus_workbench::local_acp::CwdIdentity {
+            device: metadata.dev(),
+            inode: metadata.ino(),
+        },
+    )
+    .expect("prepare the real local ACP launcher");
+    assert!(wrapped.env.is_empty());
+    assert_eq!(wrapped.args.iter().filter(|arg| *arg == "--unshare-pid").count(), 1);
+    for (directory, expected_code) in [(&wrapped.cwd, 0), (&other, 126)] {
+        let output = process::command(&wrapped.program)
+            .args(&wrapped.args)
             .env_clear()
-            .env(SCENARIO, scenario)
-            .env("PATH", "/usr/bin:/bin")
-            .env("HOME", root.path())
-            .env("NEXUS_CONFIG", root.path().join("cli.json"));
-        if scenario == "unsupported" {
-            command.env("DBUS_SESSION_BUS_ADDRESS", "unix:abstract=acp-offline-fixture");
-        }
-        let output = command.output().expect("run with an isolated Desktop environment");
-        assert!(
-            output.status.success(),
-            "{scenario}: {}\n{}",
-            String::from_utf8_lossy(&output.stdout),
+            .current_dir(directory)
+            .output()
+            .expect("launch isolated verifier");
+        assert_eq!(
+            output.status.code(),
+            Some(expected_code),
+            "{}",
             String::from_utf8_lossy(&output.stderr)
         );
+        if expected_code == 0 {
+            assert_eq!(output.stdout, b"literal value\n");
+        } else {
+            assert!(output.stdout.is_empty());
+        }
     }
+}
+
+fn run_isolated(test: &str, scenario: &str) {
+    let root = tempfile::tempdir().expect("fixture folder");
+    let mut command = process::command(std::env::current_exe().expect("test executable"));
+    command
+        .args(["--ignored", "--exact", test])
+        .env_clear()
+        .env(SCENARIO, scenario)
+        .env("PATH", "/usr/bin:/bin")
+        .env("HOME", root.path())
+        .env("NEXUS_CONFIG", root.path().join("cli.json"));
+    if scenario == "unsupported" {
+        command.env("DBUS_SESSION_BUS_ADDRESS", "unix:abstract=acp-offline-fixture");
+    }
+    let output = command.output().expect("run with an isolated Desktop environment");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success() && stdout.contains("1 passed;"),
+        "{scenario}: {stdout}\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
 }
 
 async fn exercise(scenario: &str) {

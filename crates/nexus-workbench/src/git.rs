@@ -82,7 +82,7 @@ pub fn checked_out(dir: &Path) -> Option<String> {
 }
 
 /// `.git` as a folder, or the folder a worktree's `.git` file points to (`gitdir: …`).
-fn git_dir(path: &Path) -> Option<PathBuf> {
+pub(crate) fn git_dir(path: &Path) -> Option<PathBuf> {
     let dot_git = path.join(".git");
     if dot_git.is_dir() {
         return Some(dot_git);
@@ -109,12 +109,14 @@ pub fn remotes(path: &Path) -> Vec<String> {
 
 /// The text of the `config` file of the repository at `path` (a worktree too), read without running git.
 pub(crate) fn config_text(path: &Path) -> Option<String> {
-    let dir = git_dir(path)?;
+    std::fs::read_to_string(common_dir(git_dir(path)?).join("config")).ok()
+}
+
+pub(crate) fn common_dir(dir: PathBuf) -> PathBuf {
     // A worktree's own folder holds `commondir`, the way to the repository's folder, where `config` is.
-    let common = std::fs::read_to_string(dir.join("commondir"))
+    std::fs::read_to_string(dir.join("commondir"))
         .map(|text| dir.join(text.trim()))
-        .unwrap_or(dir);
-    std::fs::read_to_string(common.join("config")).ok()
+        .unwrap_or(dir)
 }
 
 /// The last value of `key` in the `[section]` (no subsection) of a git config file's text; names are
@@ -145,6 +147,12 @@ pub(crate) fn config_value(config: &str, section: &str, key: &str) -> Option<Str
 
 /// The remotes' URLs in a git config file's text, `origin` first, then in the file's order.
 fn remotes_in(config: &str) -> Vec<String> {
+    let mut found = remote_urls(config);
+    found.sort_by_key(|(name, _)| name != "origin");
+    found.into_iter().map(|(_, url)| url).collect()
+}
+
+fn remote_urls(config: &str) -> Vec<(String, String)> {
     let mut found: Vec<(String, String)> = Vec::new();
     let mut section: Option<String> = None;
     for line in config.lines() {
@@ -171,12 +179,11 @@ fn remotes_in(config: &str) -> Vec<String> {
             found.push((name.clone(), without_credentials(value)));
         }
     }
-    found.sort_by_key(|(name, _)| name != "origin");
-    found.into_iter().map(|(_, url)| url).collect()
+    found
 }
 
 /// `url` without the user and password of a `scheme://user:password@host/…` URL. `git@host:path` has no secret and stays.
-fn without_credentials(url: &str) -> String {
+pub(crate) fn without_credentials(url: &str) -> String {
     let Some((scheme, rest)) = url.split_once("://") else {
         return url.to_string();
     };

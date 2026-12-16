@@ -169,6 +169,7 @@ impl Harness for Acp {
     }
 
     fn app_tools(&self) -> AppTools {
+        // The dedicated local runtime negotiates its own grant after ACP initialize.
         AppTools::NotOffered
     }
 

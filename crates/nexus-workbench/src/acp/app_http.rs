@@ -11,6 +11,16 @@ use crate::event::WbEvent;
 use crate::process::Spawn;
 use crate::{Host, orchestra};
 
+#[cfg(target_os = "linux")]
+use crate::local_acp::tool_grant::{Bound, Pending, Stream};
+
+#[cfg(target_os = "linux")]
+pub(super) enum LocalTools {
+    Pending(Box<Pending>),
+    Bound(Bound),
+    Withdrawn,
+}
+
 type Prepare = for<'a> fn(&'a dyn Host, &'a Spawn) -> BoxFuture<'a, Result<super::AppHttpProbe, String>>;
 
 /// Launch and protocol settings for an ACP agent that receives the app's HTTP server.
@@ -60,8 +70,129 @@ pub(crate) fn app_http_unchecked(agent: &str) -> String {
 }
 
 impl Driver {
+    #[cfg(target_os = "linux")]
+    pub(crate) fn local_tools(&mut self, pending: Box<Pending>) {
+        self.local_tools = Some(LocalTools::Pending(pending));
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn pending_local_tools(&self) -> bool {
+        matches!(&self.local_tools, Some(LocalTools::Pending(_)))
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn revoke_local_tools(&mut self) {
+        match &self.local_tools {
+            Some(LocalTools::Bound(bound)) => bound.revoke(),
+            Some(LocalTools::Pending(_)) => self.local_tools = Some(LocalTools::Withdrawn),
+            Some(LocalTools::Withdrawn) | None => (),
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(super) fn redact_local_frame(&mut self, message: &mut Value) {
+        if !matches!(&self.local_tools, Some(LocalTools::Bound(_))) {
+            return;
+        }
+        let eligible = message["method"] == "session/update"
+            && message["jsonrpc"] == "2.0"
+            && message.get("id").is_none()
+            && message.get("result").is_none()
+            && message.get("error").is_none()
+            && !self.loading
+            && self.prompt_state != super::PromptState::Idle
+            && self.matches_session(&message["params"]);
+        let echo = self.running && self.prompted.is_some();
+        if let Some(LocalTools::Bound(bound)) = &mut self.local_tools
+            && let Some(tail) = bound.redact_frame(message, eligible, echo)
+        {
+            self.append_public_tail(tail);
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(super) fn flush_local_public_tail(&mut self) {
+        if let Some(LocalTools::Bound(bound)) = &mut self.local_tools
+            && let Some(tail) = bound.public_tail()
+        {
+            self.append_public_tail(tail);
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    fn append_public_tail(&mut self, (stream, tail): (Stream, &'static str)) {
+        let block = match stream {
+            Stream::Message => &mut self.text,
+            Stream::Thought => &mut self.thought,
+            Stream::Echo => return,
+        };
+        if let Some((_, text)) = block {
+            text.push_str(tail);
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(super) fn local_echo_already_taken(&self) -> bool {
+        matches!(&self.local_tools, Some(LocalTools::Bound(_))) && self.prompted.is_none()
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(super) fn finish_local_echo(&mut self) {
+        if let Some(LocalTools::Bound(bound)) = &mut self.local_tools
+            && let Some(tail) = bound.finish_echo()
+            && let Some(echo) = &mut self.echo
+        {
+            echo.push_str(tail);
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn finish_local_redaction(&mut self) {
+        let Some(LocalTools::Bound(bound)) = &mut self.local_tools else {
+            return;
+        };
+        if let Some((stream, text)) = bound.finish_agent() {
+            match stream {
+                Stream::Message if self.text.is_none() => self.text = Some((self.block("text"), String::new())),
+                Stream::Thought if self.thought.is_none() => {
+                    self.thought = Some((self.block("thought"), String::new()))
+                }
+                Stream::Message | Stream::Thought | Stream::Echo => (),
+            }
+            self.append_public_tail((stream, text));
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(super) fn discard_local_echo(&mut self) {
+        if let Some(LocalTools::Bound(bound)) = &mut self.local_tools {
+            bound.finish_echo();
+            self.echo = None;
+        }
+    }
+
     pub(super) fn initialize_app_http(&mut self, result: &Value) -> Vec<Out> {
         let http = advertises_http(result);
+        #[cfg(target_os = "linux")]
+        if matches!(&self.local_tools, Some(LocalTools::Withdrawn)) {
+            return self.reject_generic_run("The local ACP connection ended before Nexus could grant tools.");
+        }
+        #[cfg(target_os = "linux")]
+        if self.pending_local_tools()
+            && let Some(LocalTools::Pending(pending)) = self.local_tools.take()
+        {
+            if !http {
+                return self.reject_generic_run("This agent does not advertise authenticated ACP HTTP MCP support. Turn off Nexus tools or choose a compatible agent.");
+            }
+            return match pending.activate() {
+                Ok((bound, servers)) => {
+                    self.local_tools = Some(LocalTools::Bound(bound));
+                    self.mcp.servers = servers;
+                    vec![self.open_session()]
+                }
+                Err(error) => self.reject_generic_run(&error),
+            };
+        }
         if let Some(probe) = &self.app_http_capability
             && (probe.supported != http || probe.version != self.version)
         {

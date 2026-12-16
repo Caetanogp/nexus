@@ -80,3 +80,15 @@ fn only_missing_child_choices_get_defaults() {
         assert!(child_identity(&session).is_err());
     }
 }
+
+#[test]
+fn local_acp_cannot_be_a_linked_child() {
+    let mut session: LocalSession = serde_json::from_value(session_json("cs_1", "c", "repo")).expect("session");
+    for agent in [
+        SessionAgent::Acp.as_str().to_owned(),
+        crate::acp_profile::ProfileId::generate().to_string(),
+    ] {
+        session.agent = Some(agent);
+        assert_eq!(child_identity(&session), Err(crate::local_acp::LOCAL_ONLY.into()));
+    }
+}

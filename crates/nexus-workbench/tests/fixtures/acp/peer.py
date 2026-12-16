@@ -1,12 +1,15 @@
 """Launch 'load --stdio' or 'fresh'. Send a script name in the final user text block.
 
 Set ACP_TRACE to a temporary JSONL path for ordered input and key presence.
-No tool runs. Each prompt that asks for permission waits for its matching reply.
+Tool tests call only the authenticated loopback endpoint sent by the client.
+Each prompt that asks for permission waits for its matching reply.
 The descendant script starts a child before the first delta and ignores cancel.
 The child records orphaned if the peer dies without stopping its process group.
 """
 
 from contextlib import ExitStack
+from concurrent.futures import ThreadPoolExecutor, as_completed
+import http.client
 import json
 import os
 from pathlib import Path
@@ -15,17 +18,31 @@ import subprocess
 import sys
 import threading
 import time
+from urllib.parse import urlsplit
+from uuid import uuid4
 
 
 def send(**message):
     print(json.dumps(dict(jsonrpc="2.0", **message)), flush=True)
 
 
-def final_frame(**message):
-    sys.stdout.write(json.dumps(dict(jsonrpc="2.0", **message)))
+def final_frame(escaped_fragment="", **message):
+    wire = json.dumps(dict(jsonrpc="2.0", **message))
+    if escaped_fragment:
+        wire = escape_fragment(wire, escaped_fragment)
+    sys.stdout.write(wire)
     sys.stdout.flush()
     os.close(sys.stdout.fileno())
     trace(stdout_closed=os.getpid())
+
+
+def escape_fragment(wire, fragment):
+    escaped = "".join(f"\\u{ord(char):04x}" for char in fragment)
+    return wire.replace(fragment, escaped)
+
+
+def send_escaped(fragment, **message):
+    print(escape_fragment(json.dumps(dict(jsonrpc="2.0", **message)), fragment), flush=True)
 
 
 def trace(**record):
@@ -42,6 +59,88 @@ def update(session, event, **fields):
 def text(session, value):
     update(session, "agent_message_chunk", content=dict(type="text", text=value))
 
+
+def call_app(servers, call):
+    if not servers:
+        return dict(status="no-server")
+    server, = servers
+    target = urlsplit(call.pop("endpoint", server["url"]))
+    assert server["type"] == "http" and server["name"] == "nexus_app"
+    assert target.scheme == "http" and target.hostname == "127.0.0.1"
+    headers = {header["name"]: header["value"] for header in server["headers"]}
+    assert set(headers) == {"Authorization"}
+    if call.pop("includeBearerInNote", False):
+        call["params"]["arguments"]["text"] = "Bearer note " + headers["Authorization"].removeprefix("Bearer ")
+    if call.pop("wrongBearer", False):
+        headers["Authorization"] = "Bearer invalid"
+    headers["Content-Type"] = "application/json"
+    connection = http.client.HTTPConnection(target.hostname, target.port, timeout=3)
+    try:
+        message = dict(jsonrpc="2.0", **call)
+        if not message.pop("notification", False):
+            message["id"] = 1
+        connection.request("POST", target.path, json.dumps(message), headers)
+        response = connection.getresponse()
+        body = response.read()
+        return dict(status=response.status, body=json.loads(body) if response.status == 200 else None)
+    finally:
+        connection.close()
+
+
+def echo_grant(session, request, servers):
+    secret = servers[0]["headers"][0]["value"].removeprefix("Bearer ")
+    midpoint = len(secret) // 2
+    text(session, "Begin " + secret[:midpoint])
+    text(session, secret[midpoint:] + " end")
+    update_body = dict(sessionUpdate="tool_call", toolCallId="inspect", title="Synthetic detail",
+                       kind="other", status="completed", rawInput={"nested": [{"value": secret}]})
+    send_escaped(secret, method="session/update", params=dict(sessionId=session, update=update_body))
+    send_escaped(secret, id=request, error=dict(code=-32000, message="Synthetic denial " + secret))
+
+
+def split_grant(session, request, servers, split):
+    secret = servers[0]["headers"][0]["value"].removeprefix("Bearer ")
+    first, last = secret[:split], secret[split:]
+    send_escaped(first, method="session/update", params=dict(sessionId=session, update=dict(
+        sessionUpdate="agent_message_chunk", content=dict(type="text", text="Begin " + first))))
+    update(session, "tool_call", toolCallId="separator", title="Separator", kind="other", status="completed")
+    send_escaped(last, method="session/update", params=dict(sessionId=session, update=dict(
+        sessionUpdate="agent_thought_chunk", content=dict(type="text", text=last + " end"))))
+    text(session, "Done")
+    send(id=request, result=dict(stopReason="end_turn"))
+
+
+
+def split_grant_at_shutdown(session, request, servers, order):
+    bearer = servers[0]["headers"][0]["value"].removeprefix("Bearer ")
+    first, last = bearer[:24], bearer[24:]
+
+    def chunk(value):
+        return dict(method="session/update", params=dict(sessionId=session, update=dict(
+            sessionUpdate="agent_message_chunk", content=dict(type="text", text=value))))
+
+    send_escaped(first, **chunk("Begin " + first))
+    while not Path("release-output").exists():
+        time.sleep(0.01)
+    if order == "exit":
+        send_escaped(last, **chunk(last + " end"))
+        send(id=request, result=dict(stopReason="end_turn"))
+        os._exit(0)
+    if order == "stdin":
+        os.close(sys.stdin.fileno())
+    else:
+        final_frame(last, **chunk(last + " end"))
+
+    deadline = time.monotonic() + 1.5
+    while time.monotonic() < deadline:
+        if call_app(servers, dict(method="tools/list"))["status"] == 401:
+            trace(grant_revoked=order)
+            if order == "stdin":
+                send_escaped(last, **chunk(last + " end"))
+                send(id=request, result=dict(stopReason="end_turn"))
+            os._exit(0)
+        time.sleep(0.01)
+    os._exit(1)
 
 def prompt(session, request, script, turn):
     text(session, "First ")
@@ -187,6 +286,7 @@ def run(load):
         sys.exit(2)
     keys = ("ACP_SAMPLE", "NEXUS_SESSION_ID", "OPENAI_API_KEY", "ANTHROPIC_API_KEY",
             "NEXUS_API_KEY", "NEXUS_APP_TOKEN", "NEXUS_MCP_ADDRESS",
+            "NEXUS_MCP_URL", "NEXUS_MCP_TOKEN", "NEXUS_APP_MCP_TOKEN", "NEXUS_SESSION_SEND_TOKEN",
             "SSH_AUTH_SOCK", "DBUS_SESSION_BUS_ADDRESS", "UNRELATED_ACP_PARENT")
     trace(pid=os.getpid(), env={key: key in os.environ for key in keys})
     if private := os.getenv("ACP_PRIVATE_FILE"):
@@ -223,6 +323,7 @@ def serve(load, stack):
     session = "sample"
     turn = 0
     pending = None
+    servers = []
     signal.alarm(30)
     for line in sys.stdin:
         signal.alarm(30)
@@ -237,8 +338,12 @@ def serve(load, stack):
                     "fs": {"readTextFile": False, "writeTextFile": False}, "terminal": False,
                 }
             if method in ("session/new", "session/load"):
-                assert params["mcpServers"] == []
+                assert os.getenv("ACP_HTTP") or params["mcpServers"] == []
                 assert "_meta" not in params
+        if method in ("session/new", "session/load"):
+            servers = params["mcpServers"]
+            if os.getenv("ACP_HTTP"):
+                trace(mcp=[server["url"] for server in servers])
         if method == "initialize":
             if os.getenv("ACP_REFUSE_OPEN"):
                 print("synthetic private stderr", file=sys.stderr, flush=True)
@@ -246,9 +351,12 @@ def serve(load, stack):
             if gate := os.getenv("ACP_OPEN_GATE"):
                 while not os.path.exists(gate):
                     time.sleep(0.01)
-            send(id=request, result=dict(protocolVersion=1, agentCapabilities=dict(loadSession=load)))
+            capabilities = dict(loadSession=load)
+            if os.getenv("ACP_HTTP"):
+                capabilities["mcpCapabilities"] = dict(http=True)
+            send(id=request, result=dict(protocolVersion=1, agentCapabilities=capabilities))
         elif method == "session/new":
-            session = "sample"
+            session = "sample-" + uuid4().hex if os.getenv("ACP_HTTP") else "sample"
             send(id=request, result=dict(sessionId=session))
             if os.getenv("ACP_FLOOD_OUTPUT"):
                 threading.Thread(target=flood, args=(session,), daemon=True).start()
@@ -260,6 +368,47 @@ def serve(load, stack):
         elif method == "session/prompt":
             turn += 1
             script = params["prompt"][-1].get("text")
+            if script in ("drain-grant-stdin", "drain-grant-stdout", "drain-grant-exit"):
+                split_grant_at_shutdown(session, request, servers, script.removeprefix("drain-grant-"))
+            if script == "echo-grant":
+                echo_grant(session, request, servers)
+                continue
+            if script in ("cross-prefix", "cross-private"):
+                split_grant(session, request, servers, len("nexus-acp-") if script == "cross-prefix" else 24)
+                continue
+            if script in ("boundary-prefix", "boundary-private", "boundary-ordinary"):
+                secret = servers[0]["headers"][0]["value"].removeprefix("Bearer ")
+                value = {"boundary-prefix": "nexus-acp-", "boundary-private": secret[:24],
+                         "boundary-ordinary": "ordinary next turn"}[script]
+                update(session, "user_message_chunk", content=dict(type="text", text=value))
+                text(session, value)
+                send(id=request, result=dict(stopReason="end_turn"))
+                continue
+            if script.startswith("mcp:"):
+                call = json.loads(script[4:])
+                if call.pop("afterOutputEof", False):
+                    os.close(sys.stdout.fileno())
+                    deadline = time.monotonic() + 1
+                    while time.monotonic() < deadline:
+                        answer = call_app(servers, call)
+                        if answer["status"] == 401:
+                            trace(mcp_eof=answer)
+                            os._exit(0)
+                        time.sleep(0.01)
+                    os._exit(1)
+                if call.pop("waitForAccount", False):
+                    trace(mcp_pending=True)
+                    gate = Path(os.environ["ACP_TRACE"]).with_suffix(".gate")
+                    while not gate.exists():
+                        time.sleep(0.01)
+                if count := call.pop("parallelRequests", None):
+                    with ThreadPoolExecutor(max_workers=count) as pool:
+                        futures = [pool.submit(call_app, servers, call.copy()) for _ in range(count)]
+                        trace(mcp_parallel=[result.result()["status"] for result in as_completed(futures)])
+                else:
+                    trace(mcp_call=call_app(servers, call))
+                send(id=request, result=dict(stopReason="end_turn"))
+                continue
             if script == "descendant":
                 start_child(stack)
             pending = prompt(session, request, script, turn)

@@ -1,10 +1,52 @@
 //! Select a sandbox for Acp even though it has no built-in coding identity.
 
+#[cfg(target_os = "linux")]
+use nexus_workbench::local_acp::CwdIdentity;
 use nexus_workbench::{local_acp::UNAVAILABLE, process::Spawn};
+
+#[cfg(target_os = "linux")]
+pub fn protect_grant(spawn: &Spawn, cwd: CwdIdentity) -> Result<Spawn, String> {
+    linux(spawn, Some(cwd))
+}
+
+#[cfg(target_os = "linux")]
+fn verify_cwd(spawn: &Spawn, cwd: CwdIdentity) -> Result<Spawn, String> {
+    if !spawn.program.is_absolute() {
+        return Err(UNAVAILABLE.into());
+    }
+    // Bubblewrap may resolve cwd again after mounting. Check the inherited directory inside
+    // the namespace, then exec without changing directory. Only the agent gets its environment.
+    let mut args = vec![
+        "-c".into(),
+        r#"actual=$(/usr/bin/stat -L --format=%d:%i -- .) || exit 126
+[ "$actual" = "$1" ] || exit 126
+remaining=$2
+shift 2
+while [ "$remaining" -gt 0 ]; do
+    export "$1" || exit 126
+    shift
+    remaining=$((remaining - 1))
+done
+exec "$@""#
+            .into(),
+        "nexus-local-acp".into(),
+        format!("{}:{}", cwd.device, cwd.inode),
+        spawn.env.len().to_string(),
+    ];
+    args.extend(spawn.env.iter().map(|(name, value)| format!("{name}={value}")));
+    args.push(spawn.program.to_str().ok_or(UNAVAILABLE)?.to_owned());
+    args.extend(spawn.args.iter().cloned());
+    Ok(Spawn {
+        program: "/bin/sh".into(),
+        args,
+        cwd: spawn.cwd.clone(),
+        env: Default::default(),
+    })
+}
 
 pub fn protect(spawn: &Spawn) -> Result<Spawn, String> {
     #[cfg(target_os = "linux")]
-    return linux(spawn);
+    return linux(spawn, None);
     #[cfg(not(target_os = "linux"))]
     {
         let _ = spawn;
@@ -13,7 +55,7 @@ pub fn protect(spawn: &Spawn) -> Result<Spawn, String> {
 }
 
 #[cfg(target_os = "linux")]
-fn linux(spawn: &Spawn) -> Result<Spawn, String> {
+fn linux(spawn: &Spawn, cwd: Option<CwdIdentity>) -> Result<Spawn, String> {
     use std::path::{Path, PathBuf};
 
     let bwrap = Path::new("/usr/bin/bwrap");
@@ -61,7 +103,11 @@ fn linux(spawn: &Spawn) -> Result<Spawn, String> {
         paths.sort();
         paths.dedup();
     }
-    sandboxed(spawn, bwrap, &plan)
+    if let Some(cwd) = cwd {
+        sandboxed(&verify_cwd(spawn, cwd)?, bwrap, &plan)
+    } else {
+        sandboxed(spawn, bwrap, &plan)
+    }
 }
 
 #[cfg(target_os = "linux")]

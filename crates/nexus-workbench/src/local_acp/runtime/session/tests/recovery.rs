@@ -39,7 +39,7 @@ impl RecoveryFixture {
     }
 
     fn restore(&self, wb: &Workbench, scope: &'static str) -> Result<()> {
-        *self.fixture.host.3.lock().expect("set gateway scope") = scope;
+        *self.fixture.host.5.lock().expect("set gateway scope") = scope;
         wb.set_scope(scope);
         wb.restore_local_acp_scope(&self.db, scope, self.fixture.owner, ORG)
     }

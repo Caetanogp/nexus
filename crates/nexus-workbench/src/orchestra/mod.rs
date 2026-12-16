@@ -23,6 +23,7 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 
+use crate::acp_profile::ToolGroup;
 use crate::event::{SessionAgent, WbEvent};
 use crate::harness::{AppTools, harness};
 use crate::process::Spawn;
@@ -173,7 +174,7 @@ pub(crate) fn definitions(
     steers_mid_turn: bool,
     agents: crate::linked::SubsessionAgents,
 ) -> Vec<Value> {
-    let mut listed = if toolsets.crew {
+    let mut listed = if toolsets.allows(ToolGroup::Subsessions) {
         tools::list_with_result_pages(agents)
     } else {
         Vec::new()
@@ -181,14 +182,17 @@ pub(crate) fn definitions(
     if toolsets.report {
         listed.push(tools::report_definition());
     }
-    if toolsets.terminal {
+    if toolsets.allows(ToolGroup::Terminal) {
         listed.extend(crate::terminal::definitions(steers_mid_turn));
     }
-    if toolsets.app {
+    if toolsets.allows(ToolGroup::App) {
         listed.extend(actions::definitions());
     }
     if toolsets.bots {
         listed.extend(bots::definitions());
+    }
+    if toolsets.allows(ToolGroup::Memory) {
+        listed.extend(nexus_agent_memory::tools::definitions());
     }
     listed
 }
@@ -198,6 +202,15 @@ pub(crate) fn definitions(
 /// Claude Code and Codex pre-approve every crew tool but [`tools::ASKS`], which the person approves each call.
 pub fn inject(spawn: &mut Spawn, agent: SessionAgent, grant: &Grant, port: u16) -> Option<Value> {
     inject_tools(spawn, harness(agent).app_tools(), grant, port)
+}
+
+pub(crate) fn acp_http_entry(url: String, token: &str) -> Value {
+    json!({
+        "type": "http",
+        "name": SERVER,
+        "url": url,
+        "headers": [{"name": "Authorization", "value": format!("Bearer {token}")}],
+    })
 }
 
 fn inject_tools(spawn: &mut Spawn, tools: AppTools, grant: &Grant, port: u16) -> Option<Value> {
@@ -274,12 +287,7 @@ fn inject_tools(spawn: &mut Spawn, tools: AppTools, grant: &Grant, port: u16) ->
             None
         }
         // ACP registers the server directly, independently of OpenCode's merged configuration.
-        AppTools::AcpHttp(_) => Some(json!({
-            "type": "http",
-            "name": SERVER,
-            "url": url,
-            "headers": [{"name": "Authorization", "value": format!("Bearer {}", grant.token)}],
-        })),
+        AppTools::AcpHttp(_) => Some(acp_http_entry(url, &grant.token)),
         AppTools::NotOffered => return None,
     };
     if entry.is_none() {
@@ -464,12 +472,10 @@ impl Workbench {
     ) {
         let summary = &record.summary;
         let tools = harness(summary.agent).app_tools();
-        if !tools.offered() {
-            return;
-        }
         let access = match tools {
             AppTools::AcpHttp(profile) => (profile.tool_access)(spawn),
-            _ => AppToolAccess::Full,
+            AppTools::ClaudeOptions { .. } | AppTools::CodexOverride => AppToolAccess::Full,
+            AppTools::NotOffered => return,
         };
         mcp.app_servers.tool_access = access;
         let toolsets = access.restrict(Toolsets {
@@ -481,7 +487,8 @@ impl Workbench {
             app: summary.orchestration && summary.parent_thread_id.is_none() && grants_app_actions(&tools),
             // Only an agent that asks the person per call gets them: create_bot and set_bots_policy always ask first.
             bots: grants_app_actions(&tools) && self.bots_on().await,
-            ..Toolsets::default()
+            browser: false,
+            memory: false,
         });
         if !toolsets.crew && !toolsets.report && !toolsets.terminal && !toolsets.app && !toolsets.bots {
             return;

@@ -4,6 +4,8 @@ use std::path::PathBuf;
 use uuid::Uuid;
 
 mod storage;
+#[cfg(target_os = "linux")]
+pub(crate) use storage::{ApprovalCheck, RunApproval};
 use storage::{Storage, fingerprint};
 
 /// A single decision for the displayed declaration. Approval consumes the handle.

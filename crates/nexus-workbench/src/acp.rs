@@ -388,6 +388,8 @@ pub struct Driver {
     context_window: Option<u64>,
     /// The MCP servers the host launched with ([`Protocol::session_mcp`]), sent as the conversation opens.
     mcp: SessionMcp,
+    #[cfg(target_os = "linux")]
+    local_tools: Option<app_http::LocalTools>,
     startup_instructions: StartupInstructions,
     app_http_capability: Option<AppHttpProbe>,
     app_http_discovery: Option<Arc<AtomicBool>>,
@@ -459,6 +461,8 @@ impl Driver {
             started: None,
             context_window: None,
             mcp: SessionMcp::default(),
+            #[cfg(target_os = "linux")]
+            local_tools: None,
             startup_instructions: StartupInstructions::None,
             app_http_capability: None,
             app_http_discovery: None,
@@ -846,6 +850,10 @@ impl Driver {
     /// The person's message as the agent took it: its echo, once whole (the agent may split it across updates). Without an echo,
     /// the message itself once the agent `acted` after it.
     fn taken(&mut self, acted: bool) -> Vec<Out> {
+        #[cfg(target_os = "linux")]
+        if self.echo.is_some() {
+            self.finish_local_echo();
+        }
         let text = match self.echo.take() {
             Some(echo) => {
                 self.prompted = None;
@@ -873,6 +881,11 @@ impl Driver {
 
     /// The agent's own turn ends: its last text, then its result.
     fn end_own_turn(&mut self, interrupted: bool) -> Vec<Out> {
+        #[cfg(target_os = "linux")]
+        {
+            self.finish_local_redaction();
+            self.discard_local_echo();
+        }
         self.own_turn = false;
         let error = self.tool_failure.take();
         let interrupted = interrupted && error.is_none();
@@ -944,6 +957,8 @@ impl Driver {
     }
 
     pub(crate) fn end_text(&mut self) -> Vec<Out> {
+        #[cfg(target_os = "linux")]
+        self.flush_local_public_tail();
         let mut out = Vec::new();
         if let Some((id, text)) = self.thought.take().filter(|(_, text)| !text.trim().is_empty()) {
             out.push(Out::Event(WbEvent::Thinking { id, text, parent: None }));
@@ -956,6 +971,8 @@ impl Driver {
 
     /// The turn ended: its tokens, its result, then the next message that waited for it.
     fn end_turn(&mut self, result: Option<&Value>, error: Option<String>) -> Vec<Out> {
+        #[cfg(target_os = "linux")]
+        self.finish_local_redaction();
         let stop = result
             .and_then(|result| result.get("stopReason"))
             .and_then(Value::as_str);
@@ -1738,6 +1755,10 @@ impl Driver {
             self.reported_opening_mode = Some(reported);
         }
         if kind == "user_message_chunk" {
+            #[cfg(target_os = "linux")]
+            if self.local_echo_already_taken() {
+                return Vec::new();
+            }
             if self.running {
                 self.echo.get_or_insert_default().push_str(&chunk());
             }
@@ -1847,6 +1868,12 @@ impl Driver {
             } else {
                 Vec::new()
             };
+        };
+        #[cfg(target_os = "linux")]
+        let message = {
+            let mut message = message;
+            self.redact_local_frame(&mut message);
+            message
         };
         let method = field(&message, "method");
         if draining && method == Some(wire::PERMISSION_METHOD) {

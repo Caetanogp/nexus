@@ -42,20 +42,34 @@ impl Recovery {
 /// Access to custom sessions through the active Desktop account.
 pub struct History<'a>(&'a Workbench);
 
+#[cfg(target_os = "linux")]
+pub(super) struct LaunchTarget<'a> {
+    pub(super) project_id: String,
+    kind: LaunchKind<'a>,
+}
+
+#[cfg(target_os = "linux")]
+enum LaunchKind<'a> {
+    Fresh { title: &'a str },
+    Resume { id: &'a str },
+}
+
 /// A handle for a saved run. Event delivery checks its owner against the current account.
 pub struct Run {
     id: String,
     scope: HistoryScope,
     token: Uuid,
+    owner_epoch: u64,
     workbench: Weak<Inner>,
 }
 
 impl Run {
-    fn new(workbench: &Workbench, id: String, scope: HistoryScope, token: Uuid) -> Self {
+    fn new(workbench: &Workbench, id: String, scope: HistoryScope, token: Uuid, owner_epoch: u64) -> Self {
         Self {
             id,
             scope,
             token,
+            owner_epoch,
             workbench: Arc::downgrade(&workbench.inner),
         }
     }
@@ -66,6 +80,12 @@ impl Run {
         } else {
             Err("This custom run belongs to a different workbench.".into())
         }
+    }
+
+    #[cfg(target_os = "linux")]
+    fn belongs_to(&self, scope: &str, owner: LocalScope, epoch: u64) -> bool {
+        epoch == self.owner_epoch
+            && HistoryScope::new(scope, owner.installation, owner.user).as_ref() == Ok(&self.scope)
     }
 
     pub fn id(&self) -> &str {
@@ -150,7 +170,7 @@ pub(super) enum AccessError {
 }
 
 impl AccessError {
-    fn message(self) -> String {
+    pub(super) fn message(self) -> String {
         match self {
             Self::Owner(message) | Self::Operation(message) => message,
             #[cfg(target_os = "linux")]
@@ -191,45 +211,48 @@ impl From<std::io::Error> for AccessError {
 }
 
 impl History<'_> {
-    fn with_owner<T>(&self, operation: impl FnOnce(&Store, LocalScope, HistoryScope) -> Result<T>) -> Result<T> {
+    fn with_owner<T>(&self, operation: impl FnOnce(&Store, LocalScope, HistoryScope, u64) -> Result<T>) -> Result<T> {
         self.with_owner_matching(None, operation)
     }
 
     fn with_owner_matching<T>(
         &self,
         expected: Option<(&HistoryScope, &'static str)>,
-        operation: impl FnOnce(&Store, LocalScope, HistoryScope) -> Result<T>,
+        operation: impl FnOnce(&Store, LocalScope, HistoryScope, u64) -> Result<T>,
     ) -> Result<T> {
-        self.access(expected, operation).map_err(AccessError::message)
+        self.access(expected, |store, owner, scope, epoch| {
+            Ok(operation(store, owner, scope, epoch)?)
+        })
+        .map_err(AccessError::message)
     }
 
     fn access<T>(
         &self,
         expected: Option<(&HistoryScope, &'static str)>,
-        operation: impl FnOnce(&Store, LocalScope, HistoryScope) -> Result<T>,
+        operation: impl FnOnce(&Store, LocalScope, HistoryScope, u64) -> std::result::Result<T, AccessError>,
     ) -> std::result::Result<T, AccessError> {
         let recovery = self.0.inner.custom_recovery.as_ref().ok_or(super::LOCAL_ONLY)?;
-        self.with_trusted_owner(expected, |owner, scope| {
+        self.with_trusted_owner(expected, |owner, scope, epoch| {
             let store = self.0.store();
             recovery
                 .lock()
                 .map_err(|_| super::LOCAL_ONLY)?
                 .recover(&store, &scope)?;
-            Ok(operation(&store, owner, scope)?)
+            operation(&store, owner, scope, epoch)
         })
     }
 
     fn with_trusted_owner<T>(
         &self,
         expected: Option<(&HistoryScope, &'static str)>,
-        operation: impl FnOnce(LocalScope, HistoryScope) -> std::result::Result<T, AccessError>,
+        operation: impl FnOnce(LocalScope, HistoryScope, u64) -> std::result::Result<T, AccessError>,
     ) -> std::result::Result<T, AccessError> {
         let wb = self.0;
         let mut operation = Some(operation);
         let mut result = Err(AccessError::Owner(super::LOCAL_ONLY.into()));
         wb.inner
             .host
-            .with_local_acp_owner(&mut |scope, owner| {
+            .with_local_acp_owner(&mut |scope, owner, epoch| {
                 if let Some(operation) = operation.take() {
                     result = (|| {
                         if scope != wb.config().scope {
@@ -244,7 +267,7 @@ impl History<'_> {
                         {
                             return Err(AccessError::Owner(error.into()));
                         }
-                        operation(owner, scope)
+                        operation(owner, scope, epoch)
                     })();
                 }
             })
@@ -259,10 +282,32 @@ impl History<'_> {
         dispatch: impl FnOnce() -> T,
     ) -> std::result::Result<T, AccessError> {
         run.check_workbench(self.0)?;
-        self.with_trusted_owner(
-            Some((&run.scope, "The active account does not own this custom session.")),
-            |_, _| Ok(dispatch()),
-        )
+        self.with_run_owner(run, dispatch)
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(super) fn with_run_owner<T>(
+        &self,
+        run: &Run,
+        effect: impl FnOnce() -> T,
+    ) -> std::result::Result<T, AccessError> {
+        if self.0.config().scope != run.scope.workbench() {
+            return Err(AccessError::Owner(super::LOCAL_ONLY.into()));
+        }
+        let mut effect = Some(effect);
+        let mut result = None;
+        self.0
+            .inner
+            .host
+            .with_local_acp_effect(&mut |scope, owner, epoch| {
+                if run.belongs_to(scope, owner, epoch)
+                    && let Some(effect) = effect.take()
+                {
+                    result = Some(effect());
+                }
+            })
+            .map_err(AccessError::Owner)?;
+        result.ok_or_else(|| AccessError::Owner("The active account does not own this custom session.".into()))
     }
 
     #[cfg(target_os = "linux")]
@@ -292,8 +337,8 @@ impl History<'_> {
         self.0
             .inner
             .host
-            .with_local_acp_publication(&mut |scope, owner| {
-                if HistoryScope::new(scope, owner.installation, owner.user).as_ref() == Ok(&run.scope)
+            .with_local_acp_publication(&mut |scope, owner, epoch| {
+                if run.belongs_to(scope, owner, epoch)
                     && let Some(publish) = publish.take()
                 {
                     publish();
@@ -307,12 +352,13 @@ impl History<'_> {
         let SessionIdentity::Acp(profile) = identity else {
             return Err("Choose a local ACP profile.".into());
         };
-        self.with_owner(|_, owner, scope| {
+        self.with_owner(|_, owner, scope, epoch| {
             let revision = approved(profiles, profile, owner)?.revision();
             Ok(LaunchRequest {
                 profile,
                 revision,
                 scope,
+                owner_epoch: epoch,
             })
         })
     }
@@ -320,20 +366,20 @@ impl History<'_> {
     /// Verify the selected approval and owner immediately before preparing a start.
     pub fn prepare<'a>(&self, request: LaunchRequest, profiles: &'a mut Profiles) -> Result<Start<'a>> {
         let expected = request.scope.clone();
-        self.with_owner_matching(Some((&expected, SELECTION_OWNER_CHANGED)), |_, owner, scope| {
-            request.resolve(scope, owner, profiles, None)
+        self.with_owner_matching(Some((&expected, SELECTION_OWNER_CHANGED)), |_, owner, scope, epoch| {
+            request.resolve(scope, owner, epoch, profiles, None)
         })
     }
 
     /// Record a fresh start before the agent supplies a native ID.
     pub fn record_start(&self, start: &Start<'_>, project_id: &str, title: &str) -> Result<Run> {
-        self.with_owner(|store, _, scope| {
-            if scope != start.scope || start.native_id().is_some() {
+        self.with_owner(|store, _, scope, epoch| {
+            if scope != start.scope || epoch != start.owner_epoch || start.native_id().is_some() {
                 return Err("Prepare a fresh start for the active account.".into());
             }
             let token = Uuid::new_v4();
             let id = store.insert_custom(start, project_id, title, token)?;
-            Ok(Run::new(self.0, id, scope, token))
+            Ok(Run::new(self.0, id, scope, token, epoch))
         })
     }
 
@@ -370,22 +416,25 @@ impl History<'_> {
         operation: impl FnOnce(&Store, &HistoryScope) -> Result<T>,
     ) -> std::result::Result<T, AccessError> {
         run.check_workbench(self.0)?;
-        self.access(
-            Some((&run.scope, "The active account does not own this custom session.")),
-            |store, _, scope| operation(store, &scope),
-        )
+        let changed = "The active account does not own this custom session.";
+        self.access(Some((&run.scope, changed)), |store, _, scope, epoch| {
+            if run.owner_epoch != epoch {
+                return Err(AccessError::Owner(changed.into()));
+            }
+            Ok(operation(store, &scope)?)
+        })
     }
 
     pub fn threads(&self) -> Result<Vec<CustomThread>> {
-        self.with_owner(|store, _, scope| store.custom_threads(&scope))
+        self.with_owner(|store, _, scope, _| store.custom_threads(&scope))
     }
 
     pub fn events(&self, id: &str) -> Result<Vec<CustomEvent>> {
-        self.with_owner(|store, _, scope| store.custom_events(&scope, id))
+        self.with_owner(|store, _, scope, _| store.custom_events(&scope, id))
     }
 
     pub fn delete(&self, id: &str) -> Result<()> {
-        self.with_owner(|store, _, scope| store.delete_custom(&scope, id))
+        self.with_owner(|store, _, scope, _| store.delete_custom(&scope, id))
     }
 
     /// Claim a saved session after the protocol has negotiated load support.
@@ -399,65 +448,123 @@ impl History<'_> {
         if !supports_load {
             return Err("This agent does not offer session resume.".into());
         }
-        self.with_owner(|store, owner, scope| Self::resume_claim(self.0, store, owner, scope, id, profiles))
+        self.with_owner(|store, owner, scope, epoch| {
+            Self::resume_claim(self.0, store, (owner, epoch), scope, id, profiles)
+        })
     }
 
-    // A process claims before spawn. The driver must still negotiate load before issuing it.
+    fn resume_selection(scope: &HistoryScope, epoch: u64, thread: &CustomThread) -> Result<(LaunchRequest, String)> {
+        let profile = ProfileId::parse(&thread.profile).ok_or("Unknown custom session profile.")?;
+        let revision = Uuid::parse_str(&thread.revision).map_err(|_| "Unknown profile approval revision.")?;
+        let native_id = thread
+            .native_id
+            .clone()
+            .ok_or("This session stopped before the agent supplied its session ID.")?;
+        Ok((
+            LaunchRequest {
+                profile,
+                revision,
+                scope: scope.clone(),
+                owner_epoch: epoch,
+            },
+            native_id,
+        ))
+    }
+
     fn resume_claim<'a>(
         wb: &Workbench,
         store: &Store,
-        owner: LocalScope,
+        (owner, epoch): (LocalScope, u64),
         scope: HistoryScope,
         id: &str,
         profiles: &'a mut Profiles,
     ) -> Result<(Start<'a>, Run)> {
         let token = Uuid::new_v4();
         let start = store.claim_custom_resume(&scope, id, token, |thread| {
-            let profile = ProfileId::parse(&thread.profile).ok_or("Unknown custom session profile.")?;
-            let revision = Uuid::parse_str(&thread.revision).map_err(|_| "Unknown profile approval revision.")?;
-            let native_id = thread
-                .native_id
-                .ok_or("This session stopped before the agent supplied its session ID.")?;
-            LaunchRequest {
-                profile,
-                revision,
-                scope: scope.clone(),
-            }
-            .resolve(scope.clone(), owner, profiles, Some(native_id))
+            let (selection, native_id) = Self::resume_selection(&scope, epoch, &thread)?;
+            selection.resolve(scope.clone(), owner, epoch, profiles, Some(native_id))
         })?;
-        Ok((start, Run::new(wb, id.into(), scope, token)))
+        Ok((start, Run::new(wb, id.into(), scope, token, epoch)))
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(super) fn plan_launch<'a, 'b>(
+        &self,
+        request: super::StartLocal<'b>,
+        profiles: &'a mut Profiles,
+    ) -> Result<(Start<'a>, LaunchTarget<'b>)> {
+        let expected = match &request {
+            super::StartLocal::Fresh { selection, .. } => Some(selection.scope.clone()),
+            super::StartLocal::Resume { .. } => None,
+        };
+        let (selection, scope, owner, epoch, native_id, target) = self.with_owner_matching(
+            expected.as_ref().map(|scope| (scope, SELECTION_OWNER_CHANGED)),
+            |store, owner, scope, epoch| {
+                profiles.check_persisted_scope(scope.workbench(), owner)?;
+                let (selection, native_id, target) = match request {
+                    super::StartLocal::Fresh {
+                        selection,
+                        project_id,
+                        title,
+                    } => (
+                        selection,
+                        None,
+                        LaunchTarget {
+                            project_id: project_id.into(),
+                            kind: LaunchKind::Fresh { title },
+                        },
+                    ),
+                    super::StartLocal::Resume { id } => {
+                        let thread = store.custom_thread(&scope, id)?;
+                        let (selection, native_id) = Self::resume_selection(&scope, epoch, &thread)?;
+                        (
+                            selection,
+                            Some(native_id),
+                            LaunchTarget {
+                                project_id: thread.project_id,
+                                kind: LaunchKind::Resume { id },
+                            },
+                        )
+                    }
+                };
+                Ok((selection, scope, owner, epoch, native_id, target))
+            },
+        )?;
+        Ok((selection.resolve(scope, owner, epoch, profiles, native_id)?, target))
     }
 
     #[cfg(target_os = "linux")]
     pub(super) fn launch(
         &self,
-        request: super::StartLocal<'_>,
-        profiles: &mut Profiles,
-        start_process: impl FnOnce(&Start<'_>, Run) -> Result<super::LocalProcess>,
+        start: &Start<'_>,
+        target: LaunchTarget<'_>,
+        start_process: impl FnOnce(&Store, Run) -> Result<super::LocalProcess>,
     ) -> Result<super::LocalProcess> {
-        let expected = match &request {
-            super::StartLocal::Fresh { selection, .. } => Some(selection.scope.clone()),
-            super::StartLocal::Resume { .. } => None,
-        };
         self.with_owner_matching(
-            expected.as_ref().map(|scope| (scope, SELECTION_OWNER_CHANGED)),
-            |store, owner, scope| {
-                profiles.check_persisted_scope(scope.workbench(), owner)?;
-                let (start, run) = match request {
-                    super::StartLocal::Fresh {
-                        selection,
-                        project_id,
-                        title,
-                    } => {
-                        let start = selection.resolve(scope.clone(), owner, profiles, None)?;
-                        let token = Uuid::new_v4();
-                        let id = store.insert_custom(&start, project_id, title, token)?;
-                        (start, Run::new(self.0, id, scope, token))
+            Some((&start.scope, SELECTION_OWNER_CHANGED)),
+            |store, _, scope, epoch| {
+                if start.owner_epoch != epoch {
+                    return Err(SELECTION_OWNER_CHANGED.into());
+                }
+                let token = Uuid::new_v4();
+                let id = match target.kind {
+                    LaunchKind::Fresh { title } => store.insert_custom(start, &target.project_id, title, token)?,
+                    LaunchKind::Resume { id } => {
+                        store.claim_custom_resume(&scope, id, token, |thread| {
+                            if ProfileId::parse(&thread.profile) != Some(start.profile.id())
+                                || Uuid::parse_str(&thread.revision).ok() != Some(start.profile.revision())
+                                || thread.native_id.as_deref() != start.native_id()
+                                || thread.project_id != target.project_id
+                            {
+                                return Err("This custom session changed before resume.".into());
+                            }
+                            Ok(())
+                        })?;
+                        id.into()
                     }
-                    super::StartLocal::Resume { id } => Self::resume_claim(self.0, store, owner, scope, id, profiles)?,
                 };
-                let (id, scope, token) = (run.id.clone(), run.scope.clone(), run.token);
-                match start_process(&start, run) {
+                let run = Run::new(self.0, id.clone(), scope.clone(), token, epoch);
+                match start_process(store, run) {
                     Ok(process) => Ok(process),
                     Err(error) => {
                         store.end_custom_run(&scope, &id, token, RunEnd::FailedStart)?;

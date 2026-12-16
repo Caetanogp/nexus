@@ -21,9 +21,13 @@ use crate::{
 
 const SCOPE: &str = "offline|personal";
 
+mod tool_tests;
+
 struct FakeDesktop(
     Mutex<Option<LocalScope>>,
     Mutex<Option<OwnerGate>>,
+    Mutex<Option<OwnerGate>>,
+    std::sync::atomic::AtomicU64,
     Mutex<Option<OwnerGate>>,
     Mutex<&'static str>,
 );
@@ -35,7 +39,11 @@ struct OwnerGate {
 }
 
 impl FakeDesktop {
-    fn with_owner_after(&self, slot: &Mutex<Option<OwnerGate>>, f: &mut dyn FnMut(&str, LocalScope)) -> Result<()> {
+    fn epoch(&self) -> u64 {
+        self.3.load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    fn wait_gate(slot: &Mutex<Option<OwnerGate>>) {
         let gate = {
             let mut slot = slot.lock().expect("fake owner gate");
             match slot.as_mut() {
@@ -52,18 +60,57 @@ impl FakeDesktop {
                 .recv_timeout(Duration::from_secs(5))
                 .expect("release the owner check");
         }
+    }
+
+    fn with_owner_after(
+        &self,
+        slot: &Mutex<Option<OwnerGate>>,
+        f: &mut dyn FnMut(&str, LocalScope, u64),
+    ) -> Result<()> {
+        Self::wait_gate(slot);
         let owner = self.0.lock().expect("fake owner lock");
-        f(*self.3.lock().expect("fake scope"), owner.ok_or("Account unavailable")?);
+        f(
+            *self.5.lock().expect("fake scope"),
+            owner.ok_or("Account unavailable")?,
+            self.epoch(),
+        );
         Ok(())
     }
 }
 
 impl Host for FakeDesktop {
-    fn with_local_acp_owner(&self, f: &mut dyn FnMut(&str, LocalScope)) -> Result<()> {
-        self.with_owner_after(&self.1, f)
+    fn try_with_local_acp_owner(
+        &self,
+        f: &mut dyn FnMut(&str, LocalScope, u64),
+    ) -> std::result::Result<(), crate::local_acp::GrantOwnerError> {
+        use crate::local_acp::GrantOwnerError;
+        let owner = self.0.try_lock().map_err(|error| match error {
+            std::sync::TryLockError::WouldBlock => GrantOwnerError::Busy,
+            std::sync::TryLockError::Poisoned(_) => GrantOwnerError::Withdrawn,
+        })?;
+        let scope = self.5.try_lock().map_err(|error| match error {
+            std::sync::TryLockError::WouldBlock => GrantOwnerError::Busy,
+            std::sync::TryLockError::Poisoned(_) => GrantOwnerError::Withdrawn,
+        })?;
+        f(*scope, owner.ok_or(GrantOwnerError::Withdrawn)?, self.epoch());
+        Ok(())
+    }
+    fn with_local_acp_owner(&self, f: &mut dyn FnMut(&str, LocalScope, u64)) -> Result<()> {
+        Self::wait_gate(&self.1);
+        let (scope, owner, epoch) = {
+            let owner = self.0.lock().expect("fake owner lock");
+            let scope = *self.5.lock().expect("fake scope");
+            (scope, owner.ok_or("Account unavailable")?, self.epoch())
+        };
+        f(scope, owner, epoch);
+        Ok(())
     }
 
-    fn with_local_acp_publication(&self, publish: &mut dyn FnMut(&str, LocalScope)) -> Result<()> {
+    fn with_local_acp_effect(&self, effect: &mut dyn FnMut(&str, LocalScope, u64)) -> Result<()> {
+        self.with_owner_after(&self.1, effect)
+    }
+
+    fn with_local_acp_publication(&self, publish: &mut dyn FnMut(&str, LocalScope, u64)) -> Result<()> {
         self.with_owner_after(&self.2, publish)
     }
 
@@ -71,6 +118,15 @@ impl Host for FakeDesktop {
         let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/acp");
         assert!(spec.program.starts_with(dir), "execute only the offline fixture");
         Ok(spec.clone())
+    }
+
+    fn protect_local_acp_grant(
+        &self,
+        spec: &process::Spawn,
+        _: crate::local_acp::CwdIdentity,
+    ) -> Result<process::Spawn> {
+        Self::wait_gate(&self.4);
+        self.protect_local_acp(spec)
     }
 
     fn launch(&self, _: LaunchRequest) -> BoxFuture<'static, Result<Launch>> {
@@ -100,6 +156,7 @@ impl Host for FakeDesktop {
 
 struct Fixture {
     dir: TempDir,
+    approvals: PathBuf,
     host: Arc<FakeDesktop>,
     owner: LocalScope,
     values: BTreeMap<String, String>,
@@ -120,10 +177,13 @@ impl Fixture {
             .expect("UTF-8 trace path")
             .to_owned();
         Self {
+            approvals: dir.path().join("approvals.db"),
             dir,
             host: Arc::new(FakeDesktop(
                 Mutex::new(Some(owner)),
                 Mutex::new(None),
+                Mutex::new(None),
+                Default::default(),
                 Mutex::new(None),
                 Mutex::new(SCOPE),
             )),
@@ -151,32 +211,17 @@ impl Fixture {
     }
 
     fn registry(&self) -> Profiles {
-        Profiles::open(&self.dir.path().join("approvals.db"), SCOPE, self.owner, |_, _| {
-            self.values.clone()
-        })
-        .expect("open fixture approvals")
+        Profiles::open(&self.approvals, SCOPE, self.owner, |_, _| self.values.clone()).expect("open fixture approvals")
     }
 
     fn approve(&self, load: bool) {
-        let command = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("tests/fixtures/acp")
-            .join(if load { "load" } else { "fresh" });
-        let profile = Profile::parse(
-            &json!({
-                "version": 1, "protocol": "acp", "name": "Offline peer",
-                "command": command, "env": self.values.keys().collect::<Vec<_>>(),
-                "args": if load { vec!["--stdio"] } else { Vec::new() },
-            })
-            .to_string(),
-        )
-        .expect("parse fake peer profile");
+        self.approve_profile(load, None);
+    }
+
+    fn approve_profile(&self, load: bool, request: Option<Value>) {
         let mut profiles = self.registry();
         profiles
-            .insert(
-                self.id,
-                self.owner,
-                LocalProfile::new(profile, self.values.clone()).expect("supply fixture environment"),
-            )
+            .insert(self.id, self.owner, self.profile(load, request))
             .expect("save fixture profile");
         let review = profiles.review(self.id, self.owner).expect("review fixture profile");
         profiles
@@ -184,7 +229,31 @@ impl Fixture {
             .expect("approve fixture profile");
     }
 
+    fn profile(&self, load: bool, request: Option<Value>) -> LocalProfile {
+        let command = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/acp")
+            .join(if load { "load" } else { "fresh" });
+        let mut declaration = json!({
+            "version": 1, "protocol": "acp", "name": "Offline peer",
+            "command": command, "env": self.values.keys().collect::<Vec<_>>(),
+            "args": if load { vec!["--stdio"] } else { Vec::new() },
+        });
+        if let Some(request) = request {
+            declaration["nexusTools"] = request;
+        }
+        let profile = Profile::parse(&declaration.to_string()).expect("parse fake peer profile");
+        LocalProfile::new(profile, self.values.clone()).expect("supply fixture environment")
+    }
+
     fn fresh(&self, wb: &Workbench) -> LocalProcess {
+        self.fresh_for_project(wb, "fixture").expect("launch fixture peer")
+    }
+
+    fn fresh_for_project(&self, wb: &Workbench, project_id: &str) -> Result<LocalProcess> {
+        self.fresh_at(wb, project_id, self.dir.path())
+    }
+
+    fn fresh_at(&self, wb: &Workbench, project_id: &str, cwd: &Path) -> Result<LocalProcess> {
         let mut profiles = self.registry();
         let selection = wb
             .custom_acp_history()
@@ -193,13 +262,12 @@ impl Fixture {
         wb.start_local_acp(
             StartLocal::Fresh {
                 selection,
-                project_id: "fixture",
+                project_id,
                 title: "Offline",
             },
             &mut profiles,
-            self.dir.path(),
+            cwd,
         )
-        .expect("launch fixture peer")
     }
 
     fn pause_owner_check(&self, skip: usize) -> (tokio::sync::oneshot::Receiver<()>, std_mpsc::Sender<()>) {
@@ -253,7 +321,7 @@ async fn event(process: &mut LocalProcess, filter: impl Fn(&LocalEvent) -> bool)
 async fn ready(process: &mut LocalProcess) {
     event(
         process,
-        |event| matches!(event, LocalEvent::Ready { native_id, .. } if native_id == "sample"),
+        |event| matches!(event, LocalEvent::Ready { native_id, .. } if native_id.starts_with("sample")),
     )
     .await;
 }
@@ -1079,18 +1147,9 @@ fn saved_approval_outcomes(wb: &Workbench, id: &str, request: &str) -> Vec<Decis
         .collect()
 }
 
-#[tokio::test]
-async fn runtime_drains_text_after_observed_exit_without_answering_buffered_permissions() {
-    let fixture = Fixture::new();
-    fixture.approve(false);
-    let wb = fixture.workbench();
-    let mut process = fixture.fresh(&wb);
-    ready(&mut process).await;
-    process.prompt("exit-drain".into()).expect("start the exit drain turn");
-    let request = ask(&mut process).await;
+fn wait_for_peer_exit(fixture: &Fixture) {
     let pid = fixture.trace()[0]["pid"].as_u64().expect("trace the peer pid");
     let stat = PathBuf::from(format!("/proc/{pid}/stat"));
-    std::fs::write(fixture.dir.path().join("release-output"), "").expect("release exit frames");
 
     // On this current-thread runtime, the actor cannot read another line or reap the peer
     // until the test yields. Wait for the peer to become a zombie with its output buffered.
@@ -1106,6 +1165,19 @@ async fn runtime_drains_text_after_observed_exit_without_answering_buffered_perm
         assert!(std::time::Instant::now() < deadline, "peer did not exit");
         std::thread::sleep(Duration::from_millis(5));
     }
+}
+
+#[tokio::test]
+async fn runtime_drains_text_after_observed_exit_without_answering_buffered_permissions() {
+    let fixture = Fixture::new();
+    fixture.approve(false);
+    let wb = fixture.workbench();
+    let mut process = fixture.fresh(&wb);
+    ready(&mut process).await;
+    process.prompt("exit-drain".into()).expect("start the exit drain turn");
+    let request = ask(&mut process).await;
+    std::fs::write(fixture.dir.path().join("release-output"), "").expect("release exit frames");
+    wait_for_peer_exit(&fixture);
     let error = timeout(Duration::from_secs(5), process.wait())
         .await
         .expect("drain the exited process")
@@ -1581,7 +1653,7 @@ async fn runtime_drains_the_original_claim_before_moving_a_verified_scope() {
     assert_eq!(stored_claim(), (RENAMED.into(), None));
     assert!(fixture.registry().resolve(fixture.id, fixture.owner).is_none());
 
-    *fixture.host.3.lock().expect("set the new handle") = RENAMED;
+    *fixture.host.5.lock().expect("set the new handle") = RENAMED;
     wb.set_scope(RENAMED);
     *fixture.host.0.lock().expect("activate the renamed owner") = Some(fixture.owner);
     assert_interrupted(&wb, &id, &["First second"], &requests, None);

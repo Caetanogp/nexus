@@ -237,6 +237,9 @@ async fn antigravity_launches_offer_subsessions_without_terminal_tools() {
             let listed = recorded(&s, "app-tools");
             assert_no_terminal_tools(&listed);
             let sandboxed = switch || (mode == PermissionMode::Auto && auto != Some(true));
+            for tool in nexus_agent_memory::tools::NAMES {
+                assert!(!has_tool(&listed, tool), "{tool} {mode:?} {switch} {auto:?}");
+            }
             assert!(has_tool(&listed, "report_to_parent"), "{mode:?} {switch} {auto:?}");
             if sandboxed {
                 assert_eq!(listed["tools"].as_array().expect("tool list").len(), 1);

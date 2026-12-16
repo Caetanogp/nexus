@@ -1,6 +1,6 @@
 use std::{path::Path, process::Stdio};
 
-use super::Start;
+use super::{Start, cwd::PinnedDirectory};
 use crate::{Result, process::Spawn};
 use nix::unistd::{Uid, User};
 
@@ -9,9 +9,6 @@ pub(super) fn spawn_spec(start: &Start<'_>, cwd: &Path) -> Result<Spawn> {
         return Err("Choose an absolute UTF-8 project folder.".into());
     }
     let declaration = start.profile.declaration();
-    if declaration.tools_enabled {
-        return Err("Turn off Nexus tools for this local ACP profile.".into());
-    }
     let home = User::from_uid(Uid::effective())
         .map_err(|_| "Could not determine the agent's local home folder.")?
         .and_then(|user| user.dir.to_str().filter(|_| user.dir.is_absolute()).map(String::from))
@@ -64,8 +61,13 @@ fn allowed_name(name: &str) -> bool {
     .any(|part| name.contains(part))
 }
 
-pub(super) fn spawn(spec: &Spawn) -> std::io::Result<tokio::process::Child> {
+pub(super) fn spawn(spec: &Spawn, cwd: Option<&PinnedDirectory>) -> std::io::Result<tokio::process::Child> {
     let mut command = crate::process::prepare_exact(spec);
+    if let Some(directory) = cwd {
+        // The directory descriptor stays open until the child changes directory.
+        // It closes at exec, before the sandbox or agent receives control.
+        command.current_dir(directory.proc_path());
+    }
     command.stderr(Stdio::null());
     nexus_process_tree::close_inherited_on_exec(&mut command);
     crate::tied_spawn::spawn_protected(spec, command)

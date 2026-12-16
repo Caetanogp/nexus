@@ -1,7 +1,8 @@
-use std::{path::Path, sync::Arc, time::Duration};
+use std::{os::fd::AsFd, path::Path, sync::Arc, time::Duration};
 
 use tokio::{
-    io::{AsyncWriteExt, BufReader},
+    io::{AsyncWriteExt, BufReader, Interest},
+    net::unix::pipe::Sender,
     process::{Child, ChildStdin},
     sync::{broadcast, mpsc, watch},
     time::{Instant, sleep_until, timeout, timeout_at},
@@ -14,7 +15,7 @@ use crate::{
     driver::{self, Out, Protocol, Say},
     event::{PermissionMode, WbEvent},
     lines::{LineEnding, Lines},
-    local_acp::{AccessError, Run, spawn},
+    local_acp::{AccessError, Run, Start, spawn, tool_grant},
     now_ms, process,
 };
 use uuid::Uuid;
@@ -44,36 +45,27 @@ pub(super) fn launch(
 ) -> Result<LocalProcess> {
     let runtime = tokio::runtime::Handle::try_current().map_err(|_| "Local ACP requires the Desktop runtime.")?;
     let epoch = wb.inner.custom_processes.state().epoch;
-    wb.custom_acp_history().launch(request, profiles, |start, run| {
-        let spec = spawn::spawn_spec(start, cwd)?;
-        let protected = wb.inner.host.protect_local_acp(&spec)?;
-        let driver = acp::Driver::new(
-            &driver::Start {
-                mode: PermissionMode::Default,
-                model: None,
-                effort: None,
-                fast: false,
-                native_id: start.native_id().unwrap_or_default(),
-                resume: start.native_id().is_some(),
-                fork: false,
-                cwd: cwd.to_str().ok_or("Choose a UTF-8 project folder.")?,
-                rewind: None,
-                rewind_required: false,
-                instructions: None,
-                prompt: None,
-                name: None,
-            },
-            acp::Profile::generic(start.name().to_owned()),
-        );
-
-        let child = start.profile.while_approved(|| {
-            spawn::spawn(&protected).map_err(|error| format!("Could not start the local ACP agent: {error}"))
-        })?;
+    let history = wb.custom_acp_history();
+    let (start, target) = history.plan_launch(request, profiles)?;
+    let (stop, stopping) = watch::channel(false);
+    let setup = tool_grant::Pending::prepare(wb, &start, &target.project_id, cwd, stopping.clone())?;
+    let cwd = setup.cwd().unwrap_or(cwd);
+    let spec = spawn::spawn_spec(&start, cwd)?;
+    let protected = match setup.pinned_cwd() {
+        Some(cwd) => wb
+            .inner
+            .host
+            .protect_local_acp_grant(&spec, cwd.identity().map_err(|error| error.to_string())?)?,
+        None => wb.inner.host.protect_local_acp(&spec)?,
+    };
+    let mut driver = local_driver(&start, cwd)?;
+    setup.revalidate_paths()?;
+    history.launch(&start, target, |store, run| {
+        setup.revalidate(wb, store)?;
         let id = run.id().to_owned();
         let key = Uuid::new_v4();
         let (prompts, pending_prompts) = mpsc::channel(32);
         let (decisions, pending_decisions) = mpsc::channel(32);
-        let (stop, stopping) = watch::channel(false);
         let (interrupt, interrupting) = watch::channel(());
         let (ended, done) = watch::channel(None);
         let (output, events) = broadcast::channel(128);
@@ -86,20 +78,40 @@ pub(super) fn launch(
             interrupt,
             done,
         };
-        {
-            let mut state = wb.inner.custom_processes.state();
-            if state.epoch != epoch {
-                control.request_stop();
+        let child = start.profile.while_approved(|| {
+            history
+                .with_run_owner(&run, || {
+                    let mut state = wb.inner.custom_processes.state();
+                    if state.epoch != epoch {
+                        return Err("The local ACP launch was stopped. Start the session again.".into());
+                    }
+                    let child = spawn::spawn(&protected, setup.pinned_cwd())
+                        .map_err(|error| format!("Could not start the local ACP agent: {error}"))?;
+                    state.running.insert(key, control.clone());
+                    Ok(child)
+                })
+                .map_err(AccessError::message)?
+        })?;
+        let mut tool_notice = None;
+        match setup {
+            tool_grant::Setup::Off => (),
+            tool_grant::Setup::Disabled { reason, .. } => tool_notice = Some(reason),
+            tool_grant::Setup::Granted { mut pending, .. } => {
+                pending.bind_run(run.id());
+                driver.local_tools(pending);
             }
-            state.running.insert(key, control.clone());
         }
 
         let wb = wb.clone();
         runtime.spawn(async move {
             let turns = Turns::new(&wb, &run, &output, &approvals);
-            let result = Session { driver, turns }
-                .run(child, pending_prompts, pending_decisions, stopping, interrupting)
-                .await;
+            let result = Session {
+                driver,
+                turns,
+                tool_notice,
+            }
+            .run(child, pending_prompts, pending_decisions, stopping, interrupting)
+            .await;
             wb.inner.custom_processes.state().running.remove(&key);
             drop(wb);
             ended.send_replace(Some(result));
@@ -108,9 +120,31 @@ pub(super) fn launch(
     })
 }
 
+fn local_driver(start: &Start<'_>, cwd: &Path) -> Result<acp::Driver> {
+    Ok(acp::Driver::new(
+        &driver::Start {
+            mode: PermissionMode::Default,
+            model: None,
+            effort: None,
+            fast: false,
+            native_id: start.native_id().unwrap_or_default(),
+            resume: start.native_id().is_some(),
+            fork: false,
+            cwd: cwd.to_str().ok_or("Choose a UTF-8 project folder.")?,
+            rewind: None,
+            rewind_required: false,
+            instructions: None,
+            prompt: None,
+            name: None,
+        },
+        acp::Profile::generic(start.name().to_owned()),
+    ))
+}
+
 struct Session<'a> {
     driver: acp::Driver,
     turns: Turns<'a>,
+    tool_notice: Option<&'static str>,
 }
 
 impl Session<'_> {
@@ -132,13 +166,27 @@ impl Session<'_> {
         let mut input_closed = false;
         let mut read = true;
         let mut output_burst = 0usize;
+        // Linux reports a pipe with no readers as an error on its write end. Watch it
+        // without writing, so an idle peer cannot keep a grant after closing stdin.
+        let input_watch = self
+            .driver
+            .pending_local_tools()
+            .then(|| stdin.as_fd().try_clone_to_owned().and_then(Sender::from_owned_fd))
+            .transpose();
         let mut opening = Some(self.driver.open());
+        let mut tool_notice = self.tool_notice.take();
 
         let result = loop {
             let result = async {
+                let input_watch = input_watch.as_ref().map_err(|error| {
+                    format!("Could not watch the local ACP input pipe: {error}")
+                })?;
                 if let Some(opening) = opening.take() {
                     if *stopping.borrow() {
                         return Ok(());
+                    }
+                    if let Some(reason) = tool_notice.take() {
+                        self.turns.event(WbEvent::Notice { text: format!("{reason} {}", tool_grant::RESTART) })?;
                     }
                     if self.apply(opening, &mut stdin).await? {
                         return Err("The local ACP agent refused to start.".into());
@@ -157,6 +205,7 @@ impl Session<'_> {
                     let input = tokio::select! {
                         biased;
                         _ = stopping.changed(), if !draining => {
+                            self.driver.revoke_local_tools();
                             if can_decide && self.turns.active.is_some() {
                                 let out = self.driver.say(Say::Interrupt { request: String::new() });
                                 // Finish expires approvals in the same transaction as the interrupted turn.
@@ -181,6 +230,7 @@ impl Session<'_> {
                             }.into());
                         }
                         exit = child.wait(), if exit_status.is_none() => {
+                            self.driver.revoke_local_tools();
                             let status = exit.map_err(|error| error.to_string())?;
                             exit_status = Some(status);
                             prompts.close();
@@ -195,6 +245,15 @@ impl Session<'_> {
                                 return Ok(());
                             }
                             continue;
+                        }
+                        closed = async {
+                            match input_watch {
+                                Some(pipe) => pipe.ready(Interest::ERROR).await,
+                                None => std::future::pending().await,
+                            }
+                        }, if !draining && read => {
+                            closed.map_err(|error| error.to_string())?;
+                            return Err(AccessError::PeerInputClosed);
                         }
                         _ = interrupting.changed(), if can_decide => {
                             if let Some(say) = self.turns.interrupt(&mut deadline) {
@@ -218,6 +277,7 @@ impl Session<'_> {
                         line = lines.next_ending(&mut buffer), if read => {
                             match line.map_err(|error| error.to_string())? {
                                 LineEnding::Eof => {
+                                    self.driver.revoke_local_tools();
                                     read = false;
                                     prompts.close();
                                     decisions.close();
@@ -229,6 +289,7 @@ impl Session<'_> {
                                         self.turns.retain_pending_text(self.driver.read_after_exit(text));
                                         buffer.clear();
                                     }
+                                    self.driver.finish_local_redaction();
                                     if let Some(status) = exit_status {
                                         return if status.success() && self.turns.bound && self.turns.active.is_none() {
                                             Ok(())
@@ -245,6 +306,9 @@ impl Session<'_> {
                                         return Ok(());
                                     }
                                     let text = std::str::from_utf8(&buffer).map_err(|_| "Local ACP requires UTF-8 output.")?;
+                                    if self.driver.pending_local_tools() && child.try_wait().map_err(|error| error.to_string())?.is_some() {
+                                        self.driver.revoke_local_tools();
+                                    }
                                     let out = if draining {
                                         self.driver.read_after_exit(text)
                                     } else {
@@ -320,6 +384,7 @@ impl Session<'_> {
             match result {
                 Err(AccessError::PeerInputClosed) if !input_closed => {
                     // Any write can lose the input pipe before the peer closes stdout.
+                    self.driver.revoke_local_tools();
                     input_closed = true;
                     prompts.close();
                     decisions.close();
@@ -333,6 +398,8 @@ impl Session<'_> {
         prompts.close();
         decisions.close();
         self.turns.close_approvals();
+
+        self.driver.revoke_local_tools();
         // A pending turn may have a descendant holding its stdout or private pipes.
         // Signal the group before dropping stdin so the peer cannot leave it running.
         let cleanup = if exit_status.is_some() {
@@ -340,6 +407,7 @@ impl Session<'_> {
         } else {
             stop_group(&mut child, pid).await
         };
+        drop(input_watch);
         drop(stdin);
         let reaped = cleanup.is_ok();
         let result = result.or_else(AccessError::process_result).and(cleanup);
@@ -389,6 +457,7 @@ impl Session<'_> {
                 Err(AccessError::PeerInputClosed) => {
                     // A failed reply only closes input. Apply this frame's remaining history
                     // events before reading later frames in the no-write drain.
+                    self.driver.revoke_local_tools();
                     self.turns.close_approvals();
                     self.drain(output)?;
                     return Err(AccessError::PeerInputClosed);

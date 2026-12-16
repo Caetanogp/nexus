@@ -45,10 +45,12 @@ fn portable_boundary_is_closed_and_redacts_values() {
         let error = Profile::parse(&value.to_string()).err().expect("must reject");
         assert!(!error.contains("private-value"));
     }
-    let mut unknown = base.clone();
-    unknown["hooks"] = json!("private-value");
-    let error = Profile::parse(&unknown.to_string()).err().expect("unknown key");
-    assert!(error.contains("hooks") && !error.contains("private-value"));
+    for key in ["hooks", "mcpServers"] {
+        let mut unknown = base.clone();
+        unknown[key] = json!("private-value");
+        let error = Profile::parse(&unknown.to_string()).err().expect("unknown key");
+        assert!(error.contains(key) && !error.contains("private-value"));
+    }
     assert!(Profile::parse(&base.to_string().replace("{", r#"{"version":1,"#)).is_err());
 }
 

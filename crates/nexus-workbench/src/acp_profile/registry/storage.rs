@@ -103,39 +103,118 @@ impl Profiles {
 }
 
 #[cfg(target_os = "linux")]
+pub(crate) struct RunApproval {
+    path: std::path::PathBuf,
+    scope: String,
+    owner: LocalScope,
+    id: ProfileId,
+    revision: Uuid,
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) enum ApprovalCheck {
+    Revoked,
+    Unavailable,
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) struct RunApprovalConnection<'a> {
+    key: &'a RunApproval,
+    db: Connection,
+}
+
+#[cfg(target_os = "linux")]
+impl RunApproval {
+    pub(crate) fn matches_owner(&self, scope: &str, owner: LocalScope) -> bool {
+        self.scope == scope && self.owner == owner
+    }
+
+    pub(crate) fn open(&self) -> Result<RunApprovalConnection<'_>, ApprovalCheck> {
+        let db = Connection::open_with_flags(&self.path, rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE)
+            .map_err(|_| ApprovalCheck::Unavailable)?;
+        db.busy_timeout(std::time::Duration::ZERO)
+            .map_err(|_| ApprovalCheck::Unavailable)?;
+        Ok(RunApprovalConnection { key: self, db })
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl RunApprovalConnection<'_> {
+    pub(crate) fn while_current<T>(&self, operation: impl FnOnce() -> T) -> Result<T, ApprovalCheck> {
+        let key = self.key;
+        let gate = write_gate(&self.db, &key.scope, key.owner).map_err(|error| {
+            if error == scope_move::MOVING {
+                ApprovalCheck::Revoked
+            } else {
+                ApprovalCheck::Unavailable
+            }
+        })?;
+        if !still_approved(&gate, &key.scope, key.owner, key.id, key.revision)
+            .map_err(|_| ApprovalCheck::Unavailable)?
+        {
+            return Err(ApprovalCheck::Revoked);
+        }
+        Ok(operation())
+    }
+}
+
+#[cfg(target_os = "linux")]
 impl super::ApprovedProfile<'_> {
+    pub(crate) fn run_approval(&self) -> crate::Result<RunApproval> {
+        let storage = self.storage.ok_or(STORAGE)?;
+        let path = std::fs::canonicalize(storage.db.path().ok_or(STORAGE)?).map_err(|_| STORAGE)?;
+        Ok(RunApproval {
+            path,
+            scope: storage.scope.clone(),
+            owner: storage.owner,
+            id: self.id(),
+            revision: self.revision(),
+        })
+    }
+
     pub(crate) fn while_approved<T>(&self, launch: impl FnOnce() -> crate::Result<T>) -> crate::Result<T> {
         let storage = self.storage.ok_or(STORAGE)?;
-        // Prevent another registry from editing or revoking between the last check and spawn.
         let gate = storage.write_gate()?;
-        let is_current = gate
-            .query_row(
-                "select exists(select 1 from acp_approvals where scope=?1 and installation=?2 and owner=?3
-                 and id=?4 and revision=?5 and approved is not null)",
-                params![
-                    storage.scope,
-                    storage.owner.installation.as_bytes(),
-                    storage.owner.user.as_bytes(),
-                    self.id().to_string(),
-                    self.revision().as_bytes()
-                ],
-                |row| row.get::<_, bool>(0),
-            )
-            .map_err(|_| STORAGE)?;
-        if !is_current {
+        if !still_approved(&gate, &storage.scope, storage.owner, self.id(), self.revision()).map_err(|_| STORAGE)? {
             return Err("The local ACP profile approval changed. Select the profile again.".into());
         }
         launch()
     }
 }
 
+#[cfg(target_os = "linux")]
+fn still_approved(
+    db: &Connection,
+    scope: &str,
+    owner: LocalScope,
+    id: ProfileId,
+    revision: Uuid,
+) -> rusqlite::Result<bool> {
+    db.query_row(
+        "select exists(select 1 from acp_approvals where scope=?1 and installation=?2 and owner=?3
+                 and id=?4 and revision=?5 and approved is not null)",
+        params![
+            scope,
+            owner.installation.as_bytes(),
+            owner.user.as_bytes(),
+            id.to_string(),
+            revision.as_bytes()
+        ],
+        |row| row.get(0),
+    )
+}
+
+fn write_gate<'a>(db: &'a Connection, scope: &str, owner: LocalScope) -> Result<Transaction<'a>, &'static str> {
+    let gate = Transaction::new_unchecked(db, TransactionBehavior::Immediate).map_err(|_| STORAGE)?;
+    if scope_move::blocked(&gate, scope, owner)? {
+        return Err(scope_move::MOVING);
+    }
+    Ok(gate)
+}
+
 impl Storage {
     fn write_gate(&self) -> Result<Transaction<'_>, &'static str> {
-        let gate = Transaction::new_unchecked(&self.db, TransactionBehavior::Immediate).map_err(|_| STORAGE)?;
-        if scope_move::blocked(&gate, &self.scope, self.owner)? {
-            return Err(scope_move::MOVING);
-        }
-        Ok(gate)
+        write_gate(&self.db, &self.scope, self.owner)
     }
 
     pub(super) fn insert(&self, id: ProfileId, entry: &Entry) -> Result<(), &'static str> {
@@ -222,12 +301,61 @@ pub(super) fn fingerprint(local: &LocalProfile, declaration: &Declaration) -> [u
         hash.update(field);
     };
     add(local.profile().portable_json().as_bytes());
+    if !declaration.tools.is_empty() {
+        // Earlier approvals for these requests never permitted a live tool grant.
+        add(b"local ACP tool grant v1");
+    }
     add(declaration.resolved.as_os_str().as_encoded_bytes());
     for (key, value) in &declaration.environment {
         add(key.as_bytes());
         add(value.as_bytes());
     }
     hash.finalize().into()
+}
+
+#[cfg(all(test, target_os = "linux"))]
+#[test]
+fn a_pre_grant_approval_requires_review_before_memory_can_be_enabled() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = tempfile::tempdir().expect("approval test folder");
+    let db = dir.path().join("profiles.db");
+    let executable = dir.path().join("peer");
+    std::fs::write(&executable, "fixture").expect("write fake executable");
+    std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o700)).expect("mark it executable");
+    let owner = LocalScope {
+        installation: Uuid::new_v4(),
+        user: Uuid::new_v4(),
+    };
+    let id = ProfileId::generate();
+    let profile = Profile::parse(
+        &serde_json::json!({
+            "version": 1, "protocol": "acp", "name": "Offline peer", "command": executable,
+            "nexusTools": {"enabled": true, "groups": ["memory"]},
+        })
+        .to_string(),
+    )
+    .expect("decode a portable memory request");
+    let local = LocalProfile::new(profile, BTreeMap::new()).expect("no local values");
+    let mut old_declaration = local.declaration().expect("resolve test peer");
+    old_declaration.tools.clear();
+    let old_fingerprint = fingerprint(&local, &old_declaration);
+    let open = || Profiles::open(&db, "offline", owner, |_, _| BTreeMap::new()).expect("open fixture approvals");
+    let mut profiles = open();
+    profiles.insert(id, owner, local).expect("import grants as a request");
+    assert!(profiles.resolve(id, owner).is_none());
+    Connection::open(&db)
+        .expect("open fixture db")
+        .execute(
+            "update acp_approvals set approved=?1 where id=?2",
+            params![old_fingerprint.as_slice(), id.to_string()],
+        )
+        .expect("seed the pre-grant approval");
+    let mut profiles = open();
+    assert!(profiles.resolve(id, owner).is_none());
+    let review = profiles.review(id, owner).expect("review the current memory request");
+    profiles.approve(id, owner, review).expect("approve explicitly");
+    assert!(open().resolve(id, owner).is_some());
 }
 
 #[cfg(all(test, unix))]

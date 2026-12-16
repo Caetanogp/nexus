@@ -201,7 +201,10 @@ pub fn thread_request_id(session: &str) -> String {
 fn child_identity(session: &LocalSession) -> Result<(SessionAgent, Via), String> {
     let agent = match session.agent.as_deref() {
         None => SessionAgent::Claude,
-        Some(raw) => SessionAgent::parse(raw).ok_or_else(|| format!("Unknown agent {raw:?}."))?,
+        Some(raw) => {
+            crate::local_acp::require_builtin_wire(raw)?;
+            SessionAgent::parse(raw).ok_or_else(|| format!("Unknown agent {raw:?}."))?
+        }
     };
     let via = match session.payer.as_deref() {
         Some("plan") => Via::Subscription,

@@ -8,7 +8,7 @@ use nexus_desktop_gateway::{Account, backend::ExecutionAuthority};
 use nexus_workbench::{
     Workbench,
     acp_profile::{LocalScope, Profile, ProfileId, Profiles},
-    local_acp::{LOCAL_ONLY, UNAVAILABLE},
+    local_acp::{GrantOwnerError, LOCAL_ONLY, UNAVAILABLE},
 };
 
 use super::{CodeRunner, GpuiHost};
@@ -249,29 +249,70 @@ impl GpuiHost {
     }
 
     fn ready_local_acp<'a>(&self, active: &'a Active) -> Result<&'a Ready, String> {
-        active
-            .ready
-            .as_ref()
-            .filter(|ready| ready.account.authority.current() && self.scope() == ready.account.scope)
-            .ok_or_else(|| LOCAL_ONLY.into())
+        current_owner(active.ready.as_ref(), &self.scope()).map_err(|_| LOCAL_ONLY.into())
     }
 
-    pub(super) fn local_acp_publication(&self, publish: impl FnOnce(&str, LocalScope)) -> Result<(), String> {
+    pub(super) fn local_acp_publication(&self, publish: impl FnOnce(&str, LocalScope, u64)) -> Result<(), String> {
+        self.local_acp_effect(publish)
+    }
+
+    pub(super) fn local_acp_effect(&self, effect: impl FnOnce(&str, LocalScope, u64)) -> Result<(), String> {
         let owner = self.local_acp.as_ref().ok_or(UNAVAILABLE)?;
         let _authority = crate::backend::SESSION_AUTH_TRANSITION.read().map_err(|_| LOCAL_ONLY)?;
-        // Keep the final account check and broadcast in the same epoch. No store access here.
+        // Keep the owner stable across the effect. The callback must avoid store access.
         let active = owner.active.lock().map_err(|_| LOCAL_ONLY)?;
         let ready = self.ready_local_acp(&active)?;
-        publish(&ready.account.scope, ready.owner);
+        effect(&ready.account.scope, ready.owner, active.epoch);
         Ok(())
     }
 
-    pub(super) fn local_acp_owner<T>(&self, action: impl FnOnce(&str, LocalScope) -> T) -> Result<T, String> {
+    pub(super) fn local_acp_owner<T>(&self, action: impl FnOnce(&str, LocalScope, u64) -> T) -> Result<T, String> {
         let owner = self.local_acp.as_ref().ok_or(UNAVAILABLE)?;
-        let _authority = crate::backend::SESSION_AUTH_TRANSITION.read().map_err(|_| LOCAL_ONLY)?;
+        if !crate::services::local_acp::allowed_policy() {
+            return Err(LOCAL_ONLY.into());
+        }
         let _in_flight = unit_gate(&owner.in_flight);
-        let (_, ready) = self.local_acp_admission()?;
-        Ok(action(&ready.account.scope, ready.owner))
+        let (epoch, ready) = {
+            let _authority = crate::backend::SESSION_AUTH_TRANSITION.read().map_err(|_| LOCAL_ONLY)?;
+            self.local_acp_admission()?
+        };
+        Ok(action(&ready.account.scope, ready.owner, epoch))
+    }
+
+    pub(super) fn try_local_acp_owner(
+        &self,
+        action: impl FnOnce(&str, LocalScope, u64),
+    ) -> Result<(), GrantOwnerError> {
+        let owner = self.local_acp.as_ref().ok_or(GrantOwnerError::Withdrawn)?;
+        if !crate::services::local_acp::allowed_policy() {
+            return Err(GrantOwnerError::Withdrawn);
+        }
+        let _authority = crate::backend::SESSION_AUTH_TRANSITION
+            .try_read()
+            .map_err(admission_error)?;
+        let _in_flight = match owner.in_flight.try_lock() {
+            Ok(held) => held,
+            Err(std::sync::TryLockError::Poisoned(error)) => error.into_inner(),
+            Err(std::sync::TryLockError::WouldBlock) => return Err(GrantOwnerError::Busy),
+        };
+        let active = owner.active.try_lock().map_err(admission_error)?;
+        let scope = self.scope.try_read().map_err(admission_error)?.clone().into_text();
+        let ready = current_owner(active.ready.as_ref(), &scope)?;
+        action(&ready.account.scope, ready.owner, active.epoch);
+        Ok(())
+    }
+}
+
+fn current_owner<'a>(ready: Option<&'a Ready>, scope: &str) -> Result<&'a Ready, GrantOwnerError> {
+    ready
+        .filter(|ready| ready.account.authority.current() && scope == ready.account.scope)
+        .ok_or(GrantOwnerError::Withdrawn)
+}
+
+fn admission_error<T>(error: std::sync::TryLockError<T>) -> GrantOwnerError {
+    match error {
+        std::sync::TryLockError::WouldBlock => GrantOwnerError::Busy,
+        std::sync::TryLockError::Poisoned(_) => GrantOwnerError::Withdrawn,
     }
 }
 

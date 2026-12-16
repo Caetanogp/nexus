@@ -490,6 +490,26 @@ impl Reader {
         out
     }
 
+    /// A separate connection for a grant's short project-policy reservation.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn open_project_grant_store(&self) -> Result<Store> {
+        let db = match self.target.as_ref() {
+            Target::File(path) => Connection::open_with_flags(
+                path,
+                OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+            ),
+            Target::Memory(uri) => Connection::open_with_flags(uri, memory_flags()),
+        }
+        .map_err(sql)?;
+        db.busy_timeout(std::time::Duration::ZERO).map_err(sql)?;
+        Ok(Store {
+            db,
+            target: self.target.clone(),
+            ledger: None,
+            persistent: matches!(self.target.as_ref(), Target::File(_)),
+        })
+    }
+
     /// Projects with their current Git metadata. Run this on a worker: it reads repository files.
     pub fn projects(&self) -> Result<Vec<Project>> {
         self.with(projects)

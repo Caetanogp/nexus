@@ -182,6 +182,25 @@ pub(crate) enum RunEnd {
 }
 
 impl Store {
+    #[cfg(target_os = "linux")]
+    pub(crate) fn custom_project_paths(&self) -> Result<Vec<(String, std::path::PathBuf)>> {
+        let mut statement = self
+            .db
+            .prepare_cached("select id, path from projects order by id")
+            .map_err(sql)?;
+        let rows = statement
+            .query_map([], |row| {
+                Ok((row.get(0)?, std::path::PathBuf::from(row.get::<_, String>(1)?)))
+            })
+            .map_err(sql)?;
+        rows.collect::<std::result::Result<_, _>>().map_err(sql)
+    }
+    /// Hold project changes until the grant's in-memory owner check finishes.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn reserve_project_grant(&self) -> Result<rusqlite::Transaction<'_>> {
+        rusqlite::Transaction::new_unchecked(&self.db, rusqlite::TransactionBehavior::Immediate).map_err(sql)
+    }
+
     pub(crate) fn lock_custom_history(&self) -> Result<Option<crate::owner::StoreOwner>> {
         let Target::File(path) = self.target.as_ref() else {
             return Ok(None);

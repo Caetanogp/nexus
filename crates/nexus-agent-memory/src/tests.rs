@@ -1,4 +1,43 @@
 use super::*;
+
+#[test]
+fn revoked_write_admission_does_not_commit_a_memory_note() {
+    let dir = tempfile::tempdir().expect("local memory fixture");
+    let store = Store::new(dir.path().join("memory"));
+    store.set_enabled(true).expect("enable fixture memory");
+    let generation = store
+        .enable_generation()
+        .expect("read generation")
+        .expect("memory is on");
+    let session = tools::Session {
+        store: store.clone().for_enable_generation(generation),
+        repository: None,
+        source: Source::Person,
+        sharing: Sharing::Shared,
+        copy: false,
+    };
+    let error = session
+        .call_bounded(
+            "remember",
+            &serde_json::json!({"text": "synthetic note"}),
+            std::time::Duration::from_secs(1),
+            || {
+                Err(std::io::Error::new(
+                    std::io::ErrorKind::PermissionDenied,
+                    "approval changed",
+                ))
+            },
+        )
+        .expect_err("reject the write at its commit boundary");
+    assert!(error.contains("approval changed"));
+    assert!(
+        store
+            .entries_with_issues(None)
+            .expect("read fixture memory")
+            .entries
+            .is_empty()
+    );
+}
 use std::process::Command;
 
 #[test]
@@ -501,4 +540,164 @@ fn known_git_hosts_fold_path_case() {
         repository::origin(cwd, "https://code.example/Org/Repo"),
         repository::origin(cwd, "git@code.example:org/repo")
     );
+}
+
+#[test]
+fn releasing_a_store_lock_does_not_wait_for_an_inherited_descriptor() {
+    let dir = tempfile::tempdir().expect("memory fixture");
+    let store = Store::new(dir.path().join("memory"));
+    store.set_enabled(true).expect("enable fixture memory");
+    let generation = store.enable_generation().expect("read generation").expect("enabled");
+    let scoped = store.for_enable_generation(generation);
+    let first = scoped.lock().expect("take the store lock");
+    let inherited = first
+        .0
+        .try_clone()
+        .expect("retain the open file description across release");
+    drop(first);
+    let _next = scoped
+        .lock()
+        .expect("the released lock is available while the descriptor is open");
+    drop(inherited);
+}
+
+#[test]
+fn disabling_memory_during_external_write_admission_leaves_no_note() {
+    let dir = tempfile::tempdir().expect("memory fixture");
+    let store = Store::new(dir.path().join("memory"));
+    store.set_enabled(true).expect("enable fixture memory");
+    let generation = store.enable_generation().expect("read generation").expect("enabled");
+    let mut scoped = store.clone().for_enable_generation(generation);
+    let policy = store.clone();
+    let lock_probe = scoped.clone();
+    scoped.write_admission = Some(std::sync::Arc::new(move || {
+        drop(lock_probe.lock()?);
+        policy.set_enabled(false)?;
+        policy.set_enabled(true)
+    }));
+    let error = scoped
+        .remember(Scope::Shared, Source::Person, "stale note")
+        .expect_err("generation changed");
+    assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
+    assert!(store.entries(None).expect("read enabled store").is_empty());
+}
+
+#[test]
+fn concurrent_note_changes_during_external_admission_prevent_stale_edits_and_deletes() {
+    for delete in [false, true] {
+        let dir = tempfile::tempdir().expect("memory fixture");
+        let store = Store::new(dir.path().join("memory"));
+        store.set_enabled(true).expect("enable fixture memory");
+        let generation = store.enable_generation().expect("read generation").expect("enabled");
+        let mut scoped = store.clone().for_enable_generation(generation);
+        let note = store
+            .remember(Scope::Shared, Source::Person, "initial text")
+            .expect("seed note");
+        let id = note.id;
+        let lock_probe = scoped.clone();
+        let editor = store.clone();
+        scoped.write_admission = Some(std::sync::Arc::new(move || {
+            drop(lock_probe.lock()?);
+            editor.remember(Scope::Shared, Source::Person, "unrelated note")?;
+            assert!(editor.edit(None, Sharing::Shared, id, "concurrent edit")?);
+            Ok(())
+        }));
+        let result = if delete {
+            scoped.forget(None, Sharing::Shared, id)
+        } else {
+            scoped.edit(None, Sharing::Shared, id, "stale edit")
+        };
+        let error = result.expect_err("reject stale request");
+        assert_eq!(error.kind(), io::ErrorKind::WouldBlock);
+        assert!(error.to_string().contains("memory note changed"), "{error}");
+        let notes = store.entries(None).expect("read notes");
+        assert!(
+            notes
+                .iter()
+                .any(|entry| entry.id == id && entry.text == "concurrent edit")
+        );
+        assert!(notes.iter().any(|entry| entry.text == "unrelated note"));
+    }
+}
+
+#[test]
+fn forget_all_during_admission_cancels_staged_mutations_and_preserves_new_notes() {
+    for tool in ["remember", "edit", "forget"] {
+        let fixture = tempfile::tempdir().expect("memory fixture");
+        let store = Store::new(fixture.path().join("memory"));
+        store.set_enabled(true).expect("enable fixture memory");
+        let generation = store
+            .enable_generation()
+            .expect("read enable marker")
+            .expect("memory on");
+        let entry = store
+            .remember(Scope::Shared, Source::Person, "before clear")
+            .expect("seed note");
+        let clears = store.clone();
+        let scope_dir = store.entry_dir(&Scope::Shared);
+        let mut scoped = store.clone().for_enable_generation(generation);
+        scoped.write_admission = Some(std::sync::Arc::new(move || {
+            let before = fs::read_dir(&scope_dir)?.count();
+            assert_eq!(before, if tool == "forget" { 1 } else { 2 });
+            clears.forget_all()?;
+            assert!(!scope_dir.exists(), "clear removes the note and the staged file");
+            clears.remember(Scope::Shared, Source::Person, "after clear")?;
+            Ok(())
+        }));
+        let error = match tool {
+            "remember" => scoped
+                .remember(Scope::Shared, Source::Person, "stale write")
+                .map(|_| true),
+            "edit" => scoped.edit(None, Sharing::Shared, entry.id, "stale edit"),
+            _ => scoped.forget(None, Sharing::Shared, entry.id),
+        }
+        .expect_err("the earlier operation crossed a clear");
+        assert!(error.to_string().contains("Shared memory was cleared"), "{error}");
+        let notes = store.entries(None).expect("read remaining notes");
+        assert_eq!(notes.len(), 1);
+        assert_eq!(notes[0].text, "after clear");
+        assert_eq!(
+            fs::read_dir(store.entry_dir(&Scope::Shared))
+                .expect("read note folder")
+                .count(),
+            1
+        );
+        assert!(scoped.enabled().expect("read enable interval"));
+    }
+}
+
+#[test]
+fn forget_all_serializes_with_stage_creation_and_unlinks_an_open_stage() {
+    let fixture = tempfile::tempdir().expect("memory fixture");
+    let store = Store::new(fixture.path().join("memory"));
+    store.set_enabled(true).expect("enable fixture memory");
+    let generation = store
+        .enable_generation()
+        .expect("read enable marker")
+        .expect("memory on");
+    let scoped = store.clone().for_enable_generation(generation);
+    let entry = new_entry(Scope::Shared, Source::Person, "stale stage", None, None).expect("create staged note");
+    let path = scoped.entry_path(&entry.scope, entry.id);
+    let (before_clear, mut staged) = store
+        .scoped_snapshot(|| {
+            fs::create_dir_all(path.parent().expect("note folder"))?;
+            // Attempt the clear exactly between directory creation and opening the temporary file.
+            assert_eq!(
+                scoped.forget_all().expect_err("allocation owns the store lock").kind(),
+                io::ErrorKind::WouldBlock
+            );
+            scoped.allocate_entry(&path)
+        })
+        .expect("allocate staged note");
+    store.forget_all().expect("clear with an open staged file");
+    assert!(!staged.path().exists());
+    scoped
+        .stage_entry(&entry, &mut staged)
+        .expect("the open descriptor needs no directory creation");
+    let lock = store.lock().expect("take commit lock");
+    assert!(scoped.check_scoped_snapshot(before_clear).is_err());
+    drop(lock);
+    drop(staged);
+    assert!(!scoped.entry_dir(&Scope::Shared).exists());
+    assert!(store.entries(None).expect("read cleared notes").is_empty());
 }

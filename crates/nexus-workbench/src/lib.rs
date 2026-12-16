@@ -337,18 +337,35 @@ pub trait Host: Send + Sync + 'static {
     fn session_choice_identity(&self) -> Option<String> {
         None
     }
-    /// Run once with the trusted Desktop account, held stable for the operation.
-    /// Acquire the owner before the callback takes the workbench store lock.
-    fn with_local_acp_owner(&self, _f: &mut dyn FnMut(&str, acp_profile::LocalScope)) -> Result<()> {
+    /// Run with a trusted Desktop account snapshot. A replacement waits for the callback to return.
+    /// Recheck the owner under the effect or publication guard before acting on that snapshot.
+    fn with_local_acp_owner(&self, _f: &mut dyn FnMut(&str, acp_profile::LocalScope, u64)) -> Result<()> {
         Err(local_acp::LOCAL_ONLY.into())
     }
     /// Publish local ACP events while the trusted account is stable. The callback only sends events.
-    fn with_local_acp_publication(&self, _f: &mut dyn FnMut(&str, acp_profile::LocalScope)) -> Result<()> {
+    fn with_local_acp_publication(&self, _f: &mut dyn FnMut(&str, acp_profile::LocalScope, u64)) -> Result<()> {
         Err(local_acp::LOCAL_ONLY.into())
+    }
+    /// Hold the current owner across a process effect. The callback must avoid database and Git work.
+    #[cfg(target_os = "linux")]
+    fn with_local_acp_effect(&self, _f: &mut dyn FnMut(&str, acp_profile::LocalScope, u64)) -> Result<()> {
+        Err(local_acp::LOCAL_ONLY.into())
+    }
+    /// Check the current Desktop owner without waiting for admission locks.
+    fn try_with_local_acp_owner(
+        &self,
+        _f: &mut dyn FnMut(&str, acp_profile::LocalScope, u64),
+    ) -> std::result::Result<(), local_acp::GrantOwnerError> {
+        Err(local_acp::GrantOwnerError::Withdrawn)
     }
     /// Select the required process protection for a validated local ACP declaration.
     fn protect_local_acp(&self, _spawn: &Spawn) -> Result<Spawn> {
         Err(local_acp::UNAVAILABLE.into())
+    }
+    /// Protect a granted run and verify its actual working directory before executing the agent.
+    #[cfg(target_os = "linux")]
+    fn protect_local_acp_grant(&self, _spawn: &Spawn, _cwd: local_acp::CwdIdentity) -> Result<Spawn> {
+        Err("This launcher cannot verify the local ACP working directory after isolation.".into())
     }
     /// A credential fingerprint for recovery, captured at launch. Never return a credential or a mutable account name.
     fn update_recovery_identity(&self) -> Option<String> {

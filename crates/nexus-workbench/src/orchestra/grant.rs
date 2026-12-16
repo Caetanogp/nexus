@@ -9,6 +9,8 @@ use std::sync::{Arc, Mutex};
 
 use tokio::sync::oneshot;
 
+use crate::acp_profile::ToolGroup;
+
 /// 244 random bits (two version 4 UUIDs, from the system's random source), as 64 hex digits.
 pub fn new_token() -> String {
     format!("{}{}", uuid::Uuid::new_v4().simple(), uuid::Uuid::new_v4().simple())
@@ -53,6 +55,19 @@ pub struct Toolsets {
     pub app: bool,
     /// The bot tools ([`super::bots`]).
     pub bots: bool,
+    /// Explicit calls to shared memory, independent of startup instructions.
+    pub memory: bool,
+}
+
+impl Toolsets {
+    pub(crate) fn allows(self, group: ToolGroup) -> bool {
+        match group {
+            ToolGroup::Subsessions => self.crew,
+            ToolGroup::Memory => self.memory,
+            ToolGroup::Terminal => self.terminal,
+            ToolGroup::App => self.app,
+        }
+    }
 }
 
 /// One run's grant. Clones share its calls in flight and its open waits.
@@ -130,11 +145,7 @@ impl Grant {
 
     /// A call in flight from now until the guard drops.
     pub(crate) fn flight(&self) -> Flight {
-        let at = self.in_flight.fetch_add(1, Ordering::SeqCst) + 1;
-        Flight {
-            in_flight: self.in_flight.clone(),
-            at,
-        }
+        Flight::enter(&self.in_flight)
     }
 
     /// An open wait under `request`: the receiver resolves when a `notifications/cancelled` names it. A wait already
@@ -182,6 +193,14 @@ pub(crate) struct Flight {
 }
 
 impl Flight {
+    pub(crate) fn enter(in_flight: &Arc<AtomicUsize>) -> Self {
+        let at = in_flight.fetch_add(1, Ordering::SeqCst) + 1;
+        Self {
+            in_flight: in_flight.clone(),
+            at,
+        }
+    }
+
     /// The grant's calls in flight when this one was admitted, this one included. Two calls admitted at once each
     /// see their own count, so a burst admits exactly up to a cap.
     pub(crate) fn at(&self) -> usize {

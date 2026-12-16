@@ -95,19 +95,39 @@ impl Drop for Server {
 
 /// What every connection shares. The workbench is held weakly: the server lives in it, and ends with it.
 struct Shared {
-    inner: Weak<Inner>,
+    authority: Authority,
     timing: Timing,
     port: u16,
     connections: AtomicUsize,
     unauthenticated: AtomicUsize,
 }
 
+enum Authority {
+    BuiltIn(Weak<Inner>),
+    #[cfg(target_os = "linux")]
+    Local(Arc<crate::local_acp::tool_grant::Capability>),
+}
+
 /// Binds the server on a free loopback port and starts accepting.
 pub(crate) async fn bind(inner: Weak<Inner>, timing: Timing) -> std::io::Result<Server> {
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
+    serve_listener(listener, Authority::BuiltIn(inner), timing)
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn bind_local(
+    capability: Arc<crate::local_acp::tool_grant::Capability>,
+    timing: Timing,
+) -> std::io::Result<Server> {
+    let listener = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
+    listener.set_nonblocking(true)?;
+    serve_listener(TcpListener::from_std(listener)?, Authority::Local(capability), timing)
+}
+
+fn serve_listener(listener: TcpListener, authority: Authority, timing: Timing) -> std::io::Result<Server> {
     let port = listener.local_addr()?.port();
     let shared = Arc::new(Shared {
-        inner,
+        authority,
         timing,
         port,
         connections: AtomicUsize::new(0),
@@ -234,11 +254,15 @@ type Refusal = (StatusCode, &'static str);
 /// A request that passed every check: the session it calls as, its grant, the message, and its place in flight (a
 /// `tools/call` only).
 struct Checked {
-    workbench: Workbench,
-    caller: String,
-    grant: Grant,
+    caller: Caller,
     message: Map<String, Value>,
     flight: Option<Flight>,
+}
+
+enum Caller {
+    BuiltIn(Workbench, String, Grant),
+    #[cfg(target_os = "linux")]
+    Local(Arc<crate::local_acp::tool_grant::Capability>),
 }
 
 async fn handle(connection: &Connection, request: Request<Incoming>) -> Response<Body> {
@@ -275,12 +299,24 @@ async fn checked(connection: &Connection, request: Request<Incoming>) -> Result<
             .unwrap_or_default(),
         _ => "",
     };
-    let Some(inner) = shared.inner.upgrade() else {
-        return Err((StatusCode::SERVICE_UNAVAILABLE, "Nexus is closing."));
-    };
-    let workbench = Workbench { inner };
-    let Some((caller, grant)) = workbench.grant_for(agent_id, token) else {
-        return Err(unauthorized);
+    let caller = match &shared.authority {
+        Authority::BuiltIn(inner) => {
+            let inner = inner
+                .upgrade()
+                .ok_or((StatusCode::SERVICE_UNAVAILABLE, "Nexus is closing."))?;
+            let workbench = Workbench { inner };
+            let (caller, grant) = workbench.grant_for(agent_id, token).ok_or(unauthorized)?;
+            Caller::BuiltIn(workbench, caller, grant)
+        }
+        #[cfg(target_os = "linux")]
+        Authority::Local(capability) if capability.matches(agent_id, token) => {
+            if !capability.active() {
+                return Err((StatusCode::UNAUTHORIZED, crate::local_acp::tool_grant::RESTART));
+            }
+            Caller::Local(capability.clone())
+        }
+        #[cfg(target_os = "linux")]
+        Authority::Local(_) => return Err(unauthorized),
     };
     connection.authenticated();
     if request.method() != Method::POST {
@@ -318,11 +354,13 @@ async fn checked(connection: &Connection, request: Request<Incoming>) -> Result<
     let Ok(Value::Object(message)) = serde_json::from_slice::<Value>(&body) else {
         return Err((StatusCode::BAD_REQUEST, "The body is one JSON object."));
     };
-    let flight = admit(&grant, &message)?;
+    let flight = match &caller {
+        Caller::BuiltIn(_, _, grant) => admit(&message, || grant.flight())?,
+        #[cfg(target_os = "linux")]
+        Caller::Local(capability) => Some(admit_flight(capability.flight())?),
+    };
     Ok(Checked {
-        workbench,
         caller,
-        grant,
         message,
         flight,
     })
@@ -330,16 +368,19 @@ async fn checked(connection: &Connection, request: Request<Incoming>) -> Result<
 
 /// A `tools/call` request takes a place among its grant's calls in flight, and is refused past [`MAX_IN_FLIGHT`]
 /// counted at its own admission. Any other message takes none.
-fn admit(grant: &Grant, message: &Map<String, Value>) -> Result<Option<Flight>, Refusal> {
+fn admit(message: &Map<String, Value>, enter: impl FnOnce() -> Flight) -> Result<Option<Flight>, Refusal> {
     let call = message.get("method").and_then(Value::as_str) == Some("tools/call") && message.contains_key("id");
     if !call {
         return Ok(None);
     }
-    let flight = grant.flight();
+    admit_flight(enter()).map(Some)
+}
+
+fn admit_flight(flight: Flight) -> Result<Flight, Refusal> {
     if flight.at() > MAX_IN_FLIGHT {
         return Err((StatusCode::TOO_MANY_REQUESTS, "Too many calls at once."));
     }
-    Ok(Some(flight))
+    Ok(flight)
 }
 
 fn result_pages_supported(workbench: &Workbench, caller: &str) -> bool {
@@ -354,23 +395,66 @@ fn still_granted(workbench: &Workbench, caller: &str, grant: &Grant) -> bool {
     workbench.holds_grant(caller, &grant.agent_id)
 }
 
-fn rpc_result(id: &Value, result: Value) -> Value {
+pub(crate) fn rpc_result(id: &Value, result: Value) -> Value {
     json!({"jsonrpc": "2.0", "id": id, "result": result})
 }
 
-fn rpc_error(id: &Value, code: i64, message: &str) -> Value {
+pub(crate) fn rpc_error(id: &Value, code: i64, message: &str) -> Value {
     json!({"jsonrpc": "2.0", "id": id, "error": {"code": code, "message": message}})
+}
+
+pub(crate) fn initialized(asked: Option<&str>, instructions: &str) -> Value {
+    let version = PROTOCOL_VERSIONS
+        .iter()
+        .find(|version| Some(**version) == asked)
+        .unwrap_or(&PROTOCOL_VERSIONS[0]);
+    json!({
+        "protocolVersion": version,
+        "capabilities": {"tools": {}},
+        "serverInfo": {"name": super::SERVER, "title": "Nexus", "version": env!("CARGO_PKG_VERSION")},
+        "instructions": instructions,
+    })
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn local_answer(answer: crate::local_acp::tool_grant::Answer) -> Response<Body> {
+    use crate::local_acp::tool_grant::{Answer, RESTART};
+
+    match answer {
+        Answer::Rpc(response) => json_response(&response),
+        Answer::Notification => accepted(),
+        Answer::Revoked => refuse(StatusCode::UNAUTHORIZED, RESTART),
+        Answer::Unsupported(reason) => refuse(StatusCode::FORBIDDEN, reason),
+        Answer::Unavailable => refuse(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "Nexus could not check the grant. The request did not run.",
+        ),
+        Answer::Withheld => refuse(
+            StatusCode::CONFLICT,
+            "Nexus withheld the result. Check whether the operation took effect before retrying.",
+        ),
+    }
 }
 
 /// The JSON-RPC message, answered.
 async fn answer(checked: Checked) -> Response<Body> {
     let Checked {
-        workbench,
         caller,
-        grant,
         message,
         flight,
     } = checked;
+    let (workbench, caller, grant) = match caller {
+        Caller::BuiltIn(workbench, caller, grant) => (workbench, caller, grant),
+        #[cfg(target_os = "linux")]
+        Caller::Local(capability) => {
+            let answer = tokio::task::spawn_blocking(move || {
+                let _flight = flight;
+                capability.answer(message)
+            })
+            .await;
+            return local_answer(answer.unwrap_or(crate::local_acp::tool_grant::Answer::Withheld));
+        }
+    };
     let id = message.get("id").cloned();
     let method = message.get("method").and_then(Value::as_str);
     if message.get("jsonrpc").and_then(Value::as_str) != Some("2.0") {
@@ -400,10 +484,6 @@ async fn answer(checked: Checked) -> Response<Body> {
     match method {
         "initialize" => {
             let asked = params.get("protocolVersion").and_then(Value::as_str);
-            let version = PROTOCOL_VERSIONS
-                .iter()
-                .find(|version| Some(**version) == asked)
-                .unwrap_or(&PROTOCOL_VERSIONS[0]);
             let read_hint = grant.toolsets.report
                 && workbench
                     .live(&caller)
@@ -420,15 +500,7 @@ async fn answer(checked: Checked) -> Response<Body> {
             .flatten()
             .collect::<Vec<_>>()
             .join(" ");
-            json_response(&rpc_result(
-                &id,
-                json!({
-                    "protocolVersion": version,
-                    "capabilities": {"tools": {}},
-                    "serverInfo": {"name": super::SERVER, "title": "Nexus", "version": env!("CARGO_PKG_VERSION")},
-                    "instructions": instructions,
-                }),
-            ))
+            json_response(&rpc_result(&id, initialized(asked, &instructions)))
         }
         "ping" => json_response(&rpc_result(&id, json!({}))),
         "tools/list" => {
@@ -455,7 +527,7 @@ async fn answer(checked: Checked) -> Response<Body> {
             if grant.choice_identity != workbench.inner.host.session_choice_identity() {
                 return refuse(StatusCode::UNAUTHORIZED, "Unauthorized.");
             }
-            if grant.toolsets.terminal
+            if grant.toolsets.allows(crate::acp_profile::ToolGroup::Terminal)
                 && let Some(result) = crate::terminal::tools::call(
                     &workbench,
                     &caller,
@@ -471,7 +543,7 @@ async fn answer(checked: Checked) -> Response<Body> {
                 }
                 return json_response(&rpc_result(&id, result));
             }
-            if grant.toolsets.app
+            if grant.toolsets.allows(crate::acp_profile::ToolGroup::App)
                 && let Some(result) = super::actions::call(
                     &workbench,
                     &caller,
@@ -498,7 +570,9 @@ async fn answer(checked: Checked) -> Response<Body> {
             {
                 return json_response(&rpc_result(&id, tools::result(Err(error))));
             }
-            let call = if grant.toolsets.crew || (grant.toolsets.report && name == tools::REPORT) {
+            let call = if grant.toolsets.allows(crate::acp_profile::ToolGroup::Subsessions)
+                || (grant.toolsets.report && name == tools::REPORT)
+            {
                 tools::call(&workbench, &caller, name, arguments).await
             } else {
                 None
@@ -659,10 +733,10 @@ mod tests {
         let grant = Grant::new();
         let call = message(json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "x"}}));
         let mut held: Vec<Flight> = (0..MAX_IN_FLIGHT)
-            .map(|_| admit(&grant, &call).ok().flatten().expect("admitted"))
+            .map(|_| admit(&call, || grant.flight()).ok().flatten().expect("admitted"))
             .collect();
         assert_eq!(held.last().map(Flight::at), Some(MAX_IN_FLIGHT));
-        let refused = admit(&grant, &call).map(|_| ()).expect_err("a fifth call");
+        let refused = admit(&call, || grant.flight()).map(|_| ()).expect_err("a fifth call");
         assert_eq!(refused.0, StatusCode::TOO_MANY_REQUESTS);
         // With four calls open, a cancel, an initialize, a ping and a response still get through, and take nothing.
         for other in [
@@ -672,13 +746,28 @@ mod tests {
             json!({"jsonrpc": "2.0", "id": 4, "result": {}}),
             json!({"jsonrpc": "2.0", "method": "tools/call"}),
         ] {
-            assert!(matches!(admit(&grant, &message(other.clone())), Ok(None)), "{other}");
+            assert!(
+                matches!(admit(&message(other.clone()), || grant.flight()), Ok(None)),
+                "{other}"
+            );
         }
         // A refused call gave its place back, and one that ends gives its own.
         drop(held.pop());
-        let next = admit(&grant, &call).ok().flatten().expect("admitted");
+        let next = admit(&call, || grant.flight()).ok().flatten().expect("admitted");
         assert_eq!(next.at(), MAX_IN_FLIGHT);
         drop(held);
+    }
+
+    #[test]
+    fn local_admission_refuses_a_fifth_request_until_a_slot_is_released() {
+        let in_flight = Arc::new(AtomicUsize::new(0));
+        let mut held: Vec<_> = (0..MAX_IN_FLIGHT)
+            .map(|_| admit_flight(Flight::enter(&in_flight)).expect("admit local request"))
+            .collect();
+        let refused = admit_flight(Flight::enter(&in_flight)).expect_err("refuse fifth request");
+        assert_eq!(refused.0, StatusCode::TOO_MANY_REQUESTS);
+        drop(held.pop());
+        assert!(admit_flight(Flight::enter(&in_flight)).is_ok());
     }
 
     /// The person's words pick the tool, a stop is a pause, and this session is archived only when the person asks.
