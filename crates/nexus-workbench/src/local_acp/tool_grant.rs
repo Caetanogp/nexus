@@ -61,7 +61,7 @@ fn resolve(tools: &std::collections::BTreeSet<ToolGroup>) -> Result<Toolsets> {
                 unavailable.push("Subsessions require children with enforceable inherited grants.")
             }
             ToolGroup::Terminal => {
-                unavailable.push("Terminal tools require a Desktop terminal bound to this local ACP run.")
+                unavailable.push("Terminal tools require a protected Desktop terminal owned by this local ACP run.")
             }
             ToolGroup::App => selected.app = true,
         }

@@ -204,9 +204,13 @@ async fn opposite_profiles_keep_off_empty_while_the_approved_peer_uses_memory() 
 
 #[tokio::test]
 async fn unsupported_groups_and_http_capability_fail_closed() {
-    for (group, reason) in [("terminal", "Desktop terminal"), ("subsessions", "inherited grants")] {
+    for (groups, reason) in [
+        (&["terminal"][..], "protected Desktop terminal"),
+        (&["app", "memory", "terminal"][..], "protected Desktop terminal"),
+        (&["subsessions"][..], "inherited grants"),
+    ] {
         let fixture = fixture(true);
-        fixture.approve_profile(false, request(true, &[group]));
+        fixture.approve_profile(false, request(true, groups));
         let (wb, project) = desktop(&fixture);
         let error = fixture
             .fresh_for_project(&wb, &project)
@@ -228,6 +232,28 @@ async fn unsupported_groups_and_http_capability_fail_closed() {
         assert!(format!("{saved:?}").contains("does not advertise authenticated ACP HTTP MCP support"));
         assert!(!fixture.trace().iter().any(|record| record["method"] == "session/new"));
     }
+}
+
+#[tokio::test]
+async fn authenticated_local_callers_cannot_reach_the_shared_terminal_tools() {
+    let fixture = fixture(true);
+    fixture.approve_profile(false, request(true, &["memory", "app"]));
+    let (wb, project) = desktop(&fixture);
+    wb.inner.config.lock().expect("fixture config").terminal = true;
+    let mut peer = launch(&fixture, &wb, &project);
+    ready(&mut peer).await;
+
+    assert!(wb.terminal(peer.id(), "list", json!({}), false).await.is_err());
+    let inventory = call(&fixture, &mut peer, json!({"method": "tools/list"})).await;
+    let listed = inventory["body"]["result"]["tools"].as_array().expect("tool list");
+    for name in crate::terminal::tools::NAMES {
+        assert!(listed.iter().all(|tool| tool["name"] != name), "{name}");
+        let denied = call(&fixture, &mut peer, tool(name, json!({}))).await;
+        assert_eq!(denied["body"]["error"]["code"], -32602, "{name}");
+    }
+    memory_result(&call(&fixture, &mut peer, tool("recall", json!({}))).await);
+    memory_result(&call(&fixture, &mut peer, tool(crate::orchestra::actions::FIND, json!({}))).await);
+    peer.stop().await.expect("stop the peer");
 }
 
 #[tokio::test]
