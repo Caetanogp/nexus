@@ -13,8 +13,10 @@ awaitingUser -> starting -> running -> completed | failed | interrupted
      +-> denied in Plan mode
 ```
 
-Auto and Full access start a recorded command without another prompt.
-Other modes require the person's Run action.
+In Auto, Claude Code's classifier reviews each command before Nexus starts it.
+If Claude Code asks for approval in Auto, the person answers.
+The terminal starts approved Auto calls and Full access calls without a terminal prompt.
+Default and Accept Edits require the person's Run action.
 Plan records a denial and starts no process.
 Approval never changes the executor's sandbox capabilities.
 
@@ -101,5 +103,4 @@ Recovered and provider-owned records cannot accept inline terminal input.
 
 These controls cover known native command tools.
 They do not intercept arbitrary subprocesses started inside extensions or other execution-capable tools.
-Auto continues to ask until a trusted command reviewer supplies decisions.
 A shared-tool failure after startup can require repairing or restarting the session.

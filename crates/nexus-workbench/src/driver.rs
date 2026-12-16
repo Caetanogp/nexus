@@ -626,14 +626,8 @@ pub fn fast_allowed(agent: SessionAgent, via: Via) -> bool {
     }
 }
 
-/// Whether the workbench answers an ask about `tool` without the person. It answers only Nexus's own agent's
-/// permission asks, in Auto or Full access ([`PermissionMode::allows_unasked`]), as its harness says
-/// ([`crate::harness::Harness::answers_asks`]).
-///
-/// A coding agent ([`SessionAgent::coding`]) maps each mode to its own setting. Claude Code takes `--permission-mode`.
-/// Codex takes `approvalPolicy` and `approvalsReviewer`. Antigravity takes `toolPermission`. That setting decides what
-/// runs without asking. So an ask that still comes is for the person.
-///
+/// Whether the workbench answers an ask about `tool` without the person.
+/// Nexus answers its own agent's permission asks in Auto and Full access.
 /// A question ([`QUESTION_TOOL`]) or a plan ([`PLAN_TOOL`]) is the person's for every agent.
 pub fn answers_ask(agent: SessionAgent, mode: PermissionMode, tool: &str) -> bool {
     harness(agent).answers_asks() && mode.allows_unasked() && tool != QUESTION_TOOL && tool != PLAN_TOOL
@@ -643,8 +637,6 @@ pub fn answers_ask(agent: SessionAgent, mode: PermissionMode, tool: &str) -> boo
 mod tests {
     use super::*;
 
-    /// The workbench answers no coding agent's ask, in any mode. It answers Nexus's own agent's permission asks in
-    /// Auto and Full access. It never answers a question or a plan.
     #[test]
     fn workbench_answers_only_nexus_agents_permission_asks_in_auto_and_full_access() {
         let modes = [

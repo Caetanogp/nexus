@@ -1075,22 +1075,41 @@ fn main() {
                 }
                 // `slow nostep`: a message that arrived mid-turn, answered as the next turn.
                 let mut deferred = Vec::new();
-                if text.contains("tool") {
+                if text.contains("terminal classified") {
+                    // Stand in for a call Claude Code's Auto classifier already allowed.
+                    let mut server = mcp::Server::claude(&args).expect("shared terminal server");
+                    server.call(
+                        "terminal_run",
+                        json!({"command": "echo hi", "request_id": "classified"}),
+                    );
+                }
+                let terminal = text.contains("terminal approval");
+                if text.contains("tool") || terminal {
+                    let tool = if terminal {
+                        "mcp__nexus_app__terminal_run"
+                    } else {
+                        "Bash"
+                    };
+                    let input = if terminal {
+                        json!({"command": "echo hi", "request_id": "asked"})
+                    } else {
+                        json!({"command": "echo hi"})
+                    };
                     requests += 1;
                     let tool_id = format!("toolu_{count}");
                     let request_id = format!("perm-{requests}");
                     out(
-                        json!({"type": "assistant", "parent_tool_use_id": null, "message": {"id": message_id, "content": [{"type": "tool_use", "id": tool_id, "name": "Bash", "input": {"command": "echo hi"}}]}}),
+                        json!({"type": "assistant", "parent_tool_use_id": null, "message": {"id": message_id, "content": [{"type": "tool_use", "id": tool_id, "name": tool, "input": input}]}}),
                     );
                     // `FAKE_CLAUDE_MODE_SUGGESTION`: "allow for this session" switches to acceptEdits.
                     let suggestion = if std::env::var_os("FAKE_CLAUDE_MODE_SUGGESTION").is_some() {
                         json!({"type": "setMode", "mode": "acceptEdits", "destination": "session"})
                     } else {
-                        json!({"type": "addRules", "rules": [{"toolName": "Bash", "ruleContent": "echo:*"}], "behavior": "allow", "destination": "session"})
+                        json!({"type": "addRules", "rules": [{"toolName": tool, "ruleContent": if terminal { "" } else { "echo:*" }}], "behavior": "allow", "destination": "session"})
                     };
                     out(
-                        json!({"type": "control_request", "request_id": request_id, "request": {"subtype": "can_use_tool", "tool_name": "Bash",
-                        "input": {"command": "echo hi"}, "tool_use_id": tool_id, "description": "Print hi",
+                        json!({"type": "control_request", "request_id": request_id, "request": {"subtype": "can_use_tool", "tool_name": tool,
+                        "input": input, "tool_use_id": tool_id, "description": "Print hi",
                         "permission_suggestions": [suggestion]}}),
                     );
                     loop {
@@ -1135,7 +1154,25 @@ fn main() {
                         let response = answer.pointer("/response/response").cloned().unwrap_or(Value::Null);
                         let allowed = response.get("behavior").and_then(Value::as_str) == Some("allow");
                         let remembered = response.get("updatedPermissions").is_some();
-                        let output = if allowed {
+                        let output = if allowed && terminal {
+                            assert!(!remembered, "terminal approval must not add rules");
+                            if let Some(gate) = std::env::var_os("FAKE_CLAUDE_TERMINAL_GATE") {
+                                let gate = std::path::PathBuf::from(gate);
+                                std::fs::write(gate.with_extension("allowed"), "").expect("record allow");
+                                let deadline = Instant::now() + Duration::from_secs(5);
+                                let change = rx.recv_timeout(Duration::from_secs(5)).expect("mode change");
+                                assert_eq!(change.pointer("/request/mode"), Some(&json!("auto")));
+                                out(json!({"type": "control_response", "response": {
+                                    "subtype": "success", "request_id": change["request_id"], "response": {}
+                                }}));
+                                while !gate.exists() {
+                                    assert!(Instant::now() < deadline, "terminal gate timed out");
+                                    std::thread::sleep(Duration::from_millis(5));
+                                }
+                            }
+                            let mut server = mcp::Server::claude(&args).expect("shared terminal server");
+                            server.call("terminal_run", input).text
+                        } else if allowed {
                             format!("hi{}", if remembered { " (remembered)" } else { "" })
                         } else {
                             format!(

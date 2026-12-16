@@ -1069,12 +1069,15 @@ struct Asked {
     tool: String,
     input: Value,
     owner: Option<String>,
+    tool_use_id: Option<String>,
 }
 
 struct LiveState {
     pid: Option<u32>,
     /// Open approvals, by request id.
     pending: HashMap<String, Asked>,
+    /// Claude terminal calls with a one-time answer that leaves review to the terminal, by tool use ID.
+    terminal_review_due: HashMap<String, terminal::DeferredReview>,
     /// The turn under way first, then the messages queued behind it.
     turns: VecDeque<Turn>,
     /// No turn is under way: the queued messages in `turns` wait while the person rewrites one (`queue_hold.rs`).
@@ -6257,6 +6260,7 @@ impl Workbench {
             state: Mutex::new(LiveState {
                 pid: None,
                 pending: HashMap::new(),
+                terminal_review_due: HashMap::new(),
                 turns: VecDeque::new(),
                 background: HashSet::new(),
                 listed_background: false,
@@ -7155,8 +7159,12 @@ impl Workbench {
                     // Tool or usage events can arrive before a spontaneous turn's text.
                     self.begin_own_turn(thread_id, live)?;
                 }
+                if let WbEvent::ToolResult { id, .. } = &event {
+                    live.state().terminal_review_due.remove(id);
+                }
                 if let WbEvent::Approval {
                     request_id,
+                    tool_use_id,
                     tool,
                     input,
                     parent,
@@ -7172,12 +7180,29 @@ impl Workbench {
                         let outs = live.tell(say);
                         return self.outs(thread_id, live, outs);
                     }
-                    // Only a permission ask of Nexus's own agent, in Auto or Full access, is allowed at once with no
-                    // request shown. A coding agent's ask, a question and a plan wait for the person
-                    // ([`driver::answers_ask`]).
-                    let unasked = self
-                        .record(thread_id)
-                        .is_ok_and(|record| driver::answers_ask(live.agent, record.summary.permission_mode, tool));
+                    let asked = Asked {
+                        tool: tool.clone(),
+                        input: input.clone(),
+                        owner: parent.clone(),
+                        tool_use_id: tool_use_id.clone(),
+                    };
+                    // A one-time answer carries no permission rules.
+                    let unasked = self.record(thread_id).is_ok_and(|record| {
+                        let mut state = live.state();
+                        let LiveState {
+                            terminal_review_due,
+                            grant,
+                            ..
+                        } = &mut *state;
+                        driver::answers_ask(live.agent, record.summary.permission_mode, &asked.tool)
+                            || terminal::defer_review(
+                                terminal_review_due,
+                                grant.as_ref(),
+                                live.agent,
+                                record.summary.permission_mode,
+                                &asked,
+                            )
+                    });
                     if unasked {
                         let say = Say::Allow {
                             request_id: request_id.clone(),
@@ -7188,11 +7213,6 @@ impl Workbench {
                         let outs = live.tell(say);
                         return self.outs(thread_id, live, outs);
                     }
-                    let asked = Asked {
-                        tool: tool.clone(),
-                        input: input.clone(),
-                        owner: parent.clone(),
-                    };
                     live.state().pending.insert(request_id.clone(), asked);
                     self.append_from(thread_id, live, event)?;
                     self.refresh_status(thread_id, live)?;
@@ -7687,7 +7707,11 @@ impl Workbench {
                 }
             }
             Out::Cancelled { request_id } => {
-                if live.state().pending.remove(&request_id).is_some() {
+                let pending = {
+                    let mut state = live.state();
+                    state.pending.remove(&request_id)
+                };
+                if pending.is_some() {
                     self.append_from(
                         thread_id,
                         live,
@@ -8288,12 +8312,20 @@ impl Workbench {
             .live(thread_id)
             .ok_or("The agent is no longer running; send a message to resume it.")?;
         let no_request = "That request was already answered, or the agent withdrew it.";
-        let input = {
+        let (input, terminal) = {
             let state = live.state();
             if !state.can_send_input() {
                 return Err("The agent is no longer running; send a message to resume it.".into());
             }
-            state.pending.get(request_id).ok_or(no_request)?.input.clone()
+            let asked = state.pending.get(request_id).ok_or(no_request)?;
+            let terminal =
+                live.agent == SessionAgent::Claude && orchestra::claude_terminal_operation(&asked.tool).is_some();
+            (asked.input.clone(), terminal)
+        };
+        let decision = if decision == Decision::AllowSession && terminal {
+            Decision::Allow
+        } else {
+            decision
         };
         if decision != Decision::AllowSession {
             remember = None;
@@ -8420,15 +8452,25 @@ impl Workbench {
     }
 
     /// Allows each waiting ask that the workbench answers in `mode`, the session's new mode
-    /// ([`driver::answers_ask`]). It allows no coding agent's ask, and no question or plan.
+    /// ([`driver::answers_ask`]). The answer applies to this call alone.
     fn allow_pending(&self, thread_id: &str, live: &Live, mode: PermissionMode) -> Result<()> {
-        let requests: Vec<String> = live
-            .state()
-            .pending
-            .iter()
-            .filter(|(_, asked)| driver::answers_ask(live.agent, mode, &asked.tool))
-            .map(|(id, _)| id.clone())
-            .collect();
+        let requests: Vec<String> = {
+            let mut state = live.state();
+            let LiveState {
+                pending,
+                terminal_review_due,
+                grant,
+                ..
+            } = &mut *state;
+            pending
+                .iter()
+                .filter(|(_, asked)| {
+                    driver::answers_ask(live.agent, mode, &asked.tool)
+                        || terminal::defer_review(terminal_review_due, grant.as_ref(), live.agent, mode, asked)
+                })
+                .map(|(id, _)| id.clone())
+                .collect()
+        };
         for request_id in requests {
             self.approve(thread_id, &request_id, Decision::Allow, None, None, None)?;
         }

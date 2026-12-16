@@ -77,6 +77,16 @@ impl Workbench {
             return Err("terminal_not_found".into());
         }
         let mode = record.summary.permission_mode;
+        // Claude Code may have received a one-time allow before the switch to Auto.
+        // Keep terminal review until that call returns.
+        let requires_review = !human
+            && mode == PermissionMode::Auto
+            && self.live(thread).is_some_and(|live| {
+                live.state()
+                    .terminal_review_due
+                    .values()
+                    .any(|review| review.matches(op, &args))
+            });
         let terminals = &self.inner.terminals;
         if op == "list" {
             let entries = terminals.history(&scope, thread)?;
@@ -164,7 +174,7 @@ impl Workbench {
                         "person"
                     } else if mode == PermissionMode::BypassPermissions {
                         "fullAccess"
-                    } else if mode == PermissionMode::Auto {
+                    } else if mode == PermissionMode::Auto && !requires_review {
                         "auto"
                     } else {
                         "requiresApproval"
@@ -181,7 +191,7 @@ impl Workbench {
                 }
                 entry.persist(&state, "authorized")?;
             }
-            if !matches!(op, "request_user" | "stage_shell") && (human || mode.allows_unasked()) {
+            if !matches!(op, "request_user" | "stage_shell") && (human || (mode.allows_unasked() && !requires_review)) {
                 let marked = self.terminal_marks_commits().await;
                 if !valid() {
                     return Err("terminal_not_found".into());
@@ -334,6 +344,7 @@ impl Workbench {
             }
             op if LEASE_WRITES.contains(&op) => {
                 if !human {
+                    let mode = if requires_review { PermissionMode::Default } else { mode };
                     agent_write(&state, mode, &args)?;
                 }
                 let data = if op == "interrupt" {

@@ -406,6 +406,7 @@ async fn an_approval_on_a_reaped_run_stays_pending_for_cleanup() {
             tool: "Bash".into(),
             input: json!({}),
             owner: None,
+            tool_use_id: None,
         },
     );
     live.mark_reaped();

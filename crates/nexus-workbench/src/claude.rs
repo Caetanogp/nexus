@@ -705,8 +705,10 @@ impl Translator {
                 .to_string(),
             )];
         }
+        let tool = text_of(request.get("tool_name"));
         let suggestions = request
             .get("permission_suggestions")
+            .filter(|_| crate::orchestra::claude_terminal_operation(&tool).is_none())
             .and_then(Value::as_array)
             .into_iter()
             .flatten()
@@ -731,7 +733,7 @@ impl Translator {
         vec![Out::Event(WbEvent::Approval {
             request_id,
             tool_use_id: request.get("tool_use_id").and_then(Value::as_str).map(String::from),
-            tool: text_of(request.get("tool_name")),
+            tool,
             input: request.get("input").cloned().unwrap_or(Value::Null),
             description,
             suggestions,
