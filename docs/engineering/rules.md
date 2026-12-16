@@ -45,6 +45,22 @@ Tests that cannot fail give an illusion of safety, cost build time and make each
   Add a case only when it takes another branch or guards a bug that happened.
 - Delete a test in the same PR that makes it meaningless.
 
+## The interface stays small
+
+The person reaches detail through the agent, not through more interface.
+Each strip, badge, banner, counter or button costs attention on every screen, for every person.
+Time spent on agent tools helps every request; time spent on one more control helps one view.
+
+- Show only what the person needs often, or must see to stay safe: an error, a question that blocks work, a cost they pay.
+- Put the rest behind the agent.
+  Make sure an MCP tool or app action lets the agent read it or do it, and build that tool instead of the control.
+- Do not repeat something one click away.
+  A session's subsessions are in the sidebar, so the composer does not list them again.
+- Do not add a status line, notice or toast for work that runs as expected.
+  Say something when it fails or needs the person.
+- Prefer removing an element to adding one.
+  A PR that adds a visible element says in its body why the person needs it often, and why asking the agent is not enough.
+
 ## Designs
 
 These rules apply to every new design: a Nexus page, an HTML or image mock, a sketch in a PR, or a view built
