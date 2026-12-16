@@ -676,6 +676,13 @@ impl Terminal {
         cx.notify();
     }
 
+    /// The screen's text.
+    #[cfg(test)]
+    pub(crate) fn fixture_text(&self) -> String {
+        let term = self.term.lock().expect("fixture terminal grid");
+        term.renderable_content().display_iter.map(|cell| cell.cell.c).collect()
+    }
+
     #[cfg(any(test, feature = "test-support"))]
     pub fn fixture_grid_cell(&self, column: f32, row: f32) -> Point<Pixels> {
         let (origin, cell) = self.layout.get().expect("painted terminal grid");
