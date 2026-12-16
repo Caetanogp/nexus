@@ -6,6 +6,11 @@ It stores short notes as Markdown files on this machine. A note is personal, or 
 Memory is off until the person turns it on. While it is off, the store does not read or write notes.
 Only the person can save a personal note. An agent's session can save notes for a repository.
 
+A cloud session gets a read-only copy of the shared notes and its repository's notes (`Store::cloud_notes`,
+`Store::install_copy`). Personal notes stay on this machine. A cloud session can read the copy but cannot change it.
+Its changes go to the person's app. While no app is connected, they wait on the machine (`ChangeQueue`), and the
+app applies each one once at its next connect (`Store::apply_queued`). The person's version of a note wins.
+
 The crate also has the shared tool contracts (`tools`) for the local MCP servers of the app and the CLI.
 
 ## Usage

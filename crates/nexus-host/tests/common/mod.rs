@@ -1,5 +1,5 @@
-//! What the host's tests share: a host in this process on a socket in a fresh folder, its agents the stand-in
-//! `claude` (nexus-workbench's src/bin/fake-claude.rs).
+//! What the host's tests share: a host in this process on a socket in a fresh folder, with the stand-ins
+//! `claude` and `codex` (nexus-workbench's src/bin/fake-claude.rs and fake-codex.rs).
 #![allow(dead_code)]
 
 use std::collections::HashMap;
@@ -16,23 +16,32 @@ use nexus_workbench::store::Store;
 use nexus_workbench::{Config, Emit, Host, Launch, LaunchRequest, ProcessEnd, Workbench};
 use tokio::sync::watch;
 
-/// The stand-in `claude`, its events pushed to the hub as the real host's are.
+/// The stand-in agents, their events pushed to the hub as the real host's are.
 pub struct TestHost {
     hub: Hub,
     memory: PathBuf,
     /// The host's folder: its `agent.env` and `mcp.json` reach the stand-in as they reach the real agents.
     files: AgentFiles,
+    record_inputs: bool,
 }
 
 impl Host for TestHost {
     fn launch(&self, request: LaunchRequest) -> BoxFuture<'static, Result<Launch, String>> {
+        let (program, dir) = match request.agent {
+            SessionAgent::Codex => (env!("CARGO_BIN_EXE_fake-codex"), "FAKE_CODEX_DIR"),
+            _ => (env!("CARGO_BIN_EXE_fake-claude"), "FAKE_CLAUDE_DIR"),
+        };
         let mut env: HashMap<String, String> = [
-            ("FAKE_CLAUDE_DIR".to_string(), self.memory.to_string_lossy().to_string()),
+            (dir.to_string(), self.memory.to_string_lossy().to_string()),
             // Background work that ends while the client is away.
             ("FAKE_CLAUDE_BACKGROUND_MS".to_string(), "300".to_string()),
         ]
         .into_iter()
         .collect();
+        if self.record_inputs {
+            let record = self.memory.join(format!("{}-input.txt", request.agent.as_str()));
+            env.insert("FAKE_AGENT_INPUT_RECORD".into(), record.to_string_lossy().into());
+        }
         let mut args = request.args.clone();
         self.files.apply(
             request.agent,
@@ -41,17 +50,22 @@ impl Host for TestHost {
             &mut args,
             &mut env,
         );
+        let refusal = self.files.launch_refusal(request.agent, request.via);
         Box::pin(async move {
+            if let Some(refused) = refusal {
+                return Err(refused);
+            }
             Ok(Launch {
                 session_mcp: Default::default(),
                 attribution: None,
                 spawn: Spawn {
-                    program: PathBuf::from(env!("CARGO_BIN_EXE_fake-claude")),
+                    program: PathBuf::from(program),
                     args,
                     env,
                     cwd: request.cwd,
                 },
                 nexus_session: Some("ns_1".into()),
+                subscription_usage: None,
                 local_run: None,
                 local_provider: None,
                 model: None,
@@ -79,6 +93,7 @@ impl Host for TestHost {
 
 pub struct TestMachine {
     home: PathBuf,
+    cloud: Option<AgentFiles>,
 }
 
 impl Machine for TestMachine {
@@ -93,7 +108,7 @@ impl Machine for TestMachine {
     fn agent(&self, agent: SessionAgent) -> AgentInfo {
         AgentInfo {
             agent,
-            path: None,
+            path: self.cloud.as_ref().map(|_| format!("/fixture/{}", agent.as_str())),
             version: None,
             models: None,
             problem: None,
@@ -101,7 +116,12 @@ impl Machine for TestMachine {
     }
 
     fn subscriptions_allowed(&self) -> BoxFuture<'static, bool> {
-        Box::pin(async { false })
+        let allowed = self.cloud.is_some();
+        Box::pin(async move { allowed })
+    }
+
+    fn switch_refusal(&self, target: &nexus_workbench::agent_switch::AgentSwitch) -> Option<String> {
+        self.cloud.as_ref()?.switch_refusal(target)
     }
 }
 
@@ -133,6 +153,16 @@ pub fn start(name: &str) -> Running {
 
 /// [`start`], with its sessions' shared terminal on (`terminal`), as a person's own server has it.
 pub fn start_with(name: &str, terminal: bool) -> Running {
+    start_configured(name, terminal, false)
+}
+
+/// A host with both coding agents installed and personal plans allowed. Cloud launch rules apply when the root has
+/// `cloud.json`.
+pub fn start_switch(name: &str) -> Running {
+    start_configured(name, false, true)
+}
+
+fn start_configured(name: &str, terminal: bool, cloud: bool) -> Running {
     let root = root(name);
     let repo = root.join("repo");
     let memory = root.join("memory");
@@ -143,12 +173,14 @@ pub fn start_with(name: &str, terminal: bool) -> Running {
         hub: hub.clone(),
         memory,
         files: AgentFiles::new(root.clone()),
+        record_inputs: cloud,
     });
     let store = Store::open(&root.join("workbench.sqlite3")).unwrap_or_else(|e| panic!("{e}"));
     let config = Config {
         scope: "gw|org".into(),
         // Linked sessions' worktrees (tests/orchestra.rs).
         worktrees: Some(root.join("worktrees")),
+        accounts: cloud.then(|| root.join("accounts")),
         shell: nexus_workbench::process::Shell::sh(),
         terminal,
         ..Config::default()
@@ -158,6 +190,7 @@ pub fn start_with(name: &str, terminal: bool) -> Running {
         workbench,
         Arc::new(TestMachine {
             home: root.join("home"),
+            cloud: cloud.then(|| AgentFiles::new(root.clone())),
         }),
     );
     let server = Arc::new(Server {

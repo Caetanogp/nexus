@@ -10,6 +10,13 @@ Read this before you start, stop, archive or hand off a Code session of Nexus fo
   A session is its id (`t_…`), name (any case) or title. A name wins over a title,
   which must be unique in the newest 200.
   `nexus sessions name` or the app's `/name` sets a unique name for Claude Code's SendMessage.
+- Run inside a session, `nexus sessions send` sends as that session, not as the person.
+  The message waits in the target's inbox, framed as your request.
+  Only commands the agent writes get the session's send token (`NEXUS_SESSION_SEND_TOKEN`).
+  A command without it sends nothing. To send as the person, unset `NEXUS_SESSION_ID`.
+- A busy session's messages wait in its inbox. `inbox_read` reads yours mid-turn.
+  `inbox_status` and `inbox_edit` check or change one you sent.
+  `message_session`, `message_status` and `edit_message` are their old names, kept for one release.
 - It needs Outside access (macOS, Linux): Settings › MCP servers. Each client asks once.
 
 ## Which tool to use
@@ -66,8 +73,8 @@ Do this only when you need the result.
   Never hand it off (`handoff_session`) unless the person says so.
   A saved memory that says to always do so counts. Do not guess.
 - The person may state a standing preference, such as "always archive" or "never archive".
-  Save it with shared memory (`remember`), so every new session follows it.
-  If shared memory is unavailable, say so.
+  Call `remember` when shared memory is available.
+  If the tool is unavailable or refuses the save, tell the person.
 
 Turns the person starts in a subsession stay there. Use `report_to_parent` when the parent needs to know.
 

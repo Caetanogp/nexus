@@ -80,7 +80,8 @@ fn valid_stream(id: &str) -> bool {
 /// The machine's Gateway, id and token, when it is a cloud machine with its Nexus key.
 fn target(sources: &Sources) -> Option<(String, String, String)> {
     let file = CloudFile::load(&sources.cloud)?;
-    let credentials = Credentials::load(&sources.credentials)?;
+    // A pure read: this runs before every dial, and a write-back could undo a wake's fresh token.
+    let credentials = Credentials::read(&sources.credentials)?;
     let gateway = file
         .gateway_url
         .filter(|url| !url.trim().is_empty())
@@ -145,6 +146,7 @@ pub async fn run_with(server: Arc<Server>, sources: Sources, mut stop: watch::Re
             }
             continue;
         };
+        let mut refused = false;
         let base = format!("/v1/cloud/machines/{machine}/host");
         let url = match relay::ws_url(&gateway, &base) {
             Ok(url) => url,
@@ -168,13 +170,15 @@ pub async fn run_with(server: Arc<Server>, sources: Sources, mut stop: watch::Re
                 }
                 jitter(delay)
             }
-            // A 404 is a Gateway that does not have the routes yet: as slow as a refusal.
+            // A 404 is a Gateway that does not have the routes yet: as slow as a refusal, unless a wake writes a
+            // fresh token to the credentials file, which ends that wait at once ([`refused_wait`]).
             Err(error) if error.refused() || error.status == Some(404) => {
                 eprintln!(
                     "nexus-host: relay: Gateway refused the machine's token or lacks the route ({}); trying again in {} s",
                     error.status.unwrap_or(0),
                     waits.refused.as_secs()
                 );
+                refused = true;
                 delay = waits.first;
                 waits.refused
             }
@@ -183,10 +187,34 @@ pub async fn run_with(server: Arc<Server>, sources: Sources, mut stop: watch::Re
                 jitter(delay)
             }
         };
-        if rest(wait, &mut stop).await {
+        let stopped = if refused {
+            refused_wait(wait, &token, &sources, &mut stop).await
+        } else {
+            rest(wait, &mut stop).await
+        };
+        if stopped {
             return;
         }
         delay = (delay * 2).min(waits.max);
+    }
+}
+
+/// How often a refused wait looks at the credentials file for a wake's fresh token.
+const TOKEN_LOOK: Duration = Duration::from_secs(1);
+
+/// Waits `wait` after a refusal, or less when the host stops or the credentials file holds another token than
+/// `token`: a wake writes a fresh one and revokes the old, so the long refused wait ends at once. True when the host
+/// stopped.
+async fn refused_wait(wait: Duration, token: &str, sources: &Sources, stop: &mut watch::Receiver<bool>) -> bool {
+    let deadline = Instant::now() + wait;
+    loop {
+        let left = deadline.saturating_duration_since(Instant::now());
+        if rest(left.min(TOKEN_LOOK), stop).await {
+            return true;
+        }
+        if Instant::now() >= deadline || target(sources).is_some_and(|(_, _, fresh)| fresh != token) {
+            return false;
+        }
     }
 }
 

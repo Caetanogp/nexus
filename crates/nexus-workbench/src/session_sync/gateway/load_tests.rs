@@ -226,6 +226,7 @@ impl Load {
             text,
             images: vec![],
             from: None,
+            inbox_ids: vec![],
         };
         self.wb.store().append(id, crate::now_ms(), &event).expect("event");
     }

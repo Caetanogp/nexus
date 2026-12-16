@@ -1,5 +1,6 @@
 //! Source-authorized local CEF page owners, separate from native presentation lifetimes.
 use super::{Workspace, runs::Source};
+use crate::workspace::gateway_access::AccountApp;
 use crate::{
     side::browser::{Browser, RetainedBrowser},
     windows::retention::Identity,

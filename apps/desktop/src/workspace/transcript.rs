@@ -1,5 +1,6 @@
 //! The open chat: its messages in one centered column, the composer under them, and the empty state of a new chat.
 
+pub(super) use crate::ui::frost::top_fade;
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 use std::rc::Rc;
@@ -1074,25 +1075,6 @@ fn render_loading(palette: Palette) -> impl IntoElement {
                 .with_easing(pulsating_between(0.4, 0.9)),
             |column, delta| column.opacity(delta),
         )
-}
-
-/// A 24px fade from the page's colour at the transcript's top, so text scrolls under the top bar softly rather than
-/// being cut off. Only on an opaque window: a see-through veil (`frost.rs`) painted again over itself is darker than
-/// the bar above it, a smudge under the bar. There, text meets the bar's edge plainly.
-pub(super) fn top_fade(palette: Palette) -> impl IntoElement {
-    let ground = crate::frost::Look::now(&palette).veil;
-    div()
-        .when(ground.a < 1., |fade| fade.invisible())
-        .absolute()
-        .top_0()
-        .left_0()
-        .right_0()
-        .h(px(24.))
-        .bg(linear_gradient(
-            180.,
-            linear_color_stop(ground, 0.),
-            linear_color_stop(ground.opacity(0.), 1.),
-        ))
 }
 
 #[cfg(test)]

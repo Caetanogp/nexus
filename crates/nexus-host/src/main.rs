@@ -88,6 +88,20 @@ fn main() {
         "proxy" => runtime.block_on(proxy()),
         "stop" => runtime.block_on(stop()),
         "service" => runtime.block_on(service(&args)),
+        "install-gh-wrapper" => {
+            let home = home();
+            let paths = Paths::from_env(&home);
+            nexus_host::git_push::install_gh(&paths, &home)
+        }
+        "gh-token" => {
+            let paths = Paths::from_env(&home());
+            runtime.block_on(async {
+                if let Some(token) = nexus_host::git_push::gh_token(&paths).await? {
+                    println!("{token}");
+                }
+                Ok(())
+            })
+        }
         "git-credential" => {
             let paths = Paths::from_env(&home());
             let action = args.get(1).map(String::as_str).unwrap_or("");

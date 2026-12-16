@@ -1,8 +1,6 @@
 //! Headless checks for Projects search scope, recovery, and keyboard focus.
 
-use super::{
-    CodeProject, CodeSession, Workspace, dismiss_clears, matches, searches_messages, shows_filter_field, snippet_parts,
-};
+use super::{CodeProject, CodeSession, Workspace, shows_filter_field};
 use gpui_kit::{Entity, Focusable, Task, TestAppContext, VisualTestContext, point, px};
 
 fn fixture(cx: &mut TestAppContext) -> (Entity<Workspace>, &mut VisualTestContext) {
@@ -151,13 +149,6 @@ fn the_field_x_clears_the_words_then_closes_the_field(cx: &mut TestAppContext) {
     });
 }
 
-#[test]
-fn the_x_clears_with_words_and_closes_without() {
-    assert!(dismiss_clears("deploy"));
-    assert!(dismiss_clears(" "));
-    assert!(!dismiss_clears(""));
-}
-
 #[gpui_kit::test]
 fn project_search_matches_parent_branch_and_titles_and_rejects_stale_broad_hits(cx: &mut TestAppContext) {
     let _agents = crate::code_run::fixture_agents(Vec::new());
@@ -286,30 +277,4 @@ fn the_empty_workspace_sessions_are_in_recent_not_a_project(cx: &mut TestAppCont
                 .any(|(target, _)| matches!(target, super::Open::Code(id) if id == "memo"))
         );
     });
-}
-
-#[test]
-fn every_word_has_to_match_somewhere_in_any_case() {
-    assert!(matches("", &["anything"]));
-    assert!(matches("FIX", &["Fix the login"]));
-    assert!(matches("nexus fix", &["Fix the login", "nexus"]));
-    assert!(!matches("nexus deploy", &["Fix the login", "nexus"]));
-    assert!(matches("  fix   login ", &["Fix the login"]));
-}
-
-#[test]
-fn messages_are_searched_from_three_characters() {
-    assert!(!searches_messages("fi"));
-    assert!(!searches_messages("  fi  "));
-    assert!(searches_messages(" fix"));
-}
-
-#[test]
-fn a_snippet_splits_into_plain_and_matched_runs() {
-    let parts = snippet_parts("fix the \u{2}login\u{3} bug\nnow");
-    assert_eq!(parts.len(), 3);
-    assert_eq!(parts[0], ("fix the ".to_string(), false));
-    assert_eq!(parts[1], ("login".to_string(), true));
-    assert_eq!(parts[2], (" bug now".to_string(), false));
-    assert!(snippet_parts("").is_empty());
 }

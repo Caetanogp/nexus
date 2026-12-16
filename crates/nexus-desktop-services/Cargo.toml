@@ -17,12 +17,22 @@ test-support = ["nexus-desktop-ui/test-support"]
 [dependencies]
 gpui-kit = { version = "=0.9.0", features = ["tree-sitter-languages"] }
 nexus-client = { path = "../nexus-client", features = ["mcp"] }
+# The Browser's auto preview (auto_preview.rs) probes a dev server through it.
+nexus-browser = { path = "../nexus-browser" }
 nexus-workbench = { path = "../nexus-workbench", features = ["opencode"] }
 nexus-desktop-core = { path = "../nexus-desktop-core" }
 nexus-desktop-ui = { path = "../nexus-desktop-ui" }
 nexus-desktop-mcp = { path = "../nexus-desktop-mcp" }
 nexus-resources = { path = "../nexus-resources" }
 nexus-desktop-updates = { path = "../nexus-desktop-updates", features = ["net"] }
+# Whether screen recording exists here, for the recording shortcut (`src/prefs.rs`).
+nexus-desktop-record = { path = "../nexus-desktop-record" }
+# The global shortcut and the login item (`src/prefs.rs`). On Linux, global-hotkey grabs keys through X11 only
+# (XWayland on a Wayland desktop).
+global-hotkey = "=0.8.0"
+auto-launch = "=0.6.0"
+# The agent sandbox's restricted token (Windows) and PR_SET_DUMPABLE (Linux), in src/agent_sandbox.rs.
+nexus-process-tree = { path = "../nexus-process-tree" }
 keyring = "=4.2.0"
 serde_json = { version = "=1.0.157", features = ["preserve_order"] }
 serde = { version = "1", features = ["derive"] }
@@ -56,6 +66,8 @@ objc2-app-kit = { version = "0.3.2", features = ["NSApplication", "NSResponder",
 objc2-foundation = "0.3.2"
 objc2-local-authentication = { version = "0.3.2", default-features = false, features = ["std", "block2", "LAContext", "LAError"] }
 block2 = "0.6.1"
+# The Assistant's text cards (`contacts.rs`): this Mac's contacts, read on the Mac, through Contacts.
+objc2-contacts = { version = "0.3.2", default-features = false, features = ["std", "block2", "CNContact", "CNContactFetchRequest", "CNContactStore", "CNFetchRequest", "CNLabeledValue", "CNPhoneNumber"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 # Dictation from a chosen microphone (`dictation.rs`): PipeWire's ALSA device opened with the source's name.

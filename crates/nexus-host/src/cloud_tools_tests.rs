@@ -2,14 +2,23 @@ use super::*;
 use nexus_workbench::mcp_servers::{SERVE_ARG, TOKEN_VAR, URL_VAR};
 
 const PROGRAM: &str = "/home/nexus/.nexus/bin/nexus-host";
+const COPY: &str = "/home/nexus/.nexus/host/memory";
+
+fn host() -> CloudHost {
+    CloudHost {
+        program: PathBuf::from(PROGRAM),
+        memory_copy: PathBuf::from(COPY),
+    }
+}
 
 fn tools(agent: SessionAgent, taken: &[&str], fence: &[(&str, &str)]) -> CloudTools {
     let taken: Vec<String> = taken.iter().map(|name| name.to_string()).collect();
     let fence: Vec<(String, String)> = fence.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
     launch(
         agent,
-        Path::new(PROGRAM),
+        &host(),
         Path::new("/home/nexus/.nexus/host"),
+        "t_1",
         "https://api.nexus.test",
         "nx_machine",
         &taken,
@@ -57,6 +66,23 @@ fn codex_gets_it_with_the_fence_named_so_connector_writes_stay_the_leases() {
     assert_eq!(value(&tools.env, nexus_client::fence::SESSION_VAR), Some("ses_1"));
 }
 
+/// The server reads the notes' copy, read-only, as the session's own: Codex gets the names it must forward.
+#[test]
+fn the_server_gets_the_notes_copy_read_only() {
+    use nexus_agent_memory::tools::{AGENT_ENV, COPY_ENV, ROOT_ENV, SESSION_ENV};
+    for agent in [SessionAgent::Claude, SessionAgent::Codex] {
+        let tools = tools(agent, &[], &[]);
+        assert_eq!(value(&tools.env, ROOT_ENV), Some(COPY), "{agent:?}");
+        assert_eq!(value(&tools.env, COPY_ENV), Some("1"), "{agent:?}");
+        assert_eq!(value(&tools.env, SESSION_ENV), Some("t_1"), "{agent:?}");
+        assert_eq!(value(&tools.env, AGENT_ENV), Some(agent.as_str()), "{agent:?}");
+    }
+    let codex = tools(SessionAgent::Codex, &[], &[]).args.join(" ");
+    for name in [ROOT_ENV, COPY_ENV, SESSION_ENV, AGENT_ENV] {
+        assert!(codex.contains(name), "{name} in {codex}");
+    }
+}
+
 #[test]
 fn a_nexus_server_in_mcp_json_wins() {
     assert_eq!(tools(SessionAgent::Claude, &["nexus"], &[]), CloudTools::default());
@@ -69,8 +95,9 @@ fn a_nexus_server_in_mcp_json_wins() {
 fn an_unavailable_opencode_launcher_leaves_out_only_the_builtin() {
     let tools = launch(
         SessionAgent::Opencode,
-        Path::new(PROGRAM),
+        &host(),
         Path::new("/home/nexus/.nexus/host"),
+        "t_1",
         "https://api.nexus.test",
         "nx_machine",
         &[],
@@ -105,8 +132,9 @@ fn opencode_gets_a_launch_only_grant_for_the_fenced_builtin() {
     ];
     let tools = launch(
         SessionAgent::Opencode,
-        Path::new(PROGRAM),
+        &host(),
         Path::new("/home/nexus/.nexus/host"),
+        "t_1",
         "https://api.nexus.test",
         "nx_machine",
         &[],
@@ -164,6 +192,7 @@ fn gateway_mcp_tools_by_placement_and_agent() {
             "run",
             "https://api.nexus.test",
             "nx_fixture",
+            None,
             nexus_agent_memory::Sharing::Off,
             &[],
         );

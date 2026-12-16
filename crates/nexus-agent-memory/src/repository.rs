@@ -18,6 +18,19 @@ impl Repository {
         Some(Self(key))
     }
 
+    /// The repository at the hosted remote `url` (`https://github.com/o/r`, `git@github.com:o/r.git`), keyed as a
+    /// checkout with that origin is. None for a local path: only a hosted remote names the same repository on two
+    /// machines.
+    pub fn from_url(url: &str) -> Option<Self> {
+        let url = url.trim();
+        if url.is_empty() {
+            return None;
+        }
+        origin(Path::new("/"), url)
+            .filter(|key| key.starts_with("remote:"))
+            .map(Self)
+    }
+
     pub fn worktrees(cwd: &Path) -> Vec<PathBuf> {
         git(cwd, &["worktree", "list", "--porcelain", "-z"])
             .into_iter()

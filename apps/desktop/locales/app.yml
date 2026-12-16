@@ -149,6 +149,9 @@ _version: 2
 "New section":
   es: "Nueva sección"
   pt-BR: "Nova seção"
+"Resources":
+  es: "Recursos"
+  pt-BR: "Recursos"
 "Move to section":
   es: "Mover a sección"
   pt-BR: "Mover para seção"
@@ -212,6 +215,12 @@ _version: 2
 "Delete project":
   es: "Eliminar proyecto"
   pt-BR: "Excluir projeto"
+"Delete project…":
+  es: "Eliminar proyecto…"
+  pt-BR: "Excluir projeto…"
+"Only a project admin can delete it.":
+  es: "Solo un administrador del proyecto puede eliminarlo."
+  pt-BR: "Só um administrador do projeto pode excluí-lo."
 "Delete this project?":
   es: "¿Eliminar este proyecto?"
   pt-BR: "Excluir este projeto?"
@@ -401,6 +410,21 @@ _version: 2
 "Clear the rows shown":
   es: "Quitar la selección de las filas visibles"
   pt-BR: "Desmarcar as linhas visíveis"
+"Clear {group}":
+  es: "Quitar la selección de {group}"
+  pt-BR: "Desmarcar {group}"
+"Select the session in {group}":
+  es: "Seleccionar la sesión de {group}"
+  pt-BR: "Selecionar a sessão de {group}"
+"Select all {count} in {group}":
+  es: "Seleccionar las {count} de {group}"
+  pt-BR: "Selecionar as {count} de {group}"
+"All in Archived":
+  es: "Todas las archivadas"
+  pt-BR: "Todas as arquivadas"
+"Restore from the archive":
+  es: "Restaurar del archivo"
+  pt-BR: "Restaurar do arquivo"
 "Delete 1 session?":
   es: "¿Eliminar 1 sesión?"
   pt-BR: "Excluir 1 sessão?"
@@ -485,6 +509,9 @@ _version: 2
 "Asleep":
   es: "Dormida"
   pt-BR: "Dormindo"
+"Offline":
+  es: "Sin conexión"
+  pt-BR: "Sem conexão"
 "Retrying…":
   es: "Reintentando…"
   pt-BR: "Tentando de novo…"
@@ -635,6 +662,9 @@ _version: 2
 "Copy path":
   es: "Copiar ruta"
   pt-BR: "Copiar caminho"
+"Copy session ID":
+  es: "Copiar ID de la sesión"
+  pt-BR: "Copiar ID da sessão"
 "Open in Workbench":
   es: "Abrir en Workbench"
   pt-BR: "Abrir no Workbench"
@@ -869,6 +899,36 @@ _version: 2
 "The queue waits while you edit. Save or Cancel lets it go on.":
   es: "La cola espera mientras editas. Guardar o Cancelar la deja seguir."
   pt-BR: "A fila espera enquanto você edita. Salvar ou Cancelar a deixa seguir."
+"Editing":
+  es: "Editando"
+  pt-BR: "Editando"
+"Editing in the composer":
+  es: "Editando en el compositor"
+  pt-BR: "Editando no compositor"
+"Editing below":
+  es: "Editando abajo"
+  pt-BR: "Editando abaixo"
+"The queue waits while you edit":
+  es: "La cola espera mientras editas"
+  pt-BR: "A fila espera enquanto você edita"
+"Editing a queued message":
+  es: "Editando un mensaje en cola"
+  pt-BR: "Editando uma mensagem na fila"
+"· the queue waits":
+  es: "· la cola espera"
+  pt-BR: "· a fila espera"
+"to cancel":
+  es: "para cancelar"
+  pt-BR: "para cancelar"
+"Cancel the edit":
+  es: "Cancelar la edición"
+  pt-BR: "Cancelar a edição"
+"Save the edit (Enter)":
+  es: "Guardar la edición (Enter)"
+  pt-BR: "Salvar a edição (Enter)"
+"That message already left the queue. Your edit is still here as a new message.":
+  es: "Ese mensaje ya salió de la cola. Tu edición sigue aquí como un mensaje nuevo."
+  pt-BR: "Essa mensagem já saiu da fila. Sua edição continua aqui como uma nova mensagem."
 "Remove worktree":
   es: "Quitar worktree"
   pt-BR: "Remover worktree"
@@ -924,3 +984,9 @@ _version: 2
 "One line to type in, with the project, model and usage under it. Off: the classic box with its toolbar.":
   es: "Una línea para escribir, con el proyecto, el modelo y el uso debajo. Desactivado: el cuadro clásico con su barra de herramientas."
   pt-BR: "Uma linha para digitar, com o projeto, o modelo e o uso abaixo. Desativado: a caixa clássica com sua barra de ferramentas."
+"Waiting for the machine":
+  es: "Esperando la máquina"
+  pt-BR: "Aguardando a máquina"
+"The machine is starting. The message goes to the session once it is up.":
+  es: "La máquina se está iniciando. El mensaje llega a la sesión cuando esté lista."
+  pt-BR: "A máquina está iniciando. A mensagem vai para a sessão quando ela estiver pronta."

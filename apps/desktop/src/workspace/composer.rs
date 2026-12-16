@@ -13,8 +13,7 @@ use crate::ui::format;
 use crate::workspace::overlay::{Overlay, OverlaySlot};
 use std::path::PathBuf;
 use std::rc::Rc;
-use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::input::{Enter, Escape, IndentInline, MoveDown, MoveUp, OutdentInline, Textarea};
@@ -23,110 +22,16 @@ use gpui_kit::component::{Icon, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
-use super::artifact_chip_menu::{ArtifactActions, OpenArtifact, SentArtifactChip};
+use super::artifact_chip_menu::ArtifactActions;
 use super::{PLACEHOLDER, View, Workspace};
-use crate::artifact_refs::ArtifactRef;
-use crate::attachments::{self, Draft, Target};
+use crate::attachments::{self, Target};
 use crate::code::{self, Status};
 use crate::i18n::tr;
 use crate::motion;
 use crate::palette::Palette;
-
-/// The composer's corners (`--radius-composer`).
-pub(super) const RADIUS: f32 = crate::tokens::radius::COMPOSER;
-
-/// How far the composer's ring and near shadow reach outside its box, the room a scroll box leaves them.
-pub(super) const HALO_WIDTH: f32 = 4.;
-
-/// A scroll box that holds a composer as wide as itself: room for what lies outside the composer's box.
-///
-/// A scroll box clips what it holds to its own bounds. Around a composer as wide as itself, it cut what lies outside the
-/// box down to the corners. The box takes that reach as padding and gives it back as a negative margin, so
-/// its clip holds it and the composer keeps its place. Leave the box's width to its parent's stretch: a full width
-/// would ignore the margins and narrow the composer.
-///
-/// The room holds the ring, not the whole soft shadow (`composer_shadow` reaches about 50px), so use a scroll box only
-/// while the composer must scroll: the clip still cuts the shadow's far part into a square.
-pub(super) fn halo_room(scroll: Stateful<Div>) -> Stateful<Div> {
-    scroll.p(px(HALO_WIDTH)).m(px(-HALO_WIDTH))
-}
-
-/// The composer's fill: the board's Composer surface, white or
-/// #323236, at the window's transparency (`frost::Look::surface`): 94% on Frost, see-through on Glass, solid on Opaque.
-pub(super) fn composer_fill(palette: Palette) -> Hsla {
-    crate::frost::Look::now(&palette).surface
-}
-
-/// The composer's soft shadow, the board's: a 1px drop and a 6px one.
-pub(super) fn composer_shadow(palette: Palette) -> Vec<BoxShadow> {
-    let (near, far) = if palette.dark { (0.15, 0.18) } else { (0.05, 0.06) };
-    let drop = |alpha: f32, y: f32, blur: f32| BoxShadow {
-        color: black().opacity(alpha),
-        offset: point(px(0.), px(y)),
-        blur_radius: px(blur),
-        spread_radius: px(0.),
-        inset: false,
-    };
-    vec![drop(near, 1., 2.), drop(far, 6., 16.)]
-}
-
-/// The composer's ring: the board's hairline at rest; focused, or with files dragged over the window, a neutral ink a
-/// few steps stronger. No hue and no glow: the toolbar's pill and Stop's arc say what the session does.
-pub(super) fn composer_ring(focused: bool, palette: Palette) -> Hsla {
-    let alpha = if focused { 0.2 } else { 0.06 };
-    if palette.dark {
-        white().opacity(alpha)
-    } else {
-        black().opacity(alpha)
-    }
-}
-
-/// The composer's frame: the box (`composer_shell`), with its ring.
-pub(super) fn composer_frame(box_: Div, focused: bool, palette: Palette) -> Div {
-    div()
-        .relative()
-        .w_full()
-        .child(box_.border_color(composer_ring(focused, palette)))
-}
-
-/// The top corners of the tray over the box.
-const TRAY_RADIUS: f32 = 12.;
-
-/// The tray over the composer's box: messages already sent that wait for the turn (a chat's queue, a Code session's
-/// "On queue"). The message being written stays in the box, with its stacked replies. It sits 12px in from the box's sides on
-/// the box's own surface, a shade darker, and its foot meets the box's top edge. It draws no ring of its own: a second
-/// outline over the box's ring and shadow read as a stray border, so the shade alone sets it apart.
-pub(super) fn composer_tray(frosted: bool, palette: Palette) -> Div {
-    let fill = composer_fill(palette);
-    let surface = if frosted {
-        super::backdrop::frost(TRAY_RADIUS, fill, None).into_any_element()
-    } else {
-        super::glass::glass(TRAY_RADIUS, fill, None).into_any_element()
-    };
-    // The surface runs on under the tray's foot and is cut there, so its foot has square corners.
-    let ground = div()
-        .absolute()
-        .inset_0()
-        .rounded_t(px(TRAY_RADIUS))
-        .overflow_hidden()
-        .child(
-            div()
-                .absolute()
-                .top_0()
-                .left_0()
-                .right_0()
-                .bottom(px(-TRAY_RADIUS))
-                .child(surface),
-        )
-        // The shade rounds its own top corners: GPUI clips children to a rectangle and ignores the ground's radii.
-        .child(div().absolute().inset_0().rounded_t(px(TRAY_RADIUS)).bg(palette.hover));
-    v_flex()
-        .relative()
-        .mx(px(12.))
-        .pb(px(6.))
-        .rounded_t(px(TRAY_RADIUS))
-        .child(ground)
-}
+pub(super) use nexus_desktop_composer::attachment_chips::{artifact_chips, attachment_chips};
+#[rustfmt::skip]
+pub(super) use crate::ui::composer_parts::{drop_overlay, toolbar_slot, HALO_WIDTH, halo_room, composer_fill, composer_shadow, composer_ring, composer_frame, composer_tray, composer_shell, LINE_TOOL_LIFT, composer_line, composer_line_input, composer_line_tools, composer_stack, composer_stack_input, composer_stack_row, line_stacks, classic_input, classic_toolbar, attach_ring, send_circle, queue_pill, stop_ring, composer_note_line};
 
 /// Whether the composer's session works or waits on the person.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -215,478 +120,8 @@ pub(super) fn agent_activity(status: nexus_workbench::crew_fold::AgentStatus) ->
     }
 }
 
-/// Shared shell geometry, with the board's plain surface: its fill and its soft shadow. The surface is anchored
-/// independently of content padding. On a new session's art (`frosted`) the fill lies on the art's frost
-/// (`backdrop::frost`); elsewhere on a blur of what is under it (`glass.rs`).
-pub(super) fn composer_shell(frosted: bool, palette: Palette) -> Div {
-    let fill = composer_fill(palette);
-    let surface = composer_surface().debug_selector(|| "composer-surface".into());
-    let surface = if frosted {
-        surface.child(super::backdrop::frost(RADIUS, fill, None))
-    } else {
-        surface.child(super::glass::glass(RADIUS, fill, None))
-    };
-    v_flex()
-        .relative()
-        .min_w_0()
-        .w_full()
-        .rounded(px(RADIUS))
-        .border_1()
-        .shadow(composer_shadow(palette))
-        .child(surface)
-}
-
-/// Where the composer's glass or frost lies: over the shell's whole box, border included, with the shell's corners.
-/// An absolute child is laid out in its parent's padding box, 1px inside the border, so `inset_0` would leave the
-/// surface's 16px corners rounder than the border's 15px inner curve: at each corner a sliver of what lies under the
-/// box (the art) showed between the two. The surface draws no ring of its own: the shell's border
-/// (`composer_frame`) is the one ring, and GPUI paints it after the children, over the surface's edge.
-pub(super) fn composer_surface() -> Div {
-    div().absolute().inset(px(-1.))
-}
-
-/// How far the line's buttons sit over its foot: the text area keeps 8px under its last line, so a 28px button 5px up
-/// shares that line's middle.
-pub(super) const LINE_TOOL_LIFT: f32 = 5.;
-
-/// The composer's one line: attach, the text, then the buttons that act on it. The text grows upward; the buttons
-/// stay on its last line.
-pub(super) fn composer_line() -> Div {
-    h_flex()
-        .debug_selector(|| "composer-line".into())
-        .w_full()
-        .items_end()
-        .gap(px(4.))
-        .py(px(3.))
-        .px(px(8.))
-}
-
-/// The line's text: one line tall at rest (the text area's own 8px above and under a 21.75px line).
-pub(super) fn composer_line_input(textarea: Textarea) -> Div {
-    div()
-        .debug_selector(|| "composer-input".into())
-        .flex()
-        .flex_col()
-        .flex_1()
-        .min_w_0()
-        // The text gives way to the buttons in a narrow box: its own width never pushes them out.
-        .overflow_hidden()
-        .text_size(px(14.5))
-        .line_height(relative(1.5))
-        // The entire visible writing area must receive the textarea's mouse events.
-        .child(textarea.flex_grow_1())
-}
-
-/// The line's buttons, beside the text's last line.
-pub(super) fn composer_line_tools() -> Div {
-    h_flex().flex_none().gap(px(4.)).pb(px(LINE_TOOL_LIFT))
-}
-
-/// The classic composer's text (Settings › Appearance › Minimal composer off): 16px in and 14px down, as the Nexus
-/// app's, and 62px tall at least, so the toolbar under it sits where the Nexus app's does.
-pub(super) fn classic_input(textarea: Textarea) -> Div {
-    div()
-        .debug_selector(|| "composer-input".into())
-        .flex()
-        .flex_col()
-        .min_h(px(62.))
-        .px(px(6.))
-        .pt(px(6.))
-        .text_size(px(14.5))
-        .line_height(relative(1.5))
-        // The entire visible writing area must receive the textarea's mouse events.
-        .child(textarea.flex_grow_1())
-}
-
-/// The classic composer's toolbar under its text: attach and the chips on the left, dictation and send on the right.
-pub(super) fn classic_toolbar() -> Div {
-    h_flex()
-        .debug_selector(|| "composer-toolbar".into())
-        .min_h(px(28.))
-        .pt(px(14.))
-        .pr(px(12.))
-        .pb(px(10.))
-        .pl(px(16.))
-        .gap(px(8.))
-}
-
-/// Attach (`.composer-attach`): a 28px ring with a plus; filled while its menu is open.
-pub(super) fn attach_ring(id: impl Into<ElementId>, open: bool, palette: Palette) -> Stateful<Div> {
-    div()
-        .id(id)
-        .size(px(28.))
-        .flex_none()
-        .rounded_full()
-        .flex()
-        .items_center()
-        .justify_center()
-        .border_1()
-        .border_color(palette.control_ring(open))
-        .text_color(if open { palette.foreground } else { palette.icon })
-        .when(open, |button| button.bg(palette.control_fill(true)))
-        .cursor_pointer()
-        .hover(|style| {
-            style
-                .bg(palette.control_fill(false))
-                .border_color(palette.control_ring(true))
-                .text_color(palette.foreground)
-        })
-        .active(|style| style.bg(palette.control_fill(true)))
-        .child(Icon::new(Lucide::Plus).size(px(16.)))
-}
-
-/// Send (`.composer-send`): a 28px filled circle with an arrow, faded while there is nothing to send.
-pub(super) fn send_circle(id: impl Into<ElementId>, enabled: bool, palette: Palette) -> Stateful<Div> {
-    div()
-        .id(id)
-        .size(px(28.))
-        .ml(px(4.))
-        .flex_none()
-        .rounded_full()
-        .flex()
-        .items_center()
-        .justify_center()
-        .bg(palette.primary)
-        .when(!enabled, |button| button.opacity(0.4))
-        .when(enabled, |button| {
-            button
-                .cursor_pointer()
-                .hover(|style| style.opacity(0.88))
-                .active(|style| style.opacity(0.72))
-        })
-        .child(
-            Icon::new(Lucide::ArrowUp)
-                .size(px(16.))
-                .text_color(palette.primary_foreground),
-        )
-}
-
-/// A hairline 28px pill beside Send while a turn runs, with its glyph and label.
-pub(super) fn queue_pill(
-    id: impl Into<ElementId>,
-    icon: Lucide,
-    label: SharedString,
-    palette: Palette,
-) -> Stateful<Div> {
-    h_flex()
-        .id(id)
-        .h(px(28.))
-        .ml(px(4.))
-        .pl(px(10.))
-        .pr(px(12.))
-        .gap(px(6.))
-        .flex_none()
-        .rounded_full()
-        .border_1()
-        .border_color(palette.border)
-        .text_size(px(13.))
-        .font_weight(FontWeight::MEDIUM)
-        .cursor_pointer()
-        .hover(|style| style.bg(palette.raised))
-        .active(|style| style.opacity(0.72))
-        .child(Icon::new(icon).size(px(14.)))
-        .child(label)
-}
-
-/// Stop: a 28px ring with a square, and an arc in `tone` turning on it while the work goes on (still when `still`).
-/// With `marks`, a turning arc is left to the chat dock's marks view (`composer_marks.rs`), and only its place drawn.
-pub(super) fn stop_ring(
-    id: &'static str,
-    tone: Hsla,
-    still: bool,
-    marks: Option<&Rc<super::composer_marks::Marks>>,
-    palette: Palette,
-) -> Stateful<Div> {
-    // The ring's own box (the border is drawn inside it), so the arc lies on the hairline, not beside it.
-    let arc = svg()
-        .path(crate::assets::STOP_ARC)
-        .absolute()
-        .top(px(-1.))
-        .left(px(-1.))
-        .size(px(28.))
-        .text_color(tone);
-    let arc = if still {
-        arc.into_any_element()
-    } else if let Some(marks) = marks {
-        let place = div().absolute().top(px(-1.)).left(px(-1.)).size(px(28.));
-        marks
-            .place(super::composer_marks::Mark::Arc, tone, place)
-            .into_any_element()
-    } else {
-        arc.with_animation(
-            "stop-arc",
-            Animation::new(super::composer_marks::ARC_TURN)
-                .repeat()
-                .with_max_fps(crate::motion::LOOP_FPS),
-            |arc, delta| arc.with_transformation(Transformation::rotate(percentage(delta))),
-        )
-        .into_any_element()
-    };
-    div()
-        .id(id)
-        .group(id)
-        .relative()
-        .size(px(28.))
-        .ml(px(4.))
-        .flex_none()
-        .rounded_full()
-        .flex()
-        .items_center()
-        .justify_center()
-        .border_1()
-        .border_color(palette.control_ring(false))
-        .cursor_pointer()
-        .hover(|style| {
-            style
-                .bg(palette.control_fill(false))
-                .border_color(palette.control_ring(true))
-        })
-        .active(|style| style.bg(palette.control_fill(true)))
-        .child(arc)
-        .child(
-            div()
-                .size(px(9.))
-                .rounded(px(2.))
-                .bg(palette.foreground)
-                .opacity(0.85)
-                .group_hover(id, |style| style.opacity(1.)),
-        )
-}
-
-/// What the composer asks of its window. The composer's own keys and buttons say what the person wants with one of
-/// these, and the Workspace does it (`on_composer_event`) once the composer's update has ended.
-#[derive(Debug, Clone, PartialEq)]
-pub(super) enum ComposerEvent {
-    /// Enter, Send or a chat's Queue: send or queue as the open view does (`submit_now`). `now` is Ctrl+Enter or
-    /// Cmd+Enter, which sends a chat's message at once.
-    Send { now: bool },
-    /// A running Code session's Send now (its bolt pill, Ctrl+Shift+Enter): into the turn under way (`send_now.rs`).
-    SendNow,
-    /// Stop the answer, the turn or the focused sub-agent.
-    Stop,
-    /// A row of the model panel: an agent and its model, for the open session or the new one.
-    PickModel(super::new_code::LaunchRow),
-    /// "Auto · any agent": Gateway picks the agent, its model and who pays.
-    PickAnyAgent,
-    /// The text changed. The composer already drew itself again; the window keeps the draft and wakes a sleeping
-    /// cloud machine.
-    Edited,
-}
-
-/// What the composer holds: whether its text is empty and focused, the note over it, its measured layout, the
-/// conversation it serves, its placeholder, the attaches still being read and the model panel it opens. It is an
-/// entity of its own (`ComposerFrame::model`): it changes through `ComposerFrame::edit`, and a change that only the
-/// composer shows notifies it alone, which draws the composer and not the window.
-pub(super) struct ComposerState {
-    pub(super) empty: bool,
-    /// Whether the text box has focus.
-    pub(super) focused: bool,
-    /// A line over the text: a failed send, a budget, a bad attachment, or what this build lacks.
-    pub(super) note: Option<SharedString>,
-    pub(super) layout: ComposerLayout,
-    /// Which conversation the composer serves, by the times it changed hands (`reset_chat`): the id of the rows over
-    /// its text, so each conversation's rows draw at rest when it opens and animate only for its own changes.
-    pub(super) owner: u64,
-    /// The placeholder as last set, to set it only when it changes.
-    pub(super) placeholder: SharedString,
-    /// How many attaches are still being read.
-    pub(super) attaching: usize,
-    /// The model panel the composer's model chip opens (`model_menu.rs`).
-    pub(super) picker: super::model_menu::ModelPicker,
-    /// Hears the text box: Enter sends, and a change says so.
-    _text: Subscription,
-}
-
-impl EventEmitter<ComposerEvent> for ComposerState {}
-
-impl ComposerState {
-    fn new(
-        text: &Entity<gpui_kit::component::input::TextareaState>,
-        search: Entity<gpui_kit::component::input::InputState>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Self {
-        // Enter sends; Shift+Enter is a new line. A change draws the composer again, not the window.
-        let text_events = cx.subscribe_in(
-            text,
-            window,
-            |this, state, event: &gpui_kit::component::input::InputEvent, _, cx| {
-                use gpui_kit::component::input::InputEvent;
-                match event {
-                    InputEvent::PressEnter {
-                        shift: false,
-                        secondary,
-                    } => cx.emit(ComposerEvent::Send { now: *secondary }),
-                    InputEvent::Change => {
-                        this.empty = state.read(cx).value().trim().is_empty();
-                        cx.notify();
-                        cx.emit(ComposerEvent::Edited);
-                    }
-                    _ => {}
-                }
-            },
-        );
-        ComposerState {
-            empty: true,
-            focused: false,
-            note: None,
-            layout: ComposerLayout::default(),
-            owner: 0,
-            placeholder: PLACEHOLDER.into(),
-            attaching: 0,
-            picker: super::model_menu::ModelPicker::new(search),
-            _text: text_events,
-        }
-    }
-}
-
-/// The composer as the window holds it: its state, its view and its text box. `Workspace` has one, `composer`.
-pub(super) struct ComposerFrame {
-    /// The one owner of the composer's state.
-    pub(super) model: Entity<ComposerState>,
-    /// The composer, drawn as a view of its own: what changes only in it draws only it.
-    pub(super) view: Entity<ComposerView>,
-    /// The text box. The composer's state hears it; the window reads and sets the text through it.
-    pub(super) text: Entity<gpui_kit::component::input::TextareaState>,
-    /// The composer's height as it last drew, so the chat can draw it cached (`composer_cache.rs`).
-    sizing: Rc<super::composer_cache::Sizing>,
-    /// Its looping marks, which the chat's dock paints in a view of their own (`composer_marks.rs`).
-    pub(super) marks: Rc<super::composer_marks::Marks>,
-    pub(super) marks_view: Entity<super::composer_marks::MarksView>,
-}
-
-impl ComposerFrame {
-    pub(super) fn new(
-        workspace: &Entity<Workspace>,
-        text: Entity<gpui_kit::component::input::TextareaState>,
-        search: Entity<gpui_kit::component::input::InputState>,
-        window: &mut Window,
-        cx: &mut App,
-    ) -> Self {
-        let model = cx.new(|cx| ComposerState::new(&text, search, window, cx));
-        let sizing = Rc::new(super::composer_cache::Sizing::default());
-        let marks = Rc::new(super::composer_marks::Marks::default());
-        let marks_view = cx.new(|_| super::composer_marks::MarksView::new(marks.clone()));
-        let view = cx.new(|cx| ComposerView {
-            workspace: workspace.downgrade(),
-            sizing: sizing.clone(),
-            marks: marks.clone(),
-            _state: cx.observe(&model, |_, _, cx| cx.notify()),
-            _workspace_changed: cx.observe(workspace, |_, _, cx| cx.notify()),
-        });
-        ComposerFrame {
-            model,
-            view,
-            text,
-            sizing,
-            marks,
-            marks_view,
-        }
-    }
-
-    /// The composer's state, to read.
-    pub(super) fn state<'a>(&self, cx: &'a App) -> &'a ComposerState {
-        self.model.read(cx)
-    }
-
-    /// Change the composer's state. It draws again with the window; call `cx.notify()` on the context it gives to
-    /// draw only the composer.
-    pub(super) fn edit<R>(
-        &self,
-        cx: &mut App,
-        change: impl FnOnce(&mut ComposerState, &mut Context<ComposerState>) -> R,
-    ) -> R {
-        self.model.update(cx, change)
-    }
-
-    /// Show `note` over the text, or no note.
-    pub(super) fn set_note(&self, note: Option<SharedString>, cx: &mut App) {
-        self.edit(cx, |composer, _| composer.note = note);
-    }
-
-    /// A handler that asks the window for `event`, for a button the composer draws.
-    pub(super) fn ask<E: 'static>(&self, event: ComposerEvent) -> impl Fn(&E, &mut Window, &mut App) + 'static {
-        let model = self.model.downgrade();
-        move |_, _, cx| {
-            if let Err(error) = model.update(cx, |_, cx| cx.emit(event.clone())) {
-                eprintln!("nexus-desktop-gpui: the composer had no window: {error}");
-            }
-        }
-    }
-
-    /// The composer where a view puts it.
-    pub(super) fn element(&self) -> AnyElement {
-        super::composer_cache::PlainComposer::new(self.view.clone().into(), self.marks.clone()).into_any_element()
-    }
-
-    /// The composer where a view puts it, cached on a frame where it did not change (`composer_cache.rs`): a streamed
-    /// token then draws the transcript and not the composer. Place `marks_element` beside it, after it.
-    pub(super) fn cached_element(&self) -> AnyElement {
-        super::composer_cache::CachedComposer::new(self.view.clone().into(), self.sizing.clone(), self.marks.clone())
-            .into_any_element()
-    }
-
-    /// The view that paints a cached composer's looping marks over it (`composer_marks.rs`). It takes no room.
-    pub(super) fn marks_element(&self) -> AnyElement {
-        self.marks_view.clone().into_any_element()
-    }
-}
-
-/// The composer's view: it draws the box, its rows, its toolbar and its menus from the Workspace's data and the
-/// composer's state (`Workspace::render_composer`). Typing notifies the text box and the composer's state, so it draws
-/// this view and not the Workspace.
-pub(super) struct ComposerView {
-    workspace: WeakEntity<Workspace>,
-    /// Its height as it last drew (`composer_cache.rs`).
-    sizing: Rc<super::composer_cache::Sizing>,
-    /// Where it left its looping marks, when the chat's dock paints them (`composer_marks.rs`).
-    marks: Rc<super::composer_marks::Marks>,
-    _state: Subscription,
-    /// It draws from the Workspace's data, and a cached composer draws again only when told: any change to the
-    /// Workspace tells it.
-    _workspace_changed: Subscription,
-}
-
-impl Render for ComposerView {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        #[cfg(test)]
-        super::pane::drawn::record(super::pane::Region::Composer);
-        let _timed = crate::measure::renders::composer();
-        let Some(workspace) = self.workspace.upgrade() else {
-            return div().into_any_element();
-        };
-        self.marks.begin();
-        let composer = workspace.update(cx, |workspace, cx| {
-            let palette = Palette::for_choice(workspace.theme, window.appearance());
-            workspace.render_composer(palette, cx).into_any_element()
-        });
-        // Its height as drawn, for the next cached frame. Drawn cached at another height (its text wrapped to a new
-        // width), it draws once more to fit.
-        let sizing = self.sizing.clone();
-        let view = cx.weak_entity();
-        v_flex()
-            .w_full()
-            .child(composer)
-            .child(
-                canvas(
-                    move |bounds, _, cx| {
-                        if sizing.measured(bounds.size.height) {
-                            let view = view.clone();
-                            cx.defer(move |cx| {
-                                if let Err(error) = view.update(cx, |_, cx| cx.notify()) {
-                                    eprintln!("nexus-desktop-gpui: the composer had no view to fit: {error}");
-                                }
-                            });
-                        }
-                    },
-                    |_, _, _, _| {},
-                )
-                .absolute()
-                .size_full(),
-            )
-            .into_any_element()
-    }
-}
+pub(super) use crate::attachments::drop_hint;
+pub(super) use nexus_desktop_composer::{ComposerEvent, ComposerFrame, ComposerLayout};
 
 impl Workspace {
     /// What the composer asked for (`ComposerEvent`): the window does it, as the composer's own update has ended.
@@ -741,7 +176,7 @@ impl Workspace {
                         .child("Try now")
                         .on_click(cx.listener(move |this, _, _, cx| {
                             if let Err(error) = this.machine_source.reconnect(&machine) {
-                                this.composer.edit(cx, |composer, _| composer.note = Some(error.into()));
+                                this.composer.pass_note(error, cx);
                             }
                             cx.notify();
                         })),
@@ -749,41 +184,6 @@ impl Workspace {
                 .into_any_element(),
         )
     }
-}
-
-/// Container breakpoints, based on this composer's measured width.
-#[derive(Clone, Copy, Default, PartialEq, Eq)]
-pub(super) struct ComposerLayout {
-    pub control_icons: bool,
-    pub chat_icons: bool,
-    pub wrap: bool,
-    /// What the strip under the box shows at this width (`composer_strip.rs`).
-    pub strip: super::composer_strip::StripTier,
-}
-
-impl ComposerLayout {
-    fn at(width: Pixels) -> Self {
-        Self {
-            control_icons: width <= px(520.),
-            chat_icons: width <= px(600.),
-            wrap: width <= px(320.),
-            strip: super::composer_strip::strip_tier(f32::from(width)),
-        }
-    }
-}
-
-/// The note under the composer's field (a failed send, a budget, a bad attachment), with the link that may end it
-/// (dictation's). A person can select and copy the note, to paste into a report or a search.
-pub(super) fn composer_note_line(note: SharedString, link: Option<impl IntoElement>, palette: Palette) -> Div {
-    h_flex()
-        .flex_wrap()
-        .gap(px(6.))
-        .pt(px(10.))
-        .px(px(16.))
-        .text_size(px(13.5))
-        .text_color(palette.muted)
-        .child(super::message_text::MessageText::new("composer-note", note))
-        .children(link)
 }
 
 impl Workspace {
@@ -838,6 +238,11 @@ impl Workspace {
             false => self.chat_turns.asking.is_some() || self.code_running(),
         };
         let activity = self.composer_activity();
+        // A queued message rewritten here: Save takes the place of Stop, Send now and Send (`toolbar_slot`), so the box
+        // has one primary.
+        let editing = self.queued_editing();
+        // Any open session, run here or on another computer, or a chat: a queued message can be rewritten in each.
+        let open_session = matches!(self.view, View::Code(_) | View::Chat);
         let home = matches!(self.view, View::NewCode);
         // A session just started trades the home's toolbar chips for its own on the start's clock (`launch_motion.rs`):
         // the home's fade out over the first quarter, then the session's fade in, so the box keeps its size.
@@ -929,6 +334,11 @@ impl Workspace {
                         self.composer.state(cx).owner,
                     ))
                     .w_full()
+                    // A queued message rewritten here: what the box holds and how to leave it (`queued_edit.rs`).
+                    .child(section(
+                        "composer-queued-edit",
+                        self.render_queued_edit_head(palette, cx),
+                    ))
                     .child(section("composer-plans-off", self.render_plans_off(palette, cx)))
                     .child(section(
                         "composer-blockers",
@@ -943,9 +353,16 @@ impl Workspace {
                         let shown = note.is_some();
                         let link = self
                             .render_mic_note_link(palette, cx)
-                            .or_else(|| self.render_pick_project_link(note.as_ref(), palette, cx));
-                        let note = motion::presence_of("composer-note", note, cx)
-                            .map(|(_, note)| composer_note_line(note, link, palette).into_any_element());
+                            .or_else(|| self.render_pick_project_link(note.as_ref(), palette, cx))
+                            .or_else(|| self.render_github_setup_link(note.as_ref(), palette, cx));
+                        let note = motion::presence_of("composer-note", note, cx).map(|(_, note)| {
+                            // Let long refusal text use the whole line. A setup link goes below it.
+                            let refusal = self.is_start_refusal(&note);
+                            composer_note_line(note, link, palette)
+                                .when(refusal, |line| line.flex_col().items_stretch())
+                                .debug_selector(|| "composer-note-line".into())
+                                .into_any_element()
+                        });
                         motion::reveal("composer-note", shown, note)
                     })
                     // Classic: a chat's follow-ups queued behind its answer (`chat_queue.rs`), and a Code session's
@@ -1047,15 +464,10 @@ impl Workspace {
                     })
                     .children(line_pill.take())
                     .child(self.render_mic(palette, cx))
-                    .when(!trading && super::session_voice::available(self), |bar| {
-                        bar.child(super::session_voice::button(self, palette, cx))
-                    })
-                    .when(super::chat_voice::available(self), |bar| {
-                        bar.child(super::chat_voice::button(self, palette, cx))
-                    })
+                    .children(super::session_voice::composer_button(self, trading, palette, cx))
                     .child(toolbar_slot(
                         "stop-slot",
-                        busy && !trading,
+                        busy && !trading && !editing,
                         arriving(self.render_stop(activity, palette, cx).into_any_element()),
                     ))
                     // While a chat answers, the primary becomes Queue, which Enter presses.
@@ -1070,95 +482,155 @@ impl Workspace {
                     .when(session, |bar| {
                         bar.child(toolbar_slot(
                             "code-queue-slot",
-                            busy && enabled && !trading,
+                            busy && enabled && !trading && !editing,
                             arriving(self.render_code_queue(palette).into_any_element()),
                         ))
                     })
-                    .child(toolbar_slot("send-slot", send || trading, send_button));
+                    .child(toolbar_slot("send-slot", (send || trading) && !editing, send_button))
+                    .when(open_session, |bar| {
+                        bar.child(toolbar_slot(
+                            "queued-save-slot",
+                            editing,
+                            self.render_queued_save(palette, cx),
+                        ))
+                    });
                 shell.child(text).child(toolbar)
             })
             // One line: attach, the text, then the buttons that act on it. Model, effort, mode, usage and stash moved
-            // to the strip under the box (`composer_strip.rs`).
+            // to the strip under the box (`composer_strip.rs`). Once the text wraps, the box stacks: the text takes its
+            // whole width and the buttons a row under it, until the text is empty (`composer_parts::line_stacks`).
             .when(minimal, |shell| {
+                // The text itself says whether it is empty: a send or a switch of session may clear it without a
+                // change event. A stacked box whose text is gone goes back to one line.
+                let text_empty = self.composer.text.read(cx).value().trim().is_empty();
+                let was_stacked = self.composer.state(cx).stacked;
+                let stacked = line_stacks(was_stacked, text_empty, 0.);
+                if was_stacked && !stacked {
+                    let composer = self.composer.model.downgrade();
+                    cx.defer(move |cx| {
+                        let _ = composer.update(cx, |composer, cx| {
+                            composer.stacked = false;
+                            cx.notify();
+                        });
+                    });
+                }
+                let attach = (!code || session || home).then(|| {
+                    div()
+                        .flex_none()
+                        .when(!stacked, |slot| slot.pb(px(LINE_TOOL_LIFT)))
+                        .child(self.render_attach(palette, cx))
+                });
+                let textarea = Workspace::pill_textarea(
+                    Textarea::new(&self.composer.text).appearance(false).on_paste(paste),
+                    cx.weak_entity(),
+                );
+                let max_height = match &self.view {
+                    View::Code(_) => Some((self.code_pane.height() * 0.25).clamp(38., 240.)),
+                    _ => None,
+                };
+                let tools = composer_line_tools()
+                    // A chat's pill stays in the line, before the mic; a Code session's goes to the strip.
+                    .children(line_pill)
+                    .child(self.render_mic(palette, cx))
+                    // Voice mode: one button before the send circle, as the Assistant's, wherever this
+                    // composer can send (`session_voice::composer_button`).
+                    .children(super::session_voice::composer_button(self, trading, palette, cx))
+                    .child(toolbar_slot(
+                        "stop-slot",
+                        busy && !trading && !editing,
+                        arriving(self.render_stop(activity, palette, cx).into_any_element()),
+                    ))
+                    // While a chat answers, the primary becomes Queue, which Enter presses.
+                    .when(!code, |tools| {
+                        tools.child(toolbar_slot(
+                            "queue-slot",
+                            busy && !trading,
+                            arriving(self.render_queue(palette, cx).into_any_element()),
+                        ))
+                    })
+                    // A Code turn takes a message while it runs: once there is one, Send now (into the turn)
+                    // and Send (queued for after it) stand beside Stop.
+                    .when(session, |tools| {
+                        tools.child(toolbar_slot(
+                            "code-queue-slot",
+                            busy && self.composer_send_enabled(cx) && !trading && !editing,
+                            arriving(self.render_code_queue(palette).into_any_element()),
+                        ))
+                    })
+                    .map(|tools| {
+                        let enabled = self.composer_send_enabled(cx);
+                        let send = !busy || (code && enabled);
+                        // A session just started keeps the home's Send while the home's chips leave.
+                        let button = if send {
+                            self.render_send(palette, cx).into_any_element()
+                        } else {
+                            leaving(self.render_send(palette, cx).into_any_element())
+                        };
+                        let shown = super::composer_strip::send_shown(
+                            self.composer_has_draft(cx),
+                            busy,
+                            code,
+                            enabled,
+                            trading,
+                        );
+                        tools.child(toolbar_slot("send-slot", shown && !editing, button))
+                    })
+                    .when(open_session, |tools| {
+                        tools.child(toolbar_slot(
+                            "queued-save-slot",
+                            editing,
+                            self.render_queued_save(palette, cx),
+                        ))
+                    });
+                if stacked {
+                    return shell.child(
+                        composer_stack()
+                            .child(
+                                composer_stack_input(textarea)
+                                    .id("composer-text")
+                                    .when_some(max_height, |area, height| area.max_h(px(height)).overflow_y_scroll()),
+                            )
+                            .child(
+                                composer_stack_row()
+                                    .children(attach)
+                                    .child(div().flex_1())
+                                    .child(tools.pb_0()),
+                            ),
+                    );
+                }
+                // The text's height says when it wraps: the box stacks from the next frame.
+                let measured = cx.weak_entity();
+                let measure = canvas(
+                    move |bounds, _, cx| {
+                        if !line_stacks(false, false, f32::from(bounds.size.height)) {
+                            return;
+                        }
+                        let workspace = measured.clone();
+                        cx.defer(move |cx| {
+                            let _ = workspace.update(cx, |this, cx| {
+                                let empty = this.composer.text.read(cx).value().trim().is_empty();
+                                if !empty && !this.composer.state(cx).stacked {
+                                    this.composer.edit(cx, |composer, _| composer.stacked = true);
+                                    cx.notify();
+                                }
+                            });
+                        });
+                    },
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .size_full();
                 shell.child(
                     composer_line()
-                        .when(!code || session || home, |line| {
-                            line.child(
-                                div()
-                                    .flex_none()
-                                    .pb(px(LINE_TOOL_LIFT))
-                                    .child(self.render_attach(palette, cx)),
-                            )
-                        })
+                        .children(attach)
                         .child(
-                            composer_line_input(Workspace::pill_textarea(
-                                Textarea::new(&self.composer.text).appearance(false).on_paste(paste),
-                                cx.weak_entity(),
-                            ))
-                            .id("composer-text")
-                            .when_some(
-                                match &self.view {
-                                    View::Code(_) => Some((self.code_pane.height() * 0.25).clamp(38., 240.)),
-                                    _ => None,
-                                },
-                                |area, height| area.max_h(px(height)).overflow_y_scroll(),
-                            ),
+                            composer_line_input(textarea)
+                                .relative()
+                                .child(measure)
+                                .id("composer-text")
+                                .when_some(max_height, |area, height| area.max_h(px(height)).overflow_y_scroll()),
                         )
-                        .child(
-                            composer_line_tools()
-                                // A chat's pill stays in the line, before the mic; a Code session's goes to the strip.
-                                .children(line_pill)
-                                .child(self.render_mic(palette, cx))
-                                // Voice mode (`session_voice.rs`): before the send circle, as the Assistant's, wherever
-                                // this composer can send: New session, a session, or the main chat.
-                                .when(!trading && super::session_voice::available(self), |tools| {
-                                    tools.child(super::session_voice::button(self, palette, cx))
-                                })
-                                // The panel's chat has it too (`chat_voice.rs`).
-                                .when(super::chat_voice::available(self), |tools| {
-                                    tools.child(super::chat_voice::button(self, palette, cx))
-                                })
-                                .child(toolbar_slot(
-                                    "stop-slot",
-                                    busy && !trading,
-                                    arriving(self.render_stop(activity, palette, cx).into_any_element()),
-                                ))
-                                // While a chat answers, the primary becomes Queue, which Enter presses.
-                                .when(!code, |tools| {
-                                    tools.child(toolbar_slot(
-                                        "queue-slot",
-                                        busy && !trading,
-                                        arriving(self.render_queue(palette, cx).into_any_element()),
-                                    ))
-                                })
-                                // A Code turn takes a message while it runs: once there is one, Send now (into the turn)
-                                // and Send (queued for after it) stand beside Stop.
-                                .when(session, |tools| {
-                                    tools.child(toolbar_slot(
-                                        "code-queue-slot",
-                                        busy && self.composer_send_enabled(cx) && !trading,
-                                        arriving(self.render_code_queue(palette).into_any_element()),
-                                    ))
-                                })
-                                .map(|tools| {
-                                    let enabled = self.composer_send_enabled(cx);
-                                    let send = !busy || (code && enabled);
-                                    // A session just started keeps the home's Send while the home's chips leave.
-                                    let button = if send {
-                                        self.render_send(palette, cx).into_any_element()
-                                    } else {
-                                        leaving(self.render_send(palette, cx).into_any_element())
-                                    };
-                                    let shown = super::composer_strip::send_shown(
-                                        self.composer_has_draft(cx),
-                                        busy,
-                                        code,
-                                        enabled,
-                                        trading,
-                                    );
-                                    tools.child(toolbar_slot("send-slot", shown, button))
-                                }),
-                        ),
+                        .child(tools),
                 )
             });
         // The slash menu over the composer, or below a new session's (as the Nexus app's `.wb-new .wb-slash`).
@@ -1240,8 +712,12 @@ impl Workspace {
                     cx.stop_propagation();
                 }
             }))
-            .capture_action(cx.listener(|this, _: &Escape, _, cx| {
-                if this.chat_skill_dismiss(cx) || this.slash_dismiss(cx) || this.mention_dismiss(cx) {
+            .capture_action(cx.listener(|this, _: &Escape, window, cx| {
+                if this.chat_skill_dismiss(cx)
+                    || this.slash_dismiss(cx)
+                    || this.mention_dismiss(cx)
+                    || this.cancel_queued_edit(window, cx)
+                {
                     cx.stop_propagation();
                 }
             }))
@@ -1577,9 +1053,8 @@ impl Workspace {
             .map(|item| attachments::pasted(&item).files)
             .unwrap_or_default();
         if files.is_empty() {
-            self.composer.edit(cx, |composer, _| {
-                composer.note = Some(tr("The clipboard has no images or files to attach"))
-            });
+            self.composer
+                .pass_note(tr("The clipboard has no images or files to attach"), cx);
             cx.notify();
         } else {
             self.attach(files, cx);
@@ -1699,280 +1174,10 @@ impl Workspace {
     }
 }
 
-/// `.composer-drop`: what a drop does, over a composer's box while files are dragged over the window, and what it
-/// takes ([`drop_hint`]). It fades in (`motion::fade_in`). The session's and the side chat's composers draw the same one.
-pub(super) fn drop_overlay(label: impl Into<SharedString>, hint: SharedString, palette: Palette) -> impl IntoElement {
-    let overlay = v_flex()
-        .absolute()
-        .inset_0()
-        .rounded(px(RADIUS))
-        .border_1()
-        .border_color(palette.foreground)
-        .bg(palette.raised.opacity(0.92))
-        .items_center()
-        .justify_center()
-        .gap(px(2.))
-        .child(
-            div()
-                .text_size(px(13.5))
-                .text_color(palette.foreground)
-                .child(label.into()),
-        )
-        .child(div().text_size(px(12.)).text_color(palette.muted).child(hint));
-    motion::fade_in(overlay, "composer-drop")
-}
-
-/// What a drop takes, under its label: a chat images and data files; a session any file, within its limits.
-pub(super) fn drop_hint(target: Target) -> SharedString {
-    match target {
-        Target::Chat => tr("Images, CSV, JSON, text and Excel files"),
-        Target::Code => tr("Up to {count} files · {size} each")
-            .replace("{count}", &nexus_workbench::attachments::MAX_FILES.to_string())
-            .replace(
-                "{size}",
-                &format::attachment_size(nexus_workbench::attachments::MAX_FILE_BYTES),
-            )
-            .into(),
-    }
-}
-
 /// A row over the composer's text (a note, the queue, the attachments): it opens and closes in height
 /// (`motion::reveal`). Its content is gone as it closes, so it closes as space.
 fn section(id: &'static str, content: Option<AnyElement>) -> impl IntoElement {
     motion::reveal(id, content.is_some(), content)
-}
-
-/// A button that comes and goes in a composer's toolbar (Stop, Queue, Send): it opens and closes in width
-/// (`motion::reveal_width`), so Stop slides in where Send slides out. While it leaves it takes no clicks.
-pub(super) fn toolbar_slot(id: &'static str, shown: bool, button: impl IntoElement) -> impl IntoElement {
-    let button = if shown {
-        button.into_any_element()
-    } else {
-        div()
-            .relative()
-            .child(button)
-            .child(div().id("leaving").absolute().inset_0().occlude())
-            .into_any_element()
-    };
-    motion::reveal_width(id, shown, Some(button))
-}
-
-/// Attachment cards (`file_card.rs`): an image's thumbnail or the file's kind ("PDF") on a tile, the name, the kind and
-/// size, and a remove button when `on_remove` is given (the composer's, not a sent question's). While the draft's files
-/// go up in pieces (`Draft::upload`), such a file's card says how much has gone, with a 2 px bar along its foot, and
-/// its ✕ calls `on_cancel`. A click on an image's card calls `on_open` with its place among the draft's images, to show
-/// it full size (`image_viewer.rs`).
-pub(super) fn attachment_chips(
-    id: impl Into<SharedString>,
-    draft: &Draft,
-    palette: Palette,
-    on_remove: Option<Rc<dyn Fn(u64, &mut Window, &mut App)>>,
-    on_cancel: Option<Rc<dyn Fn(u64, &mut Window, &mut App)>>,
-    on_open: Option<Rc<dyn Fn(usize, &mut Window, &mut App)>>,
-) -> Div {
-    artifact_chips(id, draft, palette, on_remove, on_cancel, on_open, None)
-}
-
-/// [`attachment_chips`], and a referenced artifact's chip (`artifact_refs.rs`): its kind's icon, its title and the
-/// version it was added at, with a hairline ring that sets it apart from a file. A click calls `on_artifact`'s open, to
-/// open it beside the chat; a sent message's chip also has a ⋯ menu when `on_artifact` gives one
-/// (`artifact_chip_menu.rs`). In the composer (`on_remove` given) a new chip slides 8 px in from the right as it fades
-/// in (brand v5's attaching motion, 200 ms); a sent message's chips load still.
-pub(super) fn artifact_chips(
-    id: impl Into<SharedString>,
-    draft: &Draft,
-    palette: Palette,
-    on_remove: Option<Rc<dyn Fn(u64, &mut Window, &mut App)>>,
-    on_cancel: Option<Rc<dyn Fn(u64, &mut Window, &mut App)>>,
-    on_open: Option<Rc<dyn Fn(usize, &mut Window, &mut App)>>,
-    on_artifact: Option<ArtifactActions>,
-) -> Div {
-    let id: SharedString = id.into();
-    let images = draft.images.len();
-    let arriving = on_remove.is_some();
-    h_flex()
-        .flex_wrap()
-        .gap(px(6.))
-        .children(draft.all().enumerate().map(|(index, attachment)| {
-            if let Some(reference) = attachment.artifact.clone() {
-                let open = on_artifact.as_ref().map(|actions| actions.open.clone());
-                // A sent chip has the ⋯ menu; the composer's keeps its ✕.
-                if let Some(menu) = on_artifact.as_ref().and_then(|actions| actions.menu.clone())
-                    && on_remove.is_none()
-                {
-                    let (chip_id, attachment_id, chip_ref) = (id.clone(), attachment.id, reference.clone());
-                    return SentArtifactChip {
-                        key: format!("{id}-artifact-{attachment_id}").into(),
-                        reference,
-                        palette,
-                        menu,
-                        chip: Box::new(move |slot| {
-                            artifact_chip(&chip_id, attachment_id, &chip_ref, palette, None, open, Some(slot))
-                        }),
-                    }
-                    .into_any_element();
-                }
-                let chip = artifact_chip(&id, attachment.id, &reference, palette, on_remove.clone(), open, None);
-                return if arriving {
-                    chip.with_animation(
-                        ElementId::NamedInteger("artifact-arrive".into(), attachment.id),
-                        Animation::new(motion::UI_LONG).with_easing(motion::ease_out),
-                        |chip, t| chip.opacity(t).left(px(8. * (1. - t))),
-                    )
-                    .into_any_element()
-                } else {
-                    chip.into_any_element()
-                };
-            }
-            let attachment_id = attachment.id;
-            let open = on_open.clone().filter(|_| index < images);
-            let share = draft.upload.as_ref().and_then(|run| run.share(attachment_id));
-            // A file going up in pieces cancels its send; any other card removes itself, or has no button while a send runs.
-            let action = match share {
-                Some(_) => on_cancel
-                    .clone()
-                    .map(|on_cancel| ("cancel-attachment", tr("Cancel"), on_cancel)),
-                None => on_remove
-                    .clone()
-                    .map(|on_remove| ("remove-attachment", tr("Remove"), on_remove)),
-            };
-            let button = action.map(|(button, label, action)| {
-                div()
-                    .id(ElementId::NamedInteger(button.into(), attachment_id))
-                    .size(px(20.))
-                    .flex_none()
-                    .rounded_full()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .text_color(palette.muted)
-                    .cursor_pointer()
-                    .hover(|style| style.bg(palette.hover).text_color(palette.foreground))
-                    .tooltip(move |window, cx| Tooltip::new(label.clone()).build(window, cx))
-                    .on_click(move |_, window, cx| action(attachment_id, window, cx))
-                    .child(Icon::new(Lucide::X).size(px(12.)))
-                    .into_any_element()
-            });
-            let kind = super::attached_files::kind(&attachment.name);
-            let word = if attachment.media_type.is_some() {
-                tr("Image")
-            } else {
-                tr(kind.word)
-            };
-            let detail: SharedString = match share {
-                Some(share) => format!("{} · {}%", tr("Uploading"), format::percent_floor(share)).into(),
-                None => super::file_card::detail(&word, attachment.size()).into(),
-            };
-            let card = super::file_card::file_card(
-                super::file_card::FileCard {
-                    id: ElementId::NamedInteger(id.clone(), attachment_id),
-                    name: attachment.name.clone().into(),
-                    label: kind.label.into(),
-                    detail,
-                    thumbnail: attachment.thumbnail.clone(),
-                    progress: share,
-                },
-                button,
-                palette,
-            )
-            .when_some(open, |card, open| {
-                card.cursor_pointer()
-                    .tooltip(|window, cx| Tooltip::new(tr("Open full size")).build(window, cx))
-                    .on_click(move |_, window, cx| open(index, window, cx))
-            });
-            // A card dropped in the composer slides in as an artifact's chip does; a sent message's loads still.
-            if arriving {
-                card.with_animation(
-                    ElementId::NamedInteger("file-arrive".into(), attachment_id),
-                    Animation::new(motion::UI_LONG).with_easing(motion::ease_out),
-                    |card, t| card.opacity(t).left(px(8. * (1. - t))),
-                )
-                .into_any_element()
-            } else {
-                card.into_any_element()
-            }
-        }))
-}
-
-/// One referenced artifact's chip ([`artifact_chips`]). `slot` is a sent chip's end, its version with the ⋯ over it
-/// (`artifact_chip_menu.rs`); without it the version sits after the title.
-fn artifact_chip(
-    id: &SharedString,
-    attachment_id: u64,
-    reference: &Arc<ArtifactRef>,
-    palette: Palette,
-    on_remove: Option<Rc<dyn Fn(u64, &mut Window, &mut App)>>,
-    on_artifact: Option<OpenArtifact>,
-    slot: Option<AnyElement>,
-) -> Stateful<Div> {
-    let tip: SharedString = format!("{} · {}", reference.kind, reference.version_label()).into();
-    let has_slot = slot.is_some();
-    h_flex()
-        .id(ElementId::NamedInteger(format!("{id}-artifact").into(), attachment_id))
-        .debug_selector(|| "artifact-chip".into())
-        .relative()
-        .h(px(26.))
-        .max_w(px(280.))
-        .pl(px(8.))
-        .pr(px(if on_remove.is_some() || has_slot { 4. } else { 8. }))
-        .gap(px(6.))
-        .rounded(px(6.))
-        .bg(palette.selected)
-        .border_1()
-        .border_color(palette.border)
-        .text_size(px(12.))
-        // A sent chip answers the pointer as a row does: the hover fill over its own.
-        .when(has_slot, |chip| {
-            chip.hover(move |style| style.bg(palette.selected.blend(palette.hover)))
-        })
-        .child(
-            h_flex()
-                .id(ElementId::NamedInteger("open-artifact".into(), attachment_id))
-                .h_full()
-                .min_w(px(0.))
-                .gap(px(6.))
-                .child(
-                    Icon::new(super::artifact_picker::kind_icon(reference.kind()))
-                        .size(px(14.))
-                        .text_color(palette.foreground),
-                )
-                .child(div().min_w(px(0.)).truncate().child(reference.title.clone()))
-                .when(!has_slot, |name| {
-                    name.child(
-                        div()
-                            .flex_none()
-                            .text_color(palette.muted)
-                            .child(reference.version_label()),
-                    )
-                })
-                .when_some(on_artifact, |name, open| {
-                    let reference = reference.clone();
-                    name.cursor_pointer()
-                        .tooltip(move |window, cx| {
-                            Tooltip::new(tr("Open · {name}").replace("{name}", &tip)).build(window, cx)
-                        })
-                        .on_click(move |_, window, cx| open((*reference).clone(), window, cx))
-                }),
-        )
-        .children(slot)
-        .when_some(on_remove, |chip, remove| {
-            chip.child(
-                div()
-                    .id(ElementId::NamedInteger("remove-artifact".into(), attachment_id))
-                    .size(px(18.))
-                    .flex_none()
-                    .rounded(px(4.))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .text_color(palette.muted)
-                    .cursor_pointer()
-                    .hover(|style| style.bg(palette.hover).text_color(palette.foreground))
-                    .tooltip(|window, cx| Tooltip::new(tr("Remove")).build(window, cx))
-                    .on_click(move |_, window, cx| remove(attachment_id, window, cx))
-                    .child(Icon::new(Lucide::X).size(px(12.))),
-            )
-        })
 }
 
 /// The strip under the box (`composer_strip.rs` decides which).
@@ -2008,13 +1213,14 @@ impl Workspace {
         let kind = strip_kind(self.strip_facts(cx));
         let frame = self.launch_frame().filter(|_| !matches!(kind, StripKind::Home { .. }));
         let Some(frame) = frame else {
-            return self.strip(kind, pill, palette, cx);
+            return self.strip(kind, pill, true, palette, cx);
         };
-        let arriving = self.strip(kind, pill, palette, cx);
+        let arriving = self.strip(kind, pill, true, palette, cx);
         if !frame.trading {
             return arriving.map(|strip| div().w_full().opacity(frame.arriving).child(strip).into_any_element());
         }
-        let leaving = self.strip(leaving_kind(kind, self.code_form.plain), None, palette, cx);
+        // Only the arriving strip fits its where line: two would name and unname the machine in turn.
+        let leaving = self.strip(leaving_kind(kind, self.code_form.plain), None, false, palette, cx);
         Some(
             div()
                 .w_full()
@@ -2044,18 +1250,21 @@ impl Workspace {
         )
     }
 
+    /// `fits`: this strip measures its where line's room (`where_fit.rs`).
     fn strip(
         &self,
         kind: super::composer_strip::StripKind,
         pill: Option<AnyElement>,
+        fits: bool,
         palette: Palette,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         use super::composer_strip::StripKind;
+        let fits = fits && matches!(kind, StripKind::Home { .. } | StripKind::NewChat);
         let (left, right): (Option<AnyElement>, Vec<AnyElement>) = match kind {
             StripKind::None => return None,
             StripKind::Home { plain } => {
-                let left = self.render_where_line(plain, palette, cx).into_any_element();
+                let left = self.render_where_line(plain, true, palette, cx).into_any_element();
                 let mut right = vec![self.render_launch_right(palette, cx)];
                 right.extend(self.render_usage_donut(true, palette, cx));
                 right.extend(self.render_stash(palette, cx));
@@ -2063,7 +1272,7 @@ impl Workspace {
             }
             StripKind::NewChat | StripKind::Chat => {
                 let left = matches!(kind, StripKind::NewChat)
-                    .then(|| self.render_where_line(true, palette, cx).into_any_element());
+                    .then(|| self.render_where_line(true, true, palette, cx).into_any_element());
                 let mut right = vec![self.render_chat_model_chip(palette, cx)];
                 right.extend(self.render_chat_team_chip(palette, cx));
                 right.extend(self.render_stash(palette, cx));
@@ -2082,6 +1291,8 @@ impl Workspace {
         // The tier (`composer_strip::StripTier`) has the right half step down by width, and the left half truncate
         // in what is left, so the halves never overlap. Under 360px each takes a row.
         let two_rows = self.composer.state(cx).layout.strip.two_rows;
+        // Stacked, the spacer no longer sits beside the where line, so its room says nothing about it.
+        let fits = fits && !two_rows;
         Some(
             h_flex()
                 .debug_selector(|| "composer-strip".into())
@@ -2101,7 +1312,15 @@ impl Workspace {
                         .when(two_rows, |half| half.w_full())
                         .children(left),
                 )
-                .child(div().flex_1().min_w(px(8.)))
+                .child(
+                    div()
+                        .relative()
+                        .flex_1()
+                        .min_w(px(super::where_fit::SPACER_MIN))
+                        .when(fits, |spacer| {
+                            spacer.child(self.composer.state(cx).where_fit.clone().measure_spare(cx))
+                        }),
+                )
                 .child(
                     h_flex()
                         .debug_selector(|| "composer-strip-who".into())
@@ -2291,15 +1510,6 @@ mod activity_tests {
                 );
             }
         }
-    }
-}
-
-/// Cmd+Enter: the keys that send a Code session's message into its running turn (and a chat's next message now).
-pub(super) fn queue_keys() -> &'static str {
-    if cfg!(target_os = "macos") {
-        "⌘↩"
-    } else {
-        "Ctrl+Enter"
     }
 }
 

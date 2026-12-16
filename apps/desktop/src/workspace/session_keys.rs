@@ -11,6 +11,7 @@
 
 use crate::workspace::overlay::{Overlay, OverlaySlot};
 use gpui_kit::*;
+use nexus_desktop_code_view::nav::NavView as _;
 use nexus_workbench::api::UpdateArgs;
 use nexus_workbench::cycle;
 use nexus_workbench::event::{Effort, SessionAgent};
@@ -542,6 +543,7 @@ pub(super) mod tests {
             source: None,
             crew: Default::default(),
             start_choices: Vec::new(),
+            action_requests: Vec::new(),
             id: id.into(),
             title: id.into(),
             status: crate::code::Status::Idle,

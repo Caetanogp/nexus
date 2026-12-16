@@ -28,6 +28,12 @@ pub trait Store: Send + Sync {
     /// The secret, or `Ok(None)` when there is no item. Preserve the platform error so callers can tell why a read failed.
     fn read(&self, service: &str, account: &str) -> Result<Option<String>, keyring::Error>;
     fn write(&self, service: &str, account: &str, secret: &str) -> Result<(), String>;
+    /// [`Store::write`] with the platform error kept, so a caller can tell a store the person left locked from one
+    /// that is not there. By default [`Store::write`]'s text, as a platform failure.
+    fn write_kept(&self, service: &str, account: &str, secret: &str) -> Result<(), keyring::Error> {
+        self.write(service, account, secret)
+            .map_err(|error| keyring::Error::PlatformFailure(error.into()))
+    }
     /// Delete the item. An item that is not there is fine.
     fn delete(&self, service: &str, account: &str) -> Result<(), String>;
 }
@@ -48,6 +54,10 @@ impl Store for OsStore {
         keyring::Entry::new(service, account)
             .and_then(|entry| entry.set_password(secret))
             .map_err(|error| error.to_string())
+    }
+
+    fn write_kept(&self, service: &str, account: &str, secret: &str) -> Result<(), keyring::Error> {
+        keyring::Entry::new(service, account).and_then(|entry| entry.set_password(secret))
     }
 
     fn delete(&self, service: &str, account: &str) -> Result<(), String> {

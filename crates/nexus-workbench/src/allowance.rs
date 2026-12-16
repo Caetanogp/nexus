@@ -33,6 +33,9 @@ impl Source {
 /// Who pays, from the session's requested route and, once its agent runs, the route it reported. None: nothing to
 /// show, as for an API key, which has no plan allowance.
 pub fn source(agent: SessionAgent, via: Via, connection: Option<&SessionConnection>) -> Option<Source> {
+    if agent == SessionAgent::Acp {
+        return None;
+    }
     if connection.and_then(|connection| connection.via).unwrap_or(via) == Via::Nexus {
         return Some(Source::Nexus);
     }
@@ -321,6 +324,7 @@ mod tests {
             ],
             resets: None,
             error: None,
+            no_reading: None,
             google_cloud: false,
             unavailable: false,
             source: crate::plans::PlanSource::Live,

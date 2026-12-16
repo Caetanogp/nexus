@@ -62,11 +62,12 @@ const COLUMNS: &str = "s.thread_id, s.scope, s.owner, s.sync_id, s.confirmed, s.
 /// every upload of an agent that does not sync ([`crate::session_sync::syncs`]), so such a binding retries forever
 /// and confirms nothing. Each one with nothing confirmed becomes a deletion, as in [`Store::delete_thread`], which also
 /// removes any content key Gateway holds for it. The session itself stays, on this computer only.
+/// A Gateway that rejects an agent this client supports does not trigger this cleanup.
 pub(super) fn unbind_unsynced_agents(db: &rusqlite::Connection) -> Result<()> {
     let bound: Vec<(String, String)> = {
         let mut statement = db
             .prepare(
-                "select s.thread_id, t.agent from session_sync_threads s join threads t on t.id = s.thread_id
+                "select s.thread_id, t.agent from session_sync_threads s join known_threads t on t.id = s.thread_id
                  where s.confirmed = 0",
             )
             .map_err(sql)?;
@@ -114,22 +115,10 @@ impl Store {
         if !self.persistent() || identity.user.is_empty() || identity.scope.is_empty() {
             return Ok(());
         }
-        let agent: Option<String> = self
-            .db
-            .query_row("select agent from threads where id = ?1", [thread], |row| row.get(0))
-            .optional()
-            .map_err(sql)?;
-        if !agent
-            .as_deref()
-            .and_then(crate::event::SessionAgent::parse)
-            .is_some_and(crate::session_sync::syncs)
-        {
-            return Ok(());
-        }
         self.db
             .execute(
                 "insert into session_sync_threads (thread_id, scope, owner, sync_id)
-             select id, scope, ?2, ?3 from threads where id = ?1 and scope = ?4
+             select id, scope, ?2, ?3 from known_threads where id = ?1 and scope = ?4 and can_sync(agent)
              and not exists (select 1 from events where thread_id = ?1)
              on conflict(thread_id) do nothing",
                 params![thread, identity.user, uuid::Uuid::now_v7().to_string(), identity.scope],
@@ -144,7 +133,7 @@ impl Store {
         let mut statement = self
             .db
             .prepare(
-                "select s.thread_id, s.sync_id, t.archived, s.archived_synced, t.side_chat from session_sync_threads s
+                "select s.thread_id, s.sync_id, t.archived, s.archived_synced, t.side_chat from eligible_bindings s
                  join threads t on t.id = s.thread_id where s.scope = ?1 and s.owner = ?2",
             )
             .map_err(sql)?;
@@ -178,7 +167,7 @@ impl Store {
         let mut statement = self
             .db
             .prepare(&format!(
-                "select * from (select {COLUMNS}, s.last_attempt from session_sync_threads s
+                "select * from (select {COLUMNS}, s.last_attempt from eligible_bindings s
              where s.scope = ?1 and s.owner = ?2 and (exists (select 1 from events e where e.thread_id = s.thread_id and e.seq > s.confirmed)
                or exists (select 1 from session_sync_outbox o where o.thread_id = s.thread_id))
              union all select thread_id, scope, owner, sync_id, 0, null, 1, last_attempt
@@ -198,7 +187,7 @@ impl Store {
         let mut statement = self
             .db
             .prepare(&format!(
-                "select {COLUMNS} from session_sync_threads s
+                "select {COLUMNS} from eligible_bindings s
              where s.scope = ?1 and s.owner = ?2 and s.confirmed > 0 and s.epoch is not null
                and s.last_attempt <= ?3
                and not exists (select 1 from events e where e.thread_id = s.thread_id and e.seq > s.confirmed)
@@ -227,7 +216,7 @@ impl Store {
         let mut statement = self
             .db
             .prepare(&format!(
-                "select {COLUMNS} from session_sync_threads s join threads t on t.id = s.thread_id
+                "select {COLUMNS} from eligible_bindings s join threads t on t.id = s.thread_id
              where s.scope = ?1 and s.owner = ?2 and t.scope = s.scope and s.confirmed > 0 and s.epoch is not null
              order by t.updated_at desc, s.sync_id"
             ))
@@ -268,7 +257,7 @@ impl Store {
     pub(crate) fn sync_target(&self, thread: &str) -> Result<Option<Target>> {
         self.db
             .query_row(
-                &format!("select {COLUMNS} from session_sync_threads s where s.thread_id = ?1"),
+                &format!("select {COLUMNS} from eligible_bindings s where s.thread_id = ?1"),
                 [thread],
                 read_target,
             )
@@ -321,7 +310,7 @@ impl Store {
     ) -> Checked<(PrivateThread, crate::event::SessionAgent, Vec<RawEvent>)> {
         let (title, name, path, agent): (String, String, String, String) = db(self.db.query_row(
             "select t.title, coalesce(p.name, ''), coalesce(p.path, ''), t.agent
-             from threads t left join projects p on p.id = t.project_id where t.id = ?1 and t.scope = ?2",
+             from known_threads t left join projects p on p.id = t.project_id where t.id = ?1 and t.scope = ?2",
             params![target.local, target.identity.scope],
             |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
         ))?;

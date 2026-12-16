@@ -498,6 +498,10 @@ pub enum Message {
         /// Up to three quick replies, as the API sent them. Read them with `agent_thread::answer_suggestions`.
         #[serde(default)]
         suggestions: Value,
+        /// Texts the agent prepared for the person to send from Messages, as the API sent them. Read them with
+        /// `agent_texts::answer_texts`. Only the Mac asks for them.
+        #[serde(default)]
+        texts: Value,
         /// The notes Nexus learned from this conversation since its last answer, as the API sent them. Read them with
         /// `agent_remembered::remembered_notes`.
         #[serde(default)]
@@ -655,6 +659,7 @@ impl Turn {
             connect: Value::Null,
             sessions: Value::Null,
             suggestions: Value::Null,
+            texts: Value::Null,
             remembered: Value::Null,
         }
     }

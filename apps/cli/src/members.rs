@@ -13,6 +13,10 @@ use crate::client::enc;
 use crate::error::{CliError, Error, Result, usage};
 use crate::json::{a, js_string, n, s, t};
 use crate::style::{Style, ago, capitalize, col, list, pad_end, rows_of, usd};
+use nexus_client::invite_seats;
+
+#[path = "members_seats.rs"]
+mod seats;
 
 pub fn members_help(style: &Style) -> Vec<String> {
     let mut lines = vec![
@@ -164,7 +168,14 @@ pub fn members_command(args: &[String], cmd: &Cmd) -> Result<i32> {
                 },
                 if role == "admin" { " --role admin" } else { "" }
             );
-            let result = send_invitations(cmd, request, cmd.has("dry-run"), cmd.has("yes"), &retry)?;
+            let result = send_invitations(
+                cmd,
+                request,
+                cmd.has("dry-run"),
+                cmd.has("yes"),
+                cmd.has("add-seats"),
+                &retry,
+            )?;
             if cmd.json {
                 return Ok(cmd.print(&result));
             }
@@ -229,10 +240,13 @@ pub fn members_command(args: &[String], cmd: &Cmd) -> Result<i32> {
                     Some("Run `nexus members removed` to see who can be recovered."),
                 );
             };
-            let result = cmd.core.post(
-                &format!("/v1/orgs/members/{}/recover", enc(user_id)),
-                json!({ "dryRun": cmd.has("dry-run") }),
-            )?;
+            let result = cmd
+                .core
+                .post(
+                    &format!("/v1/orgs/members/{}/recover", enc(user_id)),
+                    json!({ "dryRun": cmd.has("dry-run") }),
+                )
+                .map_err(join_refused)?;
             if cmd.json {
                 return Ok(cmd.print(&result));
             }
@@ -393,6 +407,14 @@ fn removal_refused(error: Error) -> Error {
     CliError::hint(capitalize(&core.message), hint).into()
 }
 
+/// A join (here, a recovery) refused because the organization has no free seat.
+fn join_refused(error: Error) -> Error {
+    match &error {
+        Error::Core(core) if invite_seats::shortfall(core).is_some() => CliError::new(invite_seats::JOIN_FULL).into(),
+        _ => error,
+    }
+}
+
 fn with(request: &Value, entries: &[(&str, Value)]) -> Value {
     let mut value = request.clone();
     if let Value::Object(map) = &mut value {
@@ -404,8 +426,16 @@ fn with(request: &Value, entries: &[(&str, Value)]) -> Value {
 }
 
 /// Check, then send: a dry run first; with `dry_run` that is all. More than one email needs `yes`; the send names the
-/// count the check found, so Gateway refuses if anything changed in between.
-pub fn send_invitations(cmd: &Cmd, request: Value, dry_run: bool, yes: bool, retry: &str) -> Result<Value> {
+/// count the check found, so Gateway refuses if anything changed in between. When the invitations need more seats than
+/// are free, the send buys them only once the person agrees (`add_seats` is `--add-seats`).
+pub fn send_invitations(
+    cmd: &Cmd,
+    request: Value,
+    dry_run: bool,
+    yes: bool,
+    add_seats: bool,
+    retry: &str,
+) -> Result<Value> {
     let check = invitation_call(cmd, with(&request, &[("dryRun", json!(true))]))?;
     let to_send = n(&check, "toSend");
     if dry_run || to_send == 0.0 {
@@ -419,21 +449,66 @@ pub fn send_invitations(cmd: &Cmd, request: Value, dry_run: bool, yes: bool, ret
             )),
         );
     }
-    invitation_call(
-        cmd,
-        with(
-            &request,
-            &[
-                ("dryRun", json!(false)),
-                ("expect", check.get("toSend").cloned().unwrap_or(json!(0))),
-            ],
-        ),
-    )
+    let emails = invite_seats::would_invite(&check);
+    let send = with(
+        &request,
+        &[
+            ("dryRun", json!(false)),
+            ("expect", check.get("toSend").cloned().unwrap_or(json!(0))),
+        ],
+    );
+    let need = invite_seats::dry_run_seats(&check).filter(|need| need.needed > 0);
+    if let Some(need) = &need {
+        seats::confirm(cmd, need, &emails, add_seats)?;
+    }
+    let buy = need.is_some();
+    let answer = match invitation_call(cmd, with_seats(&send, buy)) {
+        // A seat went between the check and the send: the same question, then one more try. The refusal has no
+        // prices, so a fresh dry run gives them; if it fails, the question says the amount is prorated.
+        Err(Error::Core(error)) if !buy && invite_seats::shortfall(&error).is_some() => {
+            let fresh = invitation_call(cmd, with(&request, &[("dryRun", json!(true))]))
+                .ok()
+                .and_then(|check| invite_seats::dry_run_seats(&check))
+                .filter(|need| need.needed > 0);
+            let need = fresh.or_else(|| invite_seats::shortfall(&error)).unwrap_or_default();
+            seats::confirm(cmd, &need, &emails, add_seats)?;
+            invitation_call(cmd, with_seats(&send, true))
+        }
+        answer => answer,
+    };
+    answer.map_err(|error| no_seat_refused(cmd, error))
+}
+
+/// A send still refused for want of a seat, said as who can add seats.
+fn no_seat_refused(cmd: &Cmd, error: Error) -> Error {
+    let Error::Core(core) = &error else {
+        return error;
+    };
+    let Some(need) = invite_seats::shortfall(core) else {
+        return error;
+    };
+    let why = match seats::step(cmd, &need) {
+        invite_seats::Step::Blocked(why) => why,
+        _ => invite_seats::ASK_OWNER,
+    };
+    CliError::hint(why, "No invitations were sent.").into()
+}
+
+/// `request` with `addSeats` when the person agreed to buy seats.
+fn with_seats(request: &Value, buy: bool) -> Value {
+    if buy {
+        with(request, &[("addSeats", json!(true))])
+    } else {
+        request.clone()
+    }
 }
 
 fn invitation_call(cmd: &Cmd, request: Value) -> Result<Value> {
     match cmd.core.post("/v1/orgs/invitations", request) {
         Ok(value) => Ok(value),
+        Err(Error::Core(error)) if error.code.as_deref() == Some(invite_seats::SEATS_NEED_BILLING) => {
+            Err(CliError::hint(invite_seats::ASK_OWNER, "No invitations were sent.").into())
+        }
         Err(Error::Core(error)) if error.status == 501 => Err(CliError::hint(
             capitalize(&error.message),
             "Or ask whoever runs Nexus Gateway to configure its sign-in provider.",
@@ -505,6 +580,10 @@ pub fn invitation_lines(style: &Style, result: &Value) -> Vec<String> {
         )
     };
     let mut lines = vec![head];
+    let added = invite_seats::seats_added(result);
+    if added > 0 {
+        lines.push(format!("Added {} to the plan.", invite_seats::seats(added)));
+    }
     let results = a(result, "results");
     if !results.is_empty() {
         lines.push(String::new());

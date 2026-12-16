@@ -35,12 +35,8 @@ impl Workspace {
                         this.open_code(&source, window, cx);
                     }
                     Err(error) => {
-                        this.composer.set_note(
-                            Some(
-                                tr("Couldn't send back to source: {error}")
-                                    .replace("{error}", &error.to_string())
-                                    .into(),
-                            ),
+                        this.composer.pass_note(
+                            tr("Couldn't send back to source: {error}").replace("{error}", &error.to_string()),
                             cx,
                         );
                     }

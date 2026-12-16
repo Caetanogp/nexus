@@ -36,6 +36,7 @@ fn entries_follow_scope_and_fit_the_prompt_budget() {
         repository: Some(a.clone()),
         source: Source::Person,
         sharing: Sharing::Shared,
+        copy: false,
     };
     let listed = session.call("recall", &serde_json::json!({})).unwrap();
     let rows = listed.as_array().unwrap();
@@ -135,7 +136,7 @@ fn startup_byte_limit_counts_rows_cut_after_escaping() {
         (Some(guidance.as_str()), "Use `recall` with a query"),
         (None, "Run `nexus memory list`"),
     ] {
-        let prompt = render_instructions(&entries, guidance, STARTUP_LIMIT);
+        let prompt = render_instructions(&entries, guidance, STARTUP_LIMIT, guidance.map(|_| "recall"));
         let shown = prompt.lines().filter(|line| line.starts_with("- ")).count();
         assert!(prompt.len() <= STARTUP_LIMIT);
         assert!((1..entries.len()).contains(&shown));
@@ -168,7 +169,7 @@ fn full_width_repository_rows_fit_the_default_startup_limit() {
     let codex = tools::launch_guidance("nexus", false);
     let claude = tools::launch_guidance("nexus", true);
     for (guidance, expected_rows) in [(None, 94), (Some(codex.as_str()), 87), (Some(claude.as_str()), 85)] {
-        let prompt = render_instructions(&entries, guidance, STARTUP_LIMIT);
+        let prompt = render_instructions(&entries, guidance, STARTUP_LIMIT, guidance.map(|_| "recall"));
         let rows: Vec<_> = prompt.lines().filter(|line| line.starts_with("- ")).collect();
         assert_eq!(rows.len(), expected_rows);
         assert!(rows[0].starts_with(&format!("- {} [repo] {}", entries.last().unwrap().id, name.trim_end())));
@@ -180,7 +181,7 @@ fn full_width_repository_rows_fit_the_default_startup_limit() {
 #[test]
 fn startup_limit_includes_custom_guidance_and_preserves_the_notes_block() {
     let guidance = "界".repeat(STARTUP_LIMIT);
-    let prompt = render_instructions(&[], Some(&guidance), STARTUP_LIMIT);
+    let prompt = render_instructions(&[], Some(&guidance), STARTUP_LIMIT, Some("recall"));
     assert!(prompt.len() <= STARTUP_LIMIT);
     assert!(prompt.contains(OPEN_NOTES));
     assert!(prompt.ends_with("</nexus-shared-memory>\n"));
@@ -332,6 +333,7 @@ fn tools_remember_recall_and_forget_a_session_fact() {
             session: "example-session".into(),
         },
         sharing: Sharing::Shared,
+        copy: false,
     };
     let empty = serde_json::json!({});
     let refusal = session
@@ -416,6 +418,7 @@ fn recall_query_returns_full_notes_then_summaries_in_newest_order() {
         repository: Some(repository),
         source: Source::Person,
         sharing: Sharing::Shared,
+        copy: false,
     };
     let result = session
         .call("recall", &serde_json::json!({"query": "deployment"}))

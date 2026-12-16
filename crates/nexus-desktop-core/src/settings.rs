@@ -85,6 +85,11 @@ pub struct Settings {
     /// Whether OpenCode may run the built-in Nexus server's read-only tools without asking.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub opencode_allow_mcp_reads: Option<bool>,
+    /// Settings › Cloud's switch: whether this computer copies the person's own agent instructions and skills
+    /// (`~/.claude/CLAUDE.md`, `~/.claude/skills`, Codex's) to their cloud machines on every connect. Default true
+    /// ([`Settings::cloud_personal_files_on`]). Off, the next connect removes the copy.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cloud_personal_files: Option<bool>,
     /// Whether Code sessions show a system notification when they finish or need the person. Default true.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session_notifications: Option<bool>,
@@ -215,7 +220,7 @@ pub struct Settings {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cross_project_subsessions: Option<bool>,
     /// The person's per-agent switches in Settings › Subsessions, by agent id (`antigravity`): whether an agent may
-    /// start sessions of it. An agent not here keeps its default ([`SubsessionAgents::default`]: all but Antigravity).
+    /// start sessions of it. An absent agent keeps its [`SubsessionAgents::default`] value.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub subsession_agents: BTreeMap<String, bool>,
     /// The Gateways signed in to before, other than the current one (`gateway_url`, whose organization and kind are
@@ -403,6 +408,11 @@ impl Settings {
     /// Antigravity's Sandbox switch: off unless the person turned it on.
     pub fn antigravity_sandboxed(&self) -> bool {
         self.antigravity_sandbox.unwrap_or(false)
+    }
+
+    /// Settings › Cloud's copy of the person's own instructions and skills: on unless the person turned it off.
+    pub fn cloud_personal_files_on(&self) -> bool {
+        self.cloud_personal_files.unwrap_or(true)
     }
 
     pub fn opencode_allows_mcp_reads(&self) -> bool {
@@ -606,6 +616,11 @@ pub struct CloudSetting {
     /// The machine provider, as Gateway names it.
     pub provider: String,
     pub size: String,
+    /// Its virtual CPUs and memory, as Gateway lists them (`vcpu`, `memoryGB`). None when Gateway does not say.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vcpu: Option<u32>,
+    #[serde(default, rename = "memoryGB", skip_serializing_if = "Option::is_none")]
+    pub memory_gb: Option<u32>,
     /// The app's SSH key for the machine (`<app data>/cloud/<machine id>/id_ed25519`).
     pub key: PathBuf,
     /// The app's known_hosts for it, rewritten on every connect.
@@ -624,6 +639,11 @@ pub struct CloudSetting {
     /// that project before the machine is read. None on another device, and on a machine made before this field.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub repo: Option<String>,
+    /// The session on its machine (`t_…`), once this device's start learned it. Gateway names it in its sessions, not
+    /// in its machine list, so it is kept here: a session opened by its thread id is found while the machine sleeps,
+    /// before its threads are read. None on another device, and on a machine made before this field.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thread_id: Option<String>,
     /// While queued: when Nexus expects room for it (unix ms).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub queued_until: Option<i64>,
@@ -636,6 +656,23 @@ pub struct CloudSetting {
     /// When it was created (unix ms).
     #[serde(default)]
     pub created_at: i64,
+    /// The extra Claude accounts (`CloudClaudeAccount::id`) this device put on it. One that is no longer saved here is
+    /// removed from the machine on its next connect.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub claude_accounts: Vec<String>,
+}
+
+/// One more Claude account for cloud sessions, beside the one every machine gets. No secret: its setup token is in the
+/// keychain.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CloudClaudeAccount {
+    /// `c_<digits>`: a token account's id (`nexus_workbench::accounts::token_id`).
+    pub id: String,
+    /// The person's name for it.
+    pub label: String,
+    pub hint: String,
+    pub saved_at: i64,
 }
 
 /// `settings.json`'s `cloud`: when the Claude token was saved, and its hint.
@@ -650,6 +687,9 @@ pub struct CloudAccountSetting {
     /// this, a device with no token leaves the one another device wrote.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub claude_cleared: bool,
+    /// The Claude accounts a cloud session can fork onto or switch to, beside the one above.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub claude_accounts: Vec<CloudClaudeAccount>,
     /// The GitHub login the saved token belongs to, and when it was saved.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub github_user: Option<String>,
@@ -675,6 +715,10 @@ pub struct AutoWake {
     /// The pull request the agent named, by URL or number; None: its branch's.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub target: Option<String>,
+    /// The pull requests the agent took off the session (`detach_pull_requests`), by URL: the watch neither reads them
+    /// nor saves them again when it finds one on the session's branch. Attaching one again takes it off this list.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub detached: Vec<String>,
 }
 
 /// `orchestration` with a value that does not read (a wrong type, a negative number) is no block, so no limit, rather
@@ -836,12 +880,10 @@ fn read_watch_notice_limit<'de, D: serde::Deserializer<'de>>(deserializer: D) ->
 }
 
 impl Settings {
-    /// The limits Nexus enforces: none unless the person turned limits on ([`OrchestrationLimits::limits`]).
+    /// The limits Nexus enforces: the loop guard only ([`Limits::loop_guard`], #1516). Limits saved by an older app
+    /// are read and ignored.
     pub fn linked_limits(&self) -> Limits {
-        self.orchestration
-            .as_ref()
-            .map(OrchestrationLimits::limits)
-            .unwrap_or_default()
+        Limits::loop_guard()
     }
 
     /// Subsessions for new sessions: on unless the person turned them off.
@@ -933,19 +975,41 @@ pub fn path(config_dir: &Path) -> PathBuf {
 /// The saved settings. A Gateway saved on a retired host (`nexus_client::config::moved_gateway`) moves to
 /// production's, and the file is saved with it (best effort).
 pub fn load(path: &Path) -> Settings {
-    let mut settings: Settings = std::fs::read_to_string(path)
-        .ok()
-        .and_then(|text| serde_json::from_str(&text).ok())
-        .unwrap_or_default();
+    let mut settings = read_settings(path).unwrap_or_default();
+    if migrate_gateway(&mut settings) {
+        let _ = save(path, &settings);
+    }
+    settings
+}
+
+/// Read settings under the caller's write lock. Only the final save persists migrations.
+pub fn read_for_update(path: &Path) -> Result<Settings, &'static str> {
+    let mut settings = read_settings(path)?;
+    migrate_gateway(&mut settings);
+    Ok(settings)
+}
+
+fn read_settings(path: &Path) -> Result<Settings, &'static str> {
+    match std::fs::read_to_string(path) {
+        Ok(text) => {
+            serde_json::from_str(&text).map_err(|_| "The settings file is invalid. Repair it before saving changes.")
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Settings::default()),
+        Err(_) => Err("Nexus could not read the settings file. Check file access and try again."),
+    }
+}
+
+fn migrate_gateway(settings: &mut Settings) -> bool {
     if let Some(moved) = settings
         .gateway_url
         .as_deref()
         .and_then(nexus_client::config::moved_gateway)
     {
         settings.gateway_url = Some(moved.to_string());
-        let _ = save(path, &settings);
+        true
+    } else {
+        false
     }
-    settings
 }
 
 /// Saves `settings` to `path`, only its owner may read it (0600). The new text replaces the file in one rename, so a
@@ -1081,6 +1145,19 @@ mod tests {
         assert!(on.archives_merged());
     }
 
+    /// The cloud copy of the person's files is on by default, and a file without the switch writes nothing for it.
+    #[test]
+    fn cloud_personal_files_are_on_unless_turned_off() {
+        let empty: Settings = serde_json::from_str("{}").expect("empty settings read");
+        assert!(empty.cloud_personal_files_on());
+        assert_eq!(
+            serde_json::to_value(&empty).expect("the settings serialize"),
+            serde_json::json!({})
+        );
+        let off: Settings = serde_json::from_str(r#"{"cloudPersonalFiles":false}"#).expect("the setting reads");
+        assert!(!off.cloud_personal_files_on());
+    }
+
     /// The Sandbox switch is off by default, and a file written before it existed reads with it off.
     #[test]
     fn antigravity_sandbox_is_off_unless_turned_on() {
@@ -1212,62 +1289,24 @@ mod tests {
         );
     }
 
-    /// Limits are off unless turned on; a file written before the switch is on only when it sets a limit. While on,
-    /// each limit left out or null is no limit, and a set one is kept as set, with no ceiling. Every form survives a save and a load.
+    /// Only the loop guard applies (#1516). Limits an older app saved, on or off, with a spend cap or without, still
+    /// read, survive a save, and change nothing.
     #[test]
-    fn limits_are_off_unless_turned_on_and_each_is_optional_with_no_ceiling() {
-        let none = Limits::default();
-        for (text, expected) in [
-            ("{}", none),
-            (r#"{"orchestration": {}}"#, none),
-            (r#"{"orchestration": {"maxStarts": null}}"#, none),
-            (
-                r#"{"orchestration": {"maxDepth": 2, "maxStarts": 4}}"#,
-                Limits {
-                    max_depth: Some(2),
-                    max_starts: Some(4),
-                    ..none
-                },
-            ),
-            (
-                r#"{"orchestration": {"limitsOn": false, "maxStarts": 4, "crewSpendUsd": 20}}"#,
-                none,
-            ),
-            (r#"{"orchestration": {"limitsOn": true}}"#, none),
-            (
-                r#"{"orchestration": {"limitsOn": true, "maxStarts": null, "maxAutoTurns": 12}}"#,
-                Limits {
-                    max_auto_turns: Some(12),
-                    ..none
-                },
-            ),
-            (
-                r#"{"orchestration": {"limitsOn": true, "maxDepth": 9, "maxLiveChildren": 500, "maxStarts": 4000,
-                    "crewSpendUsd": 5000}}"#,
-                Limits {
-                    max_depth: Some(9),
-                    max_live_children: Some(500),
-                    max_starts: Some(4000),
-                    crew_spend_usd: Some(5000.0),
-                    ..none
-                },
-            ),
+    fn saved_limits_are_read_and_only_the_loop_guard_applies() {
+        for text in [
+            "{}",
+            r#"{"orchestration": {}}"#,
+            r#"{"orchestration": {"maxDepth": 2, "maxStarts": 4}}"#,
+            r#"{"orchestration": {"limitsOn": false, "maxStarts": 4, "crewSpendUsd": 20}}"#,
+            r#"{"orchestration": {"limitsOn": true, "maxAutoTurns": 12, "crewSpendUsd": 0}}"#,
         ] {
             let settings: Settings = serde_json::from_str(text).unwrap_or_else(|e| panic!("{text}: {e}"));
-            assert_eq!(settings.linked_limits(), expected, "{text}");
-            assert_eq!(settings.subsessions().limits, expected, "{text}");
+            assert_eq!(settings.linked_limits(), Limits::loop_guard(), "{text}");
+            assert_eq!(settings.subsessions().limits, Limits::loop_guard(), "{text}");
             let saved = serde_json::to_string(&settings).expect("save");
             let again: Settings = serde_json::from_str(&saved).expect("load");
             assert_eq!(again, settings, "{text} round-trips");
-            assert_eq!(again.linked_limits(), expected, "{text} after a save");
         }
-        let off_with_values: Settings =
-            serde_json::from_str(r#"{"orchestration": {"limitsOn": false, "maxStarts": 4}}"#).expect("json");
-        assert_eq!(
-            serde_json::to_value(&off_with_values).expect("json"),
-            serde_json::json!({ "orchestration": { "limitsOn": false, "maxStarts": 4 } }),
-            "limits turned off are written off, so they do not read as an old file's caps"
-        );
     }
 
     /// "Enable cross-agent subsessions" is on in a file written before it, and turned off it reaches the engine. The
@@ -1378,29 +1417,30 @@ mod tests {
         }
     }
 
-    /// A file written before the per-agent switches keeps Antigravity off for subsessions. Only a switch the person
-    /// changed is written, it reaches the engine, and an agent id this build does not know is kept but ignored.
     #[test]
-    fn subsession_agents_keep_antigravity_off_until_turned_on() {
+    fn subsession_agents_use_defaults_and_keep_explicit_switches() {
         let older: Settings =
             serde_json::from_str(r#"{"subsessions":true}"#).expect("a file without the switches reads");
         assert_eq!(older.subsessions().agents, SubsessionAgents::default());
-        assert!(!older.subsessions().agents.allows(SessionAgent::Antigravity));
-        let mut set = Settings::default();
-        set.set_subsession_agent(SessionAgent::Antigravity, true);
-        set.set_subsession_agent(SessionAgent::Codex, false);
-        let saved = serde_json::to_value(&set).expect("the settings serialize");
-        assert_eq!(
-            saved,
-            serde_json::json!({ "subsessionAgents": { "antigravity": true, "codex": false } })
-        );
-        let mut again: Settings = serde_json::from_value(saved).expect("the setting reads");
-        assert_eq!(again, set, "it round-trips");
-        let agents = again.subsessions().agents;
-        assert!(agents.allows(SessionAgent::Antigravity) && agents.allows(SessionAgent::Claude));
-        assert!(!agents.allows(SessionAgent::Codex));
-        again.subsession_agents.insert("gemini".into(), false);
-        assert_eq!(again.subsessions().agents, agents, "an unknown agent changes nothing");
+        assert!(older.subsessions().agents.allows(SessionAgent::Antigravity));
+        for on in [false, true] {
+            let mut set = Settings::default();
+            set.set_subsession_agent(SessionAgent::Antigravity, on);
+            set.set_subsession_agent(SessionAgent::Codex, false);
+            let saved = serde_json::to_value(&set).expect("the settings serialize");
+            assert_eq!(
+                saved,
+                serde_json::json!({ "subsessionAgents": { "antigravity": on, "codex": false } })
+            );
+            let mut again: Settings = serde_json::from_value(saved).expect("the setting reads");
+            assert_eq!(again, set, "it round-trips");
+            let agents = again.subsessions().agents;
+            assert_eq!(agents.allows(SessionAgent::Antigravity), on);
+            assert!(agents.allows(SessionAgent::Claude));
+            assert!(!agents.allows(SessionAgent::Codex));
+            again.subsession_agents.insert("gemini".into(), false);
+            assert_eq!(again.subsessions().agents, agents, "an unknown agent changes nothing");
+        }
     }
 
     #[test]
@@ -1483,53 +1523,6 @@ mod tests {
             serde_json::to_value(&off).expect("the settings serialize"),
             serde_json::json!({ "subsessions": false })
         );
-    }
-
-    /// A file written before `limitsOn`, with a spend cap and other numbers in it, keeps enforcing them after the
-    /// upgrade, and still does after a save. Turned off, the values stay in the file, dormant, and stay off.
-    #[test]
-    fn an_old_file_with_a_cap_and_no_limits_on_still_enforces_it() {
-        let old = r#"{"org": "acme", "orchestration": {"maxDepth": 1, "maxStarts": 8, "crewSpendUsd": 20}}"#;
-        let caps = Limits {
-            max_depth: Some(1),
-            max_starts: Some(8),
-            crew_spend_usd: Some(20.0),
-            ..Limits::default()
-        };
-        let settings: Settings = serde_json::from_str(old).expect("an old file reads");
-        assert_eq!(settings.linked_limits(), caps);
-        assert_eq!(settings.subsessions().limits, caps);
-        let saved: Settings = serde_json::from_str(&serde_json::to_string(&settings).expect("save")).expect("load");
-        assert_eq!(saved, settings, "the caps survive a save");
-        let mut off = saved;
-        off.orchestration.as_mut().expect("the block").limits_on = false;
-        let off: Settings = serde_json::from_str(&serde_json::to_string(&off).expect("save")).expect("load");
-        assert_eq!(off.linked_limits(), Limits::default(), "turned off stays off");
-        assert_eq!(off.orchestration.expect("the block").crew_spend_usd, Some(20.0));
-    }
-
-    #[test]
-    fn crew_spend_cap_round_trips_off_zero_and_positive_amounts() {
-        for (fields, expected) in [
-            (r#"{"limitsOn":true}"#, None),
-            (r#"{"limitsOn":true,"crewSpendUsd":null}"#, None),
-            (r#"{"limitsOn":true,"crewSpendUsd":0}"#, Some(0.0)),
-            (r#"{"limitsOn":true,"crewSpendUsd":20.4}"#, Some(20.4)),
-            (r#"{"crewSpendUsd":20.4}"#, Some(20.4)),
-            (r#"{"crewSpendUsd":null}"#, None),
-            (r#"{"limitsOn":false,"crewSpendUsd":20.4}"#, None),
-        ] {
-            let json = format!(r#"{{"orchestration":{fields}}}"#);
-            let settings: Settings = serde_json::from_str(&json).expect("read crew spend settings");
-            let saved = serde_json::to_string(&settings).expect("save crew spend settings");
-            assert_eq!(
-                serde_json::from_str::<Settings>(&saved)
-                    .expect("reload crew spend settings")
-                    .linked_limits()
-                    .crew_spend_usd,
-                expected
-            );
-        }
     }
 
     #[test]

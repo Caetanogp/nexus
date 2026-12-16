@@ -42,6 +42,10 @@ impl Workspace {
         if !matches!(self.view, View::Code(_) | View::NewCode) || !self.navigation_allowed() {
             return false;
         }
+        // A rewrite of a queued message is saved, not sent into the turn (`queued_edit.rs`).
+        if self.save_queued_edit(window, cx) {
+            return true;
+        }
         self.sync_draft(window, cx);
         let typed = !self.composer.text.read(cx).value().trim().is_empty()
             || !self.draft.is_empty()

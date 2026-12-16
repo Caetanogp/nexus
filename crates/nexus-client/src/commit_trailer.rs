@@ -171,6 +171,12 @@ enum Access {
 /// `git config`, on the global config that `env` names and no other.
 fn global_config(env: &HashMap<String, String>, access: Access) -> Command {
     let mut git = Command::new("git");
+    if access == Access::Read {
+        use nexus_credentials::loopback_grant::{APP_ENV, BROWSER_ENV, LAUNCH_ENV};
+        for name in [APP_ENV, BROWSER_ENV, LAUNCH_ENV] {
+            git.env_remove(name);
+        }
+    }
     for name in GLOBAL_CONFIG {
         match env.get(name) {
             Some(value) => git.env(name, value),
@@ -198,6 +204,18 @@ fn global_config(env: &HashMap<String, String>, access: Access) -> Command {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn git_probe_drops_inherited_mcp_grants() {
+        use nexus_credentials::loopback_grant::{APP_ENV, BROWSER_ENV, LAUNCH_ENV};
+        let git = global_config(&HashMap::new(), Access::Read);
+        for name in [APP_ENV, BROWSER_ENV, LAUNCH_ENV] {
+            assert!(
+                git.get_envs().any(|(key, value)| key == name && value.is_none()),
+                "{name}"
+            );
+        }
+    }
 
     #[test]
     fn the_hook_travels_quoted_without_escaping() {

@@ -366,15 +366,21 @@ impl Workspace {
         let super::View::Code(view) = &self.view else {
             return;
         };
-        // A server's images are read from it, as the transcript's cards read them; its videos are not on this
-        // computer and say so. None for a server that does not show media.
+        // A server's or cloud machine's images are read from it, as the transcript's cards read them; its videos are
+        // copied here for the player. None for a host that does not show media.
         let Some(source) = self.media_source(&view.id) else {
             return;
         };
+        // A machine's video card has no file here yet: it is copied now.
         let read = view
             .media
             .get(path)
-            .filter(|media| !matches!(media, crate::code_media::Media::Loading))
+            .filter(|media| {
+                !matches!(
+                    media,
+                    crate::code_media::Media::Loading | crate::code_media::Media::Video { file: None, .. }
+                )
+            })
             .cloned();
         let siblings = artifact_media::media_paths(&self.session_artifacts(cx));
         self.keep_shown_page(cx);
@@ -384,7 +390,7 @@ impl Workspace {
         match read {
             Some(media) => self.artifact_media_read(&path, media, window, cx),
             None => {
-                let load = cx.background_executor().spawn(crate::code_media::load(
+                let load = cx.background_executor().spawn(crate::code_media::load_to_open(
                     source,
                     path.clone(),
                     artifact_media::kind_of(&path),
@@ -1268,14 +1274,20 @@ impl Workspace {
             return Vec::new();
         };
         let rail = rail.read(cx);
-        let mut scripts = vec![page_canvas::comment_mode(panel.comment_mode && rail.available())];
-        scripts.extend(rail.page_scripts());
+        let mode = panel.comment_mode && rail.available();
+        let mut scripts = vec![page_canvas::comment_mode(mode)];
+        scripts.extend(rail.page_scripts(mode));
         scripts
     }
 
     /// A message about comments from the open page: a pin placed or dropped on a canvas, a thread's pin or passage
     /// clicked, or a doc's selection.
     fn page_comment_message(&mut self, message: Message, window: &mut Window, cx: &mut Context<Self>) {
+        // A design's own Comment tool (C) places a pin with the mode off: the person is commenting, so the mode comes
+        // on and the pins show.
+        if matches!(message, Message::Pin { .. }) && self.page.as_ref().is_some_and(|panel| !panel.comment_mode) {
+            self.toggle_page_comment_mode(cx);
+        }
         let Some(panel) = &mut self.page else { return };
         let Some(rail) = panel.comments.as_ref().map(|(rail, _)| rail.clone()) else {
             return;

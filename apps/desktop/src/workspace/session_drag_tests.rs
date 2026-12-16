@@ -97,7 +97,7 @@ fn a_session_dragged_below_another_lands_there_and_keeps_its_place(cx: &mut Test
     workspace.update_in(cx, |workspace, _, cx| {
         assert!(
             matches!(
-                workspace.sidebar.state(cx).session_drag.phase.over(),
+                workspace.sidebar.state(cx).session_drag.phase().over(),
                 Some((_, Target::Row(spot))) if spot.id == "c" && spot.after
             ),
             "the line shows under c"
@@ -108,7 +108,7 @@ fn a_session_dragged_below_another_lands_there_and_keeps_its_place(cx: &mut Test
     workspace.update_in(cx, |workspace, _, cx| {
         assert_eq!(workspace.groups.groups.session_order("p"), ["b", "c", "a"]);
         assert_eq!(
-            workspace.sidebar.state(cx).session_drag.phase,
+            *workspace.sidebar.state(cx).session_drag.phase(),
             Phase::Idle,
             "the drag is over"
         );
@@ -151,7 +151,7 @@ fn a_session_dropped_among_the_pinned_ones_lands_there_pinned(cx: &mut TestAppCo
             .sidebar
             .state(cx)
             .session_drag
-            .phase
+            .phase()
             .over()
             .map(|(_, target)| target.clone());
         let Some(Target::Row(spot)) = over else {
@@ -163,7 +163,7 @@ fn a_session_dropped_among_the_pinned_ones_lands_there_pinned(cx: &mut TestAppCo
     cx.run_until_parked();
     workspace.update_in(cx, |workspace, _, cx| {
         assert_eq!(workspace.groups.groups.session_order("p"), ["c", "a", "b"]);
-        assert_eq!(workspace.sidebar.state(cx).session_drag.phase, Phase::Idle);
+        assert_eq!(*workspace.sidebar.state(cx).session_drag.phase(), Phase::Idle);
     });
 }
 
@@ -194,7 +194,7 @@ fn a_session_dropped_on_a_section_head_lights_the_whole_section_and_the_pin_stil
                 .sidebar
                 .state(cx)
                 .session_drag
-                .phase
+                .phase()
                 .over()
                 .map(|(_, target)| target.clone()),
             Some(Target::Section(week.clone()))
@@ -257,7 +257,7 @@ fn an_open_settled_group_takes_a_session_dropped_on_its_rows(cx: &mut TestAppCon
                 .sidebar
                 .state(cx)
                 .session_drag
-                .phase
+                .phase()
                 .over()
                 .map(|(_, target)| target),
             Some(&Target::Group(Place::Aside(crate::code::Aside::Settled))),
@@ -309,9 +309,9 @@ fn esc_cancels_a_drag_and_nothing_lands(cx: &mut TestAppContext) {
     let to = point(c.center().x, c.bottom() - px(4.));
     drag(cx, from, to);
     workspace.update_in(cx, |workspace, window, cx| {
-        assert!(workspace.sidebar.state(cx).session_drag.phase.over().is_some());
+        assert!(workspace.sidebar.state(cx).session_drag.phase().over().is_some());
         assert!(workspace.cancel_session_drag(window, cx), "a drag went on");
-        assert_eq!(workspace.sidebar.state(cx).session_drag.phase, Phase::Idle);
+        assert_eq!(*workspace.sidebar.state(cx).session_drag.phase(), Phase::Idle);
         assert!(!cx.has_active_drag(), "GPUI let go of it too");
         assert!(!workspace.cancel_session_drag(window, cx), "nothing left to cancel");
     });
@@ -399,7 +399,7 @@ fn resting_over_snoozed_shows_its_presets_as_targets(cx: &mut TestAppContext) {
                 .sidebar
                 .state(cx)
                 .session_drag
-                .phase
+                .phase()
                 .over()
                 .map(|(_, target)| target),
             Some(&Target::SnoozeUntil(at))
@@ -408,7 +408,7 @@ fn resting_over_snoozed_shows_its_presets_as_targets(cx: &mut TestAppContext) {
     cx.simulate_mouse_up(preset, MouseButton::Left, Modifiers::default());
     cx.run_until_parked();
     workspace.update_in(cx, |workspace, _, cx| {
-        assert_eq!(workspace.sidebar.state(cx).session_drag.phase, Phase::Idle);
+        assert_eq!(*workspace.sidebar.state(cx).session_drag.phase(), Phase::Idle);
         assert!(
             workspace.sidebar.state(cx).session_drag.presets.is_none(),
             "they close when the drag ends"
@@ -443,7 +443,7 @@ fn an_empty_settled_group_opens_as_a_target_only_during_a_drag(cx: &mut TestAppC
                 .sidebar
                 .state(cx)
                 .session_drag
-                .phase
+                .phase()
                 .over()
                 .map(|(_, target)| target),
             Some(&Target::Group(Place::Aside(crate::code::Aside::Settled)))
@@ -452,7 +452,7 @@ fn an_empty_settled_group_opens_as_a_target_only_during_a_drag(cx: &mut TestAppC
     cx.simulate_mouse_up(target, MouseButton::Left, Modifiers::default());
     cx.run_until_parked();
     workspace.update_in(cx, |workspace, _, cx| {
-        assert_eq!(workspace.sidebar.state(cx).session_drag.phase, Phase::Idle);
+        assert_eq!(*workspace.sidebar.state(cx).session_drag.phase(), Phase::Idle);
         assert!(
             workspace.groups.groups.session_order("p").is_empty(),
             "settling moves no session in its project"

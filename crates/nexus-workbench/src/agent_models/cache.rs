@@ -82,6 +82,7 @@ impl Cache {
     }
 
     async fn read(&self, agent: SessionAgent, max_age: Duration) -> Result<Entry> {
+        crate::local_acp::require_builtin(agent)?;
         let machine = self.machine.clone();
         let (mut info, path) = tokio::task::spawn_blocking(move || (machine.agent(agent), machine.tool_path()))
             .await

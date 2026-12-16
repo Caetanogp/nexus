@@ -69,7 +69,7 @@ impl Store {
         let tx = self.db.unchecked_transaction().map_err(sql)?;
         let known: Option<i64> = tx
             .query_row(
-                "select 1 from cli_transcripts where thread_id = ?1",
+                "select 1 from cli_transcripts c join known_threads t on t.id=c.thread_id and t.agent=c.agent and t.scope=c.scope where c.thread_id = ?1",
                 params![thread],
                 |row| row.get(0),
             )
@@ -98,7 +98,8 @@ impl Store {
         let read_to = i64::try_from(read_to).map_err(sql)?;
         let moved = tx
             .execute(
-                "update cli_transcripts set read_to = ?2 where thread_id = ?1 and read_to <= ?2",
+                "update cli_transcripts set read_to = ?2 where thread_id = ?1 and read_to <= ?2
+                 and exists (select 1 from known_threads t where t.id=?1 and t.agent=cli_transcripts.agent and t.scope=cli_transcripts.scope)",
                 params![thread, read_to],
             )
             .map_err(sql)?;
@@ -119,7 +120,7 @@ impl Store {
         let count: i64 = self
             .db
             .query_row(
-                "select count(*) from session_sync_threads s join events e on e.thread_id = s.thread_id
+                "select count(*) from eligible_bindings s join events e on e.thread_id = s.thread_id
                  where s.scope = ?1 and s.owner = ?2 and e.seq > s.confirmed",
                 params![identity.scope, identity.user],
                 |row| row.get(0),

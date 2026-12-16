@@ -23,7 +23,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
-use gpui_kit::{ClipboardEntry, ClipboardItem};
+use gpui_kit::{ClipboardEntry, ClipboardItem, SharedString};
 use nexus_workbench::attachment_upload::{self, Outgoing, UploadRun};
 use nexus_workbench::attachments::{
     CHUNK_BYTES, Chunk, FileInput, MAX_FILE_BYTES, MAX_FILES, MAX_TOTAL_BYTES, Progress,
@@ -63,6 +63,17 @@ const THUMBNAIL_SIDE: u32 = 64;
 pub enum Target {
     Chat,
     Code,
+}
+
+/// What a drop takes, under its label: a chat images and data files; a session any file, within its limits.
+pub fn drop_hint(target: Target) -> SharedString {
+    match target {
+        Target::Chat => nexus_desktop_ui::i18n::tr("Images, CSV, JSON, text and Excel files"),
+        Target::Code => nexus_desktop_ui::i18n::tr("Up to {count} files · {size} each")
+            .replace("{count}", &nexus_workbench::attachments::MAX_FILES.to_string())
+            .replace("{size}", &attachment_size(nexus_workbench::attachments::MAX_FILE_BYTES))
+            .into(),
+    }
 }
 
 /// A file offered to the composer, before it is read.

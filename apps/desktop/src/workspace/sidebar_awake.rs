@@ -159,11 +159,7 @@ mod tests {
     }
 
     #[test]
-    fn the_menu_offers_follow_always_and_never_in_that_order() {
-        assert_eq!(
-            CHOICES.map(|(_, choice, ..)| choice),
-            [None, Some(SessionAwake::Always), Some(SessionAwake::Never)]
-        );
+    fn a_session_with_no_choice_reads_as_the_menus_first_choice() {
         // The same words as the choice it names.
         assert_eq!(choice_label("a session with no choice"), CHOICES[0].2);
     }

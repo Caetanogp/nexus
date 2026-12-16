@@ -1,23 +1,26 @@
 //! Cloud machines through Gateway: Nexus
-//! holds the provider account, so the app never sees a provider key. Every call goes to Gateway's
-//! `/v1/cloud/machines` with the person's Nexus sign-in (`nexus_client::Client`: the token from the keychain, the
-//! organization it belongs to, an `Idempotency-Key` on every write), and Gateway calls boat.
+//! holds the provider account, so the app never sees a provider key. A session's start goes to Gateway's
+//! `/v1/sessions`; a machine's calls go to `/v1/cloud/machines` with the person's Nexus sign-in (`nexus_client::Client`:
+//! the token from the keychain, the organization it belongs to, an `Idempotency-Key` on every write), and Gateway calls
+//! boat.
 //!
 //! [`GatewayCloud`] is `nexus_cloud::Provider` for the cloud link (wake, wait, register this device's SSH key, pin the
-//! host key), plus what only Gateway has: the person's machines ([`GatewayCloud::list`]), and a create for one desktop
-//! session that answers the session's machine at once, or a place in the queue when Nexus has no room yet.
-//! Gateway decides when a machine sleeps, from its host's heartbeat.
+//! host key), plus what only Gateway has: the person's machines ([`GatewayCloud::list`]). Gateway makes a machine only
+//! for a session (`nexus_cloud::desktop::sessions::start`), never on its own. Gateway decides when a machine sleeps,
+//! from its host's heartbeat.
 
 use std::time::Duration;
 
 use crate::{Error, ExecOutput, Machine, Provider, Result, Size, Spec, SshAccess, State};
 use futures::future::BoxFuture;
-use nexus_client::{Client, CoreError, Error as ClientError, Method, Transport};
-use nexus_credentials::person_github::TOKEN_HEADER as GITHUB_TOKEN_HEADER;
+use nexus_client::connectors::{self, Connection, Connections, GithubRepositories};
+use nexus_client::{Client, CoreError, Error as ClientError, Transport};
 use nexus_remote::relay::RelayLink;
+use nexus_workbench::clone::{Source, github_key};
 use serde_json::{Value, json};
 
 use super::history::{HistoryPage, Page};
+use super::{CloudRepo, MACHINE_ONLY_FOR_A_SESSION};
 
 /// Gateway's machine (`{id, name, sessionId, title, provider, size, state, error, createdAt, sleepingSince, queuedUntil,
 /// stopReason, hostOnline}`).
@@ -25,12 +28,15 @@ use super::history::{HistoryPage, Page};
 pub struct GatewayMachine {
     pub id: String,
     pub name: String,
-    /// The desktop session it is for (`t_<request id>`); None on a machine made before sessions had their own.
+    /// The session it is for (Gateway's `cs_…`); None on a machine made before sessions had their own.
     pub session_id: Option<String>,
     /// The session's title, for the other devices' sidebars.
     pub title: Option<String>,
     pub provider: String,
     pub size: String,
+    /// Its virtual CPUs and memory in GB (`vcpu`, `memoryGB`); None when Gateway does not say.
+    pub vcpu: Option<u32>,
+    pub memory_gb: Option<u32>,
     /// The screens' `CloudState` (`queued`, `creating`, `ready`, `sleeping`…).
     pub state: String,
     pub error: Option<String>,
@@ -78,7 +84,7 @@ impl Unavailable {
             }
             Error::Api { status: 403, .. } => Some(Unavailable::NotAllowed),
             Error::Api { status: 503, .. } => Some(Unavailable::Degraded),
-            Error::Unauthorized(_) => Some(Unavailable::SignedOut),
+            Error::Unauthorized(_) | Error::Api { status: 401, .. } => Some(Unavailable::SignedOut),
             _ => None,
         }
     }
@@ -93,6 +99,15 @@ fn time(value: Option<&Value>) -> Option<i64> {
     }
 }
 
+/// A positive whole number, such as a machine's `vcpu`; None when it is absent or not one.
+fn count(value: &Value, key: &str) -> Option<u32> {
+    value
+        .get(key)
+        .and_then(Value::as_u64)
+        .and_then(|n| u32::try_from(n).ok())
+        .filter(|n| *n > 0)
+}
+
 fn text(value: &Value, key: &str) -> Option<String> {
     value.get(key).and_then(Value::as_str).map(str::to_string)
 }
@@ -103,7 +118,12 @@ impl GatewayMachine {
         Some(GatewayMachine {
             name: text(value, "name").unwrap_or_else(|| "Cloud".into()),
             provider: text(value, "provider").unwrap_or_else(|| "boat".into()),
-            size: text(value, "size").unwrap_or_else(|| Size::default().as_str().into()),
+            // boat names the size `type`: a Gateway that passes boat's machine through says it there.
+            size: text(value, "size")
+                .or_else(|| text(value, "type"))
+                .unwrap_or_else(|| Size::default().as_str().into()),
+            vcpu: count(value, "vcpu"),
+            memory_gb: count(value, "memoryGB"),
             state: text(value, "state").unwrap_or_else(|| "starting".into()),
             error: text(value, "error"),
             session_id: text(value, "sessionId").filter(|s| !s.is_empty()),
@@ -206,6 +226,124 @@ pub fn error(error: ClientError) -> Error {
     }
 }
 
+/// The machines of Gateway's list: a bare array, or the array under `machines` or `data`. Any other answer is an
+/// error, not an empty list: a sync forgets each machine its list leaves out, with this device's key for it.
+fn machines_of(answer: &Value) -> Result<Vec<GatewayMachine>> {
+    let items = match answer {
+        Value::Array(items) => Some(items),
+        other => ["machines", "data"]
+            .iter()
+            .find_map(|key| other.get(key).and_then(Value::as_array)),
+    };
+    let items = items.ok_or_else(|| {
+        Error::Other("Nexus answered the cloud machine list in a form this app does not read.".into())
+    })?;
+    Ok(items.iter().filter_map(GatewayMachine::from_json).collect())
+}
+
+/// One page of the person's own GitHub repositories, as Gateway's `GET /v1/connections/github/repositories`
+/// answers it: no token of the person's in this app.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct OwnRepos {
+    pub repos: Vec<CloudRepo>,
+    /// The next page's cursor; None at the last page.
+    pub next: Option<String>,
+    /// Invalid rows mean that absence from the list does not prove lack of access.
+    pub filtered: bool,
+}
+
+impl OwnRepos {
+    fn from_json(answer: &Value) -> Result<OwnRepos> {
+        let Some(rows) = answer.get("repositories").and_then(Value::as_array) else {
+            return Err(Error::Other("Gateway did not return a repository list.".into()));
+        };
+        let page: GithubRepositories = connectors::read(answer);
+        if answer.get("nextCursor").is_some_and(|value| !value.is_null()) && page.next_cursor.is_none() {
+            return Err(Error::Other("Gateway returned an invalid repository cursor.".into()));
+        }
+        let repos: Vec<_> = page.repositories.iter().filter_map(own_repo).collect();
+        Ok(OwnRepos {
+            filtered: repos.len() != rows.len(),
+            repos,
+            next: page.next_cursor.filter(|cursor| !cursor.is_empty()),
+        })
+    }
+}
+
+/// One repository of Gateway's list.
+fn own_repo(repo: &nexus_client::connectors::GithubRepository) -> Option<CloudRepo> {
+    let name = repo
+        .full_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|name| !name.is_empty())?;
+    let url = repo.url.as_deref()?.trim();
+    if !url.starts_with("https://github.com/") || !github_key(&Source::Url(url.to_string()))?.eq_ignore_ascii_case(name)
+    {
+        return None;
+    }
+    Some(CloudRepo {
+        name: name.to_string(),
+        url: url.to_string(),
+        private: repo.private.unwrap_or(false),
+        pushed_at: repo.pushed_at.as_deref().and_then(super::parse_time),
+    })
+}
+
+/// Whether Gateway cannot list the person's repositories through their `github` connection: the sign-in has no own
+/// live one (409 `github_connection_required`), or this Gateway is older than the route (404). The app lists them
+/// its own way then, as it did before the connection.
+pub fn no_github_connection(error: &Error) -> bool {
+    match error {
+        Error::NotFound | Error::Api { status: 404, .. } => true,
+        Error::Api { status: 409, code, .. } => code == "github_connection_required",
+        _ => false,
+    }
+}
+
+/// Whether `connection` is the person's own live `github` connection: its own account (`scope: "user"`) that is
+/// `active` and not suspended. The organization's account is another one, and a row that needs reconnecting is not
+/// live.
+fn is_own_github(connection: &Connection) -> bool {
+    connection.connector.as_deref() == Some("github")
+        && connection.scope.as_deref() == Some("user")
+        && connection.status.as_deref() == Some("active")
+        && connection.suspended != Some(true)
+}
+
+/// The person's own live `github` connection among Gateway's rows.
+pub fn own_github(connections: &Connections) -> Option<Connection> {
+    connections
+        .connections
+        .iter()
+        .find(|connection| is_own_github(connection))
+        .cloned()
+}
+
+/// The stable account ids of the person's own live `github` connections, for when another row joined or left.
+pub fn own_github_account_ids(connections: &Connections) -> std::collections::BTreeSet<String> {
+    connections
+        .connections
+        .iter()
+        .filter(|connection| is_own_github(connection))
+        .filter_map(|connection| connection.account.as_deref())
+        .filter(|id| !id.trim().is_empty())
+        .map(str::to_owned)
+        .collect()
+}
+
+/// Keep the API code and message for starts and connector requests. Machine errors use different wording.
+pub(super) fn start_error(error: ClientError) -> Error {
+    match error {
+        ClientError::Core(core) => Error::Api {
+            status: core.status,
+            code: core.code.unwrap_or_default(),
+            message: core.message,
+        },
+        other => self::error(other),
+    }
+}
+
 /// The cloud machines API of the Gateway the app is signed in to.
 #[derive(Clone)]
 pub struct GatewayCloud {
@@ -225,43 +363,25 @@ impl GatewayCloud {
     /// The person's machines in the current organization.
     pub async fn list(&self) -> Result<Vec<GatewayMachine>> {
         let answer = self.client.get("/v1/cloud/machines").await.map_err(error)?;
-        let items = match &answer {
-            Value::Array(items) => items.clone(),
-            other => ["machines", "data"]
-                .iter()
-                .find_map(|key| other.get(key).and_then(Value::as_array).cloned())
-                .unwrap_or_default(),
-        };
-        Ok(items.iter().filter_map(GatewayMachine::from_json).collect())
+        machines_of(&answer)
     }
 
-    /// The machine for desktop session `session_id`: Gateway makes one, or answers the one the session has. It answers
-    /// at once (`creating`, or `queued` when Nexus has no room yet), and it becomes ready later. `repo` is the
-    /// repository the session clones: Gateway may start the machine from a saved copy of it, only when
-    /// GitHub lets the person read it. `github` is the person's own GitHub token, which Gateway asks GitHub that with
-    /// (`x-nexus-github-token`). It goes only with a repository.
-    pub async fn create_machine(
-        &self,
-        session_id: &str,
-        title: &str,
-        repo: Option<&str>,
-        github: Option<&str>,
-    ) -> Result<GatewayMachine> {
-        let title = title.trim();
-        let mut body = json!({ "sessionId": session_id, "title": (!title.is_empty()).then_some(title) });
-        let mut headers = Vec::new();
-        if let Some(repo) = repo.map(str::trim).filter(|repo| !repo.is_empty()) {
-            body["repo"] = json!(repo);
-            if let Some(github) = github.map(str::trim).filter(|github| !github.is_empty()) {
-                headers.push((GITHUB_TOKEN_HEADER.to_string(), github.to_string()));
-            }
-        }
+    /// The person's connected accounts and the organization's (`GET /v1/connections`): which connectors they
+    /// connected, for the account's GitHub step.
+    pub async fn connections(&self) -> Result<Connections> {
+        let answer = self.client.get(connectors::CONNECTIONS).await.map_err(start_error)?;
+        Ok(connectors::read(&answer))
+    }
+
+    /// One page of the person's own GitHub repositories, through the `github` connection they connected in Nexus
+    /// (`GET /v1/connections/github/repositories`). Gateway reads the connection's token, so this app holds none.
+    pub async fn own_repos(&self, cursor: Option<&str>) -> Result<OwnRepos> {
         let answer = self
             .client
-            .call_with(Method::POST, "/v1/cloud/machines", &headers, Some(body))
+            .get(&connectors::github_repositories(cursor))
             .await
-            .map_err(error)?;
-        GatewayMachine::from_json(&answer).ok_or_else(|| Error::Other("Nexus answered no machine.".into()))
+            .map_err(start_error)?;
+        OwnRepos::from_json(&answer)
     }
 
     pub async fn machine(&self, id: &str) -> Result<GatewayMachine> {
@@ -385,9 +505,9 @@ impl GatewayCloud {
 }
 
 impl Provider for GatewayCloud {
-    fn create(&self, spec: Spec) -> BoxFuture<'_, Result<String>> {
-        // Gateway makes a machine for a desktop session only; the spec's name stands for the session.
-        Box::pin(async move { Ok(self.create_machine(&spec.name, &spec.name, None, None).await?.id) })
+    /// Gateway makes a machine only for a session (`nexus_cloud::desktop::sessions::start`).
+    fn create(&self, _spec: Spec) -> BoxFuture<'_, Result<String>> {
+        Box::pin(async { Err(Error::Other(MACHINE_ONLY_FOR_A_SESSION.into())) })
     }
 
     fn get<'a>(&'a self, id: &'a str) -> BoxFuture<'a, Result<Machine>> {
@@ -449,6 +569,69 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_malformed_page_is_not_an_empty_or_final_list() {
+        for answer in [
+            json!({}),
+            json!({"repositories": false}),
+            json!({"repositories": [], "nextCursor": 2}),
+        ] {
+            assert!(OwnRepos::from_json(&answer).is_err());
+        }
+    }
+
+    #[test]
+    fn cloud_starts_keep_codes_that_other_cloud_calls_use_for_control_flow() {
+        for (status, code) in [
+            (401, "client_revoked"),
+            (402, "budget_exceeded"),
+            (404, "project_not_found"),
+            (409, "snapshot_data_expired"),
+        ] {
+            let refused = start_error(core(status, code));
+            assert_eq!(refused.code(), Some(code));
+        }
+        assert_eq!(
+            Unavailable::of(&start_error(core(401, "client_revoked"))),
+            Some(Unavailable::SignedOut)
+        );
+        assert!(!start_error(core(409, "snapshot_data_expired")).heals());
+        let missing = start_error(ClientError::from(CoreError {
+            status: 404,
+            message: "Not found".into(),
+            code: None,
+            interval: None,
+            details: None,
+        }));
+        assert!(matches!(missing, Error::Api { status: 404, code, .. } if code.is_empty()));
+    }
+
+    #[test]
+    fn a_list_in_an_unknown_form_is_an_error_so_a_sync_forgets_no_machine() {
+        let row = json!({ "id": "cm_1", "state": "ready" });
+        for answer in [json!([row]), json!({ "machines": [row] }), json!({ "data": [row] })] {
+            let listed = machines_of(&answer).expect("a list");
+            assert_eq!(listed.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(), ["cm_1"]);
+        }
+        assert!(
+            machines_of(&json!({ "machines": [] }))
+                .expect("an empty list")
+                .is_empty()
+        );
+        for answer in [
+            json!({}),
+            json!({ "items": [row] }),
+            json!({ "machines": "x" }),
+            json!(null),
+            json!("ok"),
+        ] {
+            assert!(
+                matches!(machines_of(&answer), Err(Error::Other(_))),
+                "{answer} is not a list"
+            );
+        }
+    }
+
+    #[test]
     fn reads_gateway_machines_with_either_time_shape() {
         let machine = GatewayMachine::from_json(&json!({
             "id": "cm_1", "name": "cloud", "provider": "boat", "size": "large", "state": "sleeping", "error": null,
@@ -494,17 +677,18 @@ mod tests {
         );
     }
 
+    fn core(status: u16, code: &str) -> ClientError {
+        ClientError::from(CoreError {
+            status,
+            message: "raw".into(),
+            code: Some(code.into()),
+            interval: None,
+            details: None,
+        })
+    }
+
     #[test]
     fn refusals_say_why_and_keep_the_provider_codes() {
-        let core = |status: u16, code: &str| {
-            ClientError::from(CoreError {
-                status,
-                message: "raw".into(),
-                code: Some(code.into()),
-                interval: None,
-                details: None,
-            })
-        };
         let unavailable = error(core(503, "cloud_unavailable"));
         assert_eq!(Unavailable::of(&unavailable), Some(Unavailable::Unconfigured));
         assert!(!unavailable.is_retryable(), "no provider account is not a blip");

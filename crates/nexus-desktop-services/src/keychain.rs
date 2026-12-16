@@ -6,8 +6,11 @@
 //!   item the Nexus app saved (`xyz.nexus.desktop`) is read once and copied there. It shows a dialog only
 //!   when the old item does not trust this app yet. The old item stays in place. `keychain-moves-<service>.json` in
 //!   this build's data folder records which ones were tried.
-//! - **Linux:** the owner-only file `vault.json` (`Vault::native`), which never asks for anything.
-//! - **Windows:** no per-app rule, so the Nexus app's items are read in place, as before, and held.
+//! - **Linux:** the owner-only file `vault.json` (`Vault::native`), which never asks for anything. With
+//!   `NEXUS_DESKTOP_LINUX_KEYRING` on, the Secret Service, moving each entry there from the file (`secrets::Keyring`).
+//! - **Windows:** no per-app rule, so the Nexus app's items are read in place, as before, and held. With
+//!   `NEXUS_DESKTOP_AGENT_SANDBOX` on, they move to a sealed file in a folder closed to agents
+//!   (`nexus_desktop_core::sealed_vault`).
 //! - `NEXUS_DESKTOP_KEYCHAIN_SERVICE` names the old service instead (development, and the manual test with
 //!   throwaway items). On macOS the own service is then that name with `-gpui` added.
 //!   `NEXUS_DESKTOP_KEYCHAIN=memory`, `npm run measure` and tests keep secrets in memory only. `=file` and `=os`
@@ -43,12 +46,39 @@ fn open() -> Vault {
     let record = old
         .as_ref()
         .and_then(|old| Some(crate::paths::own_data_dir()?.join(format!("keychain-moves-{old}.json"))));
-    Vault::Own(Arc::new(OwnKeychain::new(
+    let own = Vault::Own(Arc::new(OwnKeychain::new(
         Box::new(OsStore),
         &service,
         old.as_deref(),
         record,
-    )))
+    )));
+    sealed(own)
+}
+
+/// Windows with the agent sandbox on: the secrets move from Credential Manager, which any process of the person's
+/// reads, to a sealed file in a folder closed to agents (`nexus_desktop_core::sealed_vault`). Elsewhere, `own`.
+fn sealed(own: Vault) -> Vault {
+    #[cfg(windows)]
+    if nexus_desktop_core::agent_sandbox::enabled()
+        && let Some(dir) = crate::agent_sandbox::sealed_dir()
+    {
+        if let Err(error) = nexus_client::config::create_private_dir(&dir) {
+            log::warn!(
+                "keychain: the sealed vault's folder could not be made, so secrets stay in Credential Manager: {error}"
+            );
+            return own;
+        }
+        crate::agent_sandbox::close_folders(&nexus_desktop_core::agent_sandbox::Plan {
+            closed: vec![dir.clone()],
+            ..Default::default()
+        });
+        return Vault::Sealed(Arc::new(nexus_desktop_core::sealed_vault::SealedVault::new(
+            dir.join("vault.bin"),
+            Box::new(nexus_desktop_core::sealed_vault::Dpapi),
+            own,
+        )));
+    }
+    own
 }
 
 /// The plain sentence for a sign-in that could not be read.

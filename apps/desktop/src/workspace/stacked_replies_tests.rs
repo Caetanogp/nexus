@@ -1,6 +1,6 @@
-use super::{Reply, chip_fill, chip_label, message, segments};
+use super::{chip_fill, message};
 use crate::palette::{Palette, ThemeChoice};
-use crate::workspace::{View, Workspace, code_view::CodeView, machine_source::MachineSource};
+use crate::workspace::{View, Workspace, machine_source::MachineSource};
 use gpui_kit::prelude::*;
 use gpui_kit::{
     Context, Entity, Focusable, IntoElement, Modifiers, ParentElement, Render, Styled, TestAppContext,
@@ -20,82 +20,6 @@ fn a_chip_stands_apart_from_the_composer_in_both_themes() {
             "{choice:?}: the chip's fill is only {apart} off the composer's"
         );
     }
-}
-
-fn reply(id: u64, quote: &str, text: &str) -> Reply {
-    Reply {
-        id,
-        quote: quote.into(),
-        text: text.into(),
-    }
-}
-
-#[test]
-fn a_stack_sends_each_passage_quoted_over_its_reply_then_the_draft() {
-    let stack = [
-        reply(1, "The brand README is stale.", "Yes, we should fix this"),
-        reply(2, "\u{201c}Gentle contrast\u{201d} needs a floor.", " Sounds good \n"),
-    ];
-    assert_eq!(
-        message(&stack, ""),
-        "> The brand README is stale.\n\nYes, we should fix this\n\n\
-         > \u{201c}Gentle contrast\u{201d} needs a floor.\n\nSounds good"
-    );
-    assert_eq!(
-        message(&stack[..1], "  And ship it.\n"),
-        "> The brand README is stale.\n\nYes, we should fix this\n\nAnd ship it."
-    );
-}
-
-#[test]
-fn a_passage_without_a_reply_goes_alone_and_an_empty_stack_leaves_the_draft() {
-    assert_eq!(
-        message(&[reply(1, "line one\nline two", "  ")], ""),
-        "> line one\n> line two"
-    );
-    assert_eq!(message(&[], " draft "), "draft");
-    assert_eq!(message(&[], ""), "");
-}
-
-#[test]
-fn a_chip_shows_the_passage_on_one_line_in_curly_quotes() {
-    assert_eq!(
-        chip_label("The brand\n README  is stale."),
-        "\u{201c}The brand README is stale.\u{201d}"
-    );
-}
-
-#[test]
-fn a_bubble_splits_quotes_from_replies_in_order() {
-    let sent = message(
-        &[
-            reply(1, "The brand README is stale.", "Yes, we should fix this"),
-            reply(2, "About ten other docs.", "Yes, let's do as you propose"),
-        ],
-        "",
-    );
-    assert_eq!(
-        segments(&sent),
-        vec![
-            (true, "The brand README is stale.".to_string()),
-            (false, "Yes, we should fix this".to_string()),
-            (true, "About ten other docs.".to_string()),
-            (false, "Yes, let's do as you propose".to_string()),
-        ]
-    );
-}
-
-#[test]
-fn a_bubble_keeps_paragraphs_and_never_quotes_inside_a_code_fence() {
-    assert_eq!(
-        segments("> a\n>\n> b\n\nfirst\n\nsecond"),
-        vec![(true, "a\n\nb".to_string()), (false, "first\n\nsecond".to_string())]
-    );
-    assert_eq!(
-        segments("```\n> not a quote\n```"),
-        vec![(false, "```\n> not a quote\n```".to_string())]
-    );
-    assert_eq!(segments("plain"), vec![(false, "plain".to_string())]);
 }
 
 /// Draws the open session's chips, as the composer's top does.
@@ -126,7 +50,11 @@ fn workspace(cx: &mut TestAppContext) -> (Entity<Workspace>, &mut VisualTestCont
                 window,
                 cx,
             );
-            workspace.view = View::Code(CodeView::new("session-a".into(), window, cx));
+            workspace.view = View::Code(crate::workspace::code_view::new_code_view(
+                "session-a".into(),
+                window,
+                cx,
+            ));
             workspace
         });
         // The chips are drawn inline: a change in the workspace draws the host again.
@@ -177,9 +105,17 @@ fn replies_stack_per_session_and_the_box_closes_without_adding(cx: &mut TestAppC
         assert!(workspace.composer_send_enabled(cx), "a stack alone can be sent");
 
         // Another session has its own stack; this one's waits for it.
-        workspace.view = View::Code(CodeView::new("session-b".into(), window, cx));
+        workspace.view = View::Code(crate::workspace::code_view::new_code_view(
+            "session-b".into(),
+            window,
+            cx,
+        ));
         assert!(workspace.pending_replies().is_empty());
-        workspace.view = View::Code(CodeView::new("session-a".into(), window, cx));
+        workspace.view = View::Code(crate::workspace::code_view::new_code_view(
+            "session-a".into(),
+            window,
+            cx,
+        ));
         let first = workspace.pending_replies()[0].id;
         workspace.remove_reply(first, cx);
         assert_eq!(workspace.pending_replies().len(), 1);

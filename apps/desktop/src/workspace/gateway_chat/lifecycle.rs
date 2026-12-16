@@ -45,7 +45,7 @@ impl Workspace {
         if let Some(run) = selected.and_then(|key| state.runs.get_mut(&key)) {
             run.draft = draft;
         }
-        state.rewrite = self.chat_queue.editing.and_then(|seq| {
+        state.rewrite = self.chat_queue.rewriting.as_ref().map(|(_, seq)| *seq).and_then(|seq| {
             let key = selected
                 .and_then(|key| state.runs.get(&key))
                 .map(|run| run.queue_key.clone())?;

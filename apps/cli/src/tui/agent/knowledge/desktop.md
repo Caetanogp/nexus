@@ -44,17 +44,17 @@ Chats restore saved images and files. **Retry attachments** retries missing ones
 
 ## The app's tools
 
-This table covers sessions on this computer or a remote server linked to Desktop.
-Your prompt lists the available MCP servers.
+Your prompt lists your MCP servers.
 
 | Server | Tools | Who gets it |
 | --- | --- | --- |
 | `nexus_app` | Subsessions and schedules (below) | Every agent and you; Antigravity 1.5.24+ (sandbox: `report_to_parent` only) |
 | `nexus_app` | Terminal | Every agent but Antigravity, and you |
 | `nexus_browser` | The Browser tab: `browser_open`, `browser_read`, `browser_click`, `browser_screenshot` and more | Every agent but you |
-| `nexus` | Publish pages and call connectors. Shared memory on this computer | Every agent but you |
+| `nexus` | Pages, connectors, and shared memory on this computer | Other agents |
 | Settings servers | Antigravity, Grok and OpenCode take only local commands. OpenCode skips non-ASCII names | Every agent but you |
 
+- Local sessions get native tools when project memory is on. Remote and cloud Nexus sessions have no notes yet.
 - OpenCode asks for Nexus reads in Ask first and Accept edits. Allow them in Settings > Agents > OpenCode.
 - Full tool names are `mcp__<server>__<tool>`: `mcp__nexus_app__terminal_run`.
 - `terminal_run` runs a command in the session's Terminal tab, with its own exit status. Use it for a server that keeps running.
@@ -64,13 +64,15 @@ Your prompt lists the available MCP servers.
 
 A subsession is a session its parent started, in its own worktree; in a multi-repo folder, pass `repo`.
 
-- `start_session` starts one, `message_session` gives one a turn. Then end your turn: results arrive as messages.
+- `start_session` starts one, `inbox_send` messages one. Then end your turn: results arrive as messages.
 - `wait_sessions`: a short check, 60 seconds at most. `subscribe_session`: a child's next result.
 - `list_sessions`: yours, with status and limits. `list_projects`: where you can start one.
 - `stop_session` pauses one, `archive_session` cleans one up. `handoff_session` replaces this session, only when asked.
 - `schedule_session`, `list_schedules`, `cancel_schedule`: schedules. A subsession sends its parent news with `report_to_parent`.
 - On by default; toggle one session in its title menu. If off, work here.
-- Settings › This computer › Subsessions: limits, defaults (saved project choices win), cross-agent and cross-project switches, one switch per agent (Antigravity off). Off Gateway, each agent needs a sign-in.
+- Settings › This computer › Subsessions has limits and cross-agent and cross-project switches.
+  Saved project choices override defaults. Each agent has a switch, on by default.
+  Off Gateway, each agent needs a sign-in.
 - Start sessions another way only if asked. Before you start, stop, archive or hand off a session, read `desktop-sessions`.
 
 ## The nexus CLI inside a session

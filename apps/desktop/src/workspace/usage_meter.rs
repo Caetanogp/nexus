@@ -17,13 +17,15 @@ use nexus_workbench::plans::{Limit, PlanUsage};
 
 use super::code_dock::menu_box;
 use super::code_title::code_meter::share;
-use super::sidebar_budget;
 use super::{View, Workspace};
+use super::{cloud_accounts, session_accounts, sidebar_budget};
 use crate::palette::Palette;
 use crate::ui::format::{compact_caps, usd_rounded_cents};
 
 /// The popover's width: a limit's reset line fits on one row.
 const WIDTH: f32 = 300.;
+/// With the session's accounts: a work email beside its chip, and two bars with their reset times under it.
+const ACCOUNTS_WIDTH: f32 = 320.;
 
 /// How far the popover travels as it opens: up, rising from a gauge under it; down, dropping from one over it.
 const RISE: f32 = 4.;
@@ -79,11 +81,113 @@ pub(super) fn no_signed_in_note(source: Source) -> String {
 }
 
 impl Workspace {
+    /// The open session's plan accounts (`session_accounts.rs`), when two or more on this computer pay for it. None
+    /// for a session on another machine, on a saved provider or on an API key.
+    pub(super) fn session_accounts(&self) -> Option<session_accounts::Accounts<'_>> {
+        let session = self.code_session()?;
+        if session.machine.is_some() || session.saved_provider || session.via != Via::Subscription {
+            return None;
+        }
+        let folders = harness(session.agent).accounts()?;
+        let picked = session.account.as_deref();
+        // The live agent's account; the saved one when no agent runs. They differ while a pick waits.
+        let running = session
+            .connection
+            .as_ref()
+            .map_or(picked, |connection| connection.selected_account.as_deref());
+        session_accounts::accounts(
+            self.plan_probe.plans()?,
+            session.agent,
+            running,
+            picked,
+            folders.moves_running_session,
+        )
+    }
+
+    /// The account the open session moves to at its next turn, while a pick waits: its name.
+    pub(super) fn waiting_account(&self) -> Option<String> {
+        if let Some(rows) = self.cloud_session_accounts() {
+            let next = |row: &cloud_accounts::Row| row.chip == Some(session_accounts::Chip::NextTurn);
+            return rows.into_iter().find(next).map(|row| row.choice.label);
+        }
+        self.session_accounts()?.waiting()
+    }
+
+    /// The open session runs on `account` (`""`: the agent's own login) from its next turn (`wb_thread_update`). The
+    /// rows follow the session's summary when the workbench answers; a refusal shows as the composer's note.
+    pub(super) fn pick_session_account(&mut self, account: String, cx: &mut Context<Self>) {
+        let Some(id) = self.code_session().map(|session| session.id.clone()) else {
+            return;
+        };
+        self.set_session_account(id, account, cx);
+    }
+
+    /// Session `id` runs on `account` from its next turn.
+    pub(super) fn set_session_account(&mut self, id: String, account: String, cx: &mut Context<Self>) {
+        if let Some(runs) = self.runs(&id) {
+            runs.update_session(nexus_workbench::api::UpdateArgs {
+                thread_id: id,
+                account: Some(account),
+                ..Default::default()
+            });
+        }
+        cx.notify();
+    }
+
+    /// The open cloud session's accounts, when it runs on a plan and has two or more to pick from.
+    pub(super) fn cloud_session_accounts(&self) -> Option<Vec<cloud_accounts::Row>> {
+        let session = self.code_session()?;
+        let machine = session.machine.as_deref()?;
+        if !self.machine_source.is_cloud(machine)
+            || session.saved_provider
+            || session.via != Via::Subscription
+            || nexus_workbench::cloud_agent::plan_sign_in_env(session.agent).is_none()
+        {
+            return None;
+        }
+        let account = self.cloud_ui.account.as_ref()?.as_ref().ok()?;
+        let picked = session.account.as_deref();
+        let running = session
+            .connection
+            .as_ref()
+            .map_or(picked, |connection| connection.selected_account.as_deref());
+        cloud_accounts::rows(cloud_accounts::choices(account), running, picked)
+    }
+
+    /// The open cloud session runs on `account` from its next turn, once its machine has it. A refusal shows as the
+    /// composer's note.
+    pub(super) fn pick_cloud_account(&mut self, account: String, cx: &mut Context<Self>) {
+        let Some(id) = self.code_session().map(|session| session.id.clone()) else {
+            return;
+        };
+        let Some(machine) = self.cloud_machine_id(&id) else {
+            return;
+        };
+        let sent = cloud_accounts::send(machine, account.clone());
+        cx.spawn(async move |this, cx| {
+            let sent = sent.await;
+            let _ = this.update(cx, |this, cx| {
+                match sent {
+                    Ok(()) => this.set_session_account(id, account, cx),
+                    Err(error) => {
+                        let note = format!("The session keeps its account. {error}");
+                        this.composer.edit(cx, |composer, _| composer.note = Some(note.into()));
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     pub(super) fn toggle_usage_meter(&mut self, cx: &mut Context<Self>) {
         self.toggle_overlay(Overlay::UsageMeter);
         if self.overlay.usage_meter() {
             // A read older than a minute is read again; the popover shows the new figures when they come.
             self.probe_plans(cx);
+            if let Some(id) = self.code_session().map(|session| session.id.clone()) {
+                self.read_cloud_accounts(&id, cx);
+            }
         }
         cx.notify();
     }
@@ -93,7 +197,20 @@ impl Workspace {
         let phase = crate::motion::presence("usage-meter", self.overlay.usage_meter(), cx)?;
         let (source, read, _) = self.composer_plan()?;
         let now = crate::code::now_ms();
-        let mut card = menu_box("usage-meter", WIDTH, palette)
+        // An open session whose plan has two or more accounts here lists them, each with its limits, and takes a pick
+        // (`session_accounts.rs`). Otherwise the one plan shows, as before.
+        let accounts = matches!(source, Source::Plan(_))
+            .then(|| self.session_accounts())
+            .flatten();
+        let cloud = matches!(source, Source::Plan(_))
+            .then(|| self.cloud_session_accounts())
+            .flatten();
+        let width = if accounts.is_some() || cloud.is_some() {
+            ACCOUNTS_WIDTH
+        } else {
+            WIDTH
+        };
+        let mut card = menu_box("usage-meter", width, palette)
             .p(px(12.))
             .gap(px(12.))
             .text_size(px(13.))
@@ -105,28 +222,49 @@ impl Workspace {
             }));
         card = match source {
             Source::Nexus => card.child(self.nexus_budget(palette, cx)),
-            Source::Plan(_) => card.child(plan_body(source, read, now, palette)),
+            Source::Plan(_) => match &accounts {
+                Some(accounts) => card.child(session_accounts::render(accounts, now, palette, cx)),
+                None => card.child(plan_body(source, read, now, palette)),
+            },
         };
+        card = card.children(cloud.as_ref().map(|rows| cloud_accounts::render(rows, palette, cx)));
         card = card.children(self.session_facts(source, palette));
         let page = if source == Source::Nexus {
             (crate::pages::PageId::Usage, "Usage in Settings")
         } else {
             (crate::pages::PageId::Subscriptions, "Plans in Settings")
         };
+        let link = |id: &'static str, text: &'static str| {
+            div()
+                .id(id)
+                .text_size(px(12.))
+                .text_color(palette.muted)
+                .cursor_pointer()
+                .hover(|style| style.text_color(palette.foreground))
+                .child(text)
+        };
+        let accounts_page = match (&accounts, &cloud) {
+            (_, Some(_)) => Some(crate::pages::PageId::Cloud),
+            (Some(_), None) => Some(crate::pages::PageId::Agents),
+            (None, None) => None,
+        };
+        let manage = accounts_page.map(|page| {
+            link("usage-meter-accounts", "Add or manage accounts…").on_click(cx.listener(move |this, _, window, cx| {
+                this.overlay.close_usage_meter();
+                this.open_settings(super::SettingsSection::Page(page), window, cx);
+            }))
+        });
         card = card.child(
-            h_flex().justify_end().child(
-                div()
-                    .id("usage-meter-settings")
-                    .text_size(px(12.))
-                    .text_color(palette.muted)
-                    .cursor_pointer()
-                    .hover(|style| style.text_color(palette.foreground))
-                    .on_click(cx.listener(move |this, _, window, cx| {
+            h_flex()
+                .justify_end()
+                .when(manage.is_some(), |row| row.justify_between())
+                .children(manage)
+                .child(
+                    link("usage-meter-settings", page.1).on_click(cx.listener(move |this, _, window, cx| {
                         this.overlay.close_usage_meter();
                         this.open_native(page.0, window, cx);
-                    }))
-                    .child(page.1),
-            ),
+                    })),
+                ),
         );
         // Under Home's large composer it drops from the gauge; over a session's it rises from it (as `stash.rs`).
         let below = matches!(self.view, View::NewCode);
@@ -186,7 +324,7 @@ impl Workspace {
                     )
                     .child(words.rest),
             )
-            .children(words.left_share.map(|left| bar(left, false, palette)))
+            .children(words.used_share.map(|used| bar(used, false, palette)))
             .child(quiet(words.caption, palette))
             .child(quiet("Provider plan allowances are separate.", palette))
             .into_any_element()
@@ -195,11 +333,14 @@ impl Workspace {
     /// The open session's cost and how full its context is.
     fn session_facts(&self, source: Source, palette: Palette) -> Option<AnyElement> {
         let session = self.code_session()?;
-        let cost = if source == Source::Nexus {
-            usd_rounded_cents(session.cost_usd)
-        } else {
-            format!("{} est.", usd_rounded_cents(session.cost_usd))
-        };
+        // On the person's plan the bars above are the usage: the agent's dollar estimate is left out.
+        let cost = (!session.plan_billed()).then(|| {
+            if source == Source::Nexus {
+                usd_rounded_cents(session.cost_usd)
+            } else {
+                format!("{} est.", usd_rounded_cents(session.cost_usd))
+            }
+        });
         let context = match (session.context, share(session.context)) {
             (Some((tokens, size)), Some((_, percent))) => Some(format!(
                 "{} of {} ({percent}%)",
@@ -215,7 +356,7 @@ impl Workspace {
                 .border_t_1()
                 .border_color(palette.border)
                 .text_size(px(12.))
-                .child(fact("This session", cost, palette))
+                .children(cost.map(|cost| fact("This session", cost, palette)))
                 .children(context.map(|context| fact("Context", context, palette)))
                 .into_any_element(),
         )

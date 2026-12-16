@@ -306,8 +306,8 @@ pub fn create_private_dir(dir: &Path) -> std::io::Result<()> {
     builder.create(dir)
 }
 
-/// Write a file readable by its owner only (a new file is created 0600; an existing one keeps its mode, as Node's
-/// `writeFileSync` with `mode` does).
+/// Write a file readable by its owner only: a new file is created 0600, and an existing one that others could read is
+/// closed to 0600 before the bytes go in.
 pub fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     let mut options = std::fs::OpenOptions::new();
     options.write(true).create(true).truncate(true);
@@ -317,7 +317,13 @@ pub fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
         options.mode(0o600);
     }
     use std::io::Write;
-    options.open(path)?.write_all(bytes)
+    let mut file = options.open(path)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+    }
+    file.write_all(bytes)
 }
 
 /// Nexus UI's base URL: `NEXUS_UI_URL`; else the UI of one of Nexus's own Gateways; else, for the API Gateway on its
@@ -472,6 +478,27 @@ mod tests {
             "{\n  \"url\": \"http://core.test\",\n  \"apiKey\": \"nx_1\",\n  \"kind\": \"cli\",\n  \"chatSession\": \"chs_1\"\n}\n"
         );
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// A config that already exists readable by others (made by hand, or by a copy) is closed to its owner when a
+    /// key is saved in it.
+    #[cfg(unix)]
+    #[test]
+    fn a_saved_key_closes_an_open_config_file() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("nexus-mode-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        let path = dir.join("config.json");
+        std::fs::write(&path, r#"{"url":"https://prod.test"}"#).expect("write");
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).expect("chmod");
+        let signed_in = Config {
+            api_key: Some("nx_secret".into()),
+            ..Config::with_url("https://prod.test")
+        };
+        save_config(&path, &signed_in).expect("save");
+        let mode = std::fs::metadata(&path).expect("stat").permissions().mode() & 0o777;
+        std::fs::remove_dir_all(&dir).ok();
+        assert_eq!(mode, 0o600, "the API key is in a file mode {mode:o}");
     }
 
     #[test]

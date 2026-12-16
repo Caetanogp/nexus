@@ -176,7 +176,7 @@ Keys (Cmd on macOS, Ctrl on Windows and Linux):
 
 It also has the Inbox, the docs, the models catalog and the settings, drawn natively.
 The organization's admin pages (members, teams, billing and the rest) open in the browser.
-It includes a Workbench terminal and composer attachments (`src/side/terminal.rs` and `../../crates/nexus-desktop-services/src/attachments.rs`).
+It includes a Workbench terminal and composer attachments (`../../crates/nexus-desktop-side/src/terminal.rs` and `../../crates/nexus-desktop-services/src/attachments.rs`).
 It applies the organization's managed policy through `nexus-desktop-core` (`../../crates/nexus-desktop-services/src/managed.rs`).
 
 ## IDE beta
@@ -318,7 +318,8 @@ It records CPU, resident memory, disk I/O, page faults and the system's memory a
 ### Diagnose a frozen window
 
 GPUI draws every frame on the app's main thread. When work there runs long, the window stops drawing, and KDE or
-GNOME marks it "Not Responding" as soon as a move or a resize asks it for an answer.
+GNOME marks it "Not Responding" as soon as a move or a resize asks it for an answer. macOS shows the spinning wait
+cursor over it.
 
 - **Is there a stall?** The watchdog (`../../crates/nexus-desktop-services/src/watchdog.rs`) logs a line for each stall:
   `UI thread stalled 4400 ms; longest span: …`. Every build logs stalls of 250 ms or more in the first minute after
@@ -336,9 +337,24 @@ GNOME marks it "Not Responding" as soon as a move or a resize asks it for an ans
 
   It prints a timeline (which code ran, and whether the thread was running, asleep or waiting on the disk) and the
   app's functions found most often on the stack. A shipped build is stripped, so the samples hold addresses only. The
-  names come from an unstripped binary with the same build id: a local `target/{release,fast,dist,debug}` build,
-  gpui-dev's builder (`~/.local/state/gpui-dev/checkout/target/release`), or `--binary <path>`.
+  names come from a file with the same build id. For a release, that is its debug file: download
+  `nexus-desktop-<version>-linux-x86_64.debug.tar.xz` from the release, and unpack it beside the binary or pass
+  `--binary <path>/nexus-desktop-gpui.debug`. For a local build, it is an unstripped binary: a
+  `target/{release,fast,dist,debug}` build, gpui-dev's builder (`~/.local/state/gpui-dev/checkout/target/release`),
+  or `--binary <path>`. `eu-addr2line -e nexus-desktop-gpui.debug <address>` names one address the same way.
   Each run saves its samples, so `report` can name them again later with another binary.
+- **What ran, on macOS?** The same commands work. `ui_stacks.py` samples with `sample`, which is part of macOS and
+  needs no root, even for the signed app. It names the code with `atos` (the Xcode command line tools). `sample` adds
+  the samples up instead of keeping their order, so the report has no timeline: it lists the app's functions found
+  most often on the stack while the thread was busy. The names come from the release's `.dSYM`, matched by the
+  binary's UUID. Download `nexus-desktop-<version>-macos-<arch>.dSYM.tar.xz` and unpack it under your home folder,
+  for example in `~/Downloads`. Spotlight indexes each `.dSYM` by UUID, and macOS's own tools look there too:
+  Activity Monitor's "Sample Process", `sample`, `spindump` and the crash reports in Console then name the app's
+  frames, with no script at all. Or pass `--binary <path>/nexus-desktop-gpui.dSYM`. Do not put the `.dSYM` inside
+  `Nexus.app`: that breaks the app's signature. For a local build, `cargo build` with
+  `CARGO_PROFILE_<PROFILE>_SPLIT_DEBUGINFO=packed` leaves a `.dSYM` beside the binary in `target/`, which the script
+  finds. `atos -o nexus-desktop-gpui.dSYM -l <load address> -i <address>` names one address the same way. For the
+  order of the samples, `sudo spindump <pid> 10 10 -timeline` keeps it.
 
 ## Package it
 
@@ -419,7 +435,7 @@ A build without it, such as one from source, signs in as the shared third-party 
 A fork must also change `Channel::feed` in `crates/nexus-desktop-updates/src/lib.rs`, because the feed is hard-coded to
 `downloads.nexus.inc`.
 
-Before you add code, read [AGENTS.md](AGENTS.md) for the rules and [ARCHITECTURE.md](ARCHITECTURE.md) for the target shape.
+Before you add code, read the [code guide](docs/code-guide.md) for the rules and [ARCHITECTURE.md](ARCHITECTURE.md) for the target shape.
 
 ## How it is built
 
@@ -433,9 +449,9 @@ Before you add code, read [AGENTS.md](AGENTS.md) for the rules and [ARCHITECTURE
   - `composer.rs`: the prompt box, the model menu and send or stop.
 - `../../crates/nexus-desktop-services/src/measure.rs` and `src/workspace/measure_send.rs`: the timing marks and the measured send ("Measure it").
 - `crates/nexus-desktop-ui/src/motion.rs` (`crate::motion`): Nexus UI's durations and ease-out curve, and the arrive and fade-in animations.
-- `src/backend.rs`: what the UI asks of Nexus, as one trait. The workspace holds a `Backend`, not the Gateway client,
+- `crates/nexus-desktop-gateway/src/backend.rs`: what the UI asks of Nexus, as one trait. The workspace holds a `Backend`, not the Gateway client,
   so a fake or a local engine can stand behind it.
-- `src/gateway.rs`: every Gateway call, on a tokio runtime of its own. Answers come back to the UI as events on a
+- `crates/nexus-desktop-gateway/src/lib.rs`: every Gateway call, on a tokio runtime of its own. Answers come back to the UI as events on a
   channel, because GPUI runs its own executor and reqwest needs tokio.
 - `src/web/`: pages (artifacts, Nexus Pages) in CEF, off screen, in a separate web host process.
   - `host.rs` and `handlers.rs`: the host process. It is this binary, started with `--nexus-web-host`.
@@ -448,11 +464,11 @@ Before you add code, read [AGENTS.md](AGENTS.md) for the rules and [ARCHITECTURE
   - `snapshot.rs`: a picture of each page version, shown while the page opens again. It keeps 50 JPEGs in the cache.
 - `vendor/`: patched copies of two GPUI crates, so GPUI can draw a texture made outside its renderer on Linux. Its
   README lists the changes.
-- `src/code.rs`: the Code sessions, read from the shared store (`workbench.sqlite3`).
-- `src/code_run.rs`: runs them, through `nexus-workbench`, when no other process holds the store's lock.
-- `src/pull_page.rs` and `src/pages/pull_request.rs`: a Code session's pull request page. Its reads, writes and merge
+- `crates/nexus-desktop-sessions/src/code.rs`: the Code sessions, read from the shared store (`workbench.sqlite3`).
+- `crates/nexus-desktop-sessions/src/code_run.rs`: runs them, through `nexus-workbench`, when no other process holds the store's lock.
+- `crates/nexus-desktop-sessions/src/pull_page.rs` and `crates/nexus-desktop-pages/src/pull_request.rs`: a Code session's pull request page. Its reads, writes and merge
   rules are `nexus_pull_requests::pull_page`.
-- `src/service.rs` and `nexus_remote::engine`: the background service that keeps agents running, and the commands
+- `crates/nexus-desktop-sessions/src/service.rs` and `nexus_remote::engine`: the background service that keeps agents running, and the commands
   sent to it. The service is this binary, started with `service`.
 - `../../crates/nexus-desktop-services/src/model.rs`: the sessions and messages, read from Gateway's JSON.
 - `crates/nexus-desktop-ui/src/palette.rs`: the Brand v5 colors.

@@ -20,6 +20,7 @@ enum Fault {
     Hang,
     /// Gateway's 409 `key_version_behind`: nothing stored.
     Rotated,
+    AcpAgentUnsupported,
 }
 #[derive(Default)]
 struct Server {
@@ -42,6 +43,8 @@ struct FakeBackend {
     delay_ms: AtomicU64,
     calls: AtomicUsize,
     key_calls: AtomicUsize,
+    launches: AtomicUsize,
+    credentials: AtomicUsize,
     server: Mutex<Server>,
     entered: tokio::sync::Notify,
     key_gate: AtomicBool,
@@ -91,6 +94,8 @@ impl FakeBackend {
             delay_ms: AtomicU64::new(0),
             calls: AtomicUsize::new(0),
             key_calls: AtomicUsize::new(0),
+            launches: AtomicUsize::new(0),
+            credentials: AtomicUsize::new(0),
             server: Mutex::new(Server::default()),
             entered: tokio::sync::Notify::new(),
             key_gate: AtomicBool::new(false),
@@ -241,6 +246,9 @@ impl Backend for FakeBackend {
             }
             if matches!(fault, Fault::Rotated) {
                 return Err(KEY_ROTATED.into());
+            }
+            if matches!(fault, Fault::AcpAgentUnsupported) {
+                return Err(ACP_AGENT_UNSUPPORTED.into());
             }
             if let Fault::Ack(seq) = fault {
                 return Ok(seq);
@@ -423,7 +431,15 @@ impl Host for TestHost {
         Some(QUEUE_READS.clone())
     }
     fn launch(&self, _: LaunchRequest) -> BoxFuture<'static, Result<Launch>> {
+        if let Some(backend) = self.0.lock().expect("backend").as_ref() {
+            backend.launches.fetch_add(1, Ordering::SeqCst);
+        }
         Box::pin(async { Err("no process".into()) })
+    }
+    fn remember_app_tool_credential(&self, _: SessionAgent, _: &str) {
+        if let Some(backend) = self.0.lock().expect("backend").as_ref() {
+            backend.credentials.fetch_add(1, Ordering::SeqCst);
+        }
     }
     fn ended(&self, _: String, _: ProcessEnd) -> BoxFuture<'static, bool> {
         Box::pin(async { true })
@@ -496,6 +512,7 @@ impl Fixture {
                     text: text.into(),
                     images: vec![],
                     from: None,
+                    inbox_ids: vec![],
                 },
             )
             .expect("event");
@@ -702,6 +719,7 @@ pub(super) fn record(id: &str, scope: &str) -> ThreadRecord {
             waits_on: vec![],
             pending_results: 0,
             start_choices: vec![],
+            action_requests: vec![],
             halt: None,
             crew_paused: false,
             crew_tripped: false,
@@ -1637,52 +1655,52 @@ async fn creation_binds_before_the_first_event_and_inheritance_requires_that_own
 
 #[test]
 fn only_agents_gateway_stores_sync() {
-    // Gateway's `SyncedAgent` and `synced_events.agent`'s check name these three.
     for agent in SessionAgent::ALL {
         assert_eq!(
             syncs(agent),
-            matches!(agent.as_str(), "claude" | "codex" | "nexus"),
+            matches!(
+                agent.as_str(),
+                "claude" | "codex" | "nexus" | "antigravity" | "grok" | "opencode"
+            ),
             "{agent:?}"
         );
     }
 }
 
 #[tokio::test]
-async fn antigravity_sessions_stay_local_while_others_sync() {
-    let f = Fixture::new();
-    let agy = |id: &str| {
-        let mut record = record(id, &f.backend.identity.scope);
-        record.summary.agent = SessionAgent::Antigravity;
-        record
-    };
-    // A new session, and a fork or side chat that inherits an identity.
-    f.wb.store().insert_thread(&agy("agy")).expect("thread");
-    f.wb.register_session_sync("agy", Some(&f.backend.identity));
-    f.wb.store()
-        .insert_thread_with_identity(&agy("agy-fork"), std::iter::empty(), Some(&f.backend.identity))
-        .expect("fork");
-    f.thread("codex");
-    for id in ["agy", "agy-fork", "codex"] {
-        f.event(id, "hello");
+async fn acp_sessions_sync_with_the_org_content_policy() {
+    for id in ["antigravity", "opencode", "grok"] {
+        let Some(agent) = SessionAgent::parse(id) else { continue };
+        for policy in [ContentPolicy::NeverLeaves, ContentPolicy::UserOnly] {
+            let f = Fixture::new();
+            *f.backend.policy.lock().expect("policy") = policy;
+            let mut record = record(id, &f.backend.identity.scope);
+            record.summary.agent = agent;
+            f.wb.store().insert_thread(&record).expect("thread");
+            f.wb.register_session_sync(id, Some(&f.backend.identity));
+            f.event(id, "hello");
+            let target = f.target(id);
+            let report = f.wb.sync_sessions_once().await;
+            assert!(report.failures.is_empty(), "{report:?}");
+            assert_eq!(report.confirmed_events, 1);
+            let server = f.backend.server.lock().expect("server");
+            let event = &server.logs[&target.sync_id][0];
+            assert_eq!(event.agent, agent);
+            assert_eq!(event.sealed.is_none(), policy == ContentPolicy::NeverLeaves);
+        }
     }
-    for id in ["agy", "agy-fork"] {
-        assert!(f.wb.store().sync_target(id).expect("target").is_none(), "{id}");
-    }
-    let codex = f.target("codex").sync_id;
-    let report = f.wb.sync_sessions_once().await;
-    assert!(report.failures.is_empty());
-    assert_eq!(report.confirmed_events, 1);
-    let server = f.backend.server.lock().expect("server");
-    assert_eq!(server.logs.keys().collect::<Vec<_>>(), [&codex]);
 }
 
 #[tokio::test]
-async fn claude_code_fork_of_antigravity_session_stays_local() {
+async fn claude_code_fork_of_unbound_antigravity_session_stays_local() {
     // A known limit. A fork inherits sync only from its source's owner record, which proves who owns the history it
-    // copies. An Antigravity session has no such record, so even a Claude Code fork of it stays on this computer.
+    // copies. An unbound Antigravity session has no such record, so its Claude Code fork stays on this computer.
     // Binding the fork to the signed-in identity instead would upload copied history that no owner record vouches for.
     let f = Fixture::new();
+    *f.host.0.lock().expect("host") = None;
     forkable(&f, "agy", SessionAgent::Antigravity);
+    *f.host.0.lock().expect("host") = Some(f.backend.clone());
+    assert!(f.wb.store().sync_target("agy").expect("source target").is_none());
     let to_claude = crate::ForkSubscription {
         agent: SessionAgent::Claude,
         account: None,
@@ -1701,38 +1719,32 @@ async fn claude_code_fork_of_antigravity_session_stays_local() {
 }
 
 #[tokio::test]
-async fn opening_the_store_unbinds_antigravity_sessions_bound_before_the_agent_check() {
+async fn an_old_gateway_pauses_acp_sync_until_restart_without_losing_history() {
     let f = Fixture::new();
-    // Bound as a Codex session, then saved as Antigravity: the row a store bound before `sync_register` checked agents.
-    f.thread("agy");
-    f.event("agy", "hello");
-    let mut agy = f.wb.record("agy").expect("record");
+    let mut agy = record("agy", &f.backend.identity.scope);
     agy.summary.agent = SessionAgent::Antigravity;
-    f.wb.store().save_thread(&agy).expect("save");
-    // Its upload failed, so a batch is staged and nothing is confirmed.
-    f.backend.fault(Fault::Before);
-    assert_eq!(f.wb.sync_sessions_once().await.failures.len(), 1);
-    assert!(f.wb.store().sync_pending("agy").expect("outbox").is_some());
+    f.wb.store().insert_thread(&agy).expect("thread");
+    f.wb.register_session_sync("agy", Some(&f.backend.identity));
+    f.event("agy", "first");
     let old = f.target("agy").sync_id;
-    f.thread("codex");
-    f.event("codex", "hello");
+
+    f.backend.fault(Fault::AcpAgentUnsupported);
+    let report = f.wb.sync_sessions_once().await;
+    assert_eq!(report.failures, vec![("agy".into(), FailureKind::AcpAgentUnsupported)]);
+    assert!(f.wb.store().sync_pending("agy").expect("outbox").is_none());
+
+    f.event("agy", "second");
+    assert!(f.wb.sync_sessions_once().await.failures.is_empty());
+    assert_eq!(f.backend.attempts().len(), 1);
 
     let wb = f.reopen();
-    assert!(wb.store().sync_target("agy").expect("target").is_none());
-    assert!(wb.store().sync_pending("agy").expect("outbox").is_none());
-    assert!(wb.store().sync_target("codex").expect("target").is_some());
-    assert_eq!(
-        wb.record("agy").expect("session stays").summary.agent,
-        SessionAgent::Antigravity
-    );
-    // Gateway is told to delete it, which also drops any key it holds, and its events are never sent again.
+    let target = wb.store().sync_target("agy").expect("target").expect("bound");
+    assert_eq!(target.sync_id, old);
     let report = wb.sync_sessions_once().await;
-    assert!(report.failures.is_empty());
-    assert_eq!(report.deleted_threads, 1);
-    assert_eq!(report.confirmed_events, 1);
-    let server = f.backend.server.lock().expect("server");
-    assert_eq!(server.deleted, [old.as_str()]);
-    assert!(!server.logs.contains_key(&old));
+    assert!(report.failures.is_empty(), "{report:?}");
+    assert_eq!(report.deleted_threads, 0);
+    assert_eq!(report.confirmed_events, 2);
+    assert_eq!(f.backend.server.lock().expect("server").logs[&old].len(), 2);
 }
 
 #[tokio::test(start_paused = true)]
@@ -1921,4 +1933,45 @@ async fn remote_creation_rechecks_scope_after_the_creation_gate() {
         assert!(f.wb.store().sync_target(&local).expect("binding").is_none());
         assert!(f.backend.attempts().is_empty());
     }
+}
+
+#[tokio::test]
+async fn unknown_identity_blocks_restart_send_fork_and_sync() {
+    let f = Fixture::new();
+    let db = rusqlite::Connection::open(f.root.join("test.sqlite3")).expect("fixture");
+    for (agent, via) in [("future", "nexus"), ("claude", "other"), ("future", "other")] {
+        let id = format!("{agent}-{via}");
+        f.thread(&id);
+        f.event(&id, "private");
+        db.execute(
+            "update threads set agent=?2, via=?3,status='running', native_started=1 where id=?1",
+            rusqlite::params![id, agent, via],
+        )
+        .expect("future identity");
+    }
+    for status in ["running", "starting", "approval"] {
+        let mut known = record(status, &f.backend.identity.scope);
+        known.summary.status = ThreadStatus::parse(status);
+        f.wb.store().insert_thread(&known).expect("built-in");
+    }
+    let wb = f.reopen();
+    for id in ["running", "starting", "approval"] {
+        assert_eq!(
+            wb.record(id).expect("recovered").summary.status,
+            ThreadStatus::Interrupted
+        );
+    }
+    let rows = wb.reader().unknown_threads(&f.backend.identity.scope).expect("display");
+    assert_eq!(rows.len(), 3);
+    for row in rows {
+        assert!(wb.send(&row.id, "resume").await.is_err());
+        assert!(wb.fork_thread(&row.id, None).await.is_err());
+        assert!(wb.store().sync_target(&row.id).expect("target").is_none());
+    }
+
+    assert!(wb.sync_sessions_once().await.failures.is_empty());
+    assert_eq!(f.backend.launches.load(Ordering::SeqCst), 0);
+    assert_eq!(f.backend.credentials.load(Ordering::SeqCst), 0);
+    assert_eq!(f.backend.calls.load(Ordering::SeqCst), 0);
+    assert_eq!(f.backend.key_calls.load(Ordering::SeqCst), 0);
 }

@@ -17,26 +17,26 @@ struct GatewayChoices {
 fn label(s: &str, limit: usize) -> String {
     s.chars().filter(|c| !c.is_control()).take(limit).collect()
 }
-fn vendor(agent: SessionAgent) -> &'static str {
-    match agent {
+fn vendor(agent: SessionAgent) -> Option<&'static str> {
+    Some(match agent {
         SessionAgent::Claude => "anthropic",
         SessionAgent::Codex => "openai",
         SessionAgent::Nexus => "nexus",
+        SessionAgent::Acp => return None,
         SessionAgent::Antigravity => "google",
         #[cfg(feature = "grok")]
         SessionAgent::Grok => "xai",
         #[cfg(feature = "opencode")]
         SessionAgent::Opencode => "opencode",
-    }
+    })
 }
 fn agent_name(agent: SessionAgent) -> &'static str {
     crate::driver::label(agent)
 }
 fn model_id(agent: SessionAgent, value: &str) -> String {
-    if value.contains('/') || agent == SessionAgent::Nexus {
-        value.into()
-    } else {
-        format!("{}/{}", vendor(agent), value)
+    match vendor(agent) {
+        Some(vendor) if !value.contains('/') && agent != SessionAgent::Nexus => format!("{vendor}/{value}"),
+        _ => value.into(),
     }
 }
 fn valid_model(id: &str) -> bool {
@@ -249,7 +249,7 @@ fn profile_env(
     profiles: &AccountProfiles,
 ) -> HashMap<String, String> {
     let mut env = env.clone();
-    if let Some(account) = profiles.get(&agent)
+    if let Some(account) = crate::accounts::config_dir(profiles.get(&agent).map(PathBuf::as_path))
         && let Some(variable) = crate::accounts::account_variable(agent)
     {
         env.insert(variable.into(), account.to_string_lossy().into_owned());
@@ -303,7 +303,10 @@ async fn agent_choices(
         for (payer, expected, label) in [
             (BillingPayer::Plan, Login::Plan, plan.as_str()),
             (BillingPayer::ApiKey, Login::ApiKey, "Provider API key on this computer"),
-        ] {
+        ]
+        .into_iter()
+        .filter(|(payer, _, _)| *payer != BillingPayer::ApiKey || coding.entry().billing.configured_provider.is_none())
+        {
             let (state, detail) = direct_state(
                 installed,
                 gateway.subscriptions(),
@@ -397,7 +400,7 @@ pub async fn check_launch_payer(
     program: PathBuf,
     mut env: HashMap<String, String>,
 ) -> Result<()> {
-    if let Some(dir) = &request.account_dir
+    if let Some(dir) = crate::accounts::config_dir(request.account_dir.as_deref())
         && let Some(variable) = crate::accounts::account_variable(request.agent)
     {
         env.insert(variable.into(), dir.to_string_lossy().into_owned());
@@ -418,7 +421,7 @@ pub(crate) async fn check_spawn_payer(
     agent: SessionAgent,
     via: Via,
     program: PathBuf,
-    env: HashMap<String, String>,
+    mut env: HashMap<String, String>,
     cwd: PathBuf,
 ) -> Result<()> {
     let Some(payer) = payer else {
@@ -435,6 +438,7 @@ pub(crate) async fn check_spawn_payer(
         return Err("This session's selected payer no longer matches its route.".into());
     }
     let agent = agent.coding().ok_or("This agent cannot use direct provider billing.")?;
+    crate::agent_launch::remove_mcp_grants(&mut env);
     let login = tokio::task::spawn_blocking(move || {
         nexus_client::local_agents::login_with(agent, &program, &env, &cwd)
             .map_or(Login::Unknown, |(login, _, _)| login)
@@ -454,6 +458,49 @@ pub(crate) async fn check_spawn_payer(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(all(unix, feature = "opencode"))]
+    #[tokio::test]
+    async fn opencode_stored_sign_in_enables_the_plan_route_on_a_linked_computer() {
+        let root = tempfile::tempdir().expect("test directory");
+        let program = root.path().join("opencode");
+        crate::process::write_fake_script(
+            &program,
+            r#"#!/bin/sh
+case "$*" in
+    "auth list --format json --standalone") printf '%s\n' '[{"name":"OpenCode","connections":[{"label":"Nexus Labs","method":"api-key"}]}]' ;;
+    "api GET /api/model") printf '%s\n' '{"data":[{"providerID":"local","id":"model"}]}' ;;
+    "api GET /api/model/default") printf '%s\n' '{"data":{"providerID":"local","id":"model"}}' ;;
+    *) exit 1 ;;
+esac
+"#,
+        );
+        let (choices, login) = agent_choices(
+            AgentInfo {
+                agent: SessionAgent::Opencode,
+                path: Some(program.display().to_string()),
+                version: Some("2.5.1".into()),
+                models: None,
+                problem: None,
+            },
+            &GatewayChoices {
+                access: Some(serde_json::json!({"agentSubscriptions": true})),
+                policy: None,
+                catalog: None,
+            },
+            &HashMap::from([("HOME".into(), root.path().display().to_string())]),
+            &AccountProfiles::default(),
+        )
+        .await;
+        assert_eq!(login, Login::Plan);
+        let direct_routes: Vec<_> = choices
+            .routes
+            .iter()
+            .filter(|route| route.via == Via::Subscription)
+            .map(|route| (route.payer, route.state))
+            .collect();
+        assert_eq!(direct_routes, [(BillingPayer::Plan, Availability::Usable)]);
+    }
 
     #[test]
     fn choices_apply_only_the_requested_agent_profile() {

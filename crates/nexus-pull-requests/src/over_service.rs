@@ -36,6 +36,14 @@ impl OverService {
         nexus_workbench::reader::folder(&self.store()?, thread_id).map(|folder| folder.path)
     }
 
+    /// The branches the session's agent pushed, as the service's store keeps them.
+    pub fn pushed_branches(
+        &self,
+        thread_id: &str,
+    ) -> Result<Vec<(nexus_workbench::pushed_branches::PushedBranch, i64)>, String> {
+        self.store()?.pushed_branches(thread_id)
+    }
+
     pub fn settle_merged(&self, thread_id: &str, number: u64, archive: bool) -> Changed {
         self.relay(
             "wb_settle_merged",
@@ -68,6 +76,22 @@ impl OverService {
     /// The service's store saves the link: its sessions are its own.
     pub fn link_pull_request(&self, thread_id: &str, url: &str) -> Changed {
         self.relay("wb_link_pull_request", json!({ "threadId": thread_id, "url": url }))
+    }
+
+    /// The session's agent attached pull requests: the service's store saves them.
+    pub fn attach_pull_requests(&self, thread_id: &str, urls: &[String]) -> Changed {
+        self.relay(
+            "wb_attach_pull_requests",
+            json!({ "threadId": thread_id, "urls": urls }),
+        )
+    }
+
+    /// The session's agent detached pull requests: the service's store drops them.
+    pub fn detach_pull_requests(&self, thread_id: &str, urls: &[String]) -> Changed {
+        self.relay(
+            "wb_detach_pull_requests",
+            json!({ "threadId": thread_id, "urls": urls }),
+        )
     }
 
     pub fn queue(&self, thread_id: &str, text: &str) -> Changed {

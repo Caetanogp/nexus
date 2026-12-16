@@ -4,6 +4,7 @@
 use super::glass::FloatingGround;
 use super::{View, Workspace};
 use crate::palette::Palette;
+pub(super) use crate::ui::bounds::{BoundsCell, bounds_probe};
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::base::TextSelection;
 use gpui_kit::component::tooltip::Tooltip;
@@ -11,67 +12,9 @@ use gpui_kit::component::{Icon, h_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use nexus_workbench::cite;
-use std::{cell::Cell, rc::Rc, time::Duration};
+use std::time::Duration;
 
-/// The toolbar sits over the line the selection ended on: its bottom this far above the anchor, which is 6px under
-/// the release.
-const TOOLBAR_LIFT: f32 = 24.;
-/// About the toolbar's width, so it stays inside the transcript.
-const TOOLBAR_WIDTH: f32 = 248.;
-
-pub(super) type BoundsCell = Rc<Cell<Option<Bounds<Pixels>>>>;
-#[derive(Clone, PartialEq)]
-struct Selection {
-    source: EntityId,
-    text: String,
-}
-
-pub(super) struct CiteState {
-    selected: Option<Selection>,
-    dismissed: Option<Selection>,
-    pub observers: std::collections::HashMap<EntityId, Subscription>,
-    button: BoundsCell,
-    focus: FocusHandle,
-    pointer: Point<Pixels>,
-    anchor_source: Option<EntityId>,
-    anchor_offset: Option<Pixels>,
-    anchor_pending: bool,
-    pressed: bool,
-    /// Keep the captured quote while the window selection clears on a toolbar press.
-    button_pressed: bool,
-    scroll_generation: u64,
-    scrolling: bool,
-    /// The window's size as this view last saw it: a resize closes the toolbar (`cite_window_changed`).
-    window_size: Size<Pixels>,
-}
-impl CiteState {
-    pub fn new(focus: FocusHandle, window_size: Size<Pixels>) -> Self {
-        Self {
-            selected: None,
-            dismissed: None,
-            observers: std::collections::HashMap::new(),
-            button: Default::default(),
-            focus,
-            pointer: point(px(0.), px(0.)),
-            anchor_source: None,
-            anchor_offset: None,
-            anchor_pending: false,
-            pressed: false,
-            button_pressed: false,
-            scroll_generation: 0,
-            scrolling: false,
-            window_size,
-        }
-    }
-}
-
-/// Canvas reports the painted bounds without adding a second layout participant.
-pub(super) fn bounds_probe(cell: BoundsCell) -> impl IntoElement {
-    canvas(move |bounds, _, _| cell.set(Some(bounds)), |_, _, _, _| {})
-        .absolute()
-        .inset_0()
-        .size_full()
-}
+pub(super) use nexus_desktop_code_view::cite::{CiteState, Selection, TOOLBAR_LIFT, TOOLBAR_WIDTH};
 
 impl Workspace {
     pub(super) fn refresh_cite(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -378,7 +321,7 @@ impl Workspace {
 mod tests {
     use super::{Selection, View, Workspace};
     use crate::palette::{Palette, ThemeChoice};
-    use crate::workspace::{code_view::CodeView, machine_source::MachineSource, message_text::MessageText};
+    use crate::workspace::{machine_source::MachineSource, message_text::MessageText};
     use gpui_kit::base::{TextSelection, TextSelectionLayer};
     use gpui_kit::prelude::*;
     use gpui_kit::{
@@ -428,7 +371,11 @@ mod tests {
                     window,
                     cx,
                 );
-                workspace.view = View::Code(CodeView::new("cite-test".into(), window, cx));
+                workspace.view = View::Code(crate::workspace::code_view::new_code_view(
+                    "cite-test".into(),
+                    window,
+                    cx,
+                ));
                 workspace.draft.files.push(crate::attachments::persisted_attachment(
                     "notes.txt".into(),
                     None,

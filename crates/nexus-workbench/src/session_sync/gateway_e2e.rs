@@ -285,6 +285,7 @@ fn user(text: &str) -> WbEvent {
         text: text.into(),
         images: vec![],
         from: None,
+        inbox_ids: vec![],
     }
 }
 

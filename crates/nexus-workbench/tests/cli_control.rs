@@ -265,6 +265,7 @@ async fn cli_thread(s: &Setup, backend: &Inbox, native: &str) -> (String, String
         text: "Hello".into(),
         images: vec![],
         from: None,
+        inbox_ids: vec![],
     };
     s.workbench
         .cli_append(&thread.id, &[(nexus_workbench::now_ms(), user)], 1)
@@ -708,6 +709,7 @@ async fn a_slow_phone_command_does_not_hold_up_its_thread_s_uploads() {
             text: "typed here".into(),
             images: vec![],
             from: None,
+            inbox_ids: vec![],
         };
         s.workbench
             .cli_append(&local, &[(nexus_workbench::now_ms(), user)], 2)

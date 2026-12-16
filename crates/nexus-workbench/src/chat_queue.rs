@@ -79,6 +79,14 @@ impl<P> Queue<P> {
         }
     }
 
+    /// Rewrites item `seq`'s text and what goes with it (a rewrite in the composer, with its files).
+    pub fn replace(&mut self, seq: u64, text: String, payload: P) {
+        if let Some(item) = self.items.iter_mut().find(|item| item.seq == seq) {
+            item.text = text;
+            item.payload = payload;
+        }
+    }
+
     /// Takes an item out. An empty queue has nothing to hold.
     pub fn remove(&mut self, seq: u64) {
         self.items.retain(|item| item.seq != seq);
@@ -264,6 +272,21 @@ mod tests {
 
     fn texts(queue: &Queue<()>) -> Vec<&str> {
         queue.items().iter().map(|item| item.text.as_str()).collect()
+    }
+
+    #[test]
+    fn a_replace_changes_the_words_and_what_goes_with_them_in_place() {
+        let mut queue: Queue<Vec<&str>> = Queue::default();
+        let first = queue.enqueue("first".into(), vec!["a.png"]);
+        queue.enqueue("second".into(), Vec::new());
+        queue.replace(first, "rewritten".into(), vec!["b.png", "c.log"]);
+        queue.replace(99, "nothing".into(), Vec::new());
+        let items = queue.items();
+        assert_eq!(items[0].seq, first, "it keeps its place");
+        assert_eq!(items[0].text, "rewritten");
+        assert_eq!(items[0].payload, vec!["b.png", "c.log"]);
+        assert_eq!(items[1].text, "second");
+        assert_eq!(items.len(), 2);
     }
 
     #[test]

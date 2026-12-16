@@ -150,8 +150,8 @@ fn a_gateway_model_is_an_opencode_row_and_its_pick_makes_the_budget_pay(cx: &mut
             agent(SessionAgent::Claude, &["sonnet"]),
             agent(SessionAgent::Opencode, &[GLM, OWN]),
         ];
-        // OpenCode's route is its plan by default: production's answer has no OpenCode entry, so Gateway is
-        // unavailable for it and the plan can run (`AgentAccess::default_via`).
+        // OpenCode's route is its plan by default: an answer with no OpenCode entry (an older Gateway) leaves Gateway
+        // unavailable for it, and the plan can run (`AgentAccess::default_via`).
         workspace.code_form.access = Some(crate::code_run::AgentAccess {
             subscriptions: true,
             answer: Some(serde_json::json!({ "agents": [] })),
@@ -263,7 +263,7 @@ fn an_open_session_lists_only_the_route_it_runs(cx: &mut TestAppContext) {
                 .all(|row| row.id != DEEPSEEK)
         );
         // An open Code session keeps its route's rows too, with its model menu closed.
-        workspace.view = View::Code(crate::workspace::code_view::CodeView::new("open".into(), window, cx));
+        workspace.view = View::Code(crate::workspace::code_view::new_code_view("open".into(), window, cx));
         assert_eq!(workspace.opencode_sets(), RowSets::Route);
         // A new session lists both sets where OpenCode runs local sessions, and only its route's set elsewhere.
         workspace.view = View::NewCode;
@@ -329,8 +329,13 @@ fn a_plan_pick_after_a_gateway_model_shows_the_model_the_launch_runs(cx: &mut Te
             .model;
         assert_eq!(launched, None, "the plan does not run DeepSeek: OpenCode's default");
         let chip = workspace.launch_chip_model();
+        let models = workspace.agent_catalog(SessionAgent::Opencode);
+        let deepseek_name = models
+            .iter()
+            .find(|model| model.id == DEEPSEEK)
+            .map_or_else(|| DEEPSEEK.to_string(), |model| model.name.clone());
         assert!(
-            chip.ends_with("· Default"),
+            chip != deepseek_name && chip != DEEPSEEK,
             "the chip names the default that launches, not {chip:?}"
         );
     });

@@ -40,7 +40,7 @@ pub fn definitions(steers_mid_turn: bool) -> Vec<Value> {
             json!({
                 "type": "boolean",
                 "default": false,
-                "description": "Notify this session once when the command exits. The notice names the command and gives its ID and exit code, and no output. Read the output with terminal_read. Nexus skips the notice if terminal_read is waiting or already read the exit, or if the person declines the command. A session may have a notice limit. Any limit applies between messages from the person."
+                "description": "Notify this session once when the command exits. The notice names the command and gives its ID and exit code, and no output. Read the output with terminal_read. Nexus skips the notice if terminal_read is waiting or already read the exit, or if the person declines the command. A session may have a notice limit. Any limit applies between messages from the person or the parent session. Over the limit, the command still runs, and the result says \"watch\":\"refused\": read the command with terminal_read."
             }),
         );
     }
@@ -96,8 +96,19 @@ mod tests {
             .as_str()
             .expect("watch description");
         assert!(
-            description
-                .ends_with("A session may have a notice limit. Any limit applies between messages from the person.")
+            description.contains(
+                "A session may have a notice limit. Any limit applies between messages from the person or the parent \
+                 session."
+            ),
+            "{description}"
+        );
+        // An agent over the limit learns that its command ran unwatched, and how to follow it.
+        assert!(
+            description.ends_with(
+                "Over the limit, the command still runs, and the result says \"watch\":\"refused\": read the command \
+                 with terminal_read."
+            ),
+            "{description}"
         );
     }
 

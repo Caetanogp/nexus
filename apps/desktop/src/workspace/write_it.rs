@@ -8,8 +8,6 @@ use std::future::Future;
 
 use futures::FutureExt;
 use futures::future::LocalBoxFuture;
-use gpui_kit::component::tooltip::Tooltip;
-use gpui_kit::prelude::*;
 use gpui_kit::*;
 use nexus_workbench::draft::{self, Draft};
 use nexus_workbench::draft_write;
@@ -17,13 +15,8 @@ use serde_json::Value;
 
 use super::Workspace;
 use crate::gateway::Verb;
-use crate::palette::Palette;
 
-/// What "Write it" says on its button, while it writes, and in its tooltip: the Nexus app's `WRITE_IT`.
-pub(crate) const LABEL: &str = "Write it";
-pub(crate) const BUSY: &str = "Writing…";
-pub(crate) const TITLE: &str =
-    "Draft it from the changes with a model, through Nexus Gateway. You can edit it before sending.";
+pub(crate) use crate::ui::buttons::write_button;
 
 /// The draft from a read `context`, with `post` making the Gateway call: its body, then its answer read back.
 pub(crate) async fn draft_from<F, P>(
@@ -65,33 +58,6 @@ impl Workspace {
             .boxed_local(),
         )
     }
-}
-
-/// The quiet button beside a form's submit, as the Nexus app's `wb-draft-write`.
-pub(crate) fn write_button(
-    id: &'static str,
-    drafting: bool,
-    enabled: bool,
-    reason: Option<&'static str>,
-    palette: Palette,
-) -> Stateful<Div> {
-    div()
-        .id(id)
-        .h(px(28.))
-        .px(px(10.))
-        .flex()
-        .items_center()
-        .rounded(px(6.))
-        .text_size(px(13.))
-        .text_color(palette.muted)
-        .when(!enabled, |button| button.opacity(0.5))
-        .when(enabled, |button| {
-            button
-                .cursor_pointer()
-                .hover(|style| style.bg(palette.hover).text_color(palette.foreground))
-        })
-        .tooltip(move |window, cx| Tooltip::new(reason.unwrap_or(TITLE)).build(window, cx))
-        .child(if drafting { BUSY } else { LABEL })
 }
 
 #[cfg(test)]

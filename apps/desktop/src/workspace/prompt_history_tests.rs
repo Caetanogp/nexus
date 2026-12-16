@@ -1,7 +1,6 @@
 //! The composer's Up and Down step (`Workspace::recall_sent`) on an open Code session: it fills the composer from the
 //! session's sent messages, puts the caret where the step says, and leaves a typed draft alone.
 
-use super::super::code_view::CodeView;
 use super::super::machine_source::MachineSource;
 use super::super::{Auth, View, Workspace};
 use crate::code::Block;
@@ -42,7 +41,7 @@ fn fixture(cx: &mut TestAppContext) -> (Entity<Workspace>, &mut VisualTestContex
         workspace.auth = Auth::SignedIn;
         // No store read: the test sets the transcript itself.
         workspace._code_poll = Task::ready(());
-        let mut view = CodeView::new(SESSION.into(), window, cx);
+        let mut view = crate::workspace::code_view::new_code_view(SESSION.into(), window, cx);
         view.loaded = true;
         view.blocks = vec![user("one"), Block::Text("answer".into()), user("two\nlines")];
         workspace.view = View::Code(view);

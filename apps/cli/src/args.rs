@@ -29,6 +29,7 @@ const BOOLEAN_FLAGS: &[&str] = &[
     "prune",
     "cascade",
     "invite",
+    "add-seats",
     "pending",
     "check",
     "rollback",

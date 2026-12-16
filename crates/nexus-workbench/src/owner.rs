@@ -13,12 +13,16 @@ impl StoreOwner {
     pub fn take(data: &Path) -> Result<Self, String> {
         let run = data.join("run");
         std::fs::create_dir_all(&run).map_err(|error| format!("Could not open the Code sessions folder: {error}"))?;
+        Self::take_lock(&run.join("workbench.lock"))
+    }
+
+    pub(crate) fn take_lock(path: &Path) -> Result<Self, String> {
         let file = OpenOptions::new()
             .create(true)
             .truncate(false)
             .read(true)
             .write(true)
-            .open(run.join("workbench.lock"))
+            .open(path)
             .map_err(|error| format!("Could not open the Code sessions lock: {error}"))?;
         match file.try_lock() {
             Ok(()) => Ok(Self { file }),

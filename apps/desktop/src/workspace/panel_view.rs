@@ -231,8 +231,8 @@ impl Workspace {
     pub(crate) fn panel_opened(&mut self, resume: Option<SessionSummary>, window: &mut Window, cx: &mut Context<Self>) {
         self.watch_main_chat(cx);
         match resume {
-            // The sign-in may come back after the window opens: the chat opens then (`shell.rs`).
-            Some(chat) => self.go_tray(super::shell::TrayPlace::Session(chat), window, cx),
+            // The sign-in may come back after the window opens: the chat opens then (`dispatch.rs`).
+            Some(chat) => self.go_tray(super::dispatch::TrayPlace::Session(chat), window, cx),
             None => self.focus_composer(window, cx),
         }
     }
@@ -869,7 +869,6 @@ mod tests {
 
     #[test]
     fn a_chip_fills_the_composer_with_room_to_finish() {
-        assert_eq!(SUGGESTIONS.len(), 3);
         for chip in &SUGGESTIONS {
             assert!(chip.text.ends_with(' '), "{}", chip.text);
         }

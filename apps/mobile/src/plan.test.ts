@@ -137,6 +137,14 @@ describe("plan", () => {
     expect(explainRefusal({ code: "provider_key_required", message: "no Anthropic key for this organization: an owner or admin adds one with `nexus keys add anthropic <key>`" }, free)?.title).toBe(
       "No Anthropic key for this organization",
     );
+    // Where Gateway bills, nothing paying is billing an owner sets up, not a key an admin adds.
+    const nobody = {
+      code: "provider_key_required",
+      message: "no Anthropic key for this organization: an owner or admin adds one with `nexus keys add anthropic <key>`; or an owner gets more Nexus usage in Billing (`nexus billing`)",
+      details: { next: ["billing", "own_key"] },
+    };
+    expect(explainRefusal(nobody, free)).toMatchObject({ title: "Pay as you go isn't set up", usedUp: false });
+    expect(explainRefusal(nobody, member)?.ask).toBe("billing");
     expect(explainRefusal({ code: "payment_past_due", message: "" }, free)?.usedUp).toBe(false);
     expect(explainRefusal({ code: "policy_denied", message: "model not allowed" }, free)).toBeUndefined();
   });

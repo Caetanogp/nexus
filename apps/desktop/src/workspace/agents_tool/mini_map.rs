@@ -160,7 +160,7 @@ impl Workspace {
             return None;
         }
         // Inside the tab's padding (`p_4`) and the strip's 1px border.
-        let mini = mini_layout(crew, width - 32. - 2., STRIP - 2.);
+        let mini = mini_layout(crew, width - 16. - 2., STRIP - 2.);
         let edges: Vec<(Point<Pixels>, Point<Pixels>, Hsla, bool)> = mini
             .marks
             .iter()

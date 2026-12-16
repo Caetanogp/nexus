@@ -22,12 +22,19 @@ name = "fake-claude"
 path = "../nexus-workbench/src/bin/fake-claude.rs"
 test = false
 
+[[bin]]
+# The workbench's stand-in `codex`, built here too so this crate's tests can launch it (`CARGO_BIN_EXE_fake-codex`
+# names only this package's binaries). Not shipped: release builds take `--bin nexus-host`.
+name = "fake-codex"
+path = "../nexus-workbench/src/bin/fake-codex.rs"
+test = false
+
 [dependencies]
 nexus-credentials.workspace = true
 # `mcp`: the built-in `nexus` server a server's agents get (`src/mcp.rs`).
 nexus-client = { path = "../nexus-client", features = ["mcp"] }
 nexus-agent-memory = { path = "../nexus-agent-memory" }
-nexus-workbench = { path = "../nexus-workbench", features = ["opencode"] }
+nexus-workbench = { path = "../nexus-workbench", features = ["opencode", "memory-mcp"] }
 nexus-desktop-core = { path = "../nexus-desktop-core" }
 # Which calls are the person using the machine (`activity::background`), shared with the desktop app's cloud machines.
 nexus-remote = { path = "../nexus-remote" }
@@ -56,9 +63,9 @@ zeroize = "=1.9.1"
 image = { version = "=0.25.10", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
 # Codex's own config.toml, read to hand a native session's fence to the person's MCP servers (src/agent_files.rs).
 toml = { version = "=1.1.8", default-features = false, features = ["std", "parse", "serde"] }
+tempfile = "=3.27.0"
 
 [dev-dependencies]
-tempfile = "=3.27.0"
 # tests/remote.rs: a file attached in pieces is checked by its SHA-256.
 sha2 = "=0.11.1"
 # Paused time: src/server.rs's write stall tests run their 30 seconds at once.

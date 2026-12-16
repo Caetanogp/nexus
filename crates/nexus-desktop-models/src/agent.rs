@@ -474,6 +474,8 @@ pub struct Pane {
     pub intro: Option<Intro>,
     /// The surface the asks come from, when it is not the thread's (`desktop` for the Mac chat bar, `chat_bar.rs`).
     pub surface: Option<&'static str>,
+    /// The asks let the agent prepare text cards: the Mac's thread, which draws them (`pages/agent/text_card.rs`).
+    pub texts: bool,
     /// Whether the conversation's last compaction failed, and Try again's progress.
     pub compaction: Compaction,
     compacting: Option<Reading>,
@@ -500,6 +502,7 @@ impl Pane {
             offline: false,
             intro: None,
             surface: None,
+            texts: false,
             compaction: Compaction::Idle,
             compacting: None,
             ask: None,
@@ -608,6 +611,7 @@ impl Pane {
             &wire.context,
             wire.skill,
             self.surface,
+            self.texts,
         );
         self.last_ask = Some((shown, wire));
         Some(Call::Ask { body })

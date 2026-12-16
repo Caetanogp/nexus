@@ -6,6 +6,9 @@
 //! head over the list holds a three-state check (every row shown, some, none), the count and **Done**. A bar under the
 //! list offers Archive, Settle, Snooze and More (Pin, Delete); Delete asks first, the rest have Undo or are undone by
 //! hand. Find (`sidebar_filter.rs`) narrows the list meanwhile: picks it hides stay picked, and the bar counts them.
+//! Each group head (a project, a section, "Snoozed", "Settled", "Archived") keeps its icon and shows the same round
+//! check at its end, in its count's place: it picks every Code session of the group, folded or not. The rows of an open
+//! "Snoozed", "Settled" or "Archived" count as shown. When every pick is archived, Archive becomes Restore.
 //! An action, Done or Esc ends the mode. Only Code sessions can be picked: Gateway chats' rows never take part.
 
 use crate::workspace::menu_item_hover;
@@ -26,6 +29,7 @@ use super::{View, Workspace, glyph};
 use crate::i18n::tr;
 use crate::palette::Palette;
 use crate::snooze;
+pub(super) use nexus_desktop_sidebar::picked::{BulkMenu, Check, Picked, check_of, hidden};
 
 /// The bar's height, and how far its buttons sit from its edge on every side (the 1px ring included).
 const BAR_HEIGHT: f32 = 40.;
@@ -36,14 +40,6 @@ const BAR_TEXT_INSET: f32 = 12.;
 /// A bar button's corner: the bar's less the inset, so the two curves are concentric (`ui/tokens.rs`).
 fn bar_button_radius() -> f32 {
     crate::tokens::radius::CARD - BAR_INSET
-}
-
-/// Which of the bar's menus is open: the Snooze presets, More, or More's Delete confirmation.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum BulkMenu {
-    Snooze,
-    More,
-    Delete,
 }
 
 /// The box of the bar's menu `which`: the row ⋯ menu's box and widths (`session_menu.rs`), so the two match. It lies on
@@ -57,122 +53,6 @@ pub(super) fn bulk_menu_box(which: BulkMenu, palette: Palette) -> Stateful<Div> 
         BulkMenu::Delete => ("bulk-delete-menu", CONFIRM_WIDTH),
     };
     menu_box(id, width, palette)
-}
-
-/// The picked sessions, where the next Shift-click's range starts, and whether the sidebar is in select mode.
-#[derive(Default)]
-pub(super) struct Picked {
-    ids: HashSet<String>,
-    anchor: Option<String>,
-    /// Select mode: checks on every row, a click picks. On from Select, Ctrl-click or Shift-click until Done or Esc.
-    mode: bool,
-    /// The bar's open menu.
-    menu: Option<BulkMenu>,
-}
-
-impl Picked {
-    pub fn has(&self, id: &str) -> bool {
-        self.ids.contains(id)
-    }
-
-    /// Ends select mode and lets go of every picked row: Done, Esc, an action, or a drag that carried them
-    /// (`session_drag.rs`).
-    pub fn clear(&mut self) {
-        self.ids.clear();
-        self.menu = None;
-        self.mode = false;
-    }
-
-    /// Select mode with only `id` picked: a session menu's Select.
-    fn start(&mut self, id: &str) {
-        self.ids = HashSet::from([id.to_string()]);
-        self.anchor = Some(id.to_string());
-        self.menu = None;
-        self.mode = true;
-    }
-
-    fn toggle(&mut self, id: &str) {
-        if !self.ids.remove(id) {
-            self.ids.insert(id.to_string());
-        }
-        self.anchor = Some(id.to_string());
-        self.menu = None;
-        self.mode = true;
-    }
-
-    /// Every row of `order` from the anchor (or `fallback`, the open session) to `id`, both ends in, whichever way
-    /// round. With neither drawn, only `id`. The anchor stays, so the range can be redrawn.
-    fn range(&mut self, id: &str, order: &[String], fallback: Option<&str>) {
-        let drawn = |candidate: &str| order.iter().position(|row| row == candidate);
-        let from = self
-            .anchor
-            .as_deref()
-            .and_then(drawn)
-            .or_else(|| fallback.and_then(drawn));
-        match (from, drawn(id)) {
-            (Some(from), Some(to)) => {
-                self.ids = order[from.min(to)..=from.max(to)].iter().cloned().collect();
-                self.anchor = Some(order[from].clone());
-            }
-            _ => {
-                self.ids = HashSet::from([id.to_string()]);
-                self.anchor = Some(id.to_string());
-            }
-        }
-        self.menu = None;
-        self.mode = true;
-    }
-
-    /// Picks every row of `shown`, keeping the picks the list does not show (Ctrl+A).
-    fn add_all(&mut self, shown: &[String]) {
-        self.ids.extend(shown.iter().cloned());
-        self.menu = None;
-        self.mode = true;
-    }
-
-    /// The head's check: picks every row shown, or lets go of them when all of them are picked already. Picks the
-    /// list does not show are left as they are.
-    fn flip_all(&mut self, shown: &[String]) {
-        if shown.iter().all(|id| self.ids.contains(id)) {
-            for id in shown {
-                self.ids.remove(id);
-            }
-        } else {
-            self.ids.extend(shown.iter().cloned());
-        }
-        self.menu = None;
-        self.mode = true;
-    }
-}
-
-/// How many of the rows shown are picked, as the head's check draws it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Check {
-    Empty,
-    Some,
-    All,
-}
-
-/// The head's check for `shown`, the rows the list draws now. No rows shown draws it empty.
-pub(super) fn check_of(picked: &Picked, shown: &[String]) -> Check {
-    let on = shown.iter().filter(|id| picked.has(id)).count();
-    if on == 0 {
-        Check::Empty
-    } else if on == shown.len() {
-        Check::All
-    } else {
-        Check::Some
-    }
-}
-
-/// The picks the list does not show, among the sessions that still exist.
-fn hidden(picked: &Picked, shown: &[String], exists: impl Fn(&str) -> bool) -> usize {
-    picked.ids.iter().filter(|id| exists(id) && !shown.contains(id)).count()
-}
-
-/// A picked row's fill: the primary tone, soft enough to keep the text readable, stronger than the open row's grey.
-pub(super) fn picked_fill(palette: Palette) -> Hsla {
-    palette.primary.opacity(if palette.dark { 0.22 } else { 0.16 })
 }
 
 /// The round check select mode draws: an empty ring, a filled dot with a check, or with a dash for some.
@@ -203,6 +83,41 @@ pub(super) fn row_check(picked: bool, left: f32, palette: Palette) -> AnyElement
         .top(px((ROW - 14.) / 2.))
         .child(round_check(if picked { Check::All } else { Check::Empty }, palette))
         .into_any_element()
+}
+
+/// A group head's check tooltip: what a click on it does to the group's `count` sessions.
+fn group_check_tip(state: Check, count: usize, group: &str) -> SharedString {
+    match (state, count) {
+        (Check::All, _) => tr("Clear {group}").replace("{group}", group).into(),
+        (_, 1) => tr("Select the session in {group}").replace("{group}", group).into(),
+        _ => tr("Select all {count} in {group}")
+            .replace("{count}", &count.to_string())
+            .replace("{group}", group)
+            .into(),
+    }
+}
+
+/// How many of the picks are archived, as the bar reads it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ArchivedPicks {
+    /// None picked, or at least one is not archived.
+    NotAll,
+    /// Every pick is archived.
+    All,
+    /// Every pick is archived, and every archived session is picked: "All in Archived".
+    Whole,
+}
+
+fn archived_picks<'a>(picked: impl Iterator<Item = &'a str>, archived: impl Iterator<Item = &'a str>) -> ArchivedPicks {
+    let archived: HashSet<&str> = archived.collect();
+    let picked: HashSet<&str> = picked.collect();
+    if picked.is_empty() || !picked.iter().all(|id| archived.contains(id)) {
+        ArchivedPicks::NotAll
+    } else if picked.len() == archived.len() {
+        ArchivedPicks::Whole
+    } else {
+        ArchivedPicks::All
+    }
 }
 
 /// The Code sessions of `listed` (each project with the sessions it shows) in the order the sidebar draws them: one
@@ -302,6 +217,79 @@ impl Workspace {
         });
     }
 
+    /// A group head's round check in select mode (a project, a section, "Snoozed", "Settled", "Archived"): it takes the
+    /// count's place at the head's end, and picks every Code session of the group, folded or
+    /// not, or lets go of them when all are picked. None out of select mode, or for a group with no Code session.
+    pub(super) fn group_check(
+        &self,
+        sb: &Sidebar,
+        key: &str,
+        group: &str,
+        ids: Vec<String>,
+        palette: Palette,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        if !self.selecting(sb) || ids.is_empty() {
+            return None;
+        }
+        let state = check_of(&sb.filter.picked, &ids);
+        let tip = group_check_tip(state, ids.len(), group);
+        let selector = format!("group-check-{key}");
+        Some(
+            div()
+                .id(SharedString::from(selector.clone()))
+                .debug_selector(move || selector.clone())
+                .size(px(16.))
+                .flex_none()
+                .flex()
+                .items_center()
+                .justify_center()
+                .cursor_pointer()
+                .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+                .child(round_check(state, palette))
+                // The head folds on click and drags on a press: the check takes both for itself.
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    cx.stop_propagation();
+                    let ids = ids.clone();
+                    this.sidebar.edit(cx, move |sb, cx| {
+                        sb.filter.picked.flip_all(&ids);
+                        cx.notify();
+                    });
+                }))
+                .into_any_element(),
+        )
+    }
+
+    /// The Code sessions of an aside group, in the order its rows are drawn (`render_aside_groups`).
+    pub(super) fn aside_members(&self, group: crate::code::Aside, now: i64) -> Vec<&crate::code::CodeSession> {
+        let open_id = match &self.view {
+            View::Code(open) => Some(open.id.as_str()),
+            _ => None,
+        };
+        self.projects
+            .iter()
+            .flat_map(|project| &project.sessions)
+            .filter(|session| session.shown_aside(now, Some(session.id.as_str()) == open_id) == Some(group))
+            .collect()
+    }
+
+    /// The rows of the groups under the projects that are open now: "Snoozed", "Settled", then "Archived", as drawn.
+    fn open_history_ids(&self, sb: &Sidebar, now: i64) -> Vec<String> {
+        let asides = [crate::code::Aside::Snoozed, crate::code::Aside::Settled]
+            .into_iter()
+            .filter(|group| sb.open_aside.contains(group))
+            .flat_map(|group| self.aside_members(group, now))
+            .map(|session| session.id.clone());
+        let archived = sb
+            .archived_open
+            .then_some(&self.code_list.archived)
+            .into_iter()
+            .flatten()
+            .map(|session| session.id.clone());
+        asides.chain(archived).collect()
+    }
+
     /// The head's check: every row shown picked, or none of them.
     fn flip_all_shown(&mut self, cx: &mut Context<Self>) {
         let shown = self.drawn_code_ids(self.sidebar.state(cx));
@@ -324,7 +312,8 @@ impl Workspace {
             .collect()
     }
 
-    /// The Code sessions in the order the sidebar draws them (folded projects' rows are not drawn, so never picked).
+    /// The Code sessions in the order the sidebar draws them (folded projects' rows are not drawn, so never picked), then
+    /// those of "Snoozed", "Settled" and "Archived" while each is open.
     pub(super) fn drawn_code_ids(&self, sb: &Sidebar) -> Vec<String> {
         let now = crate::code::now_ms();
         // The sessions with no project are in the default section, with the empty workspace's (`session_sections.rs`).
@@ -347,20 +336,23 @@ impl Workspace {
                     .sessions
                     .iter()
                     .filter(|session| {
-                        let open = matches!(&self.view, View::Code(open) if open.id == session.id);
+                        let open = self.session_open(session);
                         session.shown_aside(now, open).is_none()
                     })
                     .collect();
                 (project, active)
             })
             .collect();
-        drawn_order(
+        // The groups under the projects follow them, each while it is open (`sidebar_history.rs`).
+        let mut order = drawn_order(
             &self.groups.groups,
             listed,
             &sb.folded_projects,
             &sb.folded_sections,
             &sb.folded_parents,
-        )
+        );
+        order.extend(self.open_history_ids(sb, now));
+        order
     }
 
     /// Esc in select mode: it closes the bar's menu, else leaves the filter's own Esc to the field when the field has
@@ -429,6 +421,13 @@ impl Workspace {
         self.archive_sessions(ids, window, cx);
     }
 
+    /// Bring the picked sessions back from the archive, as a row's "Restore from the archive" does (`archive.rs`).
+    fn bulk_restore(&mut self, cx: &mut Context<Self>) {
+        let ids = self.picked_ids(self.sidebar.state(cx));
+        self.clear_picked(cx);
+        self.restore_sessions(ids, cx);
+    }
+
     /// Settle the picked sessions as a row's menu does (`archive.rs`): their rows leave for "Settled".
     fn bulk_settle(&mut self, cx: &mut Context<Self>) {
         let ids = self.picked_ids(self.sidebar.state(cx));
@@ -467,13 +466,12 @@ impl Workspace {
         self.bulk_update(move |args| args.pinned = Some(pin), cx);
     }
 
-    /// Delete the picked sessions, as a row's Delete does each one (a cloud session goes with its machine).
+    /// Delete the picked sessions after the one confirmation, with no further question (`bulk_delete.rs`).
     fn bulk_delete(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.overlay.close_session_menu();
         let ids = self.picked_ids(self.sidebar.state(cx));
         self.clear_picked(cx);
-        for id in ids {
-            self.delete_session(id, window, cx);
-        }
+        self.delete_confirmed(ids, window, cx);
     }
 
     /// Select mode's head over the list: the three-state check for the rows shown, the count, and Done.
@@ -568,13 +566,19 @@ impl Workspace {
             0
         };
         let all_pinned = count > 0 && picked.iter().all(|session| session.pinned);
+        // Every pick archived: Archive becomes Restore, and Settle and Snooze rest until they are back.
+        let archived = archived_picks(
+            picked.iter().map(|session| session.id.as_str()),
+            self.code_list.archived.iter().map(|session| session.id.as_str()),
+        );
         let running = picked
             .iter()
             .filter(|session| self.session_mark(session, cx) == crate::code::Status::Running)
             .count();
         // Icon buttons with a tooltip: the count keeps the room in a 240px bar. Each fills the bar's height less its
         // inset, so its corner sits concentric in the bar's (`bar_button_radius`).
-        let button = |id: &'static str, icon: Lucide, label: SharedString, open: bool| {
+        let button = |id: &'static str, icon: Lucide, label: SharedString, open: bool, rests: bool| {
+            let rests = rests || count == 0;
             div()
                 .id(id)
                 .debug_selector(move || id.into())
@@ -585,8 +589,8 @@ impl Workspace {
                 .justify_center()
                 .rounded(px(bar_button_radius()))
                 .when(open, |button| button.bg(palette.selected))
-                .when(count == 0, |button| button.opacity(0.4))
-                .when(count > 0, |button| {
+                .when(rests, |button| button.opacity(0.4))
+                .when(!rests, |button| {
                     button
                         .cursor_pointer()
                         .hover(|style| style.bg(palette.selected))
@@ -675,7 +679,11 @@ impl Workspace {
                         })),
                     ),
             ),
-            Some(BulkMenu::Delete) => Some(
+            Some(BulkMenu::Delete) => Some({
+                // Confirming deletes them all, worktrees and uncommitted changes too: nothing asks again.
+                let worktrees = picked.iter().filter(|session| session.has_worktree).count();
+                let (what, worktrees) = super::bulk_delete::confirm_lines(count, worktrees);
+                let line = |text: String| div().px(px(8.)).pb(px(6.)).text_color(palette.muted).child(text);
                 bulk_menu_box(BulkMenu::Delete, palette)
                     .child(
                         div()
@@ -690,10 +698,8 @@ impl Workspace {
                                 format!("Delete {count} sessions?").into()
                             }),
                     )
-                    .child(div().px(px(8.)).pb(px(6.)).text_color(palette.muted).child(tr(
-                        "The sessions and their history go away for everyone. Branches and pull requests \
-                                 stay on GitHub.",
-                    )))
+                    .child(line(what))
+                    .children(worktrees.map(line))
                     .when(running > 0, |body| {
                         body.child(
                             div()
@@ -729,8 +735,8 @@ impl Workspace {
                                     }),
                                 ),
                             ),
-                    ),
-            ),
+                    )
+            }),
             None => None,
         };
         let popup = body.map(|body| {
@@ -753,10 +759,34 @@ impl Workspace {
         });
         let note: SharedString = if hidden_by_filter > 0 {
             format!("{hidden_by_filter} hidden by the filter").into()
+        } else if archived == ArchivedPicks::Whole {
+            tr("All in Archived")
         } else {
             tr("Esc to leave")
         };
         let active = count > 0;
+        let restoring = archived != ArchivedPicks::NotAll;
+        // Archive, or Restore when every pick is archived already.
+        let archive = if restoring {
+            button(
+                "bulk-restore",
+                Lucide::ArchiveRestore,
+                tr("Restore from the archive"),
+                false,
+                false,
+            )
+            .on_click(cx.listener(|this, _, _, cx| {
+                cx.stop_propagation();
+                this.bulk_restore(cx);
+            }))
+        } else {
+            button("bulk-archive", Lucide::Archive, tr("Archive"), false, false).when(active, |button| {
+                button.on_click(cx.listener(|this, _, window, cx| {
+                    cx.stop_propagation();
+                    this.bulk_archive(window, cx);
+                }))
+            })
+        };
         // The bar is docked: a hairline ends the list over it, so a row the list clips stops on the line, not on the
         // bar's corners. The bar's 1px ring is drawn inside it, so the padding is the inset less the ring.
         Some(
@@ -796,21 +826,17 @@ impl Workspace {
                                         .child(note),
                                 ),
                         )
+                        .child(archive)
                         .child(
-                            button("bulk-archive", Lucide::Archive, tr("Archive"), false).when(active, |button| {
-                                button.on_click(cx.listener(|this, _, window, cx| {
-                                    cx.stop_propagation();
-                                    this.bulk_archive(window, cx);
-                                }))
-                            }),
-                        )
-                        .child(
-                            button("bulk-settle", Lucide::CircleCheck, tr("Settle"), false).when(active, |button| {
-                                button.on_click(cx.listener(|this, _, _, cx| {
-                                    cx.stop_propagation();
-                                    this.bulk_settle(cx);
-                                }))
-                            }),
+                            button("bulk-settle", Lucide::CircleCheck, tr("Settle"), false, restoring).when(
+                                active && !restoring,
+                                |button| {
+                                    button.on_click(cx.listener(|this, _, _, cx| {
+                                        cx.stop_propagation();
+                                        this.bulk_settle(cx);
+                                    }))
+                                },
+                            ),
                         )
                         .child(
                             button(
@@ -818,8 +844,9 @@ impl Workspace {
                                 Lucide::AlarmClock,
                                 tr("Snooze"),
                                 menu == Some(BulkMenu::Snooze),
+                                restoring,
                             )
-                            .when(active, |button| {
+                            .when(active && !restoring, |button| {
                                 button.on_mouse_down(MouseButton::Left, opener(BulkMenu::Snooze))
                             }),
                         )
@@ -829,6 +856,7 @@ impl Workspace {
                                 Lucide::Ellipsis,
                                 tr("More"),
                                 matches!(menu, Some(BulkMenu::More | BulkMenu::Delete)),
+                                false,
                             )
                             .when(active, |button| {
                                 button.on_mouse_down(MouseButton::Left, opener(BulkMenu::More))
@@ -847,11 +875,38 @@ mod ui_tests;
 
 #[cfg(test)]
 mod tests {
-    use super::{Check, Picked, bar_button_radius, check_of, drawn_order, hidden};
+    use super::{Picked, bar_button_radius, drawn_order};
 
     #[test]
     fn a_bar_button_s_corner_is_on_the_radius_scale() {
         assert_eq!(bar_button_radius(), crate::tokens::radius::CONTROL);
+    }
+
+    #[test]
+    fn a_group_check_s_tip_says_what_a_click_does() {
+        use super::{Check, group_check_tip};
+        assert_eq!(
+            group_check_tip(Check::Empty, 14, "Archived"),
+            "Select all 14 in Archived"
+        );
+        assert_eq!(
+            group_check_tip(Check::Some, 14, "Archived"),
+            "Select all 14 in Archived"
+        );
+        assert_eq!(group_check_tip(Check::Empty, 1, "nexus"), "Select the session in nexus");
+        assert_eq!(group_check_tip(Check::All, 14, "Archived"), "Clear Archived");
+    }
+
+    #[test]
+    fn restore_needs_every_pick_archived_and_all_in_archived_needs_every_one() {
+        use super::{ArchivedPicks, archived_picks};
+        let read = |picked: &[&'static str], archived: &[&'static str]| {
+            archived_picks(picked.iter().copied(), archived.iter().copied())
+        };
+        assert_eq!(read(&[], &["x"]), ArchivedPicks::NotAll);
+        assert_eq!(read(&["a", "x"], &["x", "y"]), ArchivedPicks::NotAll);
+        assert_eq!(read(&["x"], &["x", "y"]), ArchivedPicks::All);
+        assert_eq!(read(&["y", "x"], &["x", "y"]), ArchivedPicks::Whole);
     }
     use crate::code::{CodeProject, CodeSession};
     use crate::project_groups::Groups;
@@ -967,89 +1022,9 @@ mod tests {
         );
     }
 
-    fn order() -> Vec<String> {
-        ["a", "b", "c", "d", "e"].map(String::from).to_vec()
-    }
-
     fn sorted(picked: &Picked) -> Vec<&str> {
         let mut ids: Vec<&str> = picked.ids.iter().map(String::as_str).collect();
         ids.sort();
         ids
-    }
-
-    #[test]
-    fn toggles_one_row_in_and_out() {
-        let mut picked = Picked::default();
-        picked.toggle("b");
-        picked.toggle("d");
-        assert_eq!(sorted(&picked), ["b", "d"]);
-        picked.toggle("b");
-        assert_eq!(sorted(&picked), ["d"]);
-    }
-
-    #[test]
-    fn ranges_either_way_round_and_redraws_from_the_anchor() {
-        let mut picked = Picked::default();
-        picked.toggle("b");
-        picked.range("d", &order(), None);
-        assert_eq!(sorted(&picked), ["b", "c", "d"]);
-        picked.range("a", &order(), None);
-        assert_eq!(sorted(&picked), ["a", "b"]);
-    }
-
-    #[test]
-    fn range_without_an_anchor_starts_at_the_open_session_else_picks_one() {
-        let mut picked = Picked::default();
-        picked.range("c", &order(), Some("a"));
-        assert_eq!(sorted(&picked), ["a", "b", "c"]);
-        let mut picked = Picked::default();
-        picked.range("c", &order(), None);
-        assert_eq!(sorted(&picked), ["c"]);
-        let mut picked = Picked::default();
-        picked.anchor = Some("gone".into());
-        picked.range("b", &order(), Some("d"));
-        assert_eq!(sorted(&picked), ["b", "c", "d"]);
-    }
-
-    #[test]
-    fn select_starts_the_mode_with_one_row_and_clear_ends_it() {
-        let mut picked = Picked::default();
-        picked.toggle("a");
-        picked.start("c");
-        assert!(picked.mode);
-        assert_eq!(sorted(&picked), ["c"]);
-        // Letting go of the last row keeps the mode: the person is still choosing.
-        picked.toggle("c");
-        assert!(picked.mode);
-        assert!(sorted(&picked).is_empty());
-        picked.clear();
-        assert!(!picked.mode);
-    }
-
-    #[test]
-    fn the_head_check_flips_only_the_rows_shown() {
-        let shown = ["a", "b", "c"].map(String::from).to_vec();
-        let mut picked = Picked::default();
-        picked.start("z");
-        assert_eq!(check_of(&picked, &shown), Check::Empty);
-        picked.toggle("b");
-        assert_eq!(check_of(&picked, &shown), Check::Some);
-        picked.flip_all(&shown);
-        assert_eq!(check_of(&picked, &shown), Check::All);
-        // A pick the filter hides stays through both flips.
-        assert_eq!(sorted(&picked), ["a", "b", "c", "z"]);
-        picked.flip_all(&shown);
-        assert_eq!(sorted(&picked), ["z"]);
-        assert_eq!(check_of(&picked, &[]), Check::Empty);
-    }
-
-    #[test]
-    fn counts_the_existing_picks_the_list_does_not_show() {
-        let shown = ["a", "b"].map(String::from).to_vec();
-        let mut picked = Picked::default();
-        picked.add_all(&shown);
-        picked.toggle("c");
-        picked.toggle("gone");
-        assert_eq!(hidden(&picked, &shown, |id| id != "gone"), 1);
     }
 }

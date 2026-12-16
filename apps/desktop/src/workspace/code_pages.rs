@@ -15,47 +15,7 @@ const LATEST: u32 = 0;
 /// The card's quiet line, as the Nexus app's.
 const NOTE: &str = "Private to your organization’s Gateway until you share it.";
 
-/// Which page to open as the session writes it, from its blocks as they are read (`auto-page.ts`'s `AutoPage`).
-pub(super) struct AutoPage {
-    /// A session made here: every page it writes is new. Otherwise the first read is the baseline.
-    fresh: bool,
-    ready: bool,
-    /// The last event read: only pages written after it count.
-    after: i64,
-}
-
-impl AutoPage {
-    pub(super) fn new(fresh: bool) -> AutoPage {
-        AutoPage {
-            fresh,
-            ready: false,
-            after: 0,
-        }
-    }
-
-    /// The page to open now, from the session's blocks read up to event `last`; None when nothing new is to open.
-    pub(super) fn observe(&mut self, blocks: &[Block], last: i64) -> Option<String> {
-        if !self.ready {
-            self.ready = true;
-            if !self.fresh {
-                self.after = last;
-                return None;
-            }
-        }
-        let after = self.after;
-        self.after = self.after.max(last);
-        let page_id = blocks.iter().rev().find_map(|block| match block {
-            Block::Page {
-                page_id,
-                seq,
-                written: true,
-                ..
-            } if *seq > after => Some(page_id.clone()),
-            _ => None,
-        })?;
-        Some(page_id)
-    }
-}
+pub(super) use nexus_desktop_code_view::auto_page::AutoPage;
 
 impl Workspace {
     /// Show page `id` at its latest version in the side pane's Artifacts tab, as a card's Open does. `auto`: the app
@@ -202,7 +162,6 @@ mod tests {
     /// Artifacts tab with the version it already holds.
     #[gpui_kit::test]
     fn a_card_loads_a_newer_version_of_an_open_page(cx: &mut gpui_kit::TestAppContext) {
-        use super::super::code_view::CodeView;
         use super::super::side_pane::Tool;
         use super::super::{View, Workspace, machine_source::MachineSource};
 
@@ -216,7 +175,7 @@ mod tests {
         });
         workspace.update_in(cx, |workspace, window, cx| {
             workspace.auth = crate::workspace::Auth::SignedIn;
-            let mut view = CodeView::new("session".into(), window, cx);
+            let mut view = crate::workspace::code_view::new_code_view("session".into(), window, cx);
             view.blocks = vec![page("pag_1", 1, 3)];
             workspace.view = View::Code(view);
             // The Workbench follows the session before the person clicks in it: the page is the session's.
@@ -263,7 +222,6 @@ mod tests {
     /// page from its card, or clicked in its canvas. The new version loads in place, and the mode stays Manual.
     #[gpui_kit::test]
     fn a_new_version_of_the_page_on_screen_loads_in_manual(cx: &mut gpui_kit::TestAppContext) {
-        use super::super::code_view::CodeView;
         use super::super::{View, Workspace, machine_source::MachineSource};
 
         cx.update(gpui_kit::init);
@@ -276,7 +234,7 @@ mod tests {
         });
         workspace.update_in(cx, |workspace, window, cx| {
             workspace.auth = crate::workspace::Auth::SignedIn;
-            let mut view = CodeView::new("session".into(), window, cx);
+            let mut view = crate::workspace::code_view::new_code_view("session".into(), window, cx);
             view.blocks = vec![page("pag_1", 1, 3)];
             view.last_seq = 3;
             view.loaded = true;

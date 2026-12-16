@@ -108,6 +108,7 @@ impl Host for ControlHost {
                 attribution: None,
                 model: None,
                 nexus_session: None,
+                subscription_usage: None,
                 local_run: None,
                 local_provider: None,
                 spawn: crate::process::Spawn {

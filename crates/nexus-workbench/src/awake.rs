@@ -141,7 +141,12 @@ impl Workbench {
             if state.done {
                 continue;
             }
-            if !state.initialized || !state.turns.is_empty() || !state.pending.is_empty() || !state.unsent.is_empty() {
+            if !state.initialized
+                || !state.turns.is_empty()
+                || !state.pending.is_empty()
+                || !state.unsent.is_empty()
+                || state.steered_notices.holds()
+            {
                 let linked = state.pending.is_empty() && waiting.contains(&id);
                 holds.push(Hold::new(&id, if linked { Activity::Linked } else { Activity::Turn }));
             } else {
@@ -153,7 +158,7 @@ impl Workbench {
                 let listed = holds
                     .iter()
                     .any(|hold| hold.thread == id && hold.activity == Activity::Subagent);
-                if (state.owed > 0 || state.book.agents_running()) && !listed {
+                if (state.owed > 0 || state.agents_running()) && !listed {
                     holds.push(Hold::new(&id, Activity::Subagent));
                 }
             }

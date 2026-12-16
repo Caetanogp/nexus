@@ -5,6 +5,7 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::v_flex;
 use gpui_kit::prelude::*;
 use gpui_kit::*;
+use nexus_desktop_code_view::nav::NavView as _;
 
 use super::{Auth, View, Workspace};
 use crate::code::CodeStore;
@@ -93,6 +94,7 @@ impl Workspace {
         let mut projects = std::mem::take(&mut self.projects);
         self.code_state.gateway_tree.nest(&mut projects);
         self.projects = projects;
+        self.roll_up_pulls();
         self.probe_controlled_from(cx);
         cx.notify();
     }
@@ -198,6 +200,8 @@ impl Workspace {
                 let mut projects = projects;
                 this.code_state.gateway_tree.nest(&mut projects);
                 this.projects = projects;
+                // A subsession that came or went changes its parent's pull requests (`pull_rollup.rs`).
+                this.roll_up_pulls();
                 // A session started from a section's "+" shows there from its first listing (`sidebar_sections.rs`).
                 this.claim_section_starts();
                 // A folder added or a remote changed: its link to a Gateway project follows (`org_scope.rs`), and
@@ -208,6 +212,8 @@ impl Workspace {
                 // A project can be selected after this read started. Let the queued read validate that selection.
                 if !again {
                     this.repick_project_after_overview();
+                    // What the person sent a cloud session is in this list (`cloud_view.rs`).
+                    this.settle_sent();
                 }
                 if let Some(store) = reopened {
                     this.code = Some(store);
@@ -234,13 +240,26 @@ impl Workspace {
                     .chain(&this.code_list.archived)
                     .map(|session| (session.id.clone(), (session.archived, session.settled)))
                     .collect();
+                // A bot's row leaves the same way, and its delete's answer forgets it (`sidebar_bot_menu.rs`).
+                let bots: Vec<String> = this
+                    .org_scope
+                    .bots
+                    .as_ref()
+                    .and_then(|bots| {
+                        bots.read(cx)
+                            .list()
+                            .ready()
+                            .map(|list| list.iter().map(|bot| bot.id.clone()).collect())
+                    })
+                    .unwrap_or_default();
                 let reduced = cx.reduce_motion();
                 this.sidebar.edit(cx, |sidebar, cx| {
                     sidebar.row_exits.forget(
                         |id, leave| {
-                            listed
-                                .get(id)
-                                .is_some_and(|&(archived, settled)| leave.still_there(archived, settled))
+                            bots.iter().any(|bot| bot == id)
+                                || listed
+                                    .get(id)
+                                    .is_some_and(|&(archived, settled)| leave.still_there(archived, settled))
                         },
                         std::time::Instant::now(),
                         reduced,
@@ -258,6 +277,8 @@ impl Workspace {
                     this.open_chat.edit_head(cx, |head| head.set_title(title.into()));
                 }
                 this.sync_working();
+                // A stop that the list now confirms lets go of "Stopping…" (`code_stop.rs`).
+                this.settle_code_stops(cx);
                 // A New session opened before this first read picks its row now that the projects are in.
                 this.settle_new_session(cx);
                 // The place the last launch ended on opens now that its session can be found.
@@ -284,8 +305,10 @@ impl Workspace {
         let scope = self.code_scope.clone();
         let machines = self.machine_source.clone();
         let machine = machines.machine_of(&id);
-        // This computer's dev servers, or a server's through an SSH forward (`auto_preview.rs`); not a cloud machine's.
-        let local_preview = machine.as_deref().is_none_or(|machine| machines.is_server(machine));
+        // This computer's dev servers, or a server's or a cloud machine's through an SSH forward (`auto_preview.rs`).
+        let local_preview = machine
+            .as_deref()
+            .is_none_or(|machine| machines.forwards_previews(machine));
         let local = self.code.as_ref().map(CodeStore::reader);
         let last_seq = view.last_seq;
         let loaded = view.loaded;
@@ -335,7 +358,7 @@ impl Workspace {
         let cloud_session = self
             .cloud_machines
             .iter()
-            .any(|machine| machine.info.session_id.as_deref() == Some(view.id.as_str()));
+            .any(|machine| machine.holds_session(&view.id));
         let mut preview = None;
         match result {
             Some(Ok((Some(read), commands)))

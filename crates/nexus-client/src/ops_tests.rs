@@ -2,17 +2,18 @@ use serde_json::{Value, json};
 
 use super::*;
 
-const CONTRACT: &str = include_str!("../contract/openapi.json");
+const CONTRACT: &str = include_str!("../contract/mcp-contract.json");
 
 /// The `GET` operation with this id: its path and its query parameters' names, in the contract's order.
+/// The embedded contract covers MCP operations.
 fn contract_read(operation: &str) -> (String, Vec<String>) {
-    let contract: Value = serde_json::from_str(CONTRACT).expect("openapi.json");
+    let contract: Value = serde_json::from_str(CONTRACT).expect("mcp-contract.json");
     let (path, op) = contract["paths"]
         .as_object()
         .expect("paths")
         .iter()
         .find_map(|(path, item)| (item["get"]["operationId"] == operation).then(|| (path.clone(), item["get"].clone())))
-        .unwrap_or_else(|| panic!("{operation} is not a GET of openapi.json"));
+        .unwrap_or_else(|| panic!("{operation} is not a GET of mcp-contract.json"));
     let names = op["parameters"]
         .as_array()
         .into_iter()

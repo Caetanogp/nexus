@@ -14,8 +14,9 @@
 //!
 //! **Versions.** The hello carries the host's version and protocol. Another protocol: [`Status::NeedsUpdate`], and
 //! nothing else works until [`Remote::update`] ("Update now"). The same protocol but another version ([`replaces`]): an idle host
-//! (no session working or waiting) is updated at once, silently; a busy one keeps serving and the status says which
-//! version is waiting ([`Status::Connected`]'s `update`). When this app's own version is not published, the host on
+//! (no session working or waiting, and no cloud machine setup running) is updated at once, silently; a busy one keeps
+//! serving and the status says which version is waiting ([`Status::Connected`]'s `update`). A host kept only for its
+//! setup is updated when the setup ends, before the session's first turn (`machine_setup.rs`). When this app's own version is not published, the host on
 //! the machine stands in for it ([`crate::install`]) and is not replaced.
 //!
 //! **Errors that do not heal.** A try that fails for a reason waiting cannot fix (Gateway refused the sign-in, no host
@@ -107,6 +108,11 @@ pub trait Link: Send + Sync + 'static {
     fn open(&self) -> BoxFuture<'_, Result<Opened>>;
     /// Replaces the running host with this app's version; its sessions stop as when the app quits.
     fn update(&self) -> BoxFuture<'_, Result<()>>;
+    /// Whether the app brings a host of its own build ([`crate::install::Source::Local`]). That host then replaces
+    /// every other version, also the internal host of its release line that [`replaces`] lets a release build keep.
+    fn own_host(&self) -> bool {
+        false
+    }
     /// What a [`Remote`] calls: [`Link::open`] unless the link reaches its host another way (through Gateway).
     fn reach_host(&self) -> BoxFuture<'_, std::result::Result<Reached, OpenError>> {
         Box::pin(async move { self.open().await.map(Reached::Stream).map_err(OpenError::from) })
@@ -141,6 +147,10 @@ impl Link for SshLink {
 
     fn update(&self) -> BoxFuture<'_, Result<()>> {
         Box::pin(async move { self.installer.update().await.map(|_| ()) })
+    }
+
+    fn own_host(&self) -> bool {
+        self.installer.source.is_own_host()
     }
 }
 
@@ -325,6 +335,8 @@ struct Session {
     pushed: mpsc::UnboundedReceiver<Pushed>,
     host: HostInfo,
     update: Option<String>,
+    /// The update waits only for the machine's setup to end.
+    setup_held: bool,
     _keep: Option<tokio::process::Child>,
 }
 
@@ -609,12 +621,16 @@ impl Inner {
             }
         };
         let mut update = None;
-        if let Some(wanted) = opened.version.filter(|wanted| replaces(wanted, &host.version)) {
-            let status = connection.call("host_status", Value::Null).await;
-            let idle = status
-                .ok()
-                .and_then(|s| s.get("sessions").and_then(Value::as_array).map(Vec::is_empty))
-                .unwrap_or(false);
+        let mut setup_held = false;
+        if let Some(wanted) = opened.version.filter(|wanted| match self.link.own_host() {
+            true => *wanted != host.version,
+            false => replaces(wanted, &host.version),
+        }) {
+            let no_session = setup::no_session(&connection).await;
+            // The machine's own setup runs with no session open: stopping the host would cut it off. The update then
+            // waits for the setup to end ([`setup::update_after_setup`]).
+            setup_held = no_session && setup::setup_running(&connection).await;
+            let idle = no_session && !setup_held;
             // The latch records an attempt, so only an idle host (one we really try) takes it.
             let tried = !idle
                 || self
@@ -637,6 +653,7 @@ impl Inner {
             pushed,
             host,
             update,
+            setup_held,
             _keep: opened.keep,
         })
     }
@@ -657,6 +674,7 @@ impl Inner {
             pushed,
             host,
             update: None,
+            setup_held: false,
             _keep: None,
         })
     }
@@ -748,6 +766,10 @@ async fn run(inner: Arc<Inner>) {
                 });
                 // A paused link stays busy until the old connection is installed or discarded.
                 drop(busy);
+                if session.setup_held {
+                    let connection = session.connection.clone();
+                    tokio::spawn(async move { setup::update_after_setup(&connection).await });
+                }
                 inner.catch_up(&session.connection).await;
                 while let Some(push) = session.pushed.recv().await {
                     if !inner.current_connection(&session.connection) {
@@ -818,6 +840,13 @@ async fn run(inner: Arc<Inner>) {
         }
     }
 }
+
+#[path = "machine_setup.rs"]
+mod setup;
+
+#[cfg(test)]
+#[path = "machine_setup_tests.rs"]
+mod setup_tests;
 
 #[cfg(test)]
 mod tests {

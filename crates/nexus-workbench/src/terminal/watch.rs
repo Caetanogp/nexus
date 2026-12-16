@@ -2,7 +2,8 @@
 //!
 //! A watched command delivers at most one Nexus notice through [`Workbench::steer_notice`] when its process exits,
 //! unless an agent `terminal_read` is waiting or already read the ended status. The person's wake-up limit applies
-//! to each session until the person types a message.
+//! to each session until the person types a message, or the session's parent sends it one. `terminal_run` refuses a
+//! watch when the limit leaves no room, and says so in its result.
 
 use std::collections::HashMap;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -15,6 +16,12 @@ use crate::{WatchNoticeLimit, Workbench};
 
 #[path = "watch_queue.rs"]
 mod queue;
+#[path = "watch_redeliver.rs"]
+pub(crate) mod redeliver;
+#[path = "watch_restart.rs"]
+pub(crate) mod restart;
+#[path = "watch_silence.rs"]
+pub(crate) mod silence;
 #[cfg(test)]
 #[path = "watch_tests.rs"]
 mod tests;
@@ -27,6 +34,9 @@ pub(crate) type Exited = Arc<ExitQueue>;
 /// The row for the first notice dropped at the current cap. Repeat drops at that cap write nothing.
 /// It never matches the notice texts other readers look for ([`Workbench::steer_notice`]).
 pub(crate) const BUDGET_SPENT: &str = "This session reached its wake-up limit for watched commands. Send a message to let watched commands wake it again.";
+
+/// What `terminal_run` returns as `watchNote` when it refuses a watch: the command runs, and no notice will come.
+pub(crate) const WATCH_REFUSED: &str = "This session reached its wake-up limit for watched commands, so no notice will come when this command exits. Read it with terminal_read. A message from the person, or from the parent session, lets watched commands wake this session again.";
 
 /// One command's exit notice and what the agent's reads saw of it. The execution's state lock guards it.
 #[derive(Default)]
@@ -43,6 +53,8 @@ pub(super) struct Watch {
     seen_end: bool,
     /// The notice was claimed and is being sent: its turn is not started yet, and may never start.
     delivering: bool,
+    /// The session was told the running command printed nothing for a while ([`silence`]).
+    pub(super) quiet_told: bool,
 }
 
 impl Watch {
@@ -145,7 +157,7 @@ pub(super) enum Slot {
     Dropped,
 }
 
-/// Per-session notice budget, reset only when the person types a message.
+/// Per-session notice budget, reset when the person types a message or the session's parent sends it one.
 #[derive(Default)]
 pub(super) struct Budget {
     threads: HashMap<String, Counter>,
@@ -160,6 +172,21 @@ impl Budget {
             entry.sent = entry.sent.saturating_add(1);
             return Slot::Taken(entry.epoch);
         }
+        Self::drop_slot(entry, cap)
+    }
+
+    /// Checks `thread`'s budget when `terminal_run` asks for a watch, and takes no slot. None: there is room. Else the
+    /// watch is refused, and the drop counts as one at the exit would ([`Budget::try_take`]).
+    pub(super) fn refuse(&mut self, thread: &str, limit: WatchNoticeLimit) -> Option<Slot> {
+        let entry = self.threads.entry(thread.into()).or_default();
+        let cap = limit.cap();
+        if cap.is_none_or(|cap| entry.sent < cap) {
+            return None;
+        }
+        Some(Self::drop_slot(entry, cap))
+    }
+
+    fn drop_slot(entry: &mut Counter, cap: Option<usize>) -> Slot {
         if std::mem::replace(&mut entry.drop_noted_at, cap) == cap {
             Slot::Dropped
         } else {
@@ -209,9 +236,15 @@ impl Terminals {
         use_budget(&mut self.0.lock().unwrap_or_else(|p| p.into_inner()).watch_budget)
     }
 
-    /// The person typed a message in session `thread`: it gets its full notice budget again.
+    /// The person typed a message in session `thread`, or its parent session sent it one: it gets its full notice
+    /// budget again.
     pub(crate) fn reset_watch_budget(&self, thread: &str) {
         self.watch_budget(|budget| budget.reset(thread));
+    }
+
+    /// `terminal_run` asks for a watch in session `thread`: None when its budget has room ([`Budget::refuse`]).
+    pub(super) fn refuse_watch(&self, thread: &str, limit: WatchNoticeLimit) -> Option<Slot> {
+        self.watch_budget(|budget| budget.refuse(thread, limit))
     }
 
     /// Whether session `thread` has a watched command still running: the idle reaper keeps its agent alive longer.
@@ -227,13 +260,25 @@ impl Terminals {
 }
 
 impl Terminals {
-    /// The watched command of session `thread` whose notice can still wake it, named for a parent to read: its name,
-    /// or its id, and "awaiting approval" when the person has not answered it. None: no notice will come. While one
-    /// can, an idle linked session is still at work ([`Watch::pending`]).
+    /// [`Terminals::pending_watch_command`]'s label alone.
+    #[cfg(test)]
     pub(crate) fn pending_watch(&self, scope: &str, thread: &str, limit: WatchNoticeLimit) -> Option<String> {
+        self.pending_watch_command(scope, thread, limit).map(|(_, label)| label)
+    }
+
+    /// The watched command of session `thread` whose notice can still wake it: its id, and its label for a parent to
+    /// read (its name, or its id, and "awaiting approval" when the person has not answered it). None: no notice will
+    /// come. While one can, an idle linked session is still at work ([`Watch::pending`]). With several, the most
+    /// recently started one: the command the session waits on now, not an older one still in flight.
+    pub(crate) fn pending_watch_command(
+        &self,
+        scope: &str,
+        thread: &str,
+        limit: WatchNoticeLimit,
+    ) -> Option<(String, String)> {
         let registry = self.0.lock().unwrap_or_else(|p| p.into_inner());
         let room = registry.watch_budget.has_room(thread, limit);
-        registry.entries.iter().find_map(|entry| {
+        let pending = registry.entries.iter().enumerate().filter_map(|(order, entry)| {
             if entry.scope != scope || entry.thread != thread {
                 return None;
             }
@@ -246,12 +291,60 @@ impl Terminals {
                 "" => state.info.id.clone(),
                 name => name.to_string(),
             };
-            Some(if state.info.status == "awaitingUser" {
+            let started = state.info.started_at.unwrap_or(state.info.created_at);
+            let label = if state.info.status == "awaitingUser" {
                 format!("{name} (awaiting approval)")
             } else {
                 name
-            })
-        })
+            };
+            Some(((started, order), (state.info.id.clone(), label)))
+        });
+        pending.max_by_key(|(key, _)| *key).map(|(_, command)| command)
+    }
+
+    /// Why no exit notice reached the session for command `id`, when Nexus knows. The session's wake-up limit counts
+    /// when its budget has no room now.
+    pub(crate) fn no_notice(&self, thread: &str, id: &str, limit: WatchNoticeLimit) -> Option<NoNotice> {
+        let registry = self.0.lock().unwrap_or_else(|p| p.into_inner());
+        registry
+            .no_notice
+            .get(id)
+            .copied()
+            .or_else(|| (!registry.watch_budget.has_room(thread, limit)).then_some(NoNotice::Limit))
+    }
+
+    fn missed(&self, id: &str, why: NoNotice) {
+        let mut registry = self.0.lock().unwrap_or_else(|p| p.into_inner());
+        registry.no_notice.insert(id.into(), why);
+    }
+
+    /// Command `id` of session `thread` as it is now, live or from history.
+    pub(crate) fn command_info(&self, scope: &str, thread: &str, id: &str) -> Option<super::Info> {
+        self.history(scope, thread).ok()?.into_iter().find(|info| info.id == id)
+    }
+}
+
+/// Why no exit notice reached a session.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum NoNotice {
+    /// The session's wake-up limit for watched commands was spent.
+    Limit,
+    /// Its agent was not running, or the session was halted, when the notice was due.
+    Undelivered,
+    /// The notice went, and went again, but no turn read it ([`redeliver`]).
+    Unread,
+}
+
+impl NoNotice {
+    /// The sentence a parent reads.
+    pub(crate) fn why(self) -> &'static str {
+        match self {
+            NoNotice::Limit => "No notice reached it: the session reached its wake-up limit for watched commands.",
+            NoNotice::Undelivered => {
+                "No notice reached it: its agent was not running, or the session was halted, when the command ended."
+            }
+            NoNotice::Unread => "No notice reached it: its turns ended before it read the notice, even after retries.",
+        }
     }
 }
 
@@ -303,11 +396,11 @@ pub(crate) fn unsupported_error() -> String {
         .collect();
     let support_sentence = match supported.as_slice() {
         [] => "No agents support it yet.".to_string(),
-        [only] => format!("Only {only} supports it."),
-        [first @ .., last] => format!("Only {} and {last} support it.", first.join(", ")),
+        [only] => format!("Only {only} can support it."),
+        [first @ .., last] => format!("Only {} and {last} can support it.", first.join(", ")),
     };
     format!(
-        "terminal_watch_unsupported: This agent does not support watch on terminal_run. \
+        "terminal_watch_unsupported: This agent run does not support watch on terminal_run. \
          {support_sentence} Read the command with terminal_read instead."
     )
 }
@@ -336,6 +429,8 @@ const READ_IT: &str = " Read its output with terminal_read.";
 /// What the row for a notice the agent could not take says after how the command ended.
 const NOT_TOLD: &str =
     " The agent was not told: the session was halted or its agent was not running. Send a message to tell it.";
+/// What the row for a notice no turn read says, after Nexus sent it again ([`redeliver::RESENDS`]).
+const NOT_READ: &str = " The agent was not told: its turns ended before it read the notice. Send a message to tell it.";
 
 /// The notice the agent gets: the command's name, id and how it ended, never its output.
 pub(crate) fn format_notice(exit: &WatchExit) -> String {
@@ -373,12 +468,16 @@ pub struct WatchNotice {
     pub delivered: bool,
 }
 
-/// Reads a notice written by [`format_notice`] or [`undelivered_notice`]; None for any other text.
+/// Reads a notice written by [`format_notice`], [`undelivered_notice`] or [`redeliver::unread_notice`]; None for any
+/// other text.
 pub fn watch_notice(text: &str) -> Option<WatchNotice> {
     let rest = text.trim().strip_prefix("The watched command ")?;
     let (rest, delivered) = match rest.strip_suffix(READ_IT) {
         Some(rest) => (rest, true),
-        None => (rest.strip_suffix(NOT_TOLD)?, false),
+        None => (
+            rest.strip_suffix(NOT_TOLD).or_else(|| rest.strip_suffix(NOT_READ))?,
+            false,
+        ),
     };
     let rest = rest.strip_suffix('.')?;
     // A name never holds a double quote (`notice_name`), so the first one after it closes it.
@@ -461,14 +560,14 @@ impl Workbench {
         self.child_moved(thread_id);
     }
 
-    /// The watched command a notice of which can still wake `thread_id`, so an idle linked session is still at work
-    /// ([`Terminals::pending_watch`]). A halted session refuses notices, so none can wake it.
-    pub(crate) fn watch_hold(&self, thread_id: &str, halted: bool) -> Option<String> {
+    /// The watched command a notice of which can still wake `thread_id`, by id and label, so an idle linked session is
+    /// still at work ([`Terminals::pending_watch_command`]). A halted session refuses notices, so none can wake it.
+    pub(crate) fn watch_hold_command(&self, thread_id: &str, halted: bool) -> Option<(String, String)> {
         if halted {
             return None;
         }
         let terminals = &self.inner.terminals;
-        terminals.pending_watch(&self.config().scope, thread_id, self.watch_notice_limit())
+        terminals.pending_watch_command(&self.config().scope, thread_id, self.watch_notice_limit())
     }
 
     /// A lowered wake-up limit can leave a session with no notice to wait for: every running session shows it again
@@ -490,6 +589,7 @@ impl Workbench {
                 "nexus-workbench: {thread_id}: no Tokio runtime, so the exit notice of watched command {} was not sent",
                 exit.id
             );
+            self.inner.terminals.missed(&exit.id, NoNotice::Undelivered);
             self.note_watch(thread_id, undelivered_notice(exit));
             return;
         }
@@ -498,6 +598,7 @@ impl Workbench {
                 "nexus-workbench: {thread_id}: sending the exit notice of watched command {} panicked",
                 exit.id
             );
+            self.inner.terminals.missed(&exit.id, NoNotice::Undelivered);
             self.note_watch(thread_id, undelivered_notice(exit));
         }
     }
@@ -524,15 +625,24 @@ impl Workbench {
                      wake-up limit for watched commands was reached",
                     exit.id
                 );
+                terminals.missed(&exit.id, NoNotice::Limit);
                 self.note_watch(thread_id, BUDGET_SPENT.into());
                 return;
             }
-            Slot::Dropped => return,
+            Slot::Dropped => {
+                terminals.missed(&exit.id, NoNotice::Limit);
+                return;
+            }
         };
-        let Err(error) = self.steer_notice(thread_id, &format_notice(exit)) else {
+        let Err(error) = self.deliver_notice(
+            thread_id,
+            &format_notice(exit),
+            crate::steered_notices::NoticeKind::Watch,
+        ) else {
             return;
         };
         terminals.watch_budget(|budget| budget.refund(thread_id, epoch));
+        terminals.missed(&exit.id, NoNotice::Undelivered);
         eprintln!(
             "nexus-workbench: {thread_id}: the exit notice of watched command {} was not delivered: {error}",
             exit.id
@@ -542,6 +652,19 @@ impl Workbench {
             return;
         }
         self.note_watch(thread_id, undelivered_notice(exit));
+    }
+
+    /// `terminal_run` asked for a watch in `thread`. False: the budget is spent, so the watch is refused. The first
+    /// refusal or drop of a budget period writes the row that says so, as a drop at the exit does.
+    pub(super) fn admit_watch(&self, thread_id: &str) -> bool {
+        match self.inner.terminals.refuse_watch(thread_id, self.watch_notice_limit()) {
+            None => true,
+            Some(Slot::FirstDrop) => {
+                self.note_watch(thread_id, BUDGET_SPENT.into());
+                false
+            }
+            Some(_) => false,
+        }
     }
 
     /// Writes a watch row the agent is not sent, for the person to see.

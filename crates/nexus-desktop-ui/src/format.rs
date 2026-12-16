@@ -201,6 +201,24 @@ pub fn file_size(bytes: u64) -> String {
     }
 }
 
+/// `61.4 GB`, `940 MB`, `12 KB`, `0 B`: one decimal from a gigabyte up, whole units under it (1024-based, as `du -h`).
+/// Used by the Resources page's memory and disk numbers.
+pub fn disk_size(bytes: u64) -> String {
+    const KB: f64 = 1024.;
+    let value = bytes as f64;
+    if value >= KB * KB * KB * KB {
+        format!("{:.1} TB", value / KB / KB / KB / KB)
+    } else if value >= KB * KB * KB {
+        format!("{:.1} GB", value / KB / KB / KB)
+    } else if value >= KB * KB {
+        format!("{} MB", (value / KB / KB).round())
+    } else if value >= KB {
+        format!("{} KB", (value / KB).round())
+    } else {
+        format!("{bytes} B")
+    }
+}
+
 // ---------- percentages ----------
 
 /// A share 0 to 1 as `62%`, or `0.4%` under 1%, rounded to nearest. Used by the usage page.
@@ -261,6 +279,40 @@ pub fn ago_words(elapsed: Duration) -> String {
         0..60 => "just now".into(),
         60..3600 => format!("{} min ago", secs / 60),
         _ => format!("{} h ago", secs / 3600),
+    }
+}
+
+/// `now`, `12m ago`, `3h ago`, `2d ago`: a list column's last activity, short. Under a minute is now. Used by the
+/// Resources page.
+pub fn ago_compact(elapsed: Duration) -> String {
+    let secs = elapsed.as_secs();
+    match secs {
+        0..60 => "now".into(),
+        60..3600 => format!("{}m ago", secs / 60),
+        3600..86_400 => format!("{}h ago", secs / 3600),
+        _ => format!("{}d ago", secs / 86_400),
+    }
+}
+
+#[cfg(test)]
+mod resources_tests {
+    use super::*;
+
+    #[test]
+    fn disk_sizes_read_as_the_resources_design_writes_them() {
+        assert_eq!(disk_size(0), "0 B");
+        assert_eq!(disk_size(12 * 1024), "12 KB");
+        assert_eq!(disk_size(940 * 1024 * 1024), "940 MB");
+        assert_eq!(disk_size(61_400 * 1024 * 1024 / 1000 * 1024), "61.4 GB");
+        assert_eq!(disk_size(2 * 1024 * 1024 * 1024 * 1024), "2.0 TB");
+    }
+
+    #[test]
+    fn ages_are_short() {
+        assert_eq!(ago_compact(Duration::from_secs(20)), "now");
+        assert_eq!(ago_compact(Duration::from_secs(12 * 60)), "12m ago");
+        assert_eq!(ago_compact(Duration::from_secs(3 * 3600 + 5)), "3h ago");
+        assert_eq!(ago_compact(Duration::from_secs(2 * 86_400)), "2d ago");
     }
 }
 

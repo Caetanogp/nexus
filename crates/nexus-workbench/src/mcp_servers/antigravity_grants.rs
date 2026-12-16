@@ -14,8 +14,10 @@ pub fn antigravity_allow_rules() -> Vec<String> {
         .into_iter()
         .map(|name| format!("mcp({BUILTIN}/{name})"))
         .collect();
+    // `find_app_action` only reads the action catalog; `do_app_action` stays under agy's own check.
     let app_tools = orchestra::tools::list(SubsessionAgents::all())
         .into_iter()
+        .chain(orchestra::actions::definitions())
         .filter(is_read_only);
     rules.extend(tool_rules(orchestra::SERVER, app_tools));
     let browser_tools = browser_routing::tool_definitions().into_iter().filter(is_read_only);
@@ -91,13 +93,14 @@ mod tests {
             "mcp(nexus/recall)",
             "mcp(nexus/spend)",
             "mcp(nexus/usage)",
+            "mcp(nexus_app/find_app_action)",
+            "mcp(nexus_app/inbox_status)",
             "mcp(nexus_app/list_projects)",
             "mcp(nexus_app/list_schedules)",
             "mcp(nexus_app/list_sessions)",
             "mcp(nexus_app/message_status)",
             "mcp(nexus_browser/browser_console)",
             "mcp(nexus_browser/browser_read)",
-            "mcp(nexus_browser/browser_screenshot)",
             "mcp(nexus_browser/browser_tabs)",
         ];
 

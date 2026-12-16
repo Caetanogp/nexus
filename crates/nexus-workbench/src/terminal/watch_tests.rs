@@ -1,4 +1,5 @@
 use super::*;
+use crate::terminal::tests::test_terminals;
 
 fn exit(name: &str, status: &str, exit_code: Option<u32>) -> WatchExit {
     WatchExit {
@@ -107,7 +108,7 @@ fn undelivered_row_states_the_facts_and_matches_no_other_notice_reader() {
 
 #[test]
 fn the_notice_takes_the_name_the_agent_may_see() {
-    let terminals = Terminals::default();
+    let terminals = test_terminals("", &["t", "t2", "t3"]);
     let entry = staged(&terminals, "t");
     assert!(end(&entry));
     assert_eq!(entry.take_watch_exit().expect("due").name, "echo hi");
@@ -186,13 +187,13 @@ fn the_budget_row_is_short_and_matches_no_other_notice_reader() {
 
 #[tokio::test]
 async fn exits_are_delivered_one_at_a_time_in_the_order_they_ended() {
-    let terminals = Terminals::default();
+    let threads = ["t1", "t2", "t3", "t4", "t5"];
+    let terminals = test_terminals("", &threads);
     let (sent, mut heard) = tokio::sync::mpsc::unbounded_channel();
     terminals.on_exit(Arc::new(move |entry: Arc<Execution>| {
         let _ = sent.send(entry.thread.clone());
     }));
     let runtime = tokio::runtime::Handle::current();
-    let threads = ["t1", "t2", "t3", "t4", "t5"];
     for thread in threads {
         let entry = staged(&terminals, thread);
         let mut state = entry.state();
@@ -216,7 +217,7 @@ fn exit_all(terminals: &Terminals, threads: &[&str], runtime: Option<&tokio::run
 
 #[tokio::test]
 async fn a_delivery_that_panics_is_skipped_and_the_rest_still_arrive_in_order() {
-    let terminals = Terminals::default();
+    let terminals = test_terminals("", &["A", "B", "C", "D"]);
     let (sent, mut heard) = tokio::sync::mpsc::unbounded_channel();
     terminals.on_exit(Arc::new(move |entry: Arc<Execution>| {
         assert_ne!(entry.thread, "A", "delivery of A panics");
@@ -233,7 +234,7 @@ async fn a_delivery_that_panics_is_skipped_and_the_rest_still_arrive_in_order() 
 
 #[test]
 fn without_a_runtime_a_plain_thread_delivers_the_exit_outside_tokio() {
-    let terminals = Terminals::default();
+    let terminals = test_terminals("", &["t"]);
     let (sent, heard) = std::sync::mpsc::channel();
     terminals.on_exit(Arc::new(move |entry: Arc<Execution>| {
         let outside_tokio = tokio::runtime::Handle::try_current().is_err();
@@ -248,7 +249,13 @@ fn without_a_runtime_a_plain_thread_delivers_the_exit_outside_tokio() {
 fn unsupported_error_names_the_steering_agents() {
     let error = unsupported_error();
     assert!(error.starts_with("terminal_watch_unsupported:"));
-    assert!(error.contains("Claude Code and Codex"), "{error}");
+    for agent in ["Claude Code", "Codex"] {
+        assert!(error.contains(agent), "{error}");
+    }
+    #[cfg(feature = "opencode")]
+    assert!(error.contains("OpenCode"), "{error}");
+    assert!(!error.contains("Grok"), "{error}");
+    assert!(!error.contains("Antigravity"), "{error}");
     assert!(error.contains("terminal_read"), "{error}");
 }
 
@@ -274,7 +281,7 @@ fn end(entry: &Execution) -> bool {
 
 #[test]
 fn take_watch_exit_suppresses_when_already_read_or_reader_waiting() {
-    let terminals = Terminals::default();
+    let terminals = test_terminals("", &["t", "t2", "t3"]);
     let entry = staged(&terminals, "t");
     entry.state().watch.saw_end();
     assert!(!end(&entry));
@@ -296,7 +303,7 @@ fn take_watch_exit_suppresses_when_already_read_or_reader_waiting() {
 
 #[tokio::test]
 async fn a_dropped_reader_hands_back_a_notice_held_back_at_exit() {
-    let terminals = Terminals::default();
+    let terminals = test_terminals("", &["t", "t2", "t3"]);
     let (sent, mut heard) = tokio::sync::mpsc::unbounded_channel();
     terminals.on_exit(Arc::new(move |entry: Arc<Execution>| {
         let _ = sent.send(entry.take_watch_exit());
@@ -333,7 +340,7 @@ async fn a_dropped_reader_hands_back_a_notice_held_back_at_exit() {
 
 #[test]
 fn closing_a_session_cancels_its_notices_and_forgets_its_budget() {
-    let terminals = Terminals::default();
+    let terminals = test_terminals("", &["t"]);
     let entry = staged(&terminals, "t");
     terminals.watch_budget(|budget| budget.try_take("t", WatchNoticeLimit::default()));
     terminals.close_thread("t");
@@ -351,7 +358,7 @@ fn pending(terminals: &Terminals, thread: &str) -> bool {
 
 #[test]
 fn a_notice_in_flight_is_pending_though_its_slot_is_taken() {
-    let terminals = Terminals::default();
+    let terminals = test_terminals("", &["t"]);
     let entry = staged(&terminals, "t");
     entry.state().info.status = "running".into();
     let one = WatchNoticeLimit::try_from(Some(1)).expect("valid cap");
@@ -366,7 +373,7 @@ fn a_notice_in_flight_is_pending_though_its_slot_is_taken() {
 
 #[test]
 fn a_command_kept_running_is_not_waited_for_but_a_staged_one_is_named() {
-    let terminals = Terminals::default();
+    let terminals = test_terminals("", &["kept", "staged"]);
     let kept = staged(&terminals, "kept");
     kept.state().info.status = "running".into();
     kept.state().keep_running = true;
@@ -383,8 +390,49 @@ fn a_command_kept_running_is_not_waited_for_but_a_staged_one_is_named() {
 }
 
 #[test]
+fn the_session_waits_on_its_most_recently_started_watch() {
+    let terminals = test_terminals("", &["t"]);
+    let start = |name: &str, started_at: i64| {
+        let entry = terminals
+            .stage(
+                "",
+                "t",
+                std::path::PathBuf::from("/unused"),
+                &serde_json::json!({"command": "echo hi", "request_id": name}),
+            )
+            .expect("stage");
+        let mut state = entry.state();
+        state.watch.requested = true;
+        state.info.name = name.into();
+        state.info.status = "running".into();
+        state.info.started_at = Some(started_at);
+        drop(state);
+        entry
+    };
+    let old = start("old build", 1_000);
+    let new = start("new build", 2_000);
+    assert_eq!(pending_name(&terminals), Some("new build".into()));
+
+    // An older command staged after the newer one started still loses to it.
+    let late = start("late stage", 500);
+    assert_eq!(pending_name(&terminals), Some("new build".into()));
+
+    // Once the newest is read, the next most recent is what the session waits on.
+    new.state().watch.saw_end();
+    assert_eq!(pending_name(&terminals), Some("old build".into()));
+    old.state().watch.saw_end();
+    assert_eq!(pending_name(&terminals), Some("late stage".into()));
+    late.state().watch.saw_end();
+    assert_eq!(pending_name(&terminals), None);
+}
+
+fn pending_name(terminals: &Terminals) -> Option<String> {
+    terminals.pending_watch("", "t", WatchNoticeLimit::default())
+}
+
+#[test]
 fn a_notice_is_pending_from_the_run_until_it_is_sent_or_can_not_come() {
-    let terminals = Terminals::default();
+    let terminals = test_terminals("", &["t"]);
     let entry = staged(&terminals, "t");
     entry.state().info.status = "running".into();
     assert!(pending(&terminals, "t"));
@@ -401,7 +449,7 @@ fn a_notice_is_pending_from_the_run_until_it_is_sent_or_can_not_come() {
 
 #[test]
 fn no_notice_is_pending_when_none_can_come() {
-    let terminals = Terminals::default();
+    let terminals = test_terminals("", &["read", "waiting", "declined", "denied", "plain", "closed"]);
     // The agent read the end, or a read waits on it.
     let read = staged(&terminals, "read");
     read.state().info.status = "running".into();
@@ -433,7 +481,7 @@ fn no_notice_is_pending_when_none_can_come() {
 
 #[test]
 fn no_notice_is_pending_once_the_session_budget_is_spent() {
-    let terminals = Terminals::default();
+    let terminals = test_terminals("", &["t"]);
     let entry = staged(&terminals, "t");
     entry.state().info.status = "running".into();
     let one = WatchNoticeLimit::try_from(Some(1)).expect("valid cap");

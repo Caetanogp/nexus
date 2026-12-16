@@ -7,12 +7,16 @@ pub(super) struct Rows<'a> {
     pub hidden: usize,
 }
 
-/// Fold whole finished branches, never individual parents. Keep the selected branch visible.
+/// Fold whole finished branches, never individual parents. Keep the selected branch visible. The tree holds agents
+/// only: every command still running, whoever started it, goes to the Commands section ([`live_commands`]).
 pub(super) fn visible_rows<'a>(crew: &'a Crew, all: bool, selected: Option<&str>) -> Rows<'a> {
     fn live(crew: &Crew, node: &AgentNode) -> bool {
         node.status.is_live() || crew.children_of(node).any(|child| live(crew, child))
     }
     fn walk<'a>(crew: &'a Crew, node: &'a AgentNode, rows: &mut Vec<&'a AgentNode>) {
+        if node.kind == AgentKind::Shell {
+            return;
+        }
         rows.push(node);
         for child in crew.children_of(node) {
             walk(crew, child, rows);
@@ -23,14 +27,13 @@ pub(super) fn visible_rows<'a>(crew: &'a Crew, all: bool, selected: Option<&str>
     }
     let mut active = vec![];
     let mut ended = vec![];
-    let mut commands = vec![];
+    let commands = live_commands(crew);
     for node in crew.children_of(crew.lead()) {
+        if node.kind == AgentKind::Shell {
+            continue;
+        }
         if live(crew, node) {
-            if node.kind == AgentKind::Shell {
-                commands.push(node);
-            } else {
-                active.push(node);
-            }
+            active.push(node);
         } else {
             ended.push(node);
         }
@@ -54,6 +57,31 @@ pub(super) fn visible_rows<'a>(crew: &'a Crew, all: bool, selected: Option<&str>
         commands,
         hidden,
     }
+}
+
+/// Every command still running in the session, whoever started it: the ones that serve a port first (the person opens
+/// those), then by when they started.
+pub(super) fn live_commands(crew: &Crew) -> Vec<&AgentNode> {
+    let mut commands: Vec<&AgentNode> = crew
+        .nodes
+        .iter()
+        .filter(|node| node.kind == AgentKind::Shell && node.status.is_live())
+        .collect();
+    commands.sort_by_key(|node| (port_of(node).is_none(), node.started_at));
+    commands
+}
+
+/// The agent that started a command, when it is not the lead: the command's row names it.
+pub(super) fn command_owner<'a>(crew: &'a Crew, command: &AgentNode) -> Option<&'a AgentNode> {
+    let parent = crew.resolve(command.parent_id.as_deref()?)?;
+    (parent.kind != AgentKind::Lead).then_some(parent)
+}
+
+/// How many commands `node` keeps running: its row counts them, while the rows live in Commands.
+pub(super) fn commands_of(crew: &Crew, node: &AgentNode) -> usize {
+    crew.children_of(node)
+        .filter(|child| child.kind == AgentKind::Shell && child.status.is_live())
+        .count()
 }
 
 pub(super) fn owns(node: &AgentNode, parent: Option<&str>) -> bool {
@@ -414,7 +442,8 @@ pub(super) fn waiting_since(node: &AgentNode) -> i64 {
     node.needs.first().map_or(node.started_at, |need| need.at)
 }
 
-/// Remove descendants of folded branches while keeping each branch's own row.
+/// Remove descendants of folded branches while keeping each branch's own row. Commands stay: they are their own
+/// section, and folding an agent does not hide what it left running.
 pub(super) fn folded_rows<'a>(
     crew: &'a Crew,
     all: bool,
@@ -433,6 +462,5 @@ pub(super) fn folded_rows<'a>(
         true
     };
     rows.agents.retain(visible);
-    rows.commands.retain(visible);
     rows
 }

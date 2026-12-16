@@ -66,11 +66,12 @@ pub fn stubs(dir: &Path) -> PathBuf {
             dir = dir.display()
         ),
     );
-    // `gh`: its token in `gh-token` (written by `auth login --with-token` from standard input).
+    // `gh`: its token in `gh-token` (written by `auth login --with-token` from standard input, removed by
+    // `auth logout`).
     script(
         &bin.join("gh"),
         &format!(
-            "echo \"gh $*\" >> '{log}'\ncase \"$1 $2\" in \"auth token\") cat '{dir}/gh-token' 2>/dev/null | tr -d '\\n' ;; \"auth login\") cat > '{dir}/gh-token' ;; esac",
+            "echo \"gh $*\" >> '{log}'\ncase \"$1 $2\" in \"auth token\") cat '{dir}/gh-token' 2>/dev/null | tr -d '\\n' ;; \"auth login\") cat > '{dir}/gh-token' ;; \"auth logout\") rm -f '{dir}/gh-token' ;; esac",
             dir = dir.display()
         ),
     );

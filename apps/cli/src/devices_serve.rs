@@ -587,7 +587,8 @@ fn serve(cmd: &Cmd) -> Result<i32> {
     })
 }
 
-/// The service file's variables: the CLI's config file, so the service signs in as the person who installed it.
+/// The service file's variables: the CLI's config file, so the service signs in as the person who installed it, and
+/// the agents' empty-CLI-config switch when it is set.
 fn service_env(ctx: &crate::Context) -> Vec<(&'static str, String)> {
     let mut env = vec![(
         nexus_credentials::machine_key::CLI_CONFIG_ENV,
@@ -595,6 +596,11 @@ fn service_env(ctx: &crate::Context) -> Vec<(&'static str, String)> {
     )];
     if let Some(store) = ctx.var(crate::device_key::STORE_VARIABLE) {
         env.push((crate::device_key::STORE_VARIABLE, store));
+    }
+    // A switch set where the service is installed reaches the service too.
+    let flag = nexus_workbench::agent_cli_config::HOST_FLAG;
+    if let Some(on) = ctx.var(flag) {
+        env.push((flag, on));
     }
     env
 }

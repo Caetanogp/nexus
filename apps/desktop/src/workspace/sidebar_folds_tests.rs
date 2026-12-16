@@ -1,11 +1,11 @@
 //! The sidebar's folds outlive a quit: a sidebar made after the person folded projects and sections, and opened a
 //! group, starts as they left it.
 
-use super::Folds;
 use crate::code::Aside;
 use crate::paths::IsolatedAppSettings;
 use crate::workspace::{Auth, Workspace};
 use gpui_kit::{Entity, Task, TestAppContext, VisualTestContext};
+use nexus_desktop_sidebar::folds::Folds;
 
 fn window(cx: &mut TestAppContext) -> (Entity<Workspace>, &mut VisualTestContext) {
     let (gateway, _gateway_events) = crate::gateway::Gateway::start();
@@ -30,28 +30,6 @@ fn window(cx: &mut TestAppContext) -> (Entity<Workspace>, &mut VisualTestContext
     });
     cx.run_until_parked();
     (workspace, cx)
-}
-
-#[test]
-fn nothing_kept_reads_as_nothing_folded() {
-    let _settings = IsolatedAppSettings::new();
-    assert_eq!(Folds::load(), Folds::default());
-}
-
-#[test]
-fn a_field_this_version_does_not_know_does_not_lose_the_folds() {
-    let _settings = IsolatedAppSettings::new();
-    crate::paths::save_sidebar_folds(serde_json::json!({
-        "projects": ["p"],
-        "openAside": ["Settled", "Later"],
-        "unknown": true,
-    }));
-    let folds = Folds::load();
-    assert!(folds.projects.contains("p"));
-    assert!(folds.sections.is_empty(), "a missing field is empty");
-    // A group this version does not know stays shut.
-    assert_eq!(super::aside("Settled"), Some(Aside::Settled));
-    assert_eq!(super::aside("Later"), None);
 }
 
 #[gpui_kit::test]
@@ -93,6 +71,41 @@ fn a_new_sidebar_starts_with_the_folds_the_last_one_left(cx: &mut TestAppContext
         let archived = sidebar.archived_fold_motion;
         assert!(archived.visible() && !archived.moving(), "drawn open, not opening");
     });
+}
+
+#[gpui_kit::test]
+fn a_deleted_project_loses_its_kept_fold(cx: &mut TestAppContext) {
+    let _settings = IsolatedAppSettings::new();
+    cx.update(gpui_kit::init);
+    {
+        let (workspace, cx) = window(cx);
+        let sidebar = workspace.read_with(cx, |workspace, _| workspace.sidebar.view.clone());
+        sidebar.update(cx, |sidebar, cx| {
+            sidebar.fold_project("gone", true, cx);
+            sidebar.fold_project("kept", true, cx);
+            sidebar.project_show_all.insert("gone".into());
+            sidebar.forget_projects(&["gone".to_string()], cx);
+            assert!(!sidebar.project_fold_motion.contains_key("gone"));
+        });
+    }
+    let folds = Folds::load();
+    assert!(!folds.projects.contains("gone"), "no kept fold names a deleted project");
+    assert!(!folds.project_show_all.contains("gone"));
+    assert!(folds.projects.contains("kept"), "the other projects keep their folds");
+}
+
+#[gpui_kit::test]
+fn a_project_sprung_open_is_kept_open(cx: &mut TestAppContext) {
+    let _settings = IsolatedAppSettings::new();
+    cx.update(gpui_kit::init);
+    let (workspace, cx) = window(cx);
+    let sidebar = workspace.read_with(cx, |workspace, _| workspace.sidebar.view.clone());
+    sidebar.update(cx, |sidebar, cx| {
+        // A drag that springs a folded project open unfolds it as a click does, and the next start sees it open.
+        sidebar.fold_project("p", true, cx);
+        sidebar.set_project_fold("p", false, cx);
+    });
+    assert!(!Folds::load().projects.contains("p"));
 }
 
 #[gpui_kit::test]

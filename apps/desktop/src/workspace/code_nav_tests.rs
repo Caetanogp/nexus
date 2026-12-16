@@ -4,38 +4,10 @@ use std::sync::Arc;
 use gpui_kit::*;
 use nexus_workbench::event::{TurnStatus, WbEvent};
 
-use super::next_stop;
 use crate::code::Transcript;
 use crate::workspace::code_view::CodeView;
 use crate::workspace::machine_source::MachineSource;
 use crate::workspace::{View, Workspace};
-
-#[test]
-fn a_step_goes_to_the_prompt_before_or_after_the_top_item() {
-    let stops = [2, 7, 12];
-    // Between two prompts.
-    assert_eq!(next_stop(&stops, 9, -1), Some(7));
-    assert_eq!(next_stop(&stops, 9, 1), Some(12));
-    // On a prompt: it is where the reader is, so a step leaves it.
-    assert_eq!(next_stop(&stops, 7, -1), Some(2));
-    assert_eq!(next_stop(&stops, 7, 1), Some(12));
-    // More than one at a time.
-    assert_eq!(next_stop(&stops, 13, -3), Some(2));
-    assert_eq!(next_stop(&stops, 0, 2), Some(7));
-}
-
-#[test]
-fn a_step_past_either_end_has_nowhere_to_go() {
-    let stops = [2, 7, 12];
-    assert_eq!(next_stop(&stops, 2, -1), None);
-    assert_eq!(next_stop(&stops, 0, -1), None);
-    assert_eq!(next_stop(&stops, 12, 1), None);
-    assert_eq!(next_stop(&stops, 13, -4), None);
-    assert_eq!(next_stop(&stops, 7, 0), None);
-    assert_eq!(next_stop(&[], 4, -1), None);
-    // Following the end, the top item may be the tail after the last block.
-    assert_eq!(next_stop(&stops, 20, -1), Some(12));
-}
 
 const SESSION: &str = "nav-test";
 const MOD: &str = if cfg!(target_os = "macos") { "cmd" } else { "ctrl" };
@@ -61,7 +33,7 @@ pub(in crate::workspace) fn fixture(cx: &mut TestAppContext) -> (Entity<Workspac
         );
         workspace.auth = crate::workspace::Auth::SignedIn;
         workspace._code_poll = Task::ready(());
-        let mut view = CodeView::new(SESSION.into(), window, cx);
+        let mut view = crate::workspace::code_view::new_code_view(SESSION.into(), window, cx);
         view.loaded = true;
         workspace.view = View::Code(view);
         workspace.side.fixture_session(SESSION);
@@ -100,6 +72,7 @@ pub(in crate::workspace) fn prompts(count: usize) -> Transcript {
             text: format!("Prompt {turn}"),
             images: Vec::new(),
             from: None,
+            inbox_ids: vec![],
         });
         events.push(WbEvent::TurnStart {
             turn_id: format!("turn-{turn}"),

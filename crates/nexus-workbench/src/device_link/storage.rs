@@ -83,7 +83,7 @@ impl Store {
     ) -> std::result::Result<(PrivateThread, Vec<RawEvent>), FailureKind> {
         let (title, name, path): (String, String, String) = db(self.db.query_row(
             "select t.title, coalesce(p.name, ''), coalesce(p.path, '')
-             from threads t left join projects p on p.id = t.project_id where t.id = ?1 and t.scope = ?2",
+             from known_threads t left join projects p on p.id = t.project_id where t.id = ?1 and t.scope = ?2",
             params![target.local, target.identity.scope],
             |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
         ))?;

@@ -1,6 +1,7 @@
 //! Schedules an agent keeps through the app's tools (`schedule_session`, `list_schedules`, `cancel_schedule` in
 //! [`crate::orchestra::tools`]). An agent schedules on its own session's project, with its own route (the person's own
-//! sign-in for an agent Gateway has no route for), and never above its own permission mode or effort. It lists the project's schedules, and cancels only those an agent added: the
+//! sign-in for agents without a Gateway route; Gateway for the built-in agent), and never above its own permission
+//! mode or effort. It lists the project's schedules, and cancels only those an agent added: the
 //! person's own stay theirs. The person sees and edits all of them in Settings.
 
 use super::{ScheduleInput, ScheduleView, When};

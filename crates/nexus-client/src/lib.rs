@@ -13,6 +13,9 @@
 //! - [`agents`], [`agent_setup`]: how `nexus claude` / `nexus codex` launch on each route, and what each route needs.
 //! - [`billing`]: Gateway's billing routes (balance, receipts, Stripe's pages), each path named once, with typed small
 //!   answers.
+//! - [`bot_sessions`]: Gateway's bot-mode session routes: the chat with a bot, its @-mention and its run cards.
+//! - [`bots`]: Gateway's bot routes (the list, one bot, pause and resume, runs, memory, a new bot), each path named
+//!   once, with typed answers.
 //! - [`commit_trailer`]: the git hook that marks a commit made in a Nexus session with a `Co-authored-by` trailer.
 //! - [`connectors`]: Gateway's connector routes (catalogue, accounts, organization rules), each path named once, with
 //!   typed answers.
@@ -45,6 +48,7 @@
 
 pub mod account;
 pub mod agent_entries;
+pub mod agent_instructions;
 pub mod agent_routes;
 pub mod agent_setup;
 pub mod agents;
@@ -52,6 +56,11 @@ pub mod audit;
 pub mod auto_route;
 pub mod base;
 pub mod billing;
+pub mod bot_admin;
+pub mod bot_sessions;
+pub mod bot_triggers;
+pub mod bot_work;
+pub mod bots;
 pub mod chat;
 pub mod client_notices;
 pub mod commit_trailer;
@@ -68,6 +77,7 @@ mod etag;
 pub mod fence;
 pub mod github;
 pub mod guest;
+pub mod invite_seats;
 mod lenient;
 pub mod library;
 pub use nexus_local_agents as local_agents;
@@ -79,6 +89,7 @@ pub mod ops;
 pub mod org_teams;
 pub mod page_comments;
 pub mod policies;
+pub mod profile;
 pub mod projects;
 pub mod providers;
 pub mod qr;

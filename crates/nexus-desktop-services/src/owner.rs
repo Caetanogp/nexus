@@ -31,6 +31,8 @@ pub enum Refused {
 pub enum Owner {
     /// Not tried yet: signed out, or no organization yet.
     Unknown,
+    /// The lock was free and the store opens on the background executor: read-only until it is open.
+    Opening,
     /// This build holds the lock: it runs Code sessions and may write settings.
     Here,
     /// The Nexus app holds it: this build reads only. `waited` is true after a take-over ran out of time.
@@ -51,6 +53,21 @@ pub fn owns_store() -> bool {
 }
 
 impl Owner {
+    /// The store's start went to the background executor. A take-over in progress keeps its wait.
+    pub fn opening(&self) -> Owner {
+        let next = match self {
+            Owner::TakingOver { until } => Owner::TakingOver { until: *until },
+            _ => Owner::Opening,
+        };
+        next.record();
+        next
+    }
+
+    /// Whether this build waits for its own store to open.
+    pub fn is_opening(&self) -> bool {
+        matches!(self, Owner::Opening)
+    }
+
     /// The state after one try of the lock, at `now`.
     pub fn tried(&self, result: Result<(), Refused>, now: Instant) -> Owner {
         let next = match (self, result) {
@@ -88,6 +105,9 @@ impl Owner {
     pub fn note(&self) -> Option<String> {
         match self {
             Owner::Here | Owner::Unknown => None,
+            Owner::Opening => {
+                Some("Code sessions are still opening on this computer. Send again after a few seconds.".into())
+            }
             Owner::Elsewhere { waited: false } => {
                 Some("The Nexus app is running Code sessions. They are read-only here.".into())
             }
@@ -157,6 +177,24 @@ mod tests {
         assert_eq!(Owner::Unknown.take_over(now), Owner::Unknown);
         let failed = Owner::Failed("no folder".into());
         assert_eq!(failed.take_over(now), failed);
+    }
+
+    #[test]
+    fn an_opening_store_is_read_only_with_no_take_over() {
+        let now = Instant::now();
+        let owner = Owner::Unknown.opening();
+        assert_eq!(owner, Owner::Opening);
+        assert!(owner.is_opening());
+        assert!(!owner.can_take_over());
+        assert!(owner.note().is_some_and(|note| note.contains("opening")));
+        assert_eq!(owner.take_over(now), Owner::Opening);
+        assert_eq!(owner.tried(Ok(()), now), Owner::Here);
+    }
+
+    #[test]
+    fn a_take_over_keeps_its_wait_while_the_store_opens() {
+        let waiting = Owner::Elsewhere { waited: false }.take_over(Instant::now());
+        assert_eq!(waiting.opening(), waiting);
     }
 
     #[test]

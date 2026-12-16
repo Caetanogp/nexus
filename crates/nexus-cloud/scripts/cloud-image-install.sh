@@ -14,7 +14,7 @@
 #   NEXUS_CLI_VERSION, NEXUS_CLI_SHA256   the native Nexus CLI for linux-x64, and the checksum of its download
 #                      (required by the agents stage)
 #   NEXUS_CLI_URL      optional: where to download it (default: the stable release of NEXUS_CLI_VERSION)
-#   STAGE              one of: host agents browser finish. cloud-image.sh runs them in this order, one command
+#   STAGE              one of: host agents browser build finish. cloud-image.sh runs them in this order, one command
 #                      each, because boat ends a command after 10 minutes at most.
 #
 # boat's base image already has ffmpeg, Chrome, Node.js, gh, rg and jq (docs.boat.dev/machines/tools): this installs
@@ -209,6 +209,20 @@ PLAYWRIGHT_BROWSERS_PATH="$browsers" npx --yes "playwright@$playwright" install 
 log "playwright $playwright: chromium in $browsers"
 }
 
+stage_build() {
+# 5b. The system packages a Rust project with a GUI builds with: CI's list in .github/workflows/crates.yml (a test
+# keeps this list a superset of it). Only the image can install them: the project's setup script runs as its own user
+# with no new privileges (nexus-workbench setup_user.rs), so it cannot use sudo, and the agent would spend its first
+# turns on apt. They come from Ubuntu's signed archive.
+sudo -n apt-get update -qq
+sudo -n env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends \
+  build-essential clang cmake ninja-build pkg-config \
+  libfontconfig-dev libfreetype-dev libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev libxcb1-dev \
+  libvulkan1 libasound2-dev libgtk-3-dev libayatana-appindicator3-dev
+sudo -n apt-get clean
+log "build packages installed"
+}
+
 stage_finish() {
 # 6. boat's pre-stop hook: stop the host cleanly before the disk is saved (the same as link.rs writes at connect).
 mkdir -p "$HOME/.boat"
@@ -252,6 +266,7 @@ case "$STAGE" in
   host) stage_host ;;
   agents) stage_agents ;;
   browser) stage_browser ;;
+  build) stage_build ;;
   finish) stage_finish ;;
   *) echo "image: unknown STAGE $STAGE" >&2; exit 1 ;;
 esac

@@ -12,6 +12,8 @@
 //! the schedule says. A schedule starts at most `maxRunsPerDay` runs a local calendar day, whatever started them.
 
 pub mod agents;
+pub mod local_bots;
+pub mod to_bots;
 pub mod trigger;
 pub mod when;
 
@@ -176,6 +178,9 @@ pub struct Schedule {
     /// Its webhook is on ([`trigger`]).
     #[serde(default)]
     pub webhook: bool,
+    /// It moved to a local bot ([`to_bots`]): it stays here turned off, naming the bot it became.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub moved: Option<to_bots::Moved>,
 }
 
 /// A schedule as the app's window sees it: with its webhook's address while the trigger listens.
@@ -262,6 +267,7 @@ impl Schedule {
             runs_on_day: previous.map_or(0, |previous| previous.runs_on_day),
             runs: previous.map(|previous| previous.runs.clone()).unwrap_or_default(),
             webhook: previous.is_some_and(|previous| previous.webhook),
+            moved: previous.and_then(|previous| previous.moved.clone()),
         };
         schedule.next_run_at = schedule.next(now, tz);
         Ok(schedule)
@@ -327,6 +333,15 @@ impl Schedule {
     }
 }
 
+/// The earliest time any turned-on schedule runs next. A schedule that is off, or runs only when started, has none.
+pub fn earliest_run(schedules: &[Schedule]) -> Option<i64> {
+    schedules
+        .iter()
+        .filter(|schedule| schedule.enabled)
+        .filter_map(|schedule| schedule.next_run_at)
+        .min()
+}
+
 /// The session id a run for `slot` gets: a second start of the same run finds the first's session.
 fn run_request_id(schedule_id: &str, slot: i64) -> String {
     uuid::Uuid::new_v5(
@@ -349,6 +364,14 @@ impl Workbench {
             .into_iter()
             .map(|schedule| self.schedule_view(schedule))
             .collect())
+    }
+
+    /// When the signed-in organization's next timed run on this machine is due (epoch milliseconds), if any. A cloud
+    /// machine's heartbeat sends it, so Gateway wakes the machine for it ([`earliest_run`]).
+    pub fn next_schedule_at(&self) -> Option<i64> {
+        let scope = self.config().scope;
+        let schedules = self.store().schedules(&scope).ok()?;
+        earliest_run(&schedules)
     }
 
     fn schedule_view(&self, schedule: Schedule) -> ScheduleView {
@@ -470,6 +493,8 @@ impl Workbench {
     /// Every due schedule moves to its next time under the store's lock before any run starts, so none runs twice.
     pub async fn run_schedules(&self, now: i64) {
         self.serve_triggers().await;
+        self.move_to_bots_once().await;
+        self.run_local_bots().await;
         let scope = self.config().scope;
         let steps = {
             let store = self.store();
@@ -508,6 +533,25 @@ impl Workbench {
                 // A failure is in the schedule's runs.
                 let _ = self.start_run(schedule, Trigger::Time, request, None).await;
             }
+        }
+    }
+
+    /// With `NEXUS_BOTS` and `NEXUS_BOTS_MOVE_SCHEDULES` on and Nexus signed in, moves the schedules to local bots
+    /// ([`to_bots`]) once a process: a schedule left for a refusal is tried again at the next start.
+    async fn move_to_bots_once(&self) {
+        static TRIED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+        if !to_bots::enabled_by_env() || !self.bots_on().await {
+            return;
+        }
+        let Some(gateway) = self.inner.host.bots_gateway() else {
+            return;
+        };
+        if TRIED.swap(true, std::sync::atomic::Ordering::SeqCst) {
+            return;
+        }
+        let report = self.move_schedules_to_bots(&gateway).await;
+        for (id, why) in &report.kept {
+            eprintln!("nexus-workbench: schedule {id} stays on this computer: {why}");
         }
     }
 
@@ -767,6 +811,23 @@ mod tests {
         assert!(text.starts_with(&schedule.prompt));
         assert!(text.contains("<webhook-payload>\n{\"ref\": \"main\"}\n</webhook-payload>"));
         assert!(text.contains("not from the person"));
+    }
+
+    #[test]
+    fn the_earliest_run_counts_only_turned_on_timed_schedules() {
+        let soon = hourly(THURSDAY);
+        let later = hourly(THURSDAY + HOUR);
+        let mut off = hourly(THURSDAY - HOUR);
+        off.enabled = false;
+        let manual = Schedule::build(input(When::Manual), "s_m".into(), None, None, THURSDAY, &Utc)
+            .unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(
+            earliest_run(&[later.clone(), soon, off.clone(), manual.clone()]),
+            Some(THURSDAY + HOUR)
+        );
+        assert_eq!(earliest_run(&[later]), Some(THURSDAY + 2 * HOUR));
+        assert_eq!(earliest_run(&[off, manual]), None);
+        assert_eq!(earliest_run(&[]), None);
     }
 
     #[test]

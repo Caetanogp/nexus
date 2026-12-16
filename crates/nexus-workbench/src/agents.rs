@@ -4,7 +4,7 @@
 //! for a sub-agent whose own work the log never shows), and no row for a command in the foreground: its tool row shows
 //! it already. A new process starts with an empty book.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::time::{Duration, Instant};
 
 use crate::event::{TaskDetail, TaskStatus, WbEvent};
@@ -536,6 +536,19 @@ impl TaskBook {
             .any(|entry| entry.status == TaskStatus::Running && entry.logged && entry.kind == "agent")
     }
 
+    /// [`Self::agents_running`], checked against the agent's own list of the background tasks it still runs, when it
+    /// sends one (Claude Code's `background_tasks_changed`). Claude Code drops a background sub-agent from that list
+    /// before it reports how it ended, so one the list no longer names has ended: a lost end report cannot hold the
+    /// session for good. A foreground sub-agent is never on the list: the book alone says whether it runs.
+    pub fn agents_running_listed(&self, listed: Option<&HashSet<String>>) -> bool {
+        self.tasks.iter().any(|(id, entry)| {
+            entry.status == TaskStatus::Running
+                && entry.logged
+                && entry.kind == "agent"
+                && (entry.backgrounded != Some(true) || listed.is_none_or(|listed| listed.contains(id)))
+        })
+    }
+
     /// The sub-agents with a row in the log that still run: what the spend cap's trip stops.
     /// Codex needs a named turn before it can stop one.
     pub fn running_agents(&self, require_ready: bool) -> Vec<String> {
@@ -621,6 +634,28 @@ mod tests {
         assert!(book.running_agents(true).is_empty());
         book.task_ready("child");
         assert_eq!(book.running_agents(true), ["child"]);
+    }
+
+    #[test]
+    fn a_sub_agent_the_agents_own_list_dropped_no_longer_runs() {
+        let mut book = TaskBook::default();
+        assert!(matches!(
+            book.take(start("child", "call", "local_agent", "turn", true), Instant::now()),
+            Take::Write(_)
+        ));
+        let named: HashSet<String> = ["child".to_string()].into();
+        // No list from the agent (Codex): the book alone says it runs.
+        assert!(book.agents_running_listed(None));
+        assert!(book.agents_running_listed(Some(&named)));
+        // Claude Code's list dropped it, and its end report never came: it does not run.
+        assert!(book.agents_running());
+        assert!(!book.agents_running_listed(Some(&HashSet::new())));
+        // A foreground sub-agent is never on that list: it still runs.
+        assert!(matches!(
+            book.take(start("inline", "call2", "local_agent", "turn", false), Instant::now()),
+            Take::Write(_)
+        ));
+        assert!(book.agents_running_listed(Some(&HashSet::new())));
     }
 
     fn progress(task: &str, run: &str, activity: &str, tools: u64) -> WbEvent {

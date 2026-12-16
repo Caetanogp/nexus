@@ -197,8 +197,12 @@ export class ComputerSession {
       let live = this.linked();
       this.unlink = this.options.links.subscribe(this.options.computerId, () => {
         // A link that just went live may be to a computer that restarted: read its presence once.
-        if (!live && this.linked()) this.presenceStale = true;
+        const opened = !live && this.linked();
+        if (opened) this.presenceStale = true;
         live = this.linked();
+        // A read still waiting in the mailbox is asked again over the link: it changes nothing, and the link answers now.
+        const pending = this.state.pending;
+        if (opened && pending && isRead(pending.kind)) { void this.redoRead(pending); return; }
         if (this.active) void this.check();
       });
     }
@@ -326,7 +330,8 @@ export class ComputerSession {
       if (pending && pending.state !== "uncertain") {
         try { await this.show(await this.options.core.computerRequest(this.options.computerId, pending.envelope.id, controller.signal)); }
         catch (e) {
-          if (e instanceof CoreError && e.status === 404) this.update({ pending: { ...pending, state: "unknown" }, notice: "Delivery is unconfirmed. The action may already have run. Check again or retry the same request." });
+          if (neverStored(e)) await this.notDelivered(pending);
+          else if (e instanceof CoreError && e.status === 404) this.update({ pending: { ...pending, state: "unknown" }, notice: "Delivery is unconfirmed. The action may already have run. Check again or retry the same request." });
           else throw e;
         }
       }
@@ -418,56 +423,112 @@ export class ComputerSession {
     const generation = ++this.generation;
     this.update({ notice: "Checking computer…", error: undefined, preparing: true });
     try {
-      if (this.needsPresence()) await this.refresh();
-      const listed = this.state.computers.find((c) => c.computerId === this.options.computerId);
-      // Gateway lists the computer's link host, but this phone's link is not up yet: wait for it, briefly. The mailbox
-      // is no way round: it refuses a computer whose presence is old, as a link computer's is.
-      const links = this.options.links;
-      if (listed && links && !this.linked() && links.listed(this.options.computerId)) {
-        this.update({ notice: "Connecting to the computer…" });
-        const opened = await links.ready(this.options.computerId);
-        if (generation !== this.generation) return;
-        if (!opened && listed.expiresAt <= this.now()) throw new Error(`${listed.name} is online, but this phone couldn't connect to it. Make sure both are on a network that reaches Nexus, then try again.`);
+      // Gateway refused the first try without storing it (a new generation, an old presence, a late clock): read the
+      // computer again and send once more. Nothing can run twice, because nothing was stored.
+      for (let attempt = 0; attempt < 2; attempt++) {
+        const refusal = await this.submitOnce(operation, generation);
+        if (!refusal || !RESEND.has(refusal) || generation !== this.generation) return;
+        if (attempt === 0) this.update({ notice: "Checking computer…", error: undefined });
       }
-      const computer = listed;
-      const reach = computer ? this.reach(computer) : "offline";
-      if (reach === "off") throw new Error(`Turn on Remote control on ${computer?.name ?? "this computer"}.`);
-      if (!computer && this.state.problem) throw new Error(issueText(this.state.problem));
-      if (!computer || reach !== "awake") throw new Error("Waiting for the computer. Reconnects automatically when Nexus is available.");
-      if ((operation.kind === "describeSession" || operation.kind === "describeHandoff" || operation.kind === "compactSession" || operation.kind === "updateSession" || operation.kind === "startSession" && operation.selection) && !computer.capabilities.includes("settings")) throw new Error("Update Nexus on this computer to choose models and payment routes.");
-      if (this.linked()) {
-        await this.overLink(computer, operation, generation);
-        return;
-      }
-      const now = this.now();
-      const envelope = await sealComputerRequest({ scope: this.options.scope, computer, operation, sender: { ...this.options.sender, trust: this.trust }, devices: this.directory, now, expiresAt: now + (operation.kind === "startSession" ? 15_000 : 30_000) });
-      if (generation !== this.generation) return;
-      this.update({ pending: { envelope, kind: operation.kind, state: "sending" }, notice: undefined });
-      // Storage must succeed before any POST, so a lost acknowledgement never creates a second id after restart.
-      await this.sendSame();
     } catch (e) { this.update({ error: message(e), notice: undefined }); }
     finally { this.submitting = false; this.update({ preparing: false }); }
+  }
+  /** One try of `submit`. Returns Gateway's code when it refused the request and stored nothing. */
+  private async submitOnce(operation: ComputerOperation, generation: number): Promise<string | undefined> {
+    if (this.needsPresence()) await this.refresh();
+    const listed = this.state.computers.find((c) => c.computerId === this.options.computerId);
+    // The computer's link is listed on Gateway or is opening on this network, but is not up yet: wait for it,
+    // briefly. The mailbox is no way round: it refuses a computer whose presence is old, as a link computer's is.
+    const links = this.options.links;
+    if (listed && links && !this.linked() && (links.listed(this.options.computerId) || links.status(this.options.computerId) === "connecting")) {
+      this.update({ notice: "Connecting to the computer…" });
+      const opened = await links.ready(this.options.computerId);
+      if (generation !== this.generation) return;
+      if (!opened && listed.expiresAt <= this.now()) throw new Error(`${listed.name} is online, but this phone couldn't connect to it. Make sure both are on a network that reaches Nexus, then try again.`);
+    }
+    const computer = listed;
+    const reach = computer ? this.reach(computer) : "offline";
+    if (reach === "off") throw new Error(`Turn on Remote control on ${computer?.name ?? "this computer"}.`);
+    if (!computer && this.state.problem) throw new Error(issueText(this.state.problem));
+    if (!computer || reach !== "awake") throw new Error("Waiting for the computer. Reconnects automatically when Nexus is available.");
+    if ((operation.kind === "describeSession" || operation.kind === "describeHandoff" || operation.kind === "compactSession" || operation.kind === "updateSession" || operation.kind === "startSession" && operation.selection) && !computer.capabilities.includes("settings")) throw new Error("Update Nexus on this computer to choose models and payment routes.");
+    if (this.linked()) {
+      await this.overLink(computer, operation, generation);
+      return;
+    }
+    const now = this.now();
+    const envelope = await sealComputerRequest({ scope: this.options.scope, computer, operation, sender: { ...this.options.sender, trust: this.trust }, devices: this.directory, now, expiresAt: now + (operation.kind === "startSession" ? 15_000 : 30_000) });
+    if (generation !== this.generation) return;
+    this.update({ pending: { envelope, kind: operation.kind, state: "sending" }, notice: undefined });
+    // Storage must succeed before any POST, so a lost acknowledgement never creates a second id after restart.
+    return await this.sendSame(true);
   }
   async retry() {
     if (this.state.created) { await this.check(); return; }
     if (!this.state.pending || this.state.pending.state === "uncertain") return;
     // A previous POST may have arrived even when the phone saw an error. Query before repeating its exact envelope.
-    try { await this.show(await this.options.core.computerRequest(this.options.computerId, this.state.pending.envelope.id)); }
-    catch (e) { if (e instanceof CoreError && e.status === 404) await this.sendSame(); else this.update({ error: message(e) }); }
+    const pending = this.state.pending;
+    try { await this.show(await this.options.core.computerRequest(this.options.computerId, pending.envelope.id)); }
+    catch (e) {
+      // Not stored and still in time: send the same envelope. Past its deadline Gateway would refuse it anyway.
+      if (neverStored(e) && this.now() < pending.envelope.expiresAt) await this.sendSame(true);
+      else if (neverStored(e)) await this.notDelivered(pending);
+      else if (e instanceof CoreError && e.status === 404) await this.sendSame(false);
+      else this.update({ error: message(e) });
+    }
   }
-  private async sendSame() {
+  /**
+   * Posts the pending envelope. Returns Gateway's code when it refused it and stored nothing; the request is then over.
+   * `known`: no earlier post of it can be stored (the first post, or Gateway just said it has no such request). Else a
+   * refusal of this post proves nothing about the earlier one, which stays tracked.
+   */
+  private async sendSame(known: boolean): Promise<string | undefined> {
     const pending = this.state.pending;
     if (!pending) return;
+    let refusal: string | undefined;
     try {
       await this.persist();
       await this.show(await this.options.core.submitComputerRequest(this.options.computerId, pending.envelope));
     }
     catch (e) {
-      this.update({ pending: { ...pending, state: "unknown" }, error: message(e), notice: "Delivery is unconfirmed. The action may already have run. Retry checks this same request first." });
-      // Even a retry's 4xx cannot prove what happened to its earlier uncertain delivery.
-      try { await this.show(await this.options.core.computerRequest(this.options.computerId, pending.envelope.id)); } catch { /* Keep the original request tracked. */ }
+      if (known && refused(e)) {
+        // Gateway checks and stores a request in one transaction: a refusal means it was never stored, so it cannot run.
+        refusal = e.code ?? "refused";
+        if (PRESENCE_CODES.has(refusal)) this.presenceStale = true;
+        const read = isRead(pending.kind);
+        if (read && pending.kind !== "describeBranches" && pending.kind !== "describeHandoff" && pending.kind !== "readSessionChanges") this.needsDescription = true;
+        this.update({ pending: undefined, notice: undefined, error: refusalText(e, this.computerName()) });
+        await this.persist().catch(() => undefined);
+      } else {
+        this.update({ pending: { ...pending, state: "unknown" }, error: message(e), notice: "Delivery is unconfirmed. The action may already have run. Retry checks this same request first." });
+        // A lost answer or a server error cannot prove what happened to the request: read its receipt.
+        try { await this.show(await this.options.core.computerRequest(this.options.computerId, pending.envelope.id)); } catch { /* Keep the original request tracked. */ }
+      }
     }
     this.schedule();
+    return refusal;
+  }
+  private computerName() { return this.state.computers.find((each) => each.computerId === this.options.computerId)?.name ?? "this computer"; }
+  /**
+   * Gateway has no such request. It keeps every stored request for a day, so one younger than that never reached it and
+   * cannot run. A read is asked again; a change says so, and its draft stays.
+   */
+  private async notDelivered(pending: NonNullable<ComputerState["pending"]>) {
+    const young = this.now() - pending.envelope.issuedAt < STORED_FOR_MS;
+    if (isRead(pending.kind)) { await this.redoRead(pending); return; }
+    this.update({ pending: undefined, error: undefined, notice: young ? "The request didn't reach the computer, so nothing ran. Your draft is kept. Try again." : "Stopped checking an old request. It may have run. Check your history before starting again." });
+    await this.persist().catch(() => undefined);
+  }
+  /** Drops a read waiting in the mailbox and asks it again: over the link when it is up. */
+  private async redoRead(pending: NonNullable<ComputerState["pending"]>) {
+    if (this.state.pending !== pending) return;
+    this.update({ pending: undefined, notice: undefined, error: undefined });
+    await this.persist().catch(() => undefined);
+    if (!this.active) { this.needsDescription = true; return; }
+    if (pending.kind === "describeBranches") await this.describeBranches();
+    else if (pending.kind === "describeHandoff") await this.describeHandoff();
+    else if (pending.kind === "readSessionChanges") await this.readChanges();
+    else { this.needsDescription = true; await this.check(); }
   }
   private async show(receipt: ComputerRequest) {
     const pending = this.state.pending;
@@ -477,6 +538,10 @@ export class ComputerSession {
       if (pending.kind === "describeBranches" || pending.kind === "describeHandoff") {
         const what = pending.kind === "describeBranches" ? "branches" : "available agents";
         this.update({ pending: undefined, notice: undefined, error: `Couldn’t read ${what}. Try again or update Nexus on this computer.` });
+      } else if (pending.kind === "describeProjects" || pending.kind === "describeSession") {
+        // A read changes nothing: ask again on the next check, over the link if it is up by then.
+        this.needsDescription = true;
+        this.update({ pending: undefined, notice: undefined, error: `${this.computerName()} didn't answer in time. Trying again…` });
       } else {
         this.update({ pending: undefined, notice: pending.kind === "readSessionChanges" ? "The computer didn’t send its recorded changes in time. Try again." : "The computer did not confirm this request in time. It may have run. Check your history before starting again. Your draft is kept." });
       }
@@ -621,6 +686,43 @@ export class ComputerSession {
 export function availableBranches(state: Pick<ComputerState, "branches">, project?: ComputerProjectChoice): string[] | undefined {
   const list = state.branches;
   return list && project && list.projectId === project.id && list.revision === project.revision ? list.branches : undefined;
+}
+
+/** Gateway keeps a stored request, answered or expired, for a day (`RETENTION_MS`). */
+const STORED_FOR_MS = 24 * 60 * 60 * 1000;
+/** Refusals that a fresh read of the computer fixes: `submit` sends once more after one of these. */
+const RESEND = new Set(["computer_generation_changed", "computer_binding_changed", "computer_request_expired", "computer_offline"]);
+/** Refusals after which the held presence is out of date. */
+const PRESENCE_CODES = new Set([...RESEND, "computer_control_disabled", "computer_not_found"]);
+/** Operations that only read: asking one again runs nothing twice. */
+export function isRead(kind: ComputerOperation["kind"]) {
+  return kind === "describeProjects" || kind === "describeBranches" || kind === "describeSession" || kind === "describeHandoff" || kind === "readSessionChanges";
+}
+/**
+ * Gateway refused the request before storing it, so it cannot run. Gateway checks and stores a request in one
+ * transaction, so any 4xx says so; except a busy or cut-off idempotency key, a timeout and rate limiting, where a
+ * first try may still be running.
+ */
+export function refused(e: unknown): e is CoreError {
+  if (!(e instanceof CoreError) || e.status < 400 || e.status >= 500 || e.status === 408 || e.status === 429) return false;
+  if (e.code?.startsWith("idempotency_")) return false;
+  // An older Gateway without the route answers 404 with another code: nothing is stored there either.
+  return true;
+}
+/** The receipt read found no such request: Gateway never stored it (or pruned it after a day). */
+export function neverStored(e: unknown) { return e instanceof CoreError && e.status === 404 && e.code === "computer_request_not_found"; }
+/** A refusal in the phone's words: what happened, then what to do. */
+export function refusalText(e: CoreError, name: string) {
+  switch (e.code) {
+    case "computer_offline": return `${name} is offline. Open Nexus on it, then try again.`;
+    case "computer_control_disabled": return `Turn on Remote control on ${name}.`;
+    case "computer_generation_changed":
+    case "computer_binding_changed": return `${name} restarted Remote control. Try again.`;
+    case "computer_request_expired": return "This phone's clock and Nexus disagree. Check the time on this phone, then try again.";
+    case "computer_mailbox_full": return `${name} has too many waiting requests. Try again in a minute.`;
+    case "computer_not_found": return `${name} isn't on your list anymore. Open Nexus on it to list it again.`;
+    default: return message(e);
+  }
 }
 
 // Gateway's words that send the person to pay become a fact (`shown-error.ts`); the app's own words stay.

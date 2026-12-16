@@ -5,6 +5,8 @@ use tokio::sync::Notify;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum PathTaken {
+    NativeFallback,
+    NativeUnrelated,
     CancelBeforeLaunch,
     CancelAfterLaunch,
     PayerReadFailed,
@@ -52,8 +54,12 @@ impl Host for LocalHost {
             }
             _ => {}
         }
-        let program = self.root.join("fake-claude");
+        let program = self.root.join("fake-agent");
         let env = HashMap::from([("HOME".into(), self.root.to_string_lossy().into_owned())]);
+        let mut session_mcp = mcp_servers::SessionMcp::default();
+        if request.agent == SessionAgent::Codex {
+            session_mcp.left_out.push("db".into());
+        }
         Box::pin(async move {
             Ok(Launch {
                 spawn: Spawn {
@@ -64,10 +70,11 @@ impl Host for LocalHost {
                 },
                 attribution: None,
                 nexus_session: None,
+                subscription_usage: None,
                 local_run: Some("local_test".into()),
                 local_provider: None,
                 model: None,
-                session_mcp: mcp_servers::SessionMcp::default(),
+                session_mcp,
             })
         })
     }
@@ -102,7 +109,8 @@ async fn exercise(path: PathTaken) {
     let root = std::env::temp_dir().join(format!("nexus-local-run-{}", uuid::Uuid::new_v4()));
     let project_dir = root.join("project");
     std::fs::create_dir_all(&project_dir).expect("test directory");
-    if path != PathTaken::SpawnFailed {
+    let codex = matches!(path, PathTaken::NativeFallback | PathTaken::NativeUnrelated);
+    if !codex && path != PathTaken::SpawnFailed {
         let auth_method = if path == PathTaken::PayerRejected {
             "api_key"
         } else {
@@ -111,7 +119,27 @@ async fn exercise(path: PathTaken) {
         let script = format!(
             "#!/bin/sh\nif [ \"$1\" = auth ]; then printf '%s\\n' '{{\"loggedIn\":true,\"authMethod\":\"{auth_method}\"}}'; exit 0; fi\nexit 0\n"
         );
-        process::write_fake_script(&root.join("fake-claude"), &script);
+        process::write_fake_script(&root.join("fake-agent"), &script);
+    }
+    if codex {
+        let name = if path == PathTaken::NativeFallback {
+            "db"
+        } else {
+            "other"
+        };
+        std::fs::create_dir(root.join(".codex")).expect("create the fake Codex profile");
+        std::fs::write(
+            root.join(".codex/config.toml"),
+            format!("[mcp_servers.{name}]\ncommand = 'fake-native'\n"),
+        )
+        .expect("write the native server fixture");
+        process::write_fake_script(
+            &root.join("fake-agent"),
+            r#"#!/bin/sh
+if [ "$1" = login ]; then echo 'Logged in using ChatGPT'; exit 0; fi
+: > "$HOME/agent-started"
+"#,
+        );
     }
     let db = root.join("store.sqlite3");
     let host = Arc::new(LocalHost {
@@ -149,7 +177,11 @@ async fn exercise(path: PathTaken) {
         std::time::Duration::from_secs(5),
         workbench.create_thread(NewThread {
             project_id: project.id,
-            agent: SessionAgent::Claude,
+            agent: if codex {
+                SessionAgent::Codex
+            } else {
+                SessionAgent::Claude
+            },
             model: None,
             permission_mode: PermissionMode::Default,
             effort: None,
@@ -209,7 +241,11 @@ async fn exercise(path: PathTaken) {
             ),
             PathTaken::SaveFailed => assert_eq!(errors, [UNSAVED]),
             PathTaken::MissingPipes => assert_eq!(errors, ["Could not talk to the agent."]),
-            PathTaken::Exited => assert!(
+            PathTaken::NativeFallback => {
+                assert!(!root.join("agent-started").exists(), "the native server could start");
+                assert!(errors.iter().any(|error| error.contains("MCP")), "{errors:?}");
+            }
+            PathTaken::NativeUnrelated | PathTaken::Exited => assert!(
                 events
                     .iter()
                     .any(|event| matches!(event.event, WbEvent::Session { .. }))
@@ -244,4 +280,10 @@ async fn local_runs_revoke_the_grant_on_spawn_save_or_pipe_failure() {
 #[tokio::test]
 async fn local_runs_revoke_the_grant_on_process_exit() {
     exercise(PathTaken::Exited).await;
+}
+
+#[tokio::test]
+async fn codex_skipped_server_does_not_fall_back_to_a_native_profile() {
+    exercise(PathTaken::NativeUnrelated).await;
+    exercise(PathTaken::NativeFallback).await;
 }

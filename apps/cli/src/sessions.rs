@@ -139,6 +139,45 @@ pub fn socket(ctx: &Context) -> Option<PathBuf> {
     Some(data.join("xyz.nexus.desktop").join("run").join("sessions.sock"))
 }
 
+/// The run's send token: Nexus gives it to a session's agent and to each terminal command the agent writes
+/// (nexus-workbench's `orchestra::SEND_TOKEN_VAR`). It lets a command send as the session, and nothing else.
+const SEND_TOKEN_VAR: &str = "NEXUS_SESSION_SEND_TOKEN";
+
+/// Who `sessions send` speaks for. Run by a session's agent (its environment has `NEXUS_SESSION_ID` and the run's
+/// [`SEND_TOKEN_VAR`]), the message is that session's: it waits in the target's inbox, framed as the session's request
+/// (`as_session`). With no session id it is the person's (None).
+///
+/// A session id without its token is an error, never the person's message: an agent's words must not reach a session
+/// as the person's. It is checked before the app is reached, so no access prompt opens.
+fn sender(ctx: &Context, target: &str) -> Result<Option<Value>> {
+    let var = |name: &str| ctx.var(name).filter(|value| !value.is_empty());
+    match (var("NEXUS_SESSION_ID"), var(SEND_TOKEN_VAR)) {
+        (Some(from), Some(token)) => Ok(Some(json!({"session_id": from, "token": token}))),
+        (Some(from), None) => Err(CliError::hint(
+            format!(
+                "Nothing was sent. This command runs in session {from} (NEXUS_SESSION_ID), but it has no \
+                 {SEND_TOKEN_VAR} to prove it."
+            ),
+            format!(
+                "Nexus gives {SEND_TOKEN_VAR} only to the commands the session's agent writes. An agent: run it with \
+                 terminal_run, or use the inbox_send tool. To send as yourself, run \
+                 `env -u NEXUS_SESSION_ID nexus sessions send {target} …`."
+            ),
+        )
+        .into()),
+        (None, _) => Ok(None),
+    }
+}
+
+/// `send_message`'s arguments, with `as_session` from [`sender`].
+fn send_arguments(id: &str, text: &str, as_session: Option<Value>) -> Value {
+    let mut arguments = json!({"session_id": id, "text": text});
+    if let Some(as_session) = as_session {
+        arguments["as_session"] = as_session;
+    }
+    arguments
+}
+
 /// Where the tokens the app granted are kept: beside the CLI's config.
 fn tokens_path(ctx: &Context) -> PathBuf {
     ctx.config_path
@@ -462,6 +501,16 @@ pub fn sessions_command(rest: &[String], ctx: &Context, args: &Args, json: bool,
             const USAGE: &str =
                 "nexus sessions start \"<prompt>\" [--project P] [--agent A] [--model M] [--mode M] [--name N]";
             let prompt = text_of(ctx, rest.get(1), "first message", USAGE)?;
+            // The cloud start's flags: without --cloud they would be dropped, and the start would not wait or would
+            // start in the wrong place.
+            for flag in ["wait", "timeout", "repo", "idempotency-key", "title"] {
+                if args.flags.contains_key(flag) || args.has(flag) {
+                    return usage(
+                        format!("--{flag} is for a cloud session; add --cloud, or leave it out."),
+                        Some(USAGE),
+                    );
+                }
+            }
             if args.has("worktree") && args.has("folder") {
                 return usage("Pick --worktree or --folder, not both.", Some(USAGE));
             }
@@ -496,13 +545,20 @@ pub fn sessions_command(rest: &[String], ctx: &Context, args: &Args, json: bool,
             const USAGE: &str = "nexus sessions send <id|name|title> \"<message>\"";
             let word = word_of(USAGE)?;
             let text = text_of(ctx, rest.get(2), "message", USAGE)?;
+            let as_session = sender(ctx, &word)?;
             let desktop = Desktop::new(ctx, CLIENT)?;
             let id = session_of(&desktop, &word)?;
-            let sent = desktop.call("send_message", json!({"session_id": id, "text": text}))?;
+            let sent = desktop.call("send_message", send_arguments(&id, &text, as_session))?;
             if json {
                 return print(&sent);
             }
-            out(&format!("Sent to {id}."));
+            match sent["from"].as_str() {
+                Some(from) => out(&format!(
+                    "Sent to {id}'s inbox as {from} ({}).",
+                    sent["status"].as_str().unwrap_or("pending")
+                )),
+                None => out(&format!("Sent to {id}.")),
+            }
             Ok(0)
         }
         "stop" => {
@@ -593,7 +649,10 @@ pub fn start_cloud(
             );
         }
     }
-    let timeout = Duration::from_secs(number(args, "timeout")?.unwrap_or(CLOUD_TIMEOUT));
+    let timeout = match number(args, "timeout")? {
+        Some(0) => return usage("Give --timeout a positive whole number of seconds.", Some(usage_line)),
+        seconds => Duration::from_secs(seconds.unwrap_or(CLOUD_TIMEOUT)),
+    };
     let Some(api_key) = config.api_key.as_deref() else {
         return Err(CliError::hint(
             "You are not logged in.",

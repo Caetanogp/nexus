@@ -396,7 +396,7 @@ async fn a_saved_video_reaches_the_app_in_pieces() {
     )
     .await
     .expect_err("a file outside the session's folder stays on the server");
-    assert!(outside.contains("inside the project"), "{outside}");
+    assert!(outside.contains("outside the project"), "{outside}");
 
     let _ = call("wb_stop", json!({ "threadId": thread })).await;
     remote.close();

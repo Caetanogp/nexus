@@ -11,6 +11,9 @@ use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
 pub mod editor;
+mod force_remove;
+
+pub(crate) use force_remove::force_drop_worktree;
 
 /// The checked-out branch of the repository at `path` (a worktree too), or None for a detached HEAD or no repository.
 pub fn branch(path: &Path) -> Option<String> {
@@ -953,18 +956,15 @@ pub fn remove_worktree_beyond(repo: &Path, dir: &Path, pushed: Option<&str>) -> 
 
 /// [`remove_worktree`] without its check for work: for a caller that made it. git still refuses a folder that is not
 /// one of the repository's worktrees.
+/// The person's confirmed delete uses [`force_drop_worktree`] instead.
 pub fn drop_worktree(repo: &Path, dir: &Path) -> Result<(), String> {
-    drop_worktree_with_force(repo, dir, false)
-}
-
-pub(crate) fn drop_worktree_with_force(repo: &Path, dir: &Path, discard_uncommitted: bool) -> Result<(), String> {
     if !dir.exists() {
         return changing_worktrees(repo, || git(repo, &["worktree", "prune"])).map(drop);
     }
     let path = dir.to_string_lossy();
     let mut args = vec!["worktree", "remove", path.as_ref()];
     // git refuses to remove a worktree with submodules unless forced; `would_lose_work` checked them already.
-    if discard_uncommitted || dir.join(".gitmodules").exists() {
+    if dir.join(".gitmodules").exists() {
         args.push("--force");
     }
     changing_worktrees(repo, || git(repo, &args)).map(drop)
@@ -989,19 +989,51 @@ pub(crate) const WORKTREE_UNPUSHED: &str = "This worktree has commits that aren'
 /// [`would_lose_work`], with the commits `pushed` reaches counted as pushed too: a merged pull request's head, which
 /// GitHub keeps after a squash merge deleted its branch.
 pub fn would_lose_work_beyond(dir: &Path, pushed: Option<&str>) -> Result<(), String> {
-    // Every submodule looked into, whatever `.gitmodules` or the config says: `--force` would delete what they hide.
-    if !git(dir, &["status", "--porcelain", "--ignore-submodules=none"])?.is_empty() {
+    let lost = lost_work(dir, pushed)?;
+    if lost.uncommitted > 0 {
         return Err(WORKTREE_UNCOMMITTED.into());
+    }
+    if lost.unpushed > 0 {
+        return Err(WORKTREE_UNPUSHED.into());
+    }
+    Ok(())
+}
+
+/// What removing a worktree would lose, counted: the rule [`would_lose_work`] applies, for a page that says how much.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct LostWork {
+    /// Files with uncommitted changes, untracked ones too, in it or in its submodules.
+    pub uncommitted: usize,
+    /// Commits on no remote, in it or in its submodules.
+    pub unpushed: usize,
+}
+
+/// [`would_lose_work_beyond`]'s check, counted. Unpushed commits are not counted while uncommitted files are found.
+pub fn lost_work(dir: &Path, pushed: Option<&str>) -> Result<LostWork, String> {
+    let lines = |text: String| text.lines().filter(|line| !line.trim().is_empty()).count();
+    // Every submodule looked into, whatever `.gitmodules` or the config says: `--force` would delete what they hide.
+    let uncommitted = lines(git(dir, &["status", "--porcelain", "--ignore-submodules=none"])?);
+    if uncommitted > 0 {
+        return Ok(LostWork {
+            uncommitted,
+            unpushed: 0,
+        });
     }
     let unpushed = "git log --oneline HEAD --not --remotes";
     let mut log = vec!["log", "--oneline", "HEAD", "--not", "--remotes"];
     log.extend(pushed);
-    if !git(dir, &log)?.is_empty()
-        || !git(dir, &["submodule", "foreach", "--quiet", "--recursive", unpushed])?.is_empty()
-    {
-        return Err(WORKTREE_UNPUSHED.into());
-    }
-    Ok(())
+    let unpushed =
+        lines(git(dir, &log)?) + lines(git(dir, &["submodule", "foreach", "--quiet", "--recursive", unpushed])?);
+    Ok(LostWork { uncommitted, unpushed })
+}
+
+/// Whether the worktree's HEAD is in its remote's default branch (`origin/HEAD`): its work merged.
+pub fn head_merged(dir: &Path) -> bool {
+    git(
+        dir,
+        &["merge-base", "--is-ancestor", "HEAD", "refs/remotes/origin/HEAD"],
+    )
+    .is_ok()
 }
 
 /// Deletes the local branch `branch` unless one of its commits is on no remote and no other local branch; false when

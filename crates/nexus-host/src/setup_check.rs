@@ -1,14 +1,14 @@
 //! A setup check: Gateway made this cloud machine to check a project's setup on a clean machine. `cloud.json` then has
-//! `"check": { "projectId", "version", "script" }`: the project, the setup version it checks (null: the primary
-//! repository's own `.agents/setup`), and that version's script. The machine's own setup ([`crate::cloud`]) clones the
-//! project's repositories and runs the script in place of `.agents/setup`. The host tells Gateway how it went, with the
-//! machine's own Nexus token:
+//! `"check": { "projectId", "version", "script" }`: the project, the setup version it checks (null: the project has
+//! no saved script), and that version's script. The machine's own setup ([`crate::cloud`]) clones the project's
+//! repositories and runs the script in the project's folder, or the Nexus default when there is none. The host tells
+//! Gateway how it went, with the machine's own Nexus token:
 //!
 //! `POST /v1/projects/{projectId}/setup/status` with `{ "machineId", "version", "status", "commit"?, "failedStep"? }`.
 //!
 //! `verifying` when it starts, then `ok` with the primary's commit, or `failed` with the step that failed, in plain
-//! words. A failed clone has no commit. A project with no setup script at all fails too, so the person sees what to
-//! add. Gateway deletes the machine once it has the answer.
+//! words. A failed clone has no commit. A setup is never required: a project with no saved script runs the default,
+//! and a ready setup is `ok`. Gateway deletes the machine once it has the answer.
 
 use std::path::Path;
 use std::sync::Arc;
@@ -54,10 +54,9 @@ pub struct Outcome {
 /// Where the setup stands, as the check reads it.
 pub enum Seen<'a> {
     Running,
-    /// Ready, in `folder`; `scripted` when a setup script ran (the saved one, or the repository's own).
+    /// Ready, in `folder`: the saved script, or the Nexus default, ran.
     Ready {
         folder: &'a Path,
-        scripted: bool,
     },
     /// Failed with a report. The folder is present when the clone stands.
     Failed {
@@ -72,22 +71,11 @@ pub enum Seen<'a> {
 pub fn outcome(seen: Seen, repo: &str, commit: &dyn Fn(&Path) -> Option<String>) -> Option<Outcome> {
     Some(match seen {
         Seen::Running => return None,
-        Seen::Ready { folder, scripted: true } => Outcome {
+        Seen::Ready { folder } => Outcome {
             ok: true,
             commit: commit(folder),
             step: None,
             output: None,
-        },
-        Seen::Ready {
-            folder,
-            scripted: false,
-        } => Outcome {
-            ok: false,
-            commit: commit(folder),
-            output: None,
-            step: Some(format!(
-                "No setup script: add .agents/setup to {repo}, or save a setup for the project"
-            )),
         },
         Seen::Failed { report, folder } => Outcome {
             ok: false,
@@ -166,16 +154,9 @@ pub(crate) async fn watch(
         let view = server.api.cloud_setup();
         let folder = server.api.cloud_setup_folder();
         let failure = server.api.cloud_setup_failure_report();
-        let script = check.script.is_some()
-            || folder
-                .as_ref()
-                .is_some_and(|(folder, _)| folder.join(".agents/setup").is_file());
         let seen = match view.state {
             "ready" => match &folder {
-                Some((folder, _)) => Seen::Ready {
-                    folder,
-                    scripted: script,
-                },
+                Some((folder, _)) => Seen::Ready { folder },
                 None => Seen::Running,
             },
             "failed" => match &failure {
@@ -345,18 +326,26 @@ mod tests {
         }
     }
 
+    /// A ready setup is `ok`, with or without a saved script: with none, the Nexus default ran.
     #[test]
-    fn a_ready_setup_with_a_script_is_ok_on_its_commit() {
+    fn a_ready_setup_is_ok_on_its_commit_without_a_saved_script() {
         let commit = |_: &Path| Some("abcdef1".to_string());
         let ready = outcome(
             Seen::Ready {
                 folder: Path::new("/home/user/web"),
-                scripted: true,
             },
             "acme/web",
             &commit,
         );
         let ready = ready.unwrap_or_else(|| panic!("ended"));
+        let unsaved = CheckFile {
+            version: None,
+            ..check()
+        };
+        assert_eq!(
+            body("cm_1", &unsaved, Some(&ready)),
+            json!({ "machineId": "cm_1", "version": null, "status": "ok", "commit": "abcdef1" })
+        );
         assert_eq!(
             body("cm_1", &check(), Some(&ready)),
             json!({ "machineId": "cm_1", "version": 2, "status": "ok", "commit": "abcdef1" })
@@ -367,25 +356,10 @@ mod tests {
     fn each_failure_names_its_step() {
         let commit = |_: &Path| Some("abcdef1".to_string());
         let folder = Path::new("/home/user/web");
-        let none = outcome(
-            Seen::Ready {
-                folder,
-                scripted: false,
-            },
-            "acme/web",
-            &commit,
-        );
-        let none = none.unwrap_or_else(|| panic!("ended"));
-        assert!(!none.ok);
-        assert!(
-            none.step
-                .as_deref()
-                .is_some_and(|step| step.starts_with("No setup script"))
-        );
         let script = outcome(
             Seen::Failed {
                 report: &FailureReport {
-                    reason: ".agents/setup could not run as its own user: sudo is missing".into(),
+                    reason: "The project's setup script could not run as its own user: sudo is missing".into(),
                     output: None,
                 },
                 folder: Some(folder),
@@ -399,7 +373,7 @@ mod tests {
         assert_eq!(sent["commit"], "abcdef1");
         assert_eq!(
             sent["failedStep"],
-            "Running the setup script: .agents/setup could not run as its own user: sudo is missing"
+            "Running the setup script: The project's setup script could not run as its own user: sudo is missing"
         );
         let clone = outcome(
             Seen::Failed {
@@ -427,7 +401,7 @@ mod tests {
         let secrets = UploadSecrets::for_test(dir.path());
         secrets.values.remember([TOKEN]);
         let failure = FailureReport {
-            reason: ".agents/setup failed".into(),
+            reason: "The project's setup script failed".into(),
             output: Some(Arc::new(ReportOutput {
                 stdout: format!("{}\nlast stdout line", "npm progress\n".repeat(1_000)),
                 stderr: format!(

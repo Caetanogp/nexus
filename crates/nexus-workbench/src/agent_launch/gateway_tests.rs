@@ -182,6 +182,128 @@ async fn cloud_launch_omits_plan_telemetry_even_when_the_tier_is_known() {
     std::fs::remove_dir_all(root).expect("test cleanup");
 }
 
+#[tokio::test]
+async fn session_key_mint_controls_launch_and_closes_refused_sessions() {
+    nexus_client::install_tls();
+    let root = std::env::temp_dir().join(format!("session-key-mint-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&root).expect("test root");
+    let program = root.join("claude");
+    let mut request = auto_request(Via::Nexus);
+    request.model = Some("claude-example".into());
+
+    let error = |status, code, message| Some((status, json!({"error": {"code": code, "message": message}})));
+    let cases = [
+        ("minted", Some((200, json!({"token": "nxa_test"}))), true, true),
+        (
+            "scope",
+            error(403, "machine_token_scope", "outside machine scope"),
+            false,
+            true,
+        ),
+        ("forbidden", error(403, "permission_error", "forbidden"), false, true),
+        ("disabled", error(404, "not_found", "no such endpoint"), true, true),
+        ("missing route", Some((404, json!({}))), true, true),
+        (
+            "missing session",
+            error(404, "not_found", "no agent session sess_mint"),
+            false,
+            true,
+        ),
+        ("wrong method", Some((405, json!({}))), true, true),
+        ("rate limit", error(429, "rate_limited", "try again"), false, false),
+        (
+            "unavailable",
+            error(503, "unavailable", "Gateway unavailable"),
+            false,
+            false,
+        ),
+        ("transport error", None, false, false),
+    ];
+
+    for (case, answer, cloud_starts, local_starts) in cases {
+        for (kind, starts) in [
+            ("cloud", cloud_starts),
+            ("desktop", local_starts),
+            ("headless", local_starts),
+            ("cli", local_starts),
+        ] {
+            let calls = Arc::new(Mutex::new(Vec::new()));
+            let received = calls.clone();
+            let answer = answer.clone();
+            let (gateway, server) = fake_gateway(move |path, _| {
+                received.lock().expect("Gateway requests").push(path.to_owned());
+                match path {
+                    "/v1/agents/sessions" => Some((200, json!({"id": "sess_mint"}))),
+                    "/v1/agents/sessions/sess_mint/token" => answer.clone(),
+                    "/v1/agents/sessions/sess_mint/end" => Some((200, json!({}))),
+                    _ => Some((404, json!({}))),
+                }
+            })
+            .await;
+            let mut options = nexus_client::ClientOptions::new(&gateway);
+            options.retry = false;
+            let client = Client::new(options);
+            let configure = |_, args| async move {
+                assert!(starts, "{kind} {case} reached host setup");
+                Ok(HostSetup {
+                    args,
+                    ..HostSetup::default()
+                })
+            };
+            let placement = match kind {
+                "cloud" => Placement::Cloud { configure },
+                "desktop" => Placement::Desktop {
+                    usage_data: false,
+                    configure,
+                },
+                "headless" => Placement::Headless { configure },
+                _ => Placement::CliServe { configure },
+            };
+
+            let started = Start {
+                client: &client,
+                gateway: &gateway,
+                token: "nx_test",
+                data: &root,
+                program: &program,
+                request: &request,
+                launch_env: HashMap::new(),
+                launch_home: None,
+                auto: None,
+                prices: &RwLock::new(Catalog::default()),
+            }
+            .run(placement, |key, _| {
+                assert!(starts, "{kind} {case} prepared an agent environment");
+                if case == "minted" {
+                    assert!(key.session().is_some(), "{kind} did not use the issued key");
+                } else {
+                    assert_eq!(*key, AgentKey::SignIn, "{kind} {case}");
+                }
+            })
+            .await;
+
+            let calls = calls.lock().expect("Gateway requests");
+            assert!(calls.iter().any(|path| path.ends_with("/token")), "{kind} {case}");
+            assert_eq!(
+                calls.iter().any(|path| path.ends_with("/end")),
+                !starts,
+                "{kind} {case}"
+            );
+            if starts {
+                assert!(started.is_ok(), "{kind} {case} did not start");
+            } else {
+                let message = started.expect_err("refused launch");
+                assert!(message.contains("session key"), "{kind} {case}: {message}");
+                if kind == "cloud" && local_starts {
+                    assert!(message.contains("Start a local session"), "{case}: {message}");
+                }
+            }
+            server.abort();
+        }
+    }
+    std::fs::remove_dir_all(root).expect("test cleanup");
+}
+
 #[test]
 fn forwards_the_chosen_model_to_opencode_config() {
     assert_eq!(model_for_launch(Agent::Opencode, Some("m1"), Some("m1")), Some("m1"));

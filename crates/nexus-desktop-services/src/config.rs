@@ -47,6 +47,7 @@ const SERVO_HOST: &str = "NEXUS_SERVO_HOST";
 const SHIFT_TAB_MODES: &str = "NEXUS_DESKTOP_SHIFT_TAB_MODES";
 const SHOW_FEEDBACK: &str = "NEXUS_DESKTOP_SHOW_FEEDBACK";
 const SHOW_PANEL: &str = "NEXUS_DESKTOP_SHOW_PANEL";
+const UI_BOTS: &str = "NEXUS_UI_BOTS";
 const UI_WATCHDOG: &str = "NEXUS_UI_WATCHDOG";
 const URL: &str = "NEXUS_URL";
 const WEB_CHROME_FLAGS: &str = "NEXUS_WEB_CHROME_FLAGS";
@@ -103,6 +104,8 @@ pub const NAMES: &[&str] = &[
     SHIFT_TAB_MODES,
     SHOW_FEEDBACK,
     SHOW_PANEL,
+    nexus_client::bots::SWITCH,
+    UI_BOTS,
     UI_WATCHDOG,
     URL,
     WEB_CHROME_FLAGS,
@@ -130,6 +133,19 @@ fn is(name: &str, expected: &str) -> bool {
 /// IDE mode is off until the person opts in at launch.
 pub fn ide_beta_enabled() -> bool {
     is(DESKTOP_IDE_BETA, "on")
+}
+
+/// The bots UI (`NEXUS_UI_BOTS` set to `on`, `1` or `true`) stays off until the person opts in at launch. Off, the app
+/// makes no bots model and calls no bot route. On, bots still show only where Gateway serves them for the sign-in
+/// ([`bots_override`], `bots_rows::shown`).
+pub fn bots_enabled() -> bool {
+    nexus_client::bots::switch(std::env::var(UI_BOTS).ok().as_deref()) == Some(true)
+}
+
+/// The client's bots switch (`NEXUS_BOTS`, [`nexus_client::bots::switch`]): Some(on) overrides Gateway's
+/// `features.bots`, None follows it.
+pub fn bots_override() -> Option<bool> {
+    nexus_client::bots::switch(std::env::var(nexus_client::bots::SWITCH).ok().as_deref())
 }
 
 /// The bottom panel holds the terminals only when the person opts in at launch.

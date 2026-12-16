@@ -26,9 +26,12 @@ impl Workspace {
         if state.detail_in_pane {
             return self.render_agent_panel(p, cx);
         }
-        let mut body = v_flex()
+        // The tab is a column: the agents scroll on top, and the session's facts sit in a dock pinned under them, so
+        // they stay in one place however long the list grows (`facts.rs`).
+        let tool = v_flex()
             .id("agents-tool")
             .size_full()
+            .min_w(px(0.))
             .track_focus(&state.focus)
             .tab_index(0)
             .on_mouse_down(
@@ -45,12 +48,18 @@ impl Workspace {
                 {
                     cx.stop_propagation();
                 }
-            }))
+            }));
+        let mut body = v_flex()
+            .id("agents-overview")
+            .debug_selector(|| "agents-overview".into())
+            .flex_1()
+            .min_h(px(0.))
             .min_w(px(0.))
             .overflow_y_scroll()
             .track_scroll(&state.overview_scroll)
-            .p_4()
-            .gap_3()
+            .px_2()
+            .py_2()
+            .gap_2()
             .text_size(px(13.))
             .text_color(p.foreground);
         if let Some(error) = &state.error {
@@ -67,17 +76,43 @@ impl Workspace {
         }
 
         let Some(crew) = &state.crew else {
-            return body
-                .child(super::loading::crew_loading(p, cx.reduce_motion()))
-                .children(self.render_pull_section(p, cx))
+            return tool
+                .child(
+                    body.child(super::loading::crew_loading(p, cx.reduce_motion()))
+                        .children(self.render_pull_section(p, cx)),
+                )
                 .into_any_element();
         };
-        // Most urgent first: who waits on you, the agents, their background commands, then the pull request, side chats
-        // and the session's facts. The lead's row always shows, so the tab is never empty.
+        // What waits on the person stays pinned on top, whatever the list below scrolls to: the agents that ask, and a
+        // pull request that needs a fix. Then one fold per kind, most urgent first: the agents, their commands, the
+        // pull requests, the side chats. The lead's row always shows, so the tab is never empty. The session's facts
+        // follow in the dock.
+        let needs: Vec<AnyElement> = self
+            .render_needs_cards(crew, p, cx)
+            .into_iter()
+            .chain(self.render_pull_fix(p, cx))
+            .collect();
+        let zone = (!needs.is_empty()).then(|| {
+            v_flex()
+                .id("needs-you-zone")
+                .flex_none()
+                .max_h(relative(0.4))
+                .overflow_y_scroll()
+                .px_2()
+                .pt_2()
+                .gap_2()
+                .text_size(px(13.))
+                .text_color(p.foreground)
+                .children(needs)
+        });
         let focused = state.focus.is_focused(window);
-        body = self.render_crew_list(body, crew, state, p, width, focused, cx);
+        body = body.child(self.render_agents_section(crew, state, p, width, focused, cx));
+        body = body.children(self.render_commands_section(crew, state, p, width, cx));
         body = body.children(self.render_pull_section(p, cx));
         body = body.child(self.render_side_chats(state, p, cx));
-        self.render_agent_facts(body, p, cx).into_any_element()
+        tool.children(zone)
+            .child(body)
+            .children(self.render_agent_facts(p, cx))
+            .into_any_element()
     }
 }

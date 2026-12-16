@@ -129,6 +129,9 @@ impl Workbench {
     /// The session's turn ended and no other turn follows: tell its agent of the commands it left running, once each.
     /// Not after the person stopped the turn or it failed: then the person decides, not a notice.
     pub(crate) fn remind_leftover_commands(&self, thread_id: &str, live: &Live) {
+        if live.state().steered_notices.holds() {
+            return;
+        }
         let leftovers = self
             .inner
             .terminals

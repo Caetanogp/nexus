@@ -11,6 +11,10 @@ use gpui_kit::{
 };
 use nexus_workbench::editors;
 
+/// What "Open in editor" says for a server's session when no editor here opens folders over SSH.
+const REMOTE_EDITORS_MISSING: &str =
+    "A server's folder opens in VS Code, Cursor, Windsurf or Zed, over SSH. Install one of them.";
+
 impl Workspace {
     pub(in crate::workspace) fn load_editors(&mut self, cx: &mut Context<Self>) {
         let id = match self.overlay.code_top() {
@@ -45,6 +49,11 @@ impl Workspace {
         editor: Option<String>,
         cx: &mut Context<Self>,
     ) {
+        let machines = crate::machines::get();
+        if let Some(machine) = machines.machine_of(id) {
+            let target = machines.editor_target(&machine, id);
+            return self.open_server_editor(id, target, editor, cx);
+        }
         let folder = self
             .runner
             .as_ref()
@@ -78,6 +87,45 @@ impl Workspace {
         .detach();
     }
 
+    /// Open a server session's folder in an editor that opens folders over SSH (`editors::remote_args`), with the
+    /// person's own SSH setup. `target` is the server's SSH destination and the folder there
+    /// (`Machines::editor_target`); a cloud session has none.
+    fn open_server_editor(
+        &mut self,
+        id: &str,
+        target: Result<(String, String), String>,
+        editor: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        let task = cx.background_executor().spawn(async move {
+            let (destination, folder) = target?;
+            let path = crate::code_run::agent_env().remove("PATH").unwrap_or_default();
+            let found: Vec<_> = editors::installed(&path)
+                .into_iter()
+                .filter(|entry| editors::opens_remote(entry.id))
+                .collect();
+            let selected = editor
+                .as_deref()
+                .and_then(|id| found.iter().find(|entry| entry.id == id))
+                .or_else(|| editors::preferred(&found, editor_choice::saved().as_deref()))
+                .ok_or_else(|| REMOTE_EDITORS_MISSING.to_string())?;
+            editors::open_remote_folder(&destination, &folder, selected.id, &path)?;
+            editor_choice::save(selected.id);
+            Ok::<_, String>(())
+        });
+        let id = id.to_string();
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            let _ = this.update(cx, |this, cx| {
+                if let Err(error) = result {
+                    this.toggle_git_panel_error(&id, error, cx);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     fn toggle_git_panel_error(&mut self, id: &str, error: String, cx: &mut Context<Self>) {
         if !matches!(self.overlay.code_top(), Some(TopPanel::Git(panel)) if panel.id == id) {
             self.toggle_git_panel(id, cx);
@@ -93,12 +141,23 @@ impl Workspace {
         panel: &GitPanel,
         palette: Palette,
         cx: &mut Context<Self>,
-    ) -> impl IntoElement {
-        let available = Self::commands_unavailable(&session.id).is_none();
-        let selected = panel
+    ) -> Option<impl IntoElement> {
+        // A server's folder opens over SSH, in the editors that can (`editors::opens_remote`). A cloud machine's folder
+        // has no such address (`Machines::editor_target`), so the panel offers no editor for it.
+        let machines = crate::machines::get();
+        let machine = machines.machine_of(&session.id);
+        if machine.as_deref().is_some_and(|machine| machines.is_cloud(machine)) {
+            return None;
+        }
+        let listed: Vec<editors::Editor> = panel
             .editors
             .as_deref()
-            .and_then(|found| editors::preferred(found, panel.editor_choice.as_deref()));
+            .unwrap_or_default()
+            .iter()
+            .filter(|entry| machine.is_none() || editors::opens_remote(entry.id))
+            .cloned()
+            .collect();
+        let selected = editors::preferred(&listed, panel.editor_choice.as_deref());
         let title = selected
             .map(|entry| format!("Open in {}", entry.name))
             .unwrap_or_else(|| "Open in editor".into());
@@ -108,8 +167,7 @@ impl Workspace {
                 .h(px(30.))
                 .px(px(8.))
                 .gap(px(8.))
-                .when(available, |row| row.cursor_pointer())
-                .when(!available, |row| row.text_color(palette.faint))
+                .cursor_pointer()
                 .hover(|style| crate::workspace::menu_item_hover(style, palette))
                 .child(glyph(Lucide::ExternalLink, palette.icon).size(px(14.)))
                 .child(label)
@@ -119,17 +177,12 @@ impl Workspace {
                 let id = session.id.clone();
                 let repo = panel.repo.clone();
                 cx.listener(move |this, _, _, cx| {
-                    if available {
-                        this.open_session_editor(&id, repo.clone(), None, cx);
-                    }
+                    this.open_session_editor(&id, repo.clone(), None, cx);
                 })
             }))
             .child(
                 row("choose-editor".into(), "Choose application…".into()).on_click(cx.listener(
                     move |this, _, _, cx| {
-                        if !available {
-                            return;
-                        }
                         if let Some(TopPanel::Git(panel)) = this.overlay.code_top_mut() {
                             panel.editor_menu = !panel.editor_menu;
                         }
@@ -137,16 +190,8 @@ impl Workspace {
                     },
                 )),
             );
-        if !available {
-            body = body.child(
-                div()
-                    .text_size(px(12.))
-                    .text_color(palette.faint)
-                    .child("Editors open folders on this computer only."),
-            );
-        }
         if panel.editor_menu {
-            for entry in panel.editors.as_deref().unwrap_or_default() {
+            for entry in &listed {
                 let id = session.id.clone();
                 let repo = panel.repo.clone();
                 let editor = entry.id.to_string();
@@ -163,6 +208,6 @@ impl Workspace {
                 );
             }
         }
-        body
+        Some(body)
     }
 }

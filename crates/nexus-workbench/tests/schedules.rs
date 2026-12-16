@@ -537,8 +537,7 @@ async fn scheduling_opencode_in_auto_lists_the_available_modes() {
 }
 
 /// A schedule for another agent takes that agent's default model, never the caller's, and an agent Gateway has no
-/// route for runs on the person's own sign-in, once the person turns it on. With "Enable cross-agent subsessions" off,
-/// another agent is refused.
+/// route for runs on the person's own sign-in. The per-agent and cross-agent switches can refuse another agent.
 #[tokio::test]
 async fn a_schedule_for_another_agent_never_carries_the_callers_model() {
     let s = setup("schedule-other-agent", Limits::default());
@@ -573,18 +572,6 @@ async fn a_schedule_for_another_agent_never_carries_the_callers_model() {
         (codex.agent, codex.model, codex.via),
         (SessionAgent::Codex, None, Via::Nexus)
     );
-    // Antigravity is off for subsessions until the person turns it on.
-    let refused = s
-        .workbench
-        .schedule_for(&lead.id, ask(Some(SessionAgent::Antigravity)))
-        .await
-        .err()
-        .map(|e| e.code);
-    assert_eq!(refused, Some(OrchCode::AgentNotAllowed));
-    s.workbench.set_subsessions(nexus_workbench::Subsessions {
-        agents: nexus_workbench::SubsessionAgents::all(),
-        ..Default::default()
-    });
     let agy = schedule(Some(SessionAgent::Antigravity)).await;
     assert_eq!(
         (agy.agent, agy.model, agy.via),
@@ -597,6 +584,18 @@ async fn a_schedule_for_another_agent_never_carries_the_callers_model() {
         (own.effort, codex.effort, agy.effort),
         (Some(Effort::Max), Some(Effort::Max), None)
     );
+
+    s.workbench.set_subsessions(nexus_workbench::Subsessions {
+        agents: nexus_workbench::SubsessionAgents::default().with(SessionAgent::Antigravity, false),
+        ..Default::default()
+    });
+    let refused = s
+        .workbench
+        .schedule_for(&lead.id, ask(Some(SessionAgent::Antigravity)))
+        .await
+        .err()
+        .map(|e| e.code);
+    assert_eq!(refused, Some(OrchCode::AgentNotAllowed));
 
     s.workbench.set_subsessions(nexus_workbench::Subsessions {
         cross_agent_off: true,

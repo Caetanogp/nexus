@@ -3,6 +3,8 @@
 //! Gateway uses the header for a repository access check and does not retain it.
 //! The host and SSH provisioning paths sign in to GitHub CLI and configure git.
 //! The agents can read and use that login because they run as the host's OS user.
+//! With `NEXUS_CLOUD_GIT_CREDENTIAL` on, a machine that has a push grant gets no GitHub CLI sign-in: git asks the
+//! host's helper, which gets a short-lived token from Gateway for each push (`nexus-host`'s `git_push`).
 //! The person can also set GitHub variables in the host's `agent.env` by hand.
 
 use super::*;

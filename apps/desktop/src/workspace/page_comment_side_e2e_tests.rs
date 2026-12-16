@@ -49,6 +49,7 @@ impl Store {
             text: text.into(),
             images: vec![],
             from: None,
+            inbox_ids: vec![],
         });
         self.log(WbEvent::Text {
             id: format!("m{}", self.events.len()),

@@ -76,6 +76,7 @@ impl Workbench {
         record.summary.context_tokens = None;
         record.summary.context_window = None;
         record.summary.updated_at = now_ms();
+        store.disarm_result_resume(thread_id)?;
         let event = store.save_thread_with_event(&record, &WbEvent::Rewind { before: seq, cursor })?;
         if self.emits_scope(&record.scope) {
             self.inner.host.emit(Emit::Event(event));

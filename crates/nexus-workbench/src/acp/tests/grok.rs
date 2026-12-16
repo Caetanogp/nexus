@@ -3,6 +3,7 @@ use PermissionMode::{Auto, Default, Plan};
 
 mod app_http;
 mod mcp;
+mod session_failure;
 
 fn start_session(spec: Start) -> (Driver, Value) {
     start_with_mcp(spec, SessionMcp::default())

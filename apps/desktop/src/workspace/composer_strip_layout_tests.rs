@@ -123,6 +123,72 @@ fn set_up_home(workspace: &mut Workspace) {
     workspace.plan_probe.set_reading(Some(Ok(vec![own, other])));
 }
 
+/// Draw the Home composer `width` wide, enough frames to measure the box, set the tier and fit the where line.
+fn draw_at(host: &Entity<Host>, width: f32, cx: &mut VisualTestContext) {
+    host.update(cx, |host, cx| {
+        host.width = px(width);
+        cx.notify();
+    });
+    for _ in 0..4 {
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.run_until_parked();
+    }
+}
+
+/// A crowded strip drops the machine's name before the project truncates; a wide one keeps it, and neither flickers.
+#[gpui_kit::test]
+fn a_crowded_strip_drops_the_machine_name_first(cx: &mut TestAppContext) {
+    let _agents = crate::code_run::fixture_agents(Vec::new());
+    crate::paths::set_minimal_composer_in_memory(true);
+    let (host, cx) = home(cx);
+    let machine = |cx: &mut VisualTestContext| bounds(cx, "launch-local-machine").size.width;
+    // Above the 600px tier, which makes the machine an icon anyway, yet too narrow for the long project and email.
+    draw_at(&host, 640., cx);
+    assert!(machine(cx) <= px(28.5), "crowded: the machine is its icon alone");
+    draw_at(&host, 640., cx);
+    assert!(machine(cx) <= px(28.5), "it stays an icon from frame to frame");
+    draw_at(&host, 1600., cx);
+    assert!(machine(cx) > px(28.5), "wide: the machine is named again");
+    draw_at(&host, 1600., cx);
+    assert!(machine(cx) > px(28.5), "it stays named from frame to frame");
+}
+
+/// Under 600px with a short project the room decides, not the width: the section keeps its name while it fits.
+#[gpui_kit::test]
+fn a_strip_with_room_keeps_the_section_named(cx: &mut TestAppContext) {
+    let _agents = crate::code_run::fixture_agents(Vec::new());
+    crate::paths::set_minimal_composer_in_memory(true);
+    let (host, cx) = home(cx);
+    let workspace = host.read_with(cx, |host, _| host.workspace.clone());
+    workspace.update(cx, |workspace, _| {
+        // A folder with no git, as the report's: no workspace chip.
+        workspace.projects[0].name = "Nexus".into();
+        workspace.projects[0].branch = None;
+        // One short account, as the report's strip had.
+        let mut own = login(None, "me@example.com", 6.);
+        own.active = true;
+        workspace.plan_probe.set_reading(Some(Ok(vec![own])));
+    });
+    let widths = |cx: &mut VisualTestContext| {
+        (
+            bounds(cx, "launch-section").size.width,
+            bounds(cx, "launch-local-machine").size.width,
+        )
+    };
+    // Room for one more name: the section keeps its own, the machine is its icon.
+    draw_at(&host, 590., cx);
+    let (section, machine) = widths(cx);
+    assert!(section > px(28.5), "the section is named ({section:?})");
+    assert!(machine <= px(28.5), "the machine's name went first ({machine:?})");
+    // Room for both: both are named.
+    draw_at(&host, 760., cx);
+    let (section, machine) = widths(cx);
+    assert!(
+        section > px(28.5) && machine > px(28.5),
+        "both named ({section:?}, {machine:?})"
+    );
+}
+
 #[gpui_kit::test]
 fn the_halves_never_overlap(cx: &mut TestAppContext) {
     let _agents = crate::code_run::fixture_agents(Vec::new());
@@ -154,4 +220,64 @@ fn the_halves_never_overlap(cx: &mut TestAppContext) {
             "at {width}px the plan chip shows"
         );
     }
+}
+
+/// Sets the composer's text, then draws enough frames for the box to measure it.
+fn type_text(host: &Entity<Host>, text: &'static str, cx: &mut VisualTestContext) {
+    let workspace = host.read_with(cx, |host, _| host.workspace.clone());
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace
+            .composer
+            .text
+            .update(cx, |state, cx| state.set_value(text, window, cx));
+    });
+    for _ in 0..4 {
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.run_until_parked();
+    }
+}
+
+/// The minimal composer keeps one line while its text does. Once the text wraps, the text takes the box's whole width
+/// and the buttons a row under it, as long as there is text; empty, the box is one line again.
+#[gpui_kit::test]
+fn the_minimal_composer_stacks_once_its_text_wraps(cx: &mut TestAppContext) {
+    let _agents = crate::code_run::fixture_agents(Vec::new());
+    crate::paths::set_minimal_composer_in_memory(true);
+    let (host, cx) = home(cx);
+    draw_at(&host, 760., cx);
+    assert!(cx.debug_bounds("composer-line").is_some(), "one line at rest");
+    assert!(cx.debug_bounds("composer-stacked").is_none());
+
+    type_text(&host, "Fix the login", cx);
+    assert!(
+        cx.debug_bounds("composer-line").is_some(),
+        "one line of text keeps the line"
+    );
+
+    type_text(&host, "First line\nsecond line\nthird line", cx);
+    assert!(
+        cx.debug_bounds("composer-line").is_none(),
+        "wrapped text leaves the line"
+    );
+    let input = bounds(cx, "composer-input");
+    let row = bounds(cx, "composer-stacked-row");
+    let stack = bounds(cx, "composer-stacked");
+    assert!(row.top() >= input.bottom(), "the buttons sit under the text");
+    assert!(
+        input.size.width >= stack.size.width - px(16.5),
+        "the text takes the box's whole width: {input:?} in {stack:?}"
+    );
+
+    type_text(&host, "short again", cx);
+    assert!(
+        cx.debug_bounds("composer-stacked").is_some(),
+        "it stays stacked while there is text, so it does not flip as the person types"
+    );
+
+    type_text(&host, "", cx);
+    assert!(
+        cx.debug_bounds("composer-line").is_some(),
+        "empty, it is one line again"
+    );
+    assert!(cx.debug_bounds("composer-stacked").is_none());
 }

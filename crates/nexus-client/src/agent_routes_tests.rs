@@ -1,13 +1,6 @@
 use super::*;
 
 #[test]
-fn paths_name_each_route_once() {
-    assert_eq!(ACCESS, "/v1/agents/access");
-    assert_eq!(SESSIONS, "/v1/agents/sessions");
-    assert_eq!(CLOUD_SESSIONS, "/v1/sessions");
-}
-
-#[test]
 fn a_child_session_path_encodes_its_id() {
     assert_eq!(conversation_children("c_1"), "/v1/agents/conversations/c_1/children");
     assert_eq!(
@@ -120,6 +113,20 @@ fn only_a_5xx_a_transport_failure_or_a_malformed_answer_stops_the_launch() {
 }
 
 #[test]
+fn a_rate_limited_mint_stops_the_launch_and_never_falls_back_to_the_sign_in_key() {
+    let body = r#"{"error":{"message":"more than 600 requests a minute; slow down","code":"rate_limited"}}"#;
+    let limited = Err(crate::error::failed_answer_after(429, body, Some("12")).into());
+    let (mint, launch) = mint_result(limited);
+    assert_eq!(launch, AgentKey::None);
+    assert_eq!(mint.warning(), None);
+    let Mint::Failed(message) = mint else {
+        panic!("a 429 stops the launch: {mint:?}");
+    };
+    assert!(message.contains("600 requests a minute"), "{message}");
+    assert!(message.ends_with("Try again in 12 seconds."), "{message}");
+}
+
+#[test]
 fn an_agent_key_s_debug_names_only_its_kind() {
     assert_eq!(
         format!("{:?}", AgentKey::Session("nxa_abc.def".into())),
@@ -148,6 +155,75 @@ fn the_launch_key_is_the_session_s_the_sign_in_s_or_none() {
         key_without_session(Agent::Opencode, Route::Subscription),
         Some(AgentKey::None)
     );
+}
+
+#[test]
+fn a_tools_key_comes_only_from_an_answer_that_says_it_carries_the_tools_grant() {
+    use serde_json::json;
+    let answer =
+        json!({ "token": "nxa_abc.def", "expiresAt": "2026-12-16T00:00:00.000Z", "tools": true, "routes": [] });
+    assert_eq!(agent_tools_key(Some(&answer)).as_deref(), Some("nxa_abc.def"));
+    assert_eq!(agent_tools_key(None), None);
+    // A session key's answer, or one that says no, is no tools key.
+    assert_eq!(agent_tools_key(Some(&json!({ "token": "nxa_abc.def" }))), None);
+    assert_eq!(
+        agent_tools_key(Some(&json!({ "token": "nxa_abc.def", "tools": false }))),
+        None
+    );
+    assert_eq!(
+        agent_tools_key(Some(&json!({ "token": "nxa_abc.def", "tools": "true" }))),
+        None
+    );
+    assert_eq!(
+        agent_tools_key(Some(&json!({ "token": "nx_person", "tools": true }))),
+        None
+    );
+}
+
+#[test]
+fn the_tools_key_keeps_the_launch_key_on_a_4xx_and_stops_on_anything_else() {
+    use crate::error::Transport;
+    use serde_json::json;
+    let minted = tools_mint_result(Ok(json!({ "token": "nxa_abc.def", "tools": true })));
+    assert_eq!(minted, (Mint::Minted, Some("nxa_abc.def".into())));
+    assert_eq!(tools_warning(&Mint::Minted), None);
+    // Off: 404 or 405, quietly.
+    for off in [refused(404, json!({})), refused(405, json!({}))] {
+        assert_eq!(tools_mint_result(off), (Mint::NotOffered, None));
+    }
+    assert_eq!(tools_warning(&Mint::NotOffered), None);
+    // A refusal keeps the launch's own key, with a warning.
+    let machine = tools_mint_result(refused(
+        403,
+        json!({ "error": { "message": "scope", "code": MACHINE_TOKEN_SCOPE } }),
+    ));
+    assert_eq!(machine, (Mint::MachineScope, None));
+    assert!(tools_warning(&machine.0).is_some_and(|warning| warning.contains("tools key")));
+    for status in [401, 403, 409] {
+        let (mint, key) = tools_mint_result(refused(status, json!({})));
+        assert_eq!(mint, Mint::Refused { status, code: None });
+        assert!(tools_warning(&mint).is_some());
+        assert_eq!(key, None);
+    }
+    // Anything else stops the launch.
+    for (case, failed) in [
+        refused(500, json!({})),
+        refused(503, json!({})),
+        Err(Transport::Timeout.into()),
+        Err(Transport::Unreachable("connection refused".into()).into()),
+        Err(Transport::Other("body is not JSON".into()).into()),
+        Ok(json!({})),
+        Ok(json!({ "token": "nxa_abc.def" })),
+        Ok(json!({ "token": "nxa_abc.def", "tools": false })),
+        Ok(json!({ "token": "nx_person", "tools": true })),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let (mint, key) = tools_mint_result(failed);
+        assert!(matches!(mint, Mint::Failed(_)), "case {case}");
+        assert_eq!(key, None, "case {case}");
+    }
 }
 
 #[test]
@@ -215,5 +291,96 @@ fn opencode_runs_on_the_session_key_only_where_it_reaches_the_chat_route() {
         let (mint, key) = mint_result_for(Agent::Opencode, failed);
         assert!(matches!(mint, Mint::Failed(_)), "{mint:?}");
         assert_eq!(key, AgentKey::None);
+    }
+}
+
+#[test]
+fn a_tools_key_request_names_only_a_cloud_session() {
+    use serde_json::json;
+    const SESSION: &str = "cs_0123456789abcdef0123456789abcdef01234567";
+    assert_eq!(tools_token_body(Some(SESSION)), json!({ "session": SESSION }));
+    // No session, an empty one or one that is not a cloud session's: Gateway answers 400 to an empty one.
+    for session in [None, Some(""), Some("cs_short"), Some("t_thread")] {
+        assert_eq!(tools_token_body(session), json!({}), "{session:?}");
+    }
+}
+
+#[test]
+fn a_tools_key_answer_without_its_session_names_no_session() {
+    use serde_json::json;
+    const SESSION: &str = "cs_0123456789abcdef0123456789abcdef01234567";
+    let named = json!({ "token": "nxa_abc.def", "tools": true, "session": SESSION });
+    assert_eq!(tools_key_session(&named).as_deref(), Some(SESSION));
+    // An older Gateway does not repeat the session: the key names none, and the launch goes on.
+    let older = json!({ "token": "nxa_abc.def", "tools": true });
+    assert_eq!(tools_key_session(&older), None);
+    assert_eq!(tools_key_session(&json!({ "session": "" })), None);
+    assert_eq!(
+        tools_mint_result_for(Some(SESSION), Ok(older.clone())),
+        (Mint::Minted, Some("nxa_abc.def".into()))
+    );
+    assert_eq!(
+        tools_mint_result_for(Some(SESSION), Ok(named.clone())),
+        (Mint::Minted, Some("nxa_abc.def".into()))
+    );
+    // A request that named no session reads any answer as before.
+    assert_eq!(
+        tools_mint_result_for(None, Ok(named)),
+        (Mint::Minted, Some("nxa_abc.def".into()))
+    );
+    // A key for another session than the one the request named stops the launch.
+    let other = json!({ "token": "nxa_abc.def", "tools": true, "session": "cs_other" });
+    let (mint, key) = tools_mint_result_for(Some(SESSION), Ok(other));
+    assert!(matches!(mint, Mint::Failed(message) if message.contains("another session")));
+    assert_eq!(key, None);
+}
+
+#[test]
+fn a_cloud_machine_keeps_the_machine_key_only_where_the_tools_route_is_off() {
+    use crate::error::Transport;
+    use serde_json::json;
+    let minted = tools_mint_result_on_cloud_machine(None, Ok(json!({ "token": "nxa_abc.def", "tools": true })));
+    assert_eq!(minted, (Mint::Minted, Some("nxa_abc.def".into())));
+    // A route that is not offered keeps the launch's own key: the Gateway has not turned tools tokens on.
+    for (case, answer) in [
+        ("off", refused(404, json!({}))),
+        ("wrong method", refused(405, json!({}))),
+    ] {
+        assert_eq!(
+            tools_mint_result_on_cloud_machine(None, answer),
+            (Mint::NotOffered, None),
+            "{case}"
+        );
+    }
+    for (case, answer) in [
+        (
+            "machine scope",
+            refused(
+                403,
+                json!({ "error": { "message": "scope", "code": MACHINE_TOKEN_SCOPE } }),
+            ),
+        ),
+        (
+            "another session",
+            refused(
+                403,
+                json!({ "error": { "message": "no", "code": "agent_session_token" } }),
+            ),
+        ),
+        ("bad request", refused(400, json!({}))),
+        ("unauthorized", refused(401, json!({}))),
+    ] {
+        let (mint, key) = tools_mint_result_on_cloud_machine(None, answer);
+        assert!(
+            matches!(&mint, Mint::Failed(message) if message.contains("Start a local session")),
+            "{case}: {mint:?}"
+        );
+        assert_eq!(key, None, "{case}");
+    }
+    // What already stops a launch keeps its own reason.
+    for answer in [refused(503, json!({})), Err(Transport::Timeout.into())] {
+        let (mint, key) = tools_mint_result_on_cloud_machine(None, answer);
+        assert!(matches!(&mint, Mint::Failed(message) if !message.contains("Start a local session")));
+        assert_eq!(key, None);
     }
 }

@@ -1,6 +1,6 @@
 //! The project page against a scripted Backend, drawn: each tab's load, empty, error and offline states; an admin's
 //! and a member's view; adding, changing and removing members; adding, replacing and deleting secrets; each setup
-//! state; the four chips; a 403 rolled back; an answer for another account dropped.
+//! state, and the Nexus default with no saved script; the two chips; a 403 rolled back; an answer for another account dropped.
 #[path = "project_writes_harness.rs"]
 mod harness;
 #[path = "team_sessions/test_backend.rs"]
@@ -11,6 +11,7 @@ use serde_json::{Value, json};
 
 use super::Workspace;
 use super::project_page::{Dialog, ProjectPage, Tab};
+use super::project_settings_here::Here;
 use crate::gateway::Verb;
 use crate::models::project_create::{Candidate, MemberRole, Subject};
 use crate::models::project_parts_parse::{MemberRow, Setup};
@@ -118,6 +119,36 @@ fn members_load_when_the_tab_opens_and_name_each_row(cx: &mut TestAppContext) {
     page.update_in(cx, |page, window, cx| page.escape(window, cx));
     cx.run_until_parked();
     assert!(!drawn(cx, "project-page"));
+}
+
+/// The page fills the main area over a session. The closed Workbench's overview sits in a conversation's right gutter,
+/// so it goes while the page is open, rather than lie over the page's head.
+#[gpui_kit::test]
+fn the_page_over_a_session_hides_the_workbench_overview(cx: &mut TestAppContext) {
+    let (workspace, backend, cx) = fixture(cx);
+    gateway(&workspace, &backend, "acme", cx);
+    workspace.update_in(cx, |workspace, window, cx| {
+        let mut view = crate::workspace::code_view::new_code_view("s1".into(), window, cx);
+        view.loaded = true;
+        workspace.view = super::View::Code(view);
+        workspace.side.fixture_session("s1");
+        workspace.side.open = false;
+    });
+    cx.simulate_resize(gpui_kit::size(gpui_kit::px(1920.), gpui_kit::px(1080.)));
+    cx.run_until_parked();
+    assert!(
+        drawn(cx, "workbench-overview-terminal"),
+        "the session shows the overview"
+    );
+    let page = open(&workspace, "gw:web", Tab::Setup, cx);
+    assert!(drawn(cx, "project-page"));
+    assert!(!drawn(cx, "workbench-overview-terminal"), "the page hides it");
+    page.update_in(cx, |page, window, cx| page.escape(window, cx));
+    cx.run_until_parked();
+    assert!(
+        drawn(cx, "workbench-overview-terminal"),
+        "closing the page brings it back"
+    );
 }
 
 #[gpui_kit::test]
@@ -488,7 +519,7 @@ fn each_setup_state_draws(cx: &mut TestAppContext) {
     let page = open(&workspace, "gw:web", Tab::Setup, cx);
     assert!(drawn(cx, "project-page-loading"));
     let cases: [(Value, &str); 5] = [
-        (json!({"status": "unknown"}), "project-setup-none"),
+        (json!({"status": "unknown"}), "project-setup-default"),
         (setup_answer("verifying", Some(5)), "project-setup-status"),
         (setup_answer("ok", Some(4)), "project-setup-status"),
         (setup_answer("failed", Some(5)), "project-setup-failed"),
@@ -510,6 +541,71 @@ fn each_setup_state_draws(cx: &mut TestAppContext) {
     answer(&backend, &setup("web"), refused(500, "internal"), cx);
     answer(&backend, &setup_versions("web"), refused(500, "internal"), cx);
     assert!(drawn(cx, "project-setup-status"), "what it showed stays");
+}
+
+/// SU1: a project with no saved script explains the script and shows the Nexus default, which runs. An old project's
+/// stale "No setup script" failure shows no failure.
+#[gpui_kit::test]
+fn a_project_with_no_saved_script_shows_the_default_and_no_failure(cx: &mut TestAppContext) {
+    let (workspace, backend, cx) = fixture(cx);
+    gateway(&workspace, &backend, "acme", cx);
+    answer(&backend, &setup("web"), Ok(setup_answer("ok", Some(4))), cx);
+    let page = open(&workspace, "gw:web", Tab::Setup, cx);
+    let stale = json!({"projectId": "web", "status": "failed", "failedStep": "No setup script"});
+    answer(&backend, &setup("web"), Ok(stale), cx);
+    answer(&backend, &setup_versions("web"), Ok(json!({"data": []})), cx);
+    for selector in [
+        "project-setup-when",
+        "project-setup-fact-default-never-fails",
+        "project-setup-runs-saved",
+        "project-setup-runs-default-on",
+        "project-setup-default",
+        "project-setup-write",
+        "project-setup-agent-tip",
+        "project-setup-write-session",
+    ] {
+        assert!(drawn(cx, selector), "{selector} draws");
+    }
+    for selector in ["project-setup-failed", "project-setup-status", "project-setup-none"] {
+        assert!(!drawn(cx, selector), "{selector} stays hidden");
+    }
+    // Write your own: the editor starts from the default, with the quieter tip.
+    let write = cx.debug_bounds("project-setup-write").expect("the button");
+    cx.simulate_click(write.center(), gpui_kit::Modifiers::none());
+    cx.run_until_parked();
+    let seeded = page.read_with(cx, |page, cx| {
+        page.editor.as_ref().map(|editor| editor.read(cx).value().to_string())
+    });
+    assert_eq!(seeded.as_deref(), Some(nexus_workbench::default_setup::SCRIPT));
+    assert!(drawn(cx, "project-setup-editor") && drawn(cx, "project-setup-stuck"));
+    // Write it in a session opens a session in the project: the page closes for it.
+    let session = cx
+        .debug_bounds("project-setup-write-session")
+        .expect("the tip's button");
+    cx.simulate_click(session.center(), gpui_kit::Modifiers::none());
+    cx.run_until_parked();
+    let open = workspace.read_with(cx, |workspace, _| workspace.org_scope.project_ui.page().is_some());
+    assert!(!open, "the session takes the main area");
+}
+
+/// SU3: a saved script that passed runs, marked in Which script runs.
+#[gpui_kit::test]
+fn a_saved_script_that_passed_is_the_one_that_runs(cx: &mut TestAppContext) {
+    let (workspace, backend, cx) = fixture(cx);
+    gateway(&workspace, &backend, "acme", cx);
+    answer(&backend, &setup("web"), Ok(setup_answer("ok", Some(4))), cx);
+    open(&workspace, "gw:web", Tab::Setup, cx);
+    answer(&backend, &setup("web"), Ok(setup_answer("ok", Some(4))), cx);
+    answer(&backend, &setup_versions("web"), Ok(versions()), cx);
+    for selector in [
+        "project-setup-runs-saved-on",
+        "project-setup-status",
+        "project-setup-script",
+    ] {
+        assert!(drawn(cx, selector), "{selector} draws");
+    }
+    assert!(!drawn(cx, "project-setup-when"), "the explainer folds to its line");
+    assert!(!drawn(cx, "project-setup-runs-default-on"));
 }
 
 #[gpui_kit::test]
@@ -568,8 +664,53 @@ fn writes_are_off_offline_and_nothing_is_queued(cx: &mut TestAppContext) {
     );
 }
 
+/// The Verifying chip's arc turns: it is a running mark over the sidebar's list, as a running session's. It was a
+/// still icon.
 #[gpui_kit::test]
-fn the_four_chips_show_and_a_folded_project_keeps_failed(cx: &mut TestAppContext) {
+fn the_verifying_chips_arc_turns(cx: &mut TestAppContext) {
+    let (workspace, backend, cx) = fixture(cx);
+    gateway(&workspace, &backend, "acme", cx);
+    answer(&backend, &setup("web"), Ok(setup_answer("verifying", Some(5))), cx);
+    assert!(drawn(cx, "project-status-verifying"));
+    let shown = workspace.read_with(cx, |workspace, cx| workspace.sidebar.state(cx).marks.shown());
+    assert!(
+        shown
+            .iter()
+            .any(|(id, status)| id.starts_with("project-setup-") && *status == crate::code::Status::Running),
+        "the chip's arc moves over the list: {shown:?}"
+    );
+}
+
+/// A status read that fails while a check runs keeps the poll: the next one reads again, and the chip follows the
+/// check to its end. A failed read stopped the poll, and the chip stayed on Verifying.
+#[gpui_kit::test]
+fn a_failed_status_read_keeps_polling_a_running_check(cx: &mut TestAppContext) {
+    let (workspace, backend, cx) = fixture(cx);
+    gateway(&workspace, &backend, "acme", cx);
+    answer(&backend, &setup("web"), Ok(setup_answer("verifying", Some(5))), cx);
+    let mode = workspace.read_with(cx, |workspace, _| workspace.org_scope.projects_mode.clone());
+    // The poll's timer fires (the clock is not moved: other polls would fire too).
+    mode.update(cx, |mode, cx| mode.poll_now_for_test(cx));
+    cx.run_until_parked();
+    assert!(waits(&backend, &setup("web")), "the poll reads a running check again");
+    answer(&backend, &setup("web"), offline(), cx);
+    assert!(
+        mode.read_with(cx, |mode, _| mode.polling_for_test()),
+        "a failed read keeps the poll"
+    );
+    mode.update(cx, |mode, cx| mode.poll_now_for_test(cx));
+    cx.run_until_parked();
+    answer(&backend, &setup("web"), Ok(setup_answer("ok", Some(5))), cx);
+    let status = workspace.read_with(cx, |workspace, cx| {
+        workspace.org_scope.projects_mode.read(cx).setup_status("web")
+    });
+    assert_eq!(status, Some(SetupStatus::Ok));
+    // A passed script needs nothing from the person: the chip goes.
+    assert!(!drawn(cx, "project-status-verifying"));
+}
+
+#[gpui_kit::test]
+fn only_a_saved_script_checking_or_failed_shows_a_chip_and_folding_keeps_it(cx: &mut TestAppContext) {
     let (workspace, backend, cx) = fixture(cx);
     let list = json!({"data": [
         {"id": "web", "name": "Web App", "role": "admin"},
@@ -578,7 +719,7 @@ fn the_four_chips_show_and_a_folded_project_keeps_failed(cx: &mut TestAppContext
         {"id": "checkout", "name": "Checkout", "role": "admin"}
     ]});
     gateway_with(&workspace, &backend, "acme", list, cx);
-    assert!(!drawn(cx, "project-status-ready"), "no chip before its status is read");
+    assert!(!drawn(cx, "project-status-failed"), "no chip before its status is read");
     for (id, status) in [
         ("web", "ok"),
         ("pay", "unknown"),
@@ -592,13 +733,15 @@ fn the_four_chips_show_and_a_folded_project_keeps_failed(cx: &mut TestAppContext
             cx,
         );
     }
+    for selector in ["project-status-verifying", "project-status-failed"] {
+        assert!(drawn(cx, selector), "{selector} draws");
+    }
     for selector in [
         "project-status-ready",
+        "project-status-not-checked",
         "project-status-needs-setup",
-        "project-status-verifying",
-        "project-status-failed",
     ] {
-        assert!(drawn(cx, selector), "{selector} draws");
+        assert!(!drawn(cx, selector), "{selector} stays hidden: nothing to do");
     }
     workspace.update(cx, |workspace, cx| {
         workspace
@@ -628,8 +771,215 @@ fn the_four_chips_show_and_a_folded_project_keeps_failed(cx: &mut TestAppContext
     });
     assert_eq!(
         tip.as_ref(),
-        "Setup version 5 failed at pnpm db:migrate. Cloud sessions use version 4. Click to open Setup."
+        "Setup version 5 failed at pnpm db:migrate. New cloud sessions run it, so their setup fails too. Click to open Setup."
     );
+}
+
+/// The project's answer after a repository change: `web` with `repos`.
+fn web_with(repos: &[(&str, &str)]) -> Value {
+    let repos: Vec<Value> = repos
+        .iter()
+        .map(|(key, name)| json!({"repoKey": key, "fullName": name}))
+        .collect();
+    json!({"id": "web", "name": "Web App", "role": "admin", "ownerKind": "org", "repos": repos})
+}
+
+#[gpui_kit::test]
+fn the_menu_row_opens_settings_on_general(cx: &mut TestAppContext) {
+    let (workspace, backend, cx) = fixture(cx);
+    gateway(&workspace, &backend, "acme", cx);
+    let link = workspace.update(cx, |workspace, cx| {
+        workspace.project_link("gw:web", cx).expect("a link")
+    });
+    cx.update(|window, cx| (link.open)(Tab::General, window, cx));
+    cx.run_until_parked();
+    for selector in [
+        "project-tab-general",
+        "project-tab-members",
+        "project-tab-setup",
+        "project-tab-secrets",
+        "project-tab-instructions",
+        "project-tab-computer",
+        "project-general-name",
+        "project-repo-0",
+        "project-repo-1",
+        "project-repos-add",
+        "project-general-belongs",
+        "project-general-danger",
+    ] {
+        assert!(drawn(cx, selector), "{selector} draws");
+    }
+    assert!(
+        !drawn(cx, "project-general-lock"),
+        "an admin's General has no lock line"
+    );
+}
+
+#[gpui_kit::test]
+fn an_admin_adds_and_removes_a_repository_and_the_list_follows(cx: &mut TestAppContext) {
+    let (workspace, backend, cx) = fixture(cx);
+    gateway(&workspace, &backend, "acme", cx);
+    let page = open(&workspace, "gw:web", Tab::General, cx);
+    let checkout = crate::models::project_create::LinkedRepo {
+        key: "github:7".into(),
+        full_name: "acme/checkout".into(),
+        private: true,
+    };
+    page.update(cx, |page, cx| page.add_repo(checkout, cx));
+    cx.run_until_parked();
+    assert!(drawn(cx, "project-repo-adding"), "the row says it is being added");
+    let added = nexus_client::projects::repo("web", "github:7");
+    write(
+        &backend,
+        &added,
+        Ok(web_with(&[
+            ("github:1", "acme/web"),
+            ("github:5", "acme/shared-ui"),
+            ("github:7", "acme/checkout"),
+        ])),
+        cx,
+    );
+    assert!(drawn(cx, "project-repo-2"), "the project's answer is the list now");
+    // Remove asks first, then sends the DELETE.
+    let shared = page.read_with(cx, |page, cx| page.project(cx).unwrap().repos[1].clone());
+    page.update(cx, |page, cx| page.open_dialog(Dialog::RemoveRepo(shared.clone()), cx));
+    assert!(project_writes(&backend).is_empty(), "nothing sent before the confirm");
+    page.update(cx, |page, cx| page.remove_repo(shared, cx));
+    cx.run_until_parked();
+    delete(
+        &backend,
+        &nexus_client::projects::repo("web", "github:5"),
+        Ok(web_with(&[("github:1", "acme/web"), ("github:7", "acme/checkout")])),
+        cx,
+    );
+    let repos = page.read_with(cx, |page, cx| {
+        page.project(cx)
+            .unwrap()
+            .repos
+            .into_iter()
+            .map(|repo| repo.full_name)
+            .collect::<Vec<_>>()
+    });
+    assert_eq!(repos, ["acme/web", "acme/checkout"]);
+}
+
+#[gpui_kit::test]
+fn a_refused_repository_change_says_why_and_a_403_demotes(cx: &mut TestAppContext) {
+    let (workspace, backend, cx) = fixture(cx);
+    gateway(&workspace, &backend, "acme", cx);
+    let page = open(&workspace, "gw:web", Tab::General, cx);
+    let web = page.read_with(cx, |page, cx| page.project(cx).unwrap().repos[0].clone());
+    page.update(cx, |page, cx| page.remove_repo(web, cx));
+    cx.run_until_parked();
+    delete(
+        &backend,
+        &nexus_client::projects::repo("web", "github:1"),
+        refused(403, "forbidden"),
+        cx,
+    );
+    assert!(drawn(cx, "project-repos-refused"));
+    assert!(
+        drawn(cx, "project-general-lock"),
+        "no longer an admin: the lock line, controls off"
+    );
+    assert!(drawn(cx, "project-repo-1"), "nothing left the list");
+}
+
+#[gpui_kit::test]
+fn a_member_reads_general_with_the_lock_line_and_no_delete(cx: &mut TestAppContext) {
+    let (workspace, backend, cx) = fixture(cx);
+    let list = json!({"data": [{"id": "web", "name": "Web App", "role": "member", "ownerKind": "org",
+        "repos": [{"repoKey": "github:1", "fullName": "acme/web"}]}]});
+    gateway_with(&workspace, &backend, "acme", list, cx);
+    open(&workspace, "gw:web", Tab::General, cx);
+    assert!(drawn(cx, "project-general-lock"));
+    assert!(drawn(cx, "project-general-name-read"));
+    assert!(!drawn(cx, "project-general-name"));
+    assert!(!drawn(cx, "project-repos-add"));
+    assert!(!drawn(cx, "project-general-danger"));
+}
+
+#[gpui_kit::test]
+fn this_computer_offers_to_set_up_a_project_with_no_copy_here(cx: &mut TestAppContext) {
+    let (workspace, backend, cx) = fixture(cx);
+    // A folder here only shares a repository: it is not this project's copy.
+    workspace.update(cx, |workspace, _| {
+        workspace.projects = vec![folder("other", Some("git@github.com:acme/web.git"))]
+    });
+    gateway(&workspace, &backend, "acme", cx);
+    open(&workspace, "gw:web", Tab::Computer, cx);
+    assert!(drawn(cx, "project-here-none"));
+    assert!(drawn(cx, "project-here-set-up"));
+    assert!(drawn(cx, "project-here-pin-row") && drawn(cx, "project-here-hide-row"));
+    assert!(!drawn(cx, "project-here-trust-row"), "no folder: nothing to trust");
+}
+
+#[gpui_kit::test]
+fn this_computer_shows_the_own_copy_and_its_run_place(cx: &mut TestAppContext) {
+    let (workspace, backend, cx) = fixture(cx);
+    gateway(&workspace, &backend, "acme", cx);
+    // After the organization's groups read: they would replace the link.
+    workspace.update(cx, |workspace, _| {
+        workspace.projects = vec![folder("mine", Some("git@github.com:acme/web.git"))];
+        workspace.groups.groups.set_gateway_link("mine", "web");
+        workspace.save_groups();
+    });
+    let linked = workspace.read_with(cx, |workspace, _| {
+        workspace.groups.groups.gateway_link("mine").map(str::to_string)
+    });
+    assert_eq!(linked.as_deref(), Some("web"), "the link holds before the page opens");
+    let page = open(&workspace, "gw:web", Tab::Computer, cx);
+    let projects = workspace.read_with(cx, |workspace, _| {
+        let ids: Vec<String> = workspace.projects.iter().map(|project| project.id.clone()).collect();
+        (ids, workspace.groups.groups.gateway_link("mine").map(str::to_string))
+    });
+    assert_eq!(
+        projects,
+        (vec!["mine".to_string()], Some("web".to_string())),
+        "projects and link after opening"
+    );
+    let here = page.read_with(cx, |page, cx| page.here(cx).unwrap());
+    assert_eq!(here.locals, ["mine"], "the linked folder is the project's copy here");
+    assert!(drawn(cx, "project-here-runs"));
+    // No checked setup yet: new sessions still run in the cloud, and nothing blocks it.
+    assert_eq!(here.runs.map(|runs| (runs.cloud, runs.blocked)), Some((true, None)));
+    // Pinning goes to this computer's groups.
+    page.update_in(cx, |page, window, cx| {
+        page.here_do(window, cx, |workspace, row, gateway, _, cx| {
+            Here::set_pinned(workspace, row, gateway, true, cx)
+        })
+    });
+    let pinned = workspace.read_with(cx, |workspace, _| workspace.groups.groups.gateway_pin("web"));
+    assert_eq!(pinned, Some(true));
+}
+
+#[gpui_kit::test]
+fn a_project_with_no_setup_shows_no_chip(cx: &mut TestAppContext) {
+    let (workspace, backend, cx) = fixture(cx);
+    let list = json!({"data": [{"id": "fresh", "name": "Fresh", "role": "admin"}]});
+    gateway_with(&workspace, &backend, "acme", list, cx);
+    // Made before the Nexus default: nothing saved, and the Gateway's old check said "No setup script" failed. The
+    // default runs, so nothing asks for setup.
+    answer(
+        &backend,
+        &setup("fresh"),
+        Ok(json!({"status": "failed", "failedStep": "No setup script"})),
+        cx,
+    );
+    for selector in [
+        "project-status-ready",
+        "project-status-not-checked",
+        "project-status-needs-setup",
+        "project-status-verifying",
+        "project-status-failed",
+    ] {
+        assert!(!drawn(cx, selector), "{selector} stays hidden");
+    }
+    let none = Setup {
+        status: Some(SetupStatus::Failed),
+        ..Default::default()
+    };
+    assert_eq!(super::projects_mode::chip_of(&none), None);
 }
 
 #[gpui_kit::test]

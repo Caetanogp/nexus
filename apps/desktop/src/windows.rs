@@ -30,10 +30,15 @@ use crate::owner::Refused;
 use crate::tray::Command;
 use crate::workspace::{RetainedPrimary, Workspace};
 
+pub(crate) mod agent;
 pub(crate) mod retention;
 #[cfg(test)]
 pub(crate) mod retention_fixtures;
+mod runner_start;
 use retention::{Identity, IdentityEvent, Primary};
+#[cfg(test)]
+pub(crate) use runner_start::test_start;
+pub(crate) use runner_start::{Runner, starting as runner_starting};
 
 // New Window and, on macOS, Help › Send Feedback… (`main.rs`).
 actions!(nexus, [NewWindow, SendFeedback, CheckForUpdates]);
@@ -67,12 +72,15 @@ pub fn reach(event: &CodeEvent) -> Reach {
     match event {
         // Every window: only the one that shared the session with Keep updated holds it.
         CodeEvent::Changed
+        | CodeEvent::Sent(_)
         | CodeEvent::Agents(_)
         | CodeEvent::Access { .. }
         | CodeEvent::Streamed
         | CodeEvent::TurnEnded(_) => Reach::Every,
         CodeEvent::ProjectAdded { .. } | CodeEvent::ProjectAddFailed { .. } => Reach::Origin,
-        CodeEvent::Created { .. }
+        // An agent's notice: the window that shows its session, else the one focused last.
+        CodeEvent::AppAction(_)
+        | CodeEvent::Created { .. }
         | CodeEvent::StartFailed { .. }
         | CodeEvent::Cloned(_)
         | CodeEvent::Failed(_)
@@ -109,6 +117,17 @@ impl<W: Copy + PartialEq> Registry<W> {
 
     pub fn is_empty(&self) -> bool {
         self.open.is_empty()
+    }
+
+    /// The window an agent's command goes to: of those that `show` its session, the one focused last; else the window
+    /// focused last. None with no window open.
+    pub fn target(&self, show: impl Fn(W) -> bool) -> Option<W> {
+        self.open
+            .iter()
+            .rev()
+            .copied()
+            .find(|window| show(*window))
+            .or_else(|| self.front())
     }
 
     /// The open windows, the one focused last at the end.
@@ -158,6 +177,8 @@ struct Shell {
     runner: Option<Rc<CodeRunner>>,
     /// Reads the runner's events and hands them to the windows.
     _code_events: Option<Task<()>>,
+    /// Whether the runner's start is in progress on the background executor (`windows/runner_start.rs`).
+    starting: bool,
     /// The panel's window while it is open, and what it keeps between its windows (`panel.rs`).
     panel: Option<Open>,
     panel_state: crate::panel::PanelState,
@@ -189,12 +210,15 @@ pub fn start(
         events: Some(events),
         runner: None,
         _code_events: None,
+        starting: false,
         panel: None,
         panel_state: Default::default(),
     });
     watch_identity(cx, true);
     // The agents' browser tools reach the windows from the app's socket (`side/browser/agent.rs`).
-    crate::side::browser::agent::install(cx);
+    crate::side::browser::agent::install(agent_browser, cx);
+    // And the agents' window commands (`windows/agent.rs`).
+    agent::install(cx);
     // GPUI's default quits on Windows and Linux when the last window closes; with a tray, [`closed`] decides.
     install_close_handler(cx);
     cx.on_action(|_: &NewWindow, cx| {
@@ -445,13 +469,11 @@ fn maybe_quit(cx: &mut App) {
     }
 }
 
+pub(crate) use crate::side::browser::agent::AdmittedBrowser;
+
 /// The window and browser that take an agent's call for the session `thread`: the window that holds its browser, else
-/// the window focused last, which makes one in the background.
-pub(crate) type AdmittedBrowser = (
-    AnyWindowHandle,
-    Entity<crate::side::browser::Browser>,
-    crate::side::browser::agent::Guard,
-);
+/// the window focused last, which makes one in the background. The browser's tools reach it through
+/// `side::browser::agent::install`.
 pub fn agent_browser(
     origin: &crate::side::browser::agent::LocalOrigin,
     thread: &str,
@@ -653,6 +675,17 @@ pub fn with_workspace(cx: &mut App, f: impl FnOnce(&mut Workspace, &mut Window, 
     });
 }
 
+/// The app window that takes an agent's window command for session `thread` (`windows/agent.rs`): the one that shows
+/// it, else the one focused last. None with no app window open: no window opens for an agent, and the panel takes none.
+pub(crate) fn agent_target(thread: &str, cx: &App) -> Option<(AnyWindowHandle, Entity<Workspace>)> {
+    let shell = cx.try_global::<Shell>()?;
+    let open = |id: WindowId| shell.windows.iter().find(|open| open.window.window_id() == id);
+    let id = shell
+        .order
+        .target(|id| open(id).is_some_and(|open| open.workspace.read(cx).shows_session(thread)))?;
+    open(id).map(|open| (open.window, open.workspace.clone()))
+}
+
 /// The chat the app window focused last shows, for the panel's Move here; none on any other page.
 pub fn app_chat(cx: &App) -> Option<SessionSummary> {
     front(cx)?.workspace.read(cx).shown_chat(cx)
@@ -756,7 +789,7 @@ pub fn run(command: Command, cx: &mut App) {
         // While recording, the item (showing the time) is the stop button.
         Command::TogglePanel if crate::record::is_recording(cx) => crate::record::toggle(cx),
         Command::TogglePanel => crate::panel::toggle(cx),
-        // The result shows in the app window's Settings, at Desktop updates (`workspace/shell.rs`).
+        // The result shows in the app window's Settings, at Desktop updates (`workspace/dispatch.rs`).
         Command::CheckForUpdates => {
             crate::updates::check();
             on_tray(Command::CheckForUpdates, cx);
@@ -969,52 +1002,29 @@ fn closed(cx: &mut App, id: WindowId) {
     maybe_quit(cx);
 }
 
-/// The Code sessions' runner on `scope` (`<gateway>|<org>`): the one this build holds, or a new one when the store's
-/// lock is free. A new one is handed to every open window, and its events reach them all ([`dispatch`]). Refused while
-/// another app holds the lock.
+/// The Code sessions' runner on `scope` (`<gateway>|<org>`): the one this build holds, or [`Runner::Opening`] while
+/// it starts on the background executor (`windows/runner_start.rs`). The windows get the start's result later: the
+/// runner (`Workspace::adopt_runner`), or the refusal when another app holds the lock (`Workspace::runner_refused`).
+/// With no app shell (some tests), the start runs here and a refusal comes back at once.
 pub fn runner(
     cx: &mut App,
     gateway: &str,
     scope: &str,
     client: crate::backend::SessionClient,
-) -> Result<Rc<CodeRunner>, Refused> {
+) -> Result<Runner, Refused> {
     let local_providers_opt_in = crate::local_providers_opt_in::get(cx).clone();
     if !cx.has_global::<Shell>() {
-        return CodeRunner::start(gateway, scope, client, local_providers_opt_in).map(|(runner, _)| Rc::new(runner));
+        return CodeRunner::start(gateway, scope, client, local_providers_opt_in)
+            .map(|(runner, _)| Runner::Ready(Rc::new(runner)));
     }
     if let Some(runner) = &cx.global::<Shell>().runner {
         runner.set_gateway(gateway, client);
         runner.set_scope(scope);
-        return Ok(runner.clone());
+        return Ok(Runner::Ready(runner.clone()));
     }
-    let (runner, events) = CodeRunner::start(gateway, scope, client, local_providers_opt_in)?;
-    let runner = Rc::new(runner);
-    crate::keep_awake::runner(runner.awake_engine());
-    let reader = cx.spawn(async move |cx| {
-        let mut events = events;
-        while let Some(first) = events.next().await {
-            // A busy agent writes many events at once: each window reads the store once for all that came in.
-            let mut batch = vec![first];
-            while let Ok(more) = events.try_recv() {
-                batch.push(more);
-            }
-            cx.update(|cx| dispatch(batch, cx));
-        }
-    });
-    let shell = cx.global_mut::<Shell>();
-    shell.runner = Some(runner.clone());
-    shell._code_events = Some(reader);
-    // The asking window is being updated now: the others take the runner once it is done.
-    let shared = runner.clone();
-    cx.defer(move |cx| {
-        for (window, workspace) in windows(cx) {
-            let runner = shared.clone();
-            let _ = window.update(cx, |_, window, cx| {
-                workspace.update(cx, |workspace, cx| workspace.adopt_runner(runner, window, cx))
-            });
-        }
-    });
-    Ok(runner)
+    // The store's open can wait for the write lock of another process. So the open never runs on this thread.
+    runner_start::begin(gateway, scope, client, local_providers_opt_in, cx);
+    Ok(Runner::Opening)
 }
 
 /// Give every main window the chosen transparency's background now (`frost::apply`). The panel and the detached
@@ -1163,7 +1173,7 @@ fn identity_reader(gateway: Arc<dyn Backend>, mut events: UnboundedReceiver<Even
                 IdentityEvent::SignedOut => {
                     let was_signed_in = std::mem::take(&mut signed_in);
                     if gateway.marker().is_none() {
-                        crate::workspace::gateway_access::AccountGateway::clear_workspace_services();
+                        crate::workspace::gateway_access::clear_workspace_services();
                         let machines = crate::machines::get();
                         if local_providers_opt_in.enabled() {
                             machines.sync(&Default::default());
@@ -1274,6 +1284,24 @@ mod tests {
         // A window not open does not take the front.
         registry.focused(9);
         assert_eq!(registry.front(), Some(1));
+    }
+
+    #[test]
+    fn an_agents_command_goes_to_the_window_showing_its_session_else_the_front_and_none_with_no_window() {
+        let mut registry = Registry::default();
+        assert_eq!(registry.target(|_| true), None, "no window opens for an agent");
+        registry.opened(1);
+        registry.opened(2);
+        registry.opened(3);
+        // Window 1 shows the session: it takes the command, though 3 is in front.
+        assert_eq!(registry.target(|window| window == 1), Some(1));
+        // Two show it: the one focused last of them.
+        registry.focused(1);
+        registry.focused(3);
+        assert_eq!(registry.target(|window| window != 2), Some(3));
+        assert_eq!(registry.target(|window| window == 1 || window == 2), Some(1));
+        // None shows it: the front.
+        assert_eq!(registry.target(|_| false), Some(3));
     }
 
     #[test]

@@ -1,5 +1,5 @@
 use super::{LaunchRow, codex_effort_catalog, fixture};
-use crate::workspace::{View, Workspace, code_dock::Menu, code_view::CodeView, runs::Runs};
+use crate::workspace::{View, Workspace, code_dock::Menu, runs::Runs};
 use futures::channel::oneshot;
 use gpui_kit::{Context, TestAppContext, Window};
 use nexus_workbench::{
@@ -68,7 +68,7 @@ fn open(
     }))
     .unwrap();
     workspace.code_list.archived = vec![crate::code::CodeSession::of(thread)];
-    let mut view = CodeView::new(ID.into(), window, cx);
+    let mut view = crate::workspace::code_view::new_code_view(ID.into(), window, cx);
     view.dock.menu = Some(Menu::Model);
     workspace.view = View::Code(view);
 }

@@ -3,7 +3,7 @@ use super::Workspace;
 use crate::workspace::Auth;
 use gpui_kit::*;
 
-actions!(ide, [AddSelectionToChat]);
+pub(crate) use crate::ui::actions::AddSelectionToChat;
 
 impl Workspace {
     pub(in crate::workspace) fn ide_selection_keystroke(

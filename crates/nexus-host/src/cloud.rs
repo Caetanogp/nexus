@@ -4,13 +4,15 @@
 //! restarts on a bigger size after the system ran out of memory:
 //!
 //! `POST /v1/cloud/machines/{machineId}/activity` with
-//! `{ "busy", "agentIdleSince", "interactedAt", "oomKills" }` (times in RFC 3339, null when there is none).
+//! `{ "busy", "agentIdleSince", "interactedAt", "oomKills", "nextRunAt" }` (times in RFC 3339, null when there is none).
+//! `nextRunAt` is when the machine's next scheduled run is due: Gateway wakes a sleeping machine for it, and the host's
+//! once-a-minute tick starts the run (nexus-workbench `schedules`). An older Gateway ignores the field.
 //!
 //! On a person's own server there is no `cloud.json`, and the host sends nothing.
 //!
 //! The machine's own setup. When Gateway made the machine for a session on a GitHub repository, for a
 //! person GitHub lets read it, `cloud.json` also has `"setup": { "repo": "<owner/name>", "grant": "<sealed>" }`. The
-//! host then clones the repository and runs its `.agents/setup` at boot, with no app connected (nexus-workbench
+//! host then clones the repository and runs the project's setup script at boot, with no app connected (nexus-workbench
 //! `cloud_setup`). Its GitHub token comes from Gateway ([`GatewayToken`]):
 //!
 //! `POST /v1/cloud/machines/{machineId}/setup-token` with `{ "grant" }` and the machine's own Nexus token, answered
@@ -21,8 +23,9 @@
 //! older host reads them. The host clones the others beside the primary, each with its own token.
 //!
 //! A machine made for a session that started from a project also names the project and its saved setup script:
-//! `"project": { "projectId", "version", "script" }`. The script replaces the primary's own `.agents/setup`, as a
-//! setup check's does. `script` is null when the project has no saved script: the primary's own `.agents/setup` runs.
+//! `"project": { "projectId", "version", "script" }`. The script runs in the project's folder once every repository
+//! is cloned, as a setup check's does. `script` is null when the project has no saved script: the Nexus default runs.
+//! A repository's own `.agents/setup` never runs.
 //!
 //! Start timing. The host also tells Gateway when the clone is done (`POST /v1/cloud/machines/{machineId}/clone-done`,
 //! not for a saved copy) and when an agent first acts on a thread (`POST .../first-action`), each with no body and
@@ -79,7 +82,7 @@ pub struct CloudFile {
 }
 
 /// `cloud.json`'s `project`: the project a session started from, and the project's saved setup script and its version.
-/// Both are null when the project has no saved script: the primary's own `.agents/setup` runs.
+/// Both are null when the project has no saved script: the Nexus default runs.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProjectFile {
@@ -194,9 +197,8 @@ impl CloudFile {
             .filter(|file| !file.machine_id.trim().is_empty())
     }
 
-    /// The saved setup script that replaces the primary's own `.agents/setup`, if any. A setup check runs the script
-    /// it checks (none: the repository's own). Else a project session runs its project's saved script. A blank script
-    /// is none.
+    /// The project's saved setup script, if any. A setup check runs the script it checks. Else a project session runs
+    /// its project's saved script. A blank script is none, and none runs the Nexus default.
     pub fn setup_script(&self) -> Option<String> {
         let script = match (&self.check, &self.project) {
             (Some(check), _) => check.script.clone(),
@@ -255,6 +257,7 @@ pub fn body(beat: &Heartbeat, oom_kills: u64) -> Value {
         "agentIdleSince": rfc3339(beat.agent_idle_since),
         "interactedAt": rfc3339(beat.interacted_at),
         "oomKills": oom_kills,
+        "nextRunAt": rfc3339(beat.next_run_at),
     })
 }
 
@@ -348,15 +351,15 @@ pub async fn begin_setup(
     // `.agents/resume` waits until `agent.env` contains an allowed pair.
     let report_secrets = host.upload_secrets();
     server.api.set_cloud_resume_env(Arc::new(move || host.resume_env()));
-    // `.agents/setup` and `.agents/resume` get the project's secrets, asked of Nexus as each starts.
+    // The setup script and `.agents/resume` get the project's secrets, asked of Nexus as each starts.
     server
         .api
         .set_cloud_project_env(Arc::new(crate::project_secrets::FromNexus {
             cloud: sources.cloud.clone(),
             credentials: sources.credentials.clone(),
         }));
-    // A setup check, or a session started from a project, runs the project's saved script in place of the primary's
-    // own `.agents/setup`, when the project has one. A check also reports how it went.
+    // A setup check, or a session started from a project, runs the project's saved script when it has one, else the
+    // Nexus default. A check also reports how it went.
     server.api.set_cloud_setup_script(file.setup_script());
     let repo = primary.repo.clone();
     server
@@ -573,6 +576,7 @@ mod tests {
             busy: false,
             agent_idle_since: Some(1_700_000_000_000),
             interacted_at: None,
+            next_run_at: None,
         };
         assert_eq!(
             body(&beat, 2),
@@ -581,8 +585,14 @@ mod tests {
                 "agentIdleSince": "2023-11-14T22:13:20.000Z",
                 "interactedAt": null,
                 "oomKills": 2,
+                "nextRunAt": null,
             })
         );
+        let scheduled = Heartbeat {
+            next_run_at: Some(1_700_000_060_000),
+            ..beat
+        };
+        assert_eq!(body(&scheduled, 0)["nextRunAt"], "2023-11-14T22:14:20.000Z");
     }
 
     #[test]
@@ -638,7 +648,7 @@ mod tests {
             })
         );
         assert_eq!(file.setup_script(), Some("make deps".into()));
-        // No saved script, or a blank one: the primary's own `.agents/setup` runs.
+        // No saved script, or a blank one: the Nexus default runs.
         for project in [
             r#"{"projectId":"prj_abcdefghijkl","version":null,"script":null}"#,
             r#"{"projectId":"prj_abcdefghijkl"}"#,

@@ -34,6 +34,9 @@ pub(in crate::workspace) fn pay_options(
     plans: bool,
     installed: bool,
 ) -> Vec<PayOption> {
+    if agent == SessionAgent::Acp {
+        return Vec::new();
+    }
     let mut options = vec![PayOption {
         pick: None,
         name: "Auto".into(),
@@ -87,10 +90,13 @@ pub(in crate::workspace) fn shown_pick(agent: SessionAgent, marked: Option<Via>)
 /// The route Auto takes for `agent`, as [`super::CodeForm::row_pay`] resolves it with no pick.
 fn auto_via(workspace: &Workspace, agent: SessionAgent) -> Option<Via> {
     let form = &workspace.code_form;
+    if agent == SessionAgent::Acp {
+        return None;
+    }
     let access = form.access.as_ref()?;
     Some(if plan_only(agent) {
         Via::Subscription
-    } else if agent.coding().is_none() || !form.plans_allowed() {
+    } else if agent == SessionAgent::Nexus || !form.plans_allowed() {
         Via::Nexus
     } else {
         access.default_via(agent)
@@ -102,6 +108,9 @@ impl Workspace {
     pub(super) fn render_who_pays(&self, row: &LaunchRow, palette: Palette, cx: &mut Context<Self>) -> AnyElement {
         let form = &self.code_form;
         let agent = row.agent;
+        if agent == SessionAgent::Acp {
+            return div().into_any_element();
+        }
         let org = self
             .org_scope
             .account(cx)

@@ -26,6 +26,11 @@ use crate::palette::Palette;
 pub enum NoticeDo {
     /// Undo: bring these sessions back from the archive (`restoreSessions`).
     Restore(Vec<String>),
+    /// Undo: put back what session `thread_id`'s agent changed through an app action (`archive.rs`).
+    UndoAppAction {
+        thread_id: String,
+        token: String,
+    },
     /// Restore only the command receipts deleted by this notice's batch.
     RestoreCommands(Entity<crate::side::shared_terminals::SharedTerminals>, Vec<String>),
     /// Undo: put back what the dropped sessions changed (`session_drop_undo.rs`).
@@ -547,6 +552,7 @@ impl Workspace {
     pub(super) fn run_notice_action(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
         match self.notices.update(cx, |notices, cx| notices.take_action(id, cx)) {
             Some(NoticeDo::Restore(ids)) => self.restore_sessions(ids, cx),
+            Some(NoticeDo::UndoAppAction { thread_id, token }) => self.undo_app_action(&thread_id, token, cx),
             Some(NoticeDo::RestoreCommands(source, ids)) => {
                 source.update(cx, |source, cx| source.undo_delete(ids, cx));
             }
@@ -635,6 +641,45 @@ mod tests {
                         "offerDiscardUncommitted": false,
                     })
                 )]
+            );
+        });
+    }
+
+    #[gpui_kit::test]
+    fn an_agent_s_change_names_its_session_and_undo_sends_the_token_back(cx: &mut TestAppContext) {
+        let (workspace, cx) = workspace(cx);
+        let requests = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        workspace.update_in(cx, |workspace, window, cx| {
+            let sent = requests.clone();
+            let runs = super::super::runs::Runs::deferred(
+                "test-machine",
+                std::sync::Arc::new(move |command, args| {
+                    sent.lock().unwrap().push((command, args));
+                    let (send, receive) = futures::channel::oneshot::channel();
+                    let _ = send.send(Ok(serde_json::Value::Null));
+                    receive
+                }),
+            );
+            workspace.code_state.run_fixtures.insert("lead".into(), runs);
+            workspace.on_code_events(
+                vec![crate::code_run::CodeEvent::AppAction(
+                    nexus_workbench::app_actions::Notice {
+                        thread_id: "lead".into(),
+                        action: "session.archive".into(),
+                        text: "“Clean up” archived 2 sessions.".into(),
+                        undo: Some("u_1".into()),
+                    },
+                )],
+                window,
+                cx,
+            );
+            let notice = workspace.notices.read(cx).current().unwrap().clone();
+            assert_eq!(notice.text, "“Clean up” archived 2 sessions.");
+            assert_eq!(notice.action.as_ref().unwrap().0, "Undo");
+            workspace.run_notice_action(notice.id, window, cx);
+            assert_eq!(
+                *requests.lock().unwrap(),
+                vec![("wb_app_action_undo", serde_json::json!({ "token": "u_1" }))]
             );
         });
     }

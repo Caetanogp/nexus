@@ -178,6 +178,20 @@ impl ProjectPage {
                     cx,
                 )
             }
+            Dialog::RemoveRepo(repo) => {
+                let gone = repo.clone();
+                confirm(
+                    format!("Remove {} from {project}?", repo.full_name),
+                    format!(
+                        "New sessions in {project} won't have it. Copies already cloned on each computer stay. The project's setup is checked again."
+                    ),
+                    "Remove",
+                    writes_on,
+                    palette,
+                    cx.listener(move |this, _, _, cx| this.remove_repo(gone.clone(), cx)),
+                    cx,
+                )
+            }
             Dialog::Base { repo, branch } => {
                 let typed = typed_base(&branch.read(cx).value());
                 let ready = typed.is_ok();

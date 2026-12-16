@@ -2,7 +2,7 @@
 
 use std::borrow::Cow;
 
-use crate::acp::McpTool;
+use crate::acp::{McpTool, mcp_name_segment};
 use crate::mcp_servers::{BROWSER, BUILTIN};
 use serde_json::{Value, json};
 
@@ -13,17 +13,9 @@ pub(super) fn instructions(text: String) -> String {
     )
 }
 
-fn valid_segment(segment: &str) -> bool {
-    !segment.is_empty()
-        && !segment.contains("__")
-        && segment
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'))
-}
-
 fn mcp_name(server: &str, tool: &str, launched: Option<&[String]>) -> Option<String> {
-    (valid_segment(server)
-        && valid_segment(tool)
+    (mcp_name_segment(server)
+        && mcp_name_segment(tool)
         && !server.ends_with('_')
         && !tool.starts_with('_')
         && launched.is_none_or(|servers| servers.iter().any(|name| name == server)))
@@ -78,7 +70,13 @@ pub(super) fn tool_output(raw: &Value) -> Option<&str> {
             return Some(text.strip_suffix('\r').unwrap_or(text));
         }
         Some(output)
-    } else if raw["error"].as_str() == Some("tool_execution_failed") {
+    } else {
+        tool_error_message(raw)
+    }
+}
+
+pub(super) fn tool_error_message(raw: &Value) -> Option<&str> {
+    if raw["error"].as_str() == Some("tool_execution_failed") {
         raw["message"].as_str()
     } else {
         None

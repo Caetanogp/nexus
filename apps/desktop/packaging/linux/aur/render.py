@@ -26,11 +26,12 @@ VERSION = re.compile(r"^[0-9]+\.[0-9]+\.[0-9]+$")
 SHA256 = re.compile(r"^[0-9a-f]{64}$")
 
 # What the app and CEF link (namcap and `ldd` on a release), and what the app opens at run time (libxkbcommon-x11,
-# alsa-lib, GTK). The tarball carries its own Vulkan loader and SwiftShader.
+# alsa-lib, GTK), and bubblewrap, whose `bwrap` starts local agents in their read sandbox. The tarball carries its own
+# Vulkan loader and SwiftShader.
 DEPENDS = [
-    "alsa-lib", "at-spi2-core", "cairo", "dbus", "expat", "gdk-pixbuf2", "glib2", "gtk3", "hicolor-icon-theme",
-    "libcups", "libx11", "libxcb", "libxcomposite", "libxdamage", "libxext", "libxfixes", "libxkbcommon",
-    "libxkbcommon-x11", "libxrandr", "mesa", "nspr", "nss", "pango", "systemd-libs",
+    "alsa-lib", "at-spi2-core", "bubblewrap", "cairo", "dbus", "expat", "gdk-pixbuf2", "glib2", "gtk3",
+    "hicolor-icon-theme", "libcups", "libx11", "libxcb", "libxcomposite", "libxdamage", "libxext", "libxfixes",
+    "libxkbcommon", "libxkbcommon-x11", "libxrandr", "mesa", "nspr", "nss", "pango", "systemd-libs",
 ]
 OPTDEPENDS = [
     "xdg-utils: open nexus:// links in the app",
@@ -93,7 +94,7 @@ def fields(doc, pkgrel, license_text):
         "pkgname": "nexus-desktop-bin",
         "pkgver": version,
         "pkgrel": str(pkgrel),
-        "pkgdesc": "Nexus, the open-source AI IDE: run coding agents side by side",
+        "pkgdesc": "Nexus, the open-source multi-model coding agent",
         "arch": ["x86_64"],
         "url": "https://nexus.inc/",
         "license": [cargo_license()],

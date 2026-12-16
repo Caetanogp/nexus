@@ -47,7 +47,7 @@ pub(crate) fn app_http_unavailable(agent: &str, access: orchestra::AppToolAccess
 
     let tools = match access {
         AppToolAccess::Full => "subsession and terminal tools",
-        AppToolAccess::SubsessionsOnly => "subsession tools",
+        AppToolAccess::NoTerminal => "subsession tools",
         AppToolAccess::ReportOnly => "subsession reports",
     };
     format!("This {agent} version cannot take Nexus's {tools}. Update {agent} to use them.")

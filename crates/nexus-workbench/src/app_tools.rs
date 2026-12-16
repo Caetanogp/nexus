@@ -8,8 +8,17 @@ use serde_json::{Value, json};
 
 use crate::mcp_servers::SECRET_WAIT;
 
-/// The two tools of the built-in `nexus` MCP server that reach the pull request watch.
-pub const PULL_WATCH_TOOL_NAMES: [&str; 2] = ["watch_pull_request", "unwatch_pull_request"];
+/// The tools of the built-in `nexus` MCP server that reach the pull request watch: watch one, and list, attach and
+/// detach the session's pull requests.
+pub const PULL_WATCH_TOOL_NAMES: [&str; 5] = [
+    "watch_pull_request",
+    "unwatch_pull_request",
+    "list_pull_requests",
+    "attach_pull_requests",
+    "detach_pull_requests",
+];
+/// The most pull requests one attach or detach call names.
+pub const MAX_PULLS_PER_CALL: usize = 20;
 /// How many times a session's agent is woken on its own, for the session's whole life.
 pub const MAX_PULL_WAKES: u32 = 3;
 
@@ -33,7 +42,35 @@ pub fn pull_watch_tool_definitions() -> Vec<Value> {
                 notifications go on.",
             "inputSchema": target,
             "annotations": {"readOnlyHint": false, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false}}),
+        json!({"name": PULL_WATCH_TOOL_NAMES[2],
+            "description": "List the pull requests attached to this session, with each one's number, title and state \
+                as last read, and the ones detached from it. The app's sidebar and top bar show the attached ones.",
+            "inputSchema": {"type": "object", "properties": {}, "additionalProperties": false},
+            "annotations": {"readOnlyHint": true, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false}}),
+        json!({"name": PULL_WATCH_TOOL_NAMES[3],
+            "description": format!("Attach pull requests to this session, such as one another session opened that \
+                this session now works on. The app then shows them on this session, in the sidebar and the top bar, \
+                and watches them for the person. Nothing changes on GitHub or GitLab. At most {MAX_PULLS_PER_CALL} per \
+                call. A number is read in this session's repository; a URL may be any repository's."),
+            "inputSchema": pull_list(),
+            "annotations": {"readOnlyHint": false, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false}}),
+        json!({"name": PULL_WATCH_TOOL_NAMES[4],
+            "description": format!("Detach pull requests from this session: the app no longer shows or watches them \
+                here, and does not attach one again when it finds it on this session's branch. Attach it again to undo. \
+                Nothing changes on GitHub or GitLab: the pull request stays open. At most {MAX_PULLS_PER_CALL} per call."),
+            "inputSchema": pull_list(),
+            "annotations": {"readOnlyHint": false, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false}}),
     ]
+}
+
+/// The input of `attach_pull_requests` and `detach_pull_requests`: a list of URLs or numbers.
+fn pull_list() -> Value {
+    json!({"type": "object", "properties": {
+        "pull_requests": {"type": "array", "minItems": 1, "maxItems": MAX_PULLS_PER_CALL,
+            "items": {"type": ["string", "integer"]},
+            "description": "Each pull request's GitHub URL, merge request's GitLab URL, or number in this session's \
+                repository (42, \"#42\" or \"!42\")."},
+    }, "required": ["pull_requests"], "additionalProperties": false})
 }
 
 /// `request_secret`'s name in the built-in server.
@@ -52,7 +89,8 @@ pub fn secret_tool_definition() -> Value {
             value never enters this conversation: you get the path of a file that holds it, readable only by this user, \
             deleted when this agent run ends or {} minutes after it is written. Read it only inside a shell command, \
             for example `API_KEY=\"$(cat <path>)\" the-command` or a tool's --from-file option. Never print it, echo \
-            it, or copy it into files in the repository. Not available in sessions on a cloud machine.",
+            it, or copy it into files in the repository. In a cloud session, it works only while the person's Nexus app \
+            is open.",
             SECRET_WAIT.as_secs() / 60, SECRET_TTL.as_secs() / 60),
         "inputSchema": {"type": "object", "properties": {
             "name": {"type": "string", "maxLength": SECRET_MAX_NAME, "description": "What the secret is, as the person knows it: \"OpenAI API key\", \"STRIPE_SECRET_KEY\"."},

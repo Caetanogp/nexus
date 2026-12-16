@@ -2,6 +2,7 @@
 //! form's agent and payer on this computer. The chip names the model, and a plan with no room asks before any paid run.
 //! The handlers that change the agent, the payer, the sign-in or the plan reading ask again ([`Workspace::refresh_auto_route`]);
 //! render only reads the answer. `leave_org` drops it.
+use crate::workspace::gateway_access::AccountApp;
 use gpui_kit::*;
 use nexus_client::auto_route::Answer;
 use nexus_workbench::event::{SessionAgent, Via};
@@ -69,7 +70,7 @@ impl Workspace {
             && !self.cloud_ui.on
             && self.harness_machine().is_none()
             && self.code_form.model.as_deref() == Some(super::code_picker::AUTO)
-            && super::code_picker::takes_auto(self.code_form.agent)
+            && crate::agents::modes::takes_auto(self.code_form.agent)
     }
 
     /// Ask Gateway again when the sign-in, the form's agent, its payer or the plan's reading changed. Called from the

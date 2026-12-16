@@ -44,6 +44,7 @@ With `--json`, the error is `{"error": {"message", "hint"}}` on stderr. `NEXUS_D
 | `nexus_ui_only` | The person does this in Nexus UI |
 | `idempotency_in_progress` | The first request with that key still runs. Retry in a moment |
 | `database_busy` | Nothing was written. Retry |
+| `database_unavailable` | Gateway cannot reach its database. Nothing was written. Retry later |
 
 ## Your own turn
 

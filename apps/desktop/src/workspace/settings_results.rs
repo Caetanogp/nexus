@@ -21,6 +21,9 @@ pub(super) fn settings_gutter(narrow: bool) -> Pixels {
     px(if narrow { 24. } else { ui::SETTINGS_GUTTER })
 }
 
+/// The room between the pane's header and a settings page's title, as above a place's title (`ui::place`).
+pub(super) const SETTINGS_TOP: f32 = 28.;
+
 /// A settings page's title, the one large heading on it. Sections and search draw it the same way.
 pub(super) fn page_title(title: impl Into<SharedString>, palette: Palette) -> Div {
     div()
@@ -70,9 +73,11 @@ fn result_hint(web: bool, selected: bool) -> Option<&'static str> {
 }
 
 impl Workspace {
-    /// The search view, in place of the open section while a query is typed.
+    /// The search view, in place of the open section while a query is typed. Its column is the open section's (`width`),
+    /// so the title stays put when a search starts.
     pub(super) fn render_settings_results(
         &self,
+        width: f32,
         palette: Palette,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -221,11 +226,14 @@ impl Workspace {
             .size_full()
             .overflow_y_scroll()
             .px(settings_gutter(narrow))
+            .pt(px(SETTINGS_TOP))
             .pb(px(64.))
             .child(
                 v_flex()
                     .w_full()
-                    .max_w(px(ui::SETTINGS_COLUMN))
+                    .max_w(px(width))
+                    .mx_auto()
+                    .debug_selector(|| "settings-results-column".into())
                     .child(header)
                     .child(body),
             )

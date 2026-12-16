@@ -11,7 +11,11 @@
 
 #[cfg(feature = "grok")]
 pub(crate) mod grok;
+mod no_reading;
+#[cfg(test)]
+mod no_reading_tests;
 pub(crate) mod session_poll;
+pub use no_reading::NoReading;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -106,6 +110,9 @@ pub struct PlanUsage {
     pub resets: Option<Resets>,
     /// Why the limits could not be read.
     pub error: Option<String>,
+    /// Why this read has no limits, when the reader can tell.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub no_reading: Option<NoReading>,
     /// Antigravity signed in through Google Cloud: its quota is the project's, which agy does not report
     /// ([`CLOUD_USAGE_NOTE`]). Known by agy's placeholder answer, not by its settings.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -124,6 +131,13 @@ pub struct PlanUsage {
 }
 
 impl PlanUsage {
+    /// Clear the allowances and banked resets from a superseded probe.
+    pub fn clear_limit_reading(&mut self) {
+        self.limits.clear();
+        self.resets = None;
+        self.fetched_at = None;
+    }
+
     /// When this reading can supersede an earlier report.
     pub fn checked_at(&self) -> Option<i64> {
         match self.source {
@@ -144,6 +158,7 @@ impl PlanUsage {
             limits: vec![],
             resets: None,
             error: None,
+            no_reading: None,
             google_cloud: false,
             unavailable: false,
             source: crate::plans::PlanSource::Live,
@@ -152,20 +167,40 @@ impl PlanUsage {
     }
 
     fn failed(agent: SessionAgent, account: Option<String>, error: String) -> PlanUsage {
-        PlanUsage {
-            error: Some(error),
-            ..PlanUsage::signed_out(agent, account)
-        }
+        PlanUsage::signed_out(agent, account).with_read_error(error)
     }
+
+    pub(crate) fn with_read_error(mut self, error: String) -> Self {
+        self.error = Some(error);
+        self.no_reading = Some(NoReading::Failed);
+        self
+    }
+}
+
+/// Whether a plan probe also updates the tier used on a subsequent session open.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum TierUpdate {
+    Remember,
+    Skip,
 }
 
 /// Claude Code's limits for the login in `config_dir` (None: its own login). `env` must hold nothing that bills
 /// elsewhere (an API key, another base URL).
 pub async fn claude(
     program: PathBuf,
+    env: HashMap<String, String>,
+    account: Option<String>,
+    config_dir: Option<PathBuf>,
+) -> PlanUsage {
+    claude_with_tier(program, env, account, config_dir, TierUpdate::Remember).await
+}
+
+pub(crate) async fn claude_with_tier(
+    program: PathBuf,
     mut env: HashMap<String, String>,
     account: Option<String>,
     config_dir: Option<PathBuf>,
+    tier: TierUpdate,
 ) -> PlanUsage {
     if let Some(dir) = &config_dir {
         env.insert("CLAUDE_CONFIG_DIR".into(), dir.to_string_lossy().into_owned());
@@ -195,12 +230,8 @@ pub async fn claude(
     {
         usage.fetched_at = claude_fetched_at(&state, &usage);
     }
-    // The next session on this login sends the plan's tier (`plan_tier`). A read that worked and found no plan forgets
-    // the old tier; a failed read keeps it.
-    if usage.plan.is_some() {
-        crate::plan_tier::remember(SessionAgent::Claude, config_dir.as_deref(), usage.plan.as_deref());
-    } else if usage.error.is_none() {
-        crate::plan_tier::forget(SessionAgent::Claude, config_dir.as_deref());
+    if tier == TierUpdate::Remember {
+        crate::plan_tier::after_read(config_dir.as_deref(), &usage);
     }
     usage
 }
@@ -296,6 +327,16 @@ pub async fn codex(
     account: Option<String>,
     home: Option<PathBuf>,
 ) -> PlanUsage {
+    codex_with_tier(program, env, account, home, TierUpdate::Remember).await
+}
+
+pub(crate) async fn codex_with_tier(
+    program: PathBuf,
+    env: HashMap<String, String>,
+    account: Option<String>,
+    home: Option<PathBuf>,
+    tier: TierUpdate,
+) -> PlanUsage {
     let (spawn, lines) = codex_server(
         program,
         env,
@@ -312,12 +353,8 @@ pub async fn codex(
         },
         Err(error) => PlanUsage::failed(SessionAgent::Codex, account, error),
     };
-    // Only a ChatGPT login has a plan. A read that worked and found none (an API key, signed out) forgets the old tier;
-    // a failed read keeps it.
-    if usage.signed_in {
-        crate::plan_tier::remember(SessionAgent::Codex, home.as_deref(), usage.plan.as_deref());
-    } else if usage.error.is_none() {
-        crate::plan_tier::forget(SessionAgent::Codex, home.as_deref());
+    if tier == TierUpdate::Remember {
+        crate::plan_tier::after_read(home.as_deref(), &usage);
     }
     usage
 }
@@ -369,18 +406,27 @@ pub const CLOUD_USAGE_NOTE: &str = "Antigravity doesn't report usage for a Googl
 /// browser opened. `env` must hold nothing that bills elsewhere; it runs in the home folder, which a sandboxed `agy`
 /// sees, unlike the temporary folder.
 pub async fn antigravity(program: PathBuf, env: HashMap<String, String>) -> PlanUsage {
-    use nexus_client::local_agents::{Login, antigravity_cloud_project, antigravity_usage};
-    let home = env
-        .get("HOME")
-        .or_else(|| env.get("USERPROFILE"))
-        .filter(|home| !home.is_empty())
-        .cloned();
-    let cwd = home.as_deref().map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
-    let read = tokio::task::spawn_blocking(move || {
-        (
-            antigravity_usage(&program, &env, &cwd),
+    antigravity_with_tier(program, env, TierUpdate::Remember).await
+}
+
+pub(crate) async fn antigravity_with_tier(
+    program: PathBuf,
+    env: HashMap<String, String>,
+    tier: TierUpdate,
+) -> PlanUsage {
+    use nexus_client::local_agents::{
+        AntigravityUsageSkip, Login, antigravity_cloud_project, antigravity_usage_with_skip,
+        antigravity_usage_without_lookup,
+    };
+    let folder = crate::plan_tier::agy_home(&env);
+    let home = folder.as_deref().and_then(|path| path.to_str()).map(str::to_owned);
+    let cwd = folder.clone().unwrap_or_else(std::env::temp_dir);
+    let read = tokio::task::spawn_blocking(move || match tier {
+        TierUpdate::Remember => (
+            antigravity_usage_with_skip(&program, &env, &cwd),
             antigravity_cloud_project(home.as_deref()),
-        )
+        ),
+        TierUpdate::Skip => (antigravity_usage_without_lookup(&program, &env, &cwd), None),
     })
     .await;
     let (read, cloud_project) = match read {
@@ -391,7 +437,7 @@ pub async fn antigravity(program: PathBuf, env: HashMap<String, String>) -> Plan
     match read {
         // A Google Cloud sign-in answers placeholders, which are no limits. agy's settings keep the last Google Cloud
         // project after a personal sign-in, so the project only names a sign-in the answer shows to be Google Cloud's.
-        Ok(Some((Login::Plan, groups))) if placeholders(&groups) => {
+        Ok(Ok((Login::Plan, groups))) if placeholders(&groups) => {
             usage.signed_in = true;
             usage.google_cloud = true;
             usage.plan = Some(match cloud_project {
@@ -399,31 +445,40 @@ pub async fn antigravity(program: PathBuf, env: HashMap<String, String>) -> Plan
                 None => "Google Cloud".into(),
             });
         }
-        Ok(Some((Login::Plan, groups))) => {
+        Ok(Ok((Login::Plan, groups))) => {
             usage.signed_in = true;
             usage.plan = Some("Google AI".into());
             usage.limits = antigravity_limits(&groups);
         }
         // Signed out: no plan limits, as for the other agents.
-        Ok(Some((Login::SignedOut, _))) => {}
-        Ok(Some((Login::ApiKey, _))) => {
+        Ok(Ok((Login::SignedOut, _))) => usage.no_reading = Some(NoReading::SignedOut),
+        Ok(Ok((Login::ApiKey, _))) => {
+            usage.no_reading = Some(NoReading::ApiKey);
             usage.error = Some(
                 "Antigravity is set to use an API key. Remove \"modelProvider\" from \
                  ~/.gemini/antigravity-cli/settings.json to use your Google AI plan."
                     .into(),
             )
         }
-        Ok(Some((Login::Unknown, _))) => usage.error = Some("Antigravity did not report its quota.".into()),
+        Ok(Ok((Login::Unknown, _))) => usage = usage.with_read_error("Antigravity did not report its quota.".into()),
         // Windows: the check never runs there (`local_agents::no_browser_dir`). The desktop says so; it is no failure.
-        Ok(None) if cfg!(windows) => {}
-        Ok(None) => {
-            usage.error = Some(
+        Ok(Err(_)) if cfg!(windows) => usage.no_reading = Some(NoReading::Unsupported),
+        Ok(Err(AntigravityUsageSkip::Failed)) if tier == TierUpdate::Skip => usage.unavailable = true,
+        Ok(Err(skip)) => {
+            usage = usage.with_read_error(
                 "Nexus could not run agy's quota check. It needs agy 1.1.11 or later, and a home folder it can \
                  write to."
                     .into(),
             );
+            usage.no_reading = Some(match skip {
+                AntigravityUsageSkip::OlderBuild => NoReading::Unsupported,
+                AntigravityUsageSkip::Failed => NoReading::Failed,
+            });
         }
-        Err(_) => usage.error = Some("The quota check stopped before it answered.".into()),
+        Err(_) => usage = usage.with_read_error("The quota check stopped before it answered.".into()),
+    }
+    if tier == TierUpdate::Remember {
+        crate::plan_tier::after_read(folder.as_deref(), &usage);
     }
     usage
 }
@@ -554,7 +609,13 @@ fn codex_answer(line: &Value) -> Option<(String, Value)> {
         .or_else(|| id.as_str().map(String::from))?;
     let body = match line.get("result") {
         Some(result) => result.clone(),
-        None => json!({"error": line.pointer("/error/message")}),
+        None => {
+            let mut answer = json!({"error": line.pointer("/error/message")});
+            if let Some(code) = line.pointer("/error/code") {
+                answer["errorCode"] = code.clone();
+            }
+            answer
+        }
     };
     Some((id, body))
 }
@@ -574,6 +635,8 @@ fn error_text(answer: &Value) -> Option<String> {
 
 /// Claude Code's `initialize` and `get_usage` answers as a plan's limits: the account-wide session (five-hour) and
 /// weekly limits, then each model's own weekly limit (`Weekly · Fable`) from the newer `limits` list.
+/// An initialize answer that leaves the sign-in ambiguous has no reason. Older builds answer `get_usage` with
+/// the exact error "Unknown control request subtype: get_usage".
 pub fn read_claude(account: Option<String>, init: &Value, usage: Option<&Value>) -> PlanUsage {
     let who = init.get("account").unwrap_or(&Value::Null);
     let mut plan = PlanUsage {
@@ -585,16 +648,23 @@ pub fn read_claude(account: Option<String>, init: &Value, usage: Option<&Value>)
     };
     plan.signed_in = plan.plan.is_some();
     if !plan.signed_in {
+        plan.no_reading = if init.get("error").is_some() {
+            Some(NoReading::Failed)
+        } else {
+            nexus_local_agents::claude_auth(who).map(NoReading::from)
+        };
         return plan;
     }
     let Some(usage) = usage else {
-        plan.error = Some("Claude Code did not report its limits.".into());
-        return plan;
+        return plan.with_read_error("Claude Code did not report its limits.".into());
     };
     if let Some(error) = error_text(usage) {
-        plan.error = Some(format!(
+        plan = plan.with_read_error(format!(
             "Claude Code could not report its limits ({error}). Update Claude Code."
         ));
+        if error == "Unknown control request subtype: get_usage" {
+            plan.no_reading = Some(NoReading::Unsupported);
+        }
         return plan;
     }
     if usage.get("rate_limits_available") != Some(&Value::Bool(true)) {
@@ -631,23 +701,34 @@ pub fn read_claude(account: Option<String>, init: &Value, usage: Option<&Value>)
 }
 
 /// Codex's `account/read` and `account/rateLimits/read` results as a plan's limits. Only a ChatGPT login has a plan.
+/// A null account with optional auth leaves the sign-in ambiguous.
 pub fn read_codex(account: Option<String>, answer: &Value, limits: Option<&Value>) -> PlanUsage {
     let who = answer.get("account").unwrap_or(&Value::Null);
+    let kind = who.get("type").and_then(Value::as_str);
     let mut plan = PlanUsage {
         email: text(who.get("email")),
         plan: text(who.get("planType")),
-        signed_in: who.get("type").and_then(Value::as_str) == Some("chatgpt"),
+        signed_in: kind == Some("chatgpt"),
         ..PlanUsage::signed_out(SessionAgent::Codex, account)
     };
     if !plan.signed_in {
+        plan.no_reading = if answer.get("error").is_some() {
+            Some(codex_read_error(answer))
+        } else if kind == Some("apiKey") {
+            Some(NoReading::ApiKey)
+        } else if answer.get("account") == Some(&Value::Null) && answer["requiresOpenaiAuth"] == true {
+            Some(NoReading::SignedOut)
+        } else {
+            None
+        };
         return plan;
     }
     let Some(limits) = limits else {
-        plan.error = Some("Codex did not report its limits.".into());
-        return plan;
+        return plan.with_read_error("Codex did not report its limits.".into());
     };
     if let Some(error) = error_text(limits) {
-        plan.error = Some(format!("Codex could not report its limits ({error})."));
+        plan = plan.with_read_error(format!("Codex could not report its limits ({error})."));
+        plan.no_reading = Some(codex_read_error(limits));
         return plan;
     }
     for key in ["primary", "secondary"] {
@@ -668,6 +749,14 @@ pub fn read_codex(account: Option<String>, answer: &Value, limits: Option<&Value
     }
     plan.resets = limits.get("rateLimitResetCredits").and_then(read_resets);
     plan
+}
+
+fn codex_read_error(answer: &Value) -> NoReading {
+    if answer.get("errorCode").and_then(Value::as_i64) == Some(-32601) {
+        NoReading::Unsupported
+    } else {
+        NoReading::Failed
+    }
 }
 
 /// Codex's `rateLimitResetCredits`: how many, and when the first of the listed available ones expires. The list may be
@@ -867,6 +956,7 @@ mod tests {
                 ],
                 resets: None,
                 error: None,
+                no_reading: None,
                 google_cloud: false,
                 unavailable: false,
                 source: crate::plans::PlanSource::Live,
@@ -883,7 +973,7 @@ mod tests {
 
     /// A home whose `agy` answers `/usage` with `usage`, and whose agy settings are `settings`.
     #[cfg(unix)]
-    fn agy_home(settings: &str, usage: &str) -> (PathBuf, PathBuf, HashMap<String, String>) {
+    pub(super) fn agy_home(settings: &str, usage: &str) -> (PathBuf, PathBuf, HashMap<String, String>) {
         let home = std::env::temp_dir().join(format!("nexus-plans-agy-{}", uuid::Uuid::new_v4()));
         let settings_file = nexus_client::local_agents::antigravity_settings(&home);
         std::fs::create_dir_all(settings_file.parent().expect("dir")).expect("dir");
@@ -909,10 +999,12 @@ mod tests {
     #[tokio::test]
     async fn google_cloud_sign_in_shows_no_placeholder_limits() {
         let (home, agy, env) = agy_home(PROJECT, AGY_CLOUD_USAGE);
+        crate::plan_tier::remember(SessionAgent::Antigravity, Some(&home), Some("Google AI"));
         let plan = antigravity(agy, env).await;
         assert!(plan.signed_in && plan.google_cloud && plan.error.is_none(), "{plan:?}");
         assert_eq!(plan.plan.as_deref(), Some("Google Cloud · ai-tools-example"));
         assert!(plan.limits.is_empty());
+        assert_eq!(crate::plan_tier::known(SessionAgent::Antigravity, Some(&home)), None);
         let _ = std::fs::remove_dir_all(&home);
     }
 
@@ -927,6 +1019,11 @@ mod tests {
         assert!(plan.signed_in && !plan.google_cloud, "{plan:?}");
         assert_eq!(plan.plan.as_deref(), Some("Google AI"));
         assert_eq!(plan.limits.len(), 2);
+        assert_eq!(
+            crate::plan_tier::known(SessionAgent::Antigravity, Some(&home)),
+            Some("unknown")
+        );
+        crate::plan_tier::forget(SessionAgent::Antigravity, Some(&home));
         let _ = std::fs::remove_dir_all(&home);
     }
 

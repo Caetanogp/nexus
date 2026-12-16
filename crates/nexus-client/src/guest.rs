@@ -6,7 +6,3 @@
 pub const STATUS: &str = "/v1/guest/chat";
 /// `POST`: one guest message. Gateway answers with a stream of events.
 pub const MESSAGES: &str = "/v1/guest/chat/messages";
-
-#[cfg(test)]
-#[path = "guest_tests.rs"]
-mod tests;

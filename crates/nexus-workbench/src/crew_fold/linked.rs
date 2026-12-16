@@ -31,7 +31,7 @@ impl Crew {
                     continue;
                 }
                 let id = format!("session:{}", child.id);
-                let mut node = crew.linked_node(&id, &parent_id, depth + 1, linked_status(child.status));
+                let mut node = crew.linked_node(&id, &parent_id, depth + 1, child_status(child));
                 node.provider = child.agent;
                 node.title = child.title.clone();
                 node.model = child.model.clone();
@@ -223,6 +223,16 @@ pub fn linked_status(status: ThreadStatus) -> AgentStatus {
         ThreadStatus::Approval => AgentStatus::Needs,
         ThreadStatus::Interrupted => AgentStatus::Stopped,
         ThreadStatus::Error => AgentStatus::Failed,
+    }
+}
+
+/// A linked child's node status. An idle child still at work in the background (a background sub-agent runs, or a
+/// turn it owes is due: `in_background`) runs: the crew line under the composer counts it as running too
+/// (`crew_chips::Crews::running`), and its parent has no final result from it yet.
+fn child_status(child: &ThreadSummary) -> AgentStatus {
+    match child.status {
+        ThreadStatus::Idle if child.in_background => AgentStatus::Running,
+        status => linked_status(status),
     }
 }
 
@@ -439,6 +449,20 @@ mod tests {
         let crew = fold_crew(&[], SessionAgent::Claude)
             .with_linked_sessions(Some(&root), &[summary("child", Some("root"), "p", "idle")]);
         assert_eq!(crew.resolve("session:child").map(|n| n.project.clone()), Some(None));
+    }
+    #[test]
+    fn an_idle_child_at_work_in_the_background_runs() {
+        let root = summary("root", None, "p", "idle");
+        let background = ThreadSummary {
+            in_background: true,
+            ..summary("background", Some("root"), "p", "idle")
+        };
+        let crew = fold_crew(&[], SessionAgent::Claude)
+            .with_linked_sessions(Some(&root), &[background, summary("done", Some("root"), "p", "idle")]);
+        let status = |id: &str| crew.resolve(id).map(|node| node.status);
+        assert_eq!(status("session:background"), Some(AgentStatus::Running));
+        assert_eq!(status("session:done"), Some(AgentStatus::Idle));
+        assert_eq!(crew.counts.agents_running, 1);
     }
     #[test]
     fn cycles_do_not_duplicate_the_root_or_a_member() {

@@ -137,7 +137,21 @@ mod tests {
         let mut seen = 0;
         let ours = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/src"));
         let app = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../apps/desktop/src"));
-        for (path, text) in tr_texts(ours).into_iter().chain(tr_texts(app)) {
+        // The desktop crates the app was split into (`crates/nexus-desktop-*`) call `tr` too.
+        let crates = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/.."));
+        let split: Vec<_> = std::fs::read_dir(crates)
+            .expect("the crates folder")
+            .flatten()
+            .map(|entry| entry.path())
+            .filter(|dir| {
+                let name = dir.file_name().and_then(|name| name.to_str()).unwrap_or_default();
+                name.starts_with("nexus-desktop-") && dir != std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            })
+            .map(|dir| dir.join("src"))
+            .filter(|src| src.is_dir())
+            .collect();
+        let texts = split.iter().flat_map(|src| tr_texts(src));
+        for (path, text) in tr_texts(ours).into_iter().chain(tr_texts(app)).chain(texts) {
             seen += 1;
             for (code, _, _) in &LANGUAGES[1..] {
                 if _rust_i18n_try_translate(code, &text).is_none() {

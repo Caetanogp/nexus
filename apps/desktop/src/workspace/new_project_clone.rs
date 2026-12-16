@@ -5,12 +5,13 @@
 //! (L-CLONE-FAILED). The states are `models/local_clone.rs`; the look is `new_project_clone_view.rs`.
 
 use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use gpui_kit::*;
 
 use super::new_project::{DialogEvent, NewProjectDialog};
-use crate::models::local_clone::{CloneState, LocalClones};
+use crate::models::local_clone::{CloneState, Cloner, LocalClones};
 
 /// How often a running clone's chip reads git's progress.
 const POLL: Duration = Duration::from_millis(250);
@@ -59,82 +60,106 @@ impl NewProjectDialog {
     /// Clone each waiting repository in turn, off the UI thread; at the end, with all cloned, the project is made.
     fn run_clones(&mut self, cx: &mut Context<Self>) {
         let (cloner, seen) = (self.cloner.clone(), self.clone_seen.clone());
-        cx.notify();
-        self.clone_task = Some(cx.spawn(async move |this, cx| {
-            loop {
-                let next = this.update(cx, |this, cx| {
-                    let clones = this.clones.as_mut()?;
-                    let index = clones.next()?;
-                    let repo = &mut clones.repos[index];
-                    repo.state = CloneState::Running {
-                        stage: "Starting".into(),
-                        percent: None,
-                    };
-                    cx.notify();
-                    Some((index, repo.full_name.clone(), clones.folder.clone()))
-                });
-                let Ok(Some((index, full_name, folder))) = next else {
-                    break;
-                };
-                if let Ok(mut seen) = seen.lock() {
-                    *seen = None;
+        self.clone_task = Some(run_clones(
+            cloner,
+            seen,
+            |this: &mut Self| this.clones.as_mut(),
+            |this, cx| {
+                if this.clones.as_ref().is_some_and(LocalClones::all_done) {
+                    this.open_cloned(cx);
                 }
-                let job = {
-                    let (cloner, seen) = (cloner.clone(), seen.clone());
-                    cx.background_spawn(async move {
-                        cloner(&full_name, &folder, &|stage, percent| {
-                            if let Ok(mut seen) = seen.lock() {
-                                *seen = Some((stage, percent));
-                            }
-                        })
-                    })
+            },
+            cx,
+        ));
+    }
+}
+
+/// What git last said about the running clone: its stage and percentage.
+pub(super) type Seen = Arc<Mutex<Option<(String, Option<u8>)>>>;
+
+/// Clone each waiting repository of `clones` (read from the view) in turn, off the UI thread, with `cloner`; each chip
+/// takes git's progress from `seen`. `finished` runs once none waits. New project and a Gateway project's set-up
+/// dialog (`project_clone_here.rs`) share it.
+pub(super) fn run_clones<T: 'static>(
+    cloner: Cloner,
+    seen: Seen,
+    clones: fn(&mut T) -> Option<&mut LocalClones>,
+    finished: fn(&mut T, &mut Context<T>),
+    cx: &mut Context<T>,
+) -> Task<()> {
+    cx.notify();
+    cx.spawn(async move |this, cx| {
+        loop {
+            let next = this.update(cx, |this, cx| {
+                let clones = clones(this)?;
+                let index = clones.next()?;
+                let repo = &mut clones.repos[index];
+                repo.state = CloneState::Running {
+                    stage: "Starting".into(),
+                    percent: None,
                 };
-                let poll = this.update(cx, |_, cx| {
+                let next = (index, repo.full_name.clone(), clones.folder.clone());
+                cx.notify();
+                Some(next)
+            });
+            let Ok(Some((index, full_name, folder))) = next else {
+                break;
+            };
+            if let Ok(mut seen) = seen.lock() {
+                *seen = None;
+            }
+            let job = {
+                let (cloner, seen) = (cloner.clone(), seen.clone());
+                cx.background_spawn(async move {
+                    cloner(&full_name, &folder, &|stage, percent| {
+                        if let Ok(mut seen) = seen.lock() {
+                            *seen = Some((stage, percent));
+                        }
+                    })
+                })
+            };
+            let poll = {
+                let seen = seen.clone();
+                this.update(cx, |_, cx| {
                     cx.spawn(async move |this, cx| {
                         loop {
                             cx.background_executor().timer(POLL).await;
-                            let running = this.update(cx, |this, cx| this.take_progress(index, cx));
+                            let running = this.update(cx, |this, cx| take_progress(clones(this), &seen, index, cx));
                             if !matches!(running, Ok(true)) {
                                 break;
                             }
                         }
                     })
-                });
-                let ended = job.await;
-                drop(poll);
-                let _ = this.update(cx, |this, cx| {
-                    if let Some(repo) = this.clones.as_mut().and_then(|clones| clones.repos.get_mut(index)) {
-                        repo.state = match ended {
-                            Ok(()) => CloneState::Done,
-                            Err(why) => CloneState::Failed(why),
-                        };
-                    }
-                    cx.notify();
-                });
-            }
+                })
+            };
+            let ended = job.await;
+            drop(poll);
             let _ = this.update(cx, |this, cx| {
-                if this.clones.as_ref().is_some_and(LocalClones::all_done) {
-                    this.open_cloned(cx);
+                if let Some(repo) = clones(this).and_then(|clones| clones.repos.get_mut(index)) {
+                    repo.state = match ended {
+                        Ok(()) => CloneState::Done,
+                        Err(why) => CloneState::Failed(why),
+                    };
                 }
+                cx.notify();
             });
-        }));
-    }
+        }
+        let _ = this.update(cx, finished);
+    })
 }
 
-impl NewProjectDialog {
-    /// Copy git's last word into clone `index`'s chip. False once that clone no longer runs.
-    fn take_progress(&mut self, index: usize, cx: &mut Context<Self>) -> bool {
-        let said = self.clone_seen.lock().ok().and_then(|mut seen| seen.take());
-        let Some(repo) = self.clones.as_mut().and_then(|clones| clones.repos.get_mut(index)) else {
-            return false;
-        };
-        if !matches!(repo.state, CloneState::Running { .. }) {
-            return false;
-        }
-        if let Some((stage, percent)) = said {
-            repo.state = CloneState::Running { stage, percent };
-            cx.notify();
-        }
-        true
+/// Copy git's last word into clone `index`'s chip. False once that clone no longer runs.
+fn take_progress<T: 'static>(clones: Option<&mut LocalClones>, seen: &Seen, index: usize, cx: &mut Context<T>) -> bool {
+    let said = seen.lock().ok().and_then(|mut seen| seen.take());
+    let Some(repo) = clones.and_then(|clones| clones.repos.get_mut(index)) else {
+        return false;
+    };
+    if !matches!(repo.state, CloneState::Running { .. }) {
+        return false;
     }
+    if let Some((stage, percent)) = said {
+        repo.state = CloneState::Running { stage, percent };
+        cx.notify();
+    }
+    true
 }

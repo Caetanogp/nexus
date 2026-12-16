@@ -46,7 +46,7 @@ regexes = ['''linear\.app/x/issue/ACME-12''']
 # answer. A vendor URL, not a workspace. Line scoped, so a workspace link in the file still fires.
 [[rules.allowlists]]
 condition = "AND"
-paths = ['''(^|/)src/pages/connectors/tests\.rs$''']
+paths = ['''(^|/)nexus-desktop-pages/src/connectors/tests\.rs$''']
 regexTarget = "line"
 regexes = ['''https://linear\.app/oauth/authorize\?x=1''']
 

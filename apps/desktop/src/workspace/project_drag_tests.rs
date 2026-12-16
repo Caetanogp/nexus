@@ -1,87 +1,10 @@
-//! The project drag's state, then a real drag through the drawn sidebar.
-
-use std::rc::Rc;
+//! A real project drag through the drawn sidebar.
 
 use gpui_kit::{Entity, Modifiers, MouseButton, Pixels, Point, Task, TestAppContext, VisualTestContext, point, px};
 
-use super::{ProjectDragState, ProjectSlot, Spot};
+use super::Spot;
 use crate::code::CodeProject;
 use crate::workspace::Workspace;
-
-fn slot(key: &str, pinned: bool) -> ProjectSlot {
-    ProjectSlot {
-        key: key.into(),
-        pinned,
-        listed: ["pin", "a", "b", "c"]
-            .map(String::from)
-            .into_iter()
-            .collect::<Rc<[String]>>(),
-    }
-}
-
-#[test]
-fn a_project_lands_before_or_after_another_pinned_as_it_is() {
-    let mut state = ProjectDragState::default();
-    state.lift("a".into(), false);
-    assert!(state.moved(&slot("c", false), true, true));
-    assert_eq!(
-        state.over,
-        Some(Spot {
-            key: "c".into(),
-            after: true
-        })
-    );
-    assert_eq!(
-        state.dropped(&slot("c", false)).unwrap(),
-        ["pin", "b", "c", "a"],
-        "after c"
-    );
-    assert!(state.lifted.is_none(), "the drag is over");
-
-    state.lift("c".into(), false);
-    state.moved(&slot("a", false), true, false);
-    assert_eq!(
-        state.dropped(&slot("a", false)).unwrap(),
-        ["pin", "c", "a", "b"],
-        "before a"
-    );
-}
-
-#[test]
-fn a_pinned_project_or_itself_never_takes_the_drag() {
-    let mut state = ProjectDragState::default();
-    state.lift("a".into(), false);
-    assert!(!state.moved(&slot("pin", true), true, false), "pinned stays above");
-    assert!(!state.moved(&slot("a", false), true, true), "on itself");
-    assert_eq!(state.over, None);
-}
-
-#[test]
-fn leaving_one_project_never_clears_another_s_spot() {
-    let mut state = ProjectDragState::default();
-    state.lift("a".into(), false);
-    state.moved(&slot("b", false), true, true);
-    assert!(
-        !state.moved(&slot("c", false), false, true),
-        "out of c, which had nothing"
-    );
-    assert_eq!(state.over.as_ref().map(|spot| spot.key.as_str()), Some("b"));
-    assert!(state.moved(&slot("b", false), false, true), "out of b");
-    assert_eq!(state.over, None);
-}
-
-#[test]
-fn a_drop_where_it_is_or_after_a_cancel_keeps_no_order() {
-    let mut state = ProjectDragState::default();
-    state.lift("a".into(), false);
-    state.moved(&slot("b", false), true, false);
-    assert_eq!(state.dropped(&slot("b", false)), None, "before b, where it is");
-    state.lift("a".into(), false);
-    state.moved(&slot("c", false), true, true);
-    assert!(state.cancel());
-    assert_eq!(state.dropped(&slot("c", false)), None);
-    assert!(!state.cancel(), "nothing left to cancel");
-}
 
 fn project(id: &str, added_at: i64) -> CodeProject {
     CodeProject {
@@ -150,8 +73,8 @@ fn a_project_dragged_below_another_lands_there_and_keeps_its_place(cx: &mut Test
     drag(cx, from, to);
     workspace.update_in(cx, |workspace, _, cx| {
         assert_eq!(
-            workspace.sidebar.state(cx).project_drag.over,
-            Some(Spot {
+            workspace.sidebar.state(cx).project_drag.over(),
+            Some(&Spot {
                 key: "code:p2".into(),
                 after: true
             }),
@@ -163,7 +86,7 @@ fn a_project_dragged_below_another_lands_there_and_keeps_its_place(cx: &mut Test
     workspace.update_in(cx, |workspace, _, cx| {
         assert_eq!(workspace.groups.groups.project_order(), ["code:p2", "code:p1"]);
         assert!(
-            workspace.sidebar.state(cx).project_drag.lifted.is_none(),
+            !workspace.sidebar.state(cx).project_drag.is_lifted(),
             "the drag is over"
         );
         assert!(
@@ -186,7 +109,7 @@ fn esc_cancels_a_project_drag_and_nothing_lands(cx: &mut TestAppContext) {
     let to = point(p2.center().x, p2.bottom() - px(4.));
     drag(cx, from, to);
     workspace.update_in(cx, |workspace, window, cx| {
-        assert!(workspace.sidebar.state(cx).project_drag.over.is_some());
+        assert!(workspace.sidebar.state(cx).project_drag.over().is_some());
         assert!(workspace.cancel_project_drag(window, cx), "a drag went on");
         assert!(!cx.has_active_drag(), "GPUI let go of it too");
         assert!(!workspace.cancel_project_drag(window, cx), "nothing left to cancel");
@@ -196,25 +119,6 @@ fn esc_cancels_a_project_drag_and_nothing_lands(cx: &mut TestAppContext) {
     workspace.update_in(cx, |workspace, _, _| {
         assert!(workspace.groups.groups.project_order().is_empty(), "nothing moved");
     });
-}
-
-#[test]
-fn sections_and_projects_never_take_each_others_drags() {
-    let mut state = ProjectDragState::default();
-    let section = ProjectSlot {
-        key: "section:a".into(),
-        pinned: false,
-        listed: ["section:a", "section:b", "section:c"].map(String::from).into(),
-    };
-    state.lift("section:b".into(), false);
-    assert!(!state.moved(&slot("a", false), true, false));
-    assert!(state.moved(&section, true, false));
-    assert_eq!(
-        state.dropped(&section).unwrap(),
-        ["section:b", "section:a", "section:c"]
-    );
-    state.lift("a".into(), false);
-    assert!(!state.moved(&section, true, true));
 }
 
 fn section_fixture(cx: &mut TestAppContext) -> (Entity<Workspace>, &mut VisualTestContext) {
@@ -250,7 +154,7 @@ fn dragging_a_section_reorders_the_drawn_list_without_folding_it(cx: &mut TestAp
             .collect();
         assert_eq!(names, ["Two", "One"]);
         assert!(!workspace.sidebar.state(cx).folded_sections.contains("s1"));
-        assert!(workspace.sidebar.state(cx).project_drag.lifted.is_none());
+        assert!(!workspace.sidebar.state(cx).project_drag.is_lifted());
     });
     cx.update(|window, cx| window.draw(cx).clear(cx));
     assert!(bounds_center(cx, "project-drag-section:s2").y < bounds_center(cx, "project-drag-section:s1").y);

@@ -14,6 +14,12 @@
 //! - `{"cmd":"action","name":"workspace::ToggleSidebar"}`, with an optional `"data"` object for an action that takes
 //!   fields: dispatched to the front window's focused element, as its key would be. `available` says whether a
 //!   handler on that path, or a global one, takes it.
+//! - `{"cmd":"keys","keys":"tab ctrl-a escape"}`: each keystroke, in order, as if pressed: `{"ok":true}`.
+//! - `{"cmd":"type","text":"Triage"}`: each character as a key press, so it lands in the focused text field.
+//! - `{"cmd":"click","x":120,"y":415}`: a left click at that point of the window, in logical pixels.
+//!
+//! The input commands go through the window's own event dispatch, never the system's: they reach only this app,
+//! so a runner can type and click in a headless sandbox while the person uses their own desktop.
 //!
 //! Anything else answers `{"ok":false,"error":{"code":"...","message":"..."}}`: `bad_request`, `unknown_command`,
 //! `unknown_action`, `bad_action`, `no_window` or `no_tree`.
@@ -24,7 +30,10 @@ use std::time::Duration;
 
 use futures::StreamExt as _;
 use futures::channel::{mpsc, oneshot};
-use gpui_kit::{AnyWindowHandle, App, AsyncApp};
+use gpui_kit::{
+    AnyWindowHandle, App, AsyncApp, Keystroke, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
+    PlatformInput, point, px,
+};
 use serde_json::{Value, json};
 
 /// A line, and where its answer goes.
@@ -35,6 +44,9 @@ enum Command {
     Tree,
     Actions,
     Action { name: String, data: Option<Value> },
+    Keys(Vec<Keystroke>),
+    Type(String),
+    Click { x: f32, y: f32 },
 }
 
 /// Opens the socket when `NEXUS_DEBUG_DRIVER` names a port. Unset, it does nothing.
@@ -121,6 +133,36 @@ fn parse(line: &str) -> Result<Command, Value> {
                 data,
             })
         }
+        "keys" => {
+            let Some(keys) = request.get("keys").and_then(Value::as_str) else {
+                return Err(failure("bad_request", "\"keys\" needs a string \"keys\""));
+            };
+            // `Keystroke::parse` takes only a `&'static str`. Each key name leaks a few bytes: fine in a debug-build
+            // driver that a test runner sends a handful of keys to.
+            let keys = keys
+                .split_whitespace()
+                .map(|key| {
+                    let key: &'static str = Box::leak(key.to_string().into_boxed_str());
+                    Keystroke::parse(key).map_err(|error| failure("bad_request", format!("{key:?}: {error}")))
+                })
+                .collect::<Result<Vec<_>, _>>()?;
+            Ok(Command::Keys(keys))
+        }
+        "type" => match request.get("text").and_then(Value::as_str) {
+            Some(text) => Ok(Command::Type(text.to_string())),
+            None => Err(failure("bad_request", "\"type\" needs a string \"text\"")),
+        },
+        "click" => {
+            let coordinate = |name| request.get(name).and_then(Value::as_f64);
+            match (coordinate("x"), coordinate("y")) {
+                #[allow(clippy::cast_possible_truncation)]
+                (Some(x), Some(y)) => Ok(Command::Click {
+                    x: x as f32,
+                    y: y as f32,
+                }),
+                _ => Err(failure("bad_request", "\"click\" needs numbers \"x\" and \"y\"")),
+            }
+        }
         other => Err(failure("unknown_command", format!("no command {other:?}"))),
     }
 }
@@ -130,6 +172,9 @@ async fn answer(line: &str, cx: &mut AsyncApp) -> Value {
         Err(error) => error,
         Ok(Command::Actions) => cx.update(|cx| json!({"ok": true, "actions": cx.all_action_names()})),
         Ok(Command::Action { name, data }) => cx.update(|cx| dispatch(&name, data, cx)),
+        Ok(Command::Keys(keys)) => cx.update(|cx| input(keys.into_iter().map(Input::Key).collect(), cx)),
+        Ok(Command::Type(text)) => cx.update(|cx| input(text.chars().map(|c| Input::Key(typed(c))).collect(), cx)),
+        Ok(Command::Click { x, y }) => cx.update(|cx| input(vec![Input::Click(x, y)], cx)),
         Ok(Command::Tree) => {
             // ponytail: polls for up to 2 s; the frame the tree turns on normally draws within one.
             for _ in 0..40 {
@@ -189,6 +234,72 @@ fn dispatch(name: &str, data: Option<Value>, cx: &mut App) -> Value {
     }
 }
 
+#[derive(Clone)]
+enum Input {
+    Key(Keystroke),
+    Click(f32, f32),
+}
+
+/// The key press that types `c`: its character, with no modifier, so the focused field inserts it as is.
+fn typed(c: char) -> Keystroke {
+    let key = match c {
+        ' ' => "space".to_string(),
+        '\n' => "enter".to_string(),
+        c => c.to_lowercase().to_string(),
+    };
+    Keystroke {
+        modifiers: Modifiers::default(),
+        key,
+        key_char: Some(c.to_string()),
+    }
+}
+
+/// Sends each input to the front window through its own event dispatch: the system's input devices never see it.
+fn input(inputs: Vec<Input>, cx: &mut App) -> Value {
+    let Some(window) = front_window(cx) else {
+        return failure("no_window", "the app has no window");
+    };
+    let sent = window.update(cx, |_, window, cx| {
+        for each in inputs {
+            match each {
+                Input::Key(keystroke) => {
+                    window.dispatch_keystroke(keystroke, cx);
+                }
+                Input::Click(x, y) => {
+                    let position = point(px(x), px(y));
+                    let modifiers = Modifiers::default();
+                    for event in [
+                        PlatformInput::MouseMove(MouseMoveEvent {
+                            position,
+                            pressed_button: None,
+                            modifiers,
+                        }),
+                        PlatformInput::MouseDown(MouseDownEvent {
+                            button: MouseButton::Left,
+                            position,
+                            modifiers,
+                            click_count: 1,
+                            first_mouse: false,
+                        }),
+                        PlatformInput::MouseUp(MouseUpEvent {
+                            button: MouseButton::Left,
+                            position,
+                            modifiers,
+                            click_count: 1,
+                        }),
+                    ] {
+                        window.dispatch_event(event, cx);
+                    }
+                }
+            }
+        }
+    });
+    match sent {
+        Ok(()) => json!({"ok": true}),
+        Err(error) => failure("no_window", error),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -220,6 +331,76 @@ mod tests {
                 data: Some(json!({"x": 1}))
             })
         );
+        assert_eq!(
+            parse(r#"{"cmd":"keys","keys":"tab  ctrl-a"}"#),
+            Ok(Command::Keys(vec![
+                Keystroke::parse("tab").unwrap(),
+                Keystroke::parse("ctrl-a").unwrap()
+            ]))
+        );
+        assert_eq!(parse(r#"{"cmd":"type","text":"Hi"}"#), Ok(Command::Type("Hi".into())));
+        assert_eq!(
+            parse(r#"{"cmd":"click","x":12,"y":3.5}"#),
+            Ok(Command::Click { x: 12.0, y: 3.5 })
+        );
+    }
+
+    #[test]
+    fn a_typed_character_carries_itself_as_the_text() {
+        let upper = typed('T');
+        assert_eq!((upper.key.as_str(), upper.key_char.as_deref()), ("t", Some("T")));
+        let space = typed(' ');
+        assert_eq!((space.key.as_str(), space.key_char.as_deref()), ("space", Some(" ")));
+        assert_eq!(typed('#').key_char.as_deref(), Some("#"));
+    }
+
+    #[gpui_kit::test]
+    fn keys_press_a_binding_in_the_window(cx: &mut TestAppContext) {
+        let pings = Rc::new(Cell::new(0));
+        let seen = pings.clone();
+        cx.update(|cx| {
+            cx.on_action(move |_: &Ping, _| seen.set(seen.get() + 1));
+            cx.bind_keys([gpui_kit::KeyBinding::new("ctrl-p", Ping, None)]);
+        });
+        cx.add_empty_window();
+        let keys = vec![Input::Key(Keystroke::parse("ctrl-p").unwrap()); 2];
+        assert_eq!(cx.update(|cx| input(keys, cx)), json!({"ok": true}));
+        assert_eq!(pings.get(), 2);
+    }
+
+    struct Target(Rc<Cell<usize>>);
+
+    impl gpui_kit::Render for Target {
+        fn render(&mut self, _: &mut gpui_kit::Window, _: &mut gpui_kit::Context<Self>) -> impl gpui_kit::IntoElement {
+            use gpui_kit::{InteractiveElement as _, ParentElement as _, StatefulInteractiveElement as _, Styled as _};
+            let clicks = self.0.clone();
+            gpui_kit::div().size_full().child(
+                gpui_kit::div()
+                    .id("target")
+                    .absolute()
+                    .left(px(10.))
+                    .top(px(10.))
+                    .size(px(20.))
+                    .on_click(move |_, _, _| clicks.set(clicks.get() + 1)),
+            )
+        }
+    }
+
+    #[gpui_kit::test]
+    fn a_click_lands_on_what_is_drawn_there(cx: &mut TestAppContext) {
+        let clicks = Rc::new(Cell::new(0));
+        let seen = clicks.clone();
+        let (_, cx) = cx.add_window_view(|_, _| Target(seen));
+        cx.run_until_parked();
+        // The App, not the window: `input` leases the window itself, as the driver's command loop does.
+        let app: &mut TestAppContext = cx;
+        assert_eq!(
+            app.update(|cx| input(vec![Input::Click(200., 200.)], cx)),
+            json!({"ok": true})
+        );
+        assert_eq!(clicks.get(), 0, "a click outside the target misses it");
+        app.update(|cx| input(vec![Input::Click(20., 20.)], cx));
+        assert_eq!(clicks.get(), 1);
     }
 
     #[test]
@@ -231,7 +412,11 @@ mod tests {
             (r#"{"cmd":1}"#, "bad_request"),
             (r#"{"cmd":"action"}"#, "bad_request"),
             (r#"{"cmd":"action","name":7}"#, "bad_request"),
-            (r#"{"cmd":"click"}"#, "unknown_command"),
+            (r#"{"cmd":"click"}"#, "bad_request"),
+            (r#"{"cmd":"click","x":"1","y":2}"#, "bad_request"),
+            (r#"{"cmd":"keys"}"#, "bad_request"),
+            (r#"{"cmd":"type","text":3}"#, "bad_request"),
+            (r#"{"cmd":"drag"}"#, "unknown_command"),
         ] {
             let error = parse(line).unwrap_err();
             assert_eq!(error["ok"], json!(false), "{line}");

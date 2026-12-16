@@ -28,7 +28,7 @@ impl Workspace {
                     }
                     Err(error) => {
                         this.composer
-                            .set_note(Some(format!("Couldn't move the session: {error}").into()), cx);
+                            .pass_note(format!("Couldn't move the session: {error}"), cx);
                     }
                 }
                 cx.notify();

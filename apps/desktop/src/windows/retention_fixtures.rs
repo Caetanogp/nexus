@@ -23,6 +23,7 @@ pub(crate) fn register(
             events: None,
             runner: None,
             _code_events: None,
+            starting: false,
             panel: None,
             panel_state: Default::default(),
         });

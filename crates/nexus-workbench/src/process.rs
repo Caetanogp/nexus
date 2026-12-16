@@ -55,6 +55,9 @@ fn hide_console(command: &mut std::process::Command) {
     command.creation_flags(CREATE_NO_WINDOW);
 }
 
+mod temp_dir;
+pub(crate) use temp_dir::child_temp_dir;
+
 /// A child gets no window of its own outside Windows.
 #[cfg(not(windows))]
 fn hide_console(_: &mut std::process::Command) {}
@@ -147,13 +150,18 @@ pub fn below_the_app(program: &Path) -> (PathBuf, Vec<OsString>) {
 }
 
 pub fn spawn(spec: &Spawn) -> std::io::Result<Child> {
+    start(spec, prepare(spec)?)
+}
+
+/// The command [`spawn`] runs for `spec`, to change before [`start`]. Refuses what Windows can't start.
+pub(crate) fn prepare(spec: &Spawn) -> std::io::Result<std::process::Command> {
     if cfg!(windows)
         && let Some(why) = batch_line_break(spec)
     {
         return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, why));
     }
     let (program, before) = below_the_app(&spec.program);
-    let mut command = async_command(&program);
+    let mut command = self::command(&program);
     command
         .args(&before)
         .args(&spec.args)
@@ -162,10 +170,16 @@ pub fn spawn(spec: &Spawn) -> std::io::Result<Child> {
         .current_dir(&spec.cwd)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true);
+        .stderr(Stdio::piped());
     #[cfg(unix)]
-    command.process_group(0);
+    std::os::unix::process::CommandExt::process_group(&mut command, 0);
+    Ok(command)
+}
+
+/// Starts `command`, which [`prepare`] built for `spec`.
+pub(crate) fn start(spec: &Spawn, command: std::process::Command) -> std::io::Result<Child> {
+    let mut command = tokio::process::Command::from(command);
+    command.kill_on_drop(true);
     // A missing working folder fails as a missing program does ("No such file or directory"): say which is missing.
     command.spawn().map_err(|error| {
         if error.kind() == std::io::ErrorKind::NotFound && !spec.cwd.is_dir() {
@@ -230,13 +244,16 @@ pub fn retire_after(mut child: tokio::process::Child, grace: std::time::Duration
 /// The agent exited and was just reaped: ends what it left running in its process group (MCP servers, shells), which
 /// would otherwise live on as orphans and could keep its output open. Call it right after the reap: a group with a
 /// process left in it keeps its id from being reused, and an empty one leaves only an instant for a new process to
-/// take the id and lead a group under it. Not on Windows, where a dead process's id is soon reused, and `taskkill /T`
-/// could reach someone else's processes.
+/// take the id and lead a group under it. On Windows it closes the agent's job ([`crate::run_job`]); an agent with no
+/// job is left alone there, since a dead process's id is soon reused, and `taskkill /T` could reach someone else's
+/// processes.
 pub fn end_leftovers(pid: Option<u32>) {
     #[cfg(unix)]
     signal(pid, true);
     #[cfg(not(unix))]
-    let _ = pid;
+    if let Some(pid) = pid {
+        crate::run_job::release(pid);
+    }
 }
 
 #[cfg(unix)]
@@ -254,8 +271,11 @@ fn signal(pid: Option<u32>, force: bool) {
 
 #[cfg(not(unix))]
 fn signal(pid: Option<u32>, _force: bool) {
-    // Windows (after v1): `taskkill /T /F` ends the process tree.
-    if let Some(pid) = pid {
+    // Windows: the agent's job holds its whole tree ([`crate::run_job`]). An agent with no job (a plan probe) falls
+    // back to `taskkill /T /F`, which ends the tree its pid still leads.
+    if let Some(pid) = pid
+        && !crate::run_job::end(pid)
+    {
         let _ = command("taskkill")
             .args(["/PID", &pid.to_string(), "/T", "/F"])
             .stdout(Stdio::null())

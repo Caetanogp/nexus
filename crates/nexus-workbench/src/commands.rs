@@ -19,12 +19,16 @@ impl Workbench {
         if name.eq_ignore_ascii_case("compact") {
             return Err("Use the typed Compact conversation action.".into());
         }
+        // Claude Code's sign-in opens a browser and waits in a terminal, which a session's process cannot do.
+        if name.eq_ignore_ascii_case("login") {
+            return Err("Sign in from Settings, then Agents and plans: select Sign in on the account's row.".into());
+        }
         let live = self
             .live(thread_id)
             .ok_or("Resume the agent before running a discovered command.")?;
-        {
+        let defer = {
             let state = live.state();
-            if !state.idle() || !state.background.is_empty() {
+            if !crate::queue_hold::can_submit_command(&state) || !state.background.is_empty() {
                 return Err("Wait for the current turn before running a discovered command.".into());
             }
             let commands = state
@@ -42,20 +46,31 @@ impl Workbench {
             {
                 return Err("That command is not available in this process.".into());
             }
-        }
+            state.steered_notices.holds()
+        };
         let user = self.append(
             thread_id,
             WbEvent::User {
                 text: text.into(),
                 images: images.clone(),
                 from: None,
+                inbox_ids: vec![],
             },
         )?;
         let say = Say::User {
             text: text.into(),
             images,
         };
-        if !self.begin_turn_if(thread_id, &live, true, Some(say), Some(user.seq), true, true, false)? {
+        if !self.begin_turn_if(
+            thread_id,
+            &live,
+            true,
+            Some(say),
+            Some(user.seq),
+            true,
+            |state| defer || crate::queue_hold::can_submit_command(state),
+            crate::steered_notices::TurnCause::Ordinary,
+        )? {
             // The process stopped or got busy after the checks above, so the command never ran. Its message leaves the
             // conversation as a taken-back one does; the composer keeps the draft and shows this error.
             // A failed write is logged, not returned: the reason below is the one the person can act on.
@@ -88,6 +103,7 @@ impl Workbench {
                 || !state.background.is_empty()
                 || !state.changes.is_empty()
                 || state.owed > 0
+                || state.steered_notices.holds()
             {
                 return Err("Wait for the turn, approvals and queued work to finish.".into());
             }
@@ -105,7 +121,16 @@ impl Workbench {
             instructions,
         };
         // Lined up with its turn: a message sent from then on goes after it.
-        if !self.begin_turn_if(thread_id, &live, false, Some(say), None, false, true, false)? {
+        if !self.begin_turn_if(
+            thread_id,
+            &live,
+            false,
+            Some(say),
+            None,
+            false,
+            |state| state.idle() && !state.steered_notices.holds(),
+            crate::steered_notices::TurnCause::Ordinary,
+        )? {
             live.state().task_asks.remove(&request);
             return Err("The agent is no longer idle.".into());
         }

@@ -9,7 +9,6 @@ use crate::code::Block;
 use crate::gateway::ChatText;
 use crate::library::{Kind, Lists, Open, Row, Tab};
 use crate::workspace::artifact_switcher::SessionArtifact;
-use crate::workspace::code_view::CodeView;
 use crate::workspace::machine_source::MachineSource;
 use crate::workspace::side_pane::Tool;
 use crate::workspace::{View, Workspace};
@@ -334,7 +333,7 @@ fn workspace(cx: &mut TestAppContext) -> (Entity<Workspace>, &mut VisualTestCont
 /// Show session `id` with `blocks`, and let the Workbench follow it.
 fn show_session(workspace: &Entity<Workspace>, id: &str, blocks: Vec<Block>, cx: &mut VisualTestContext) {
     workspace.update_in(cx, |workspace, window, cx| {
-        let mut view = CodeView::new(id.into(), window, cx);
+        let mut view = crate::workspace::code_view::new_code_view(id.into(), window, cx);
         view.blocks = blocks;
         workspace.view = View::Code(view);
         workspace.sync_side(window, cx);

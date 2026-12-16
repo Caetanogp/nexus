@@ -189,26 +189,24 @@ impl App {
 
     /// The agent's approval level: `ask`, `auto-edit` or `auto`.
     pub(super) fn approvals(&self) -> &'static str {
-        match (self.always_edits, self.always_commands) {
-            (true, true) => "auto",
-            (true, false) => "auto-edit",
-            _ => "ask",
-        }
+        self.approval_level.name()
     }
 
     fn set_approvals(&mut self, level: &str) {
-        let (edits, commands, note) = match level {
-            "ask" => (false, false, "The agent asks before every edit and every command."),
+        use super::ApprovalLevel;
+
+        let (level, note) = match level {
+            "ask" => (
+                ApprovalLevel::Ask,
+                "The agent asks before edits, commands, and memory writes.",
+            ),
             "auto-edit" | "edits" => (
-                true,
-                false,
-                "Auto-edit: the agent edits files without asking, and asks before commands.",
+                ApprovalLevel::AutoEdit,
+                "Auto-edit: the agent asks before commands and memory writes. It edits files without asking.",
             ),
             "auto" => (
-                true,
-                true,
-                "Auto: the agent edits files and runs commands without asking, with your permissions. /approvals ask \
-                 brings the questions back.",
+                ApprovalLevel::Auto,
+                "Auto: the agent edits files, runs commands, and writes memory without asking. /approvals ask brings the questions back.",
             ),
             other => {
                 let error = crate::error::CliError::hint(
@@ -219,8 +217,10 @@ impl App {
                 return;
             }
         };
-        self.always_edits = edits;
-        self.always_commands = commands;
+        self.approval_level = level;
+        self.always_edits = false;
+        self.always_commands = false;
+        self.always_tools.clear();
         self.notice(note);
     }
 

@@ -4,49 +4,9 @@
 use gpui_kit::*;
 
 use super::{View, Workspace};
-use crate::side::browser::auto_preview::{self, AutoPreview, Offer, Signal};
+use crate::side::browser::auto_preview::{self, Offer};
 
-/// One session view's automatic Browser: the rules' state, the running check, and the pane as last seen.
-pub(super) struct AutoBrowser {
-    tracker: AutoPreview,
-    /// The check of the offered server; dropped (and stopped) with a newer offer or the view.
-    check: Option<(Task<()>, tokio::task::AbortHandle, Offer)>,
-}
-
-impl AutoBrowser {
-    /// `fresh`: a session this build just started, whose output before the first read counts.
-    pub fn new(fresh: bool) -> AutoBrowser {
-        AutoBrowser {
-            tracker: AutoPreview::new(fresh),
-            check: None,
-        }
-    }
-
-    fn cancel(&mut self) {
-        if let Some((_, job, _)) = self.check.take() {
-            job.abort();
-        }
-    }
-
-    /// The transcript read again: an offer to check, if it makes one. A newer offer or a new turn stops the check.
-    pub fn observe(&mut self, signals: &[Signal], last: i64) -> Option<Offer> {
-        let offer = self.tracker.observe(signals, last);
-        if self
-            .check
-            .as_ref()
-            .is_some_and(|(_, _, checked)| !self.tracker.current(checked))
-        {
-            self.cancel();
-        }
-        offer
-    }
-}
-
-impl Drop for AutoBrowser {
-    fn drop(&mut self) {
-        self.cancel();
-    }
-}
+pub(super) use nexus_desktop_code_view::auto_browser::AutoBrowser;
 
 impl Workspace {
     /// Check readiness off the UI thread. The navigation setting filters automatic selection, not background evidence.
@@ -58,16 +18,15 @@ impl Workspace {
         if view.id != thread {
             return;
         }
-        // A server's session: its dev server is the server's, checked through an SSH forward. A cloud machine's
-        // previews come from its Cloud panel only.
+        // A server's or a cloud machine's session: its dev server is the machine's, checked through an SSH forward.
         let machines = crate::machines::get();
         let server = match machines.machine_of(&thread) {
             None => None,
-            Some(machine) if machines.is_server(&machine) => {
+            Some(machine) if machines.forwards_previews(&machine) => {
                 Some(crate::side::browser::server_preview::ServerPreview::new(&machine).opener)
             }
             Some(_) => {
-                view.auto_browser.tracker.release(&offer);
+                view.auto_browser.tracker().release(&offer);
                 return;
             }
         };
@@ -92,8 +51,7 @@ impl Workspace {
             this.update(cx, |this, cx| this.preview_checked(&thread, offer, revision, ready, cx))
                 .ok();
         });
-        view.auto_browser.cancel();
-        view.auto_browser.check = Some((task, abort, checked));
+        view.auto_browser.checking(task, abort, checked);
     }
 
     /// The check of `offer` on `thread` ended. A server that answered while its offer was current is offered to the
@@ -115,7 +73,7 @@ impl Workspace {
             return;
         }
         let draft = view.is_draft();
-        let tracker = &mut view.auto_browser.tracker;
+        let tracker = view.auto_browser.tracker();
         if !ready {
             tracker.release(&offer);
             return;

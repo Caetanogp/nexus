@@ -13,6 +13,7 @@ use gpui_kit::*;
 
 use super::code_dock::menu_box;
 use super::gateway_groups::{GATEWAY_KEY, gateway_id};
+use super::gateway_project_delete as delete;
 use super::new_project::{DialogEvent, NewProjectDialog};
 use super::project_import_run::{ImportEvent, ImportSheet};
 use super::project_import_view::{
@@ -26,6 +27,7 @@ use crate::code::CodeProject;
 use crate::i18n::tr;
 use crate::model::SessionSummary;
 use crate::models::project_import::Inputs;
+use crate::models::projects_mode::ProjectsEvent;
 use crate::palette::Palette;
 use crate::project_groups::{self, Groups, Home};
 use crate::workspace::MenuTrigger as _;
@@ -57,8 +59,16 @@ pub(super) struct GroupsState {
     pub adding_in_menu: bool,
     /// The New project dialog, while open (`new_project.rs`).
     pub new_project: Option<(Entity<NewProjectDialog>, Subscription)>,
+    /// An agent's `project.create`, while New project makes it (`agent_project_create.rs`).
+    pub agent_create: Option<super::agent_project_create::AgentCreate>,
     /// The Import local projects sheet, while open (`project_import_run.rs`).
     pub import_sheet: Option<(Entity<ImportSheet>, Subscription)>,
+    /// A Gateway project's set-up dialog, while open (`project_clone_here.rs`).
+    pub clone_here: Option<super::project_clone_here::CloneHere>,
+    /// The Gateway project the next project added here goes in: the folder the set-up dialog made.
+    pub link_next_added: Option<String>,
+    /// The Gateway project delete being asked about, while its dialog is open (`gateway_project_delete.rs`).
+    pub gateway_delete: Option<super::gateway_project_delete::AskDelete>,
     /// The organization's groups didn't read, so they show empty. No save runs until a read succeeds: a save would
     /// write the empty groups over the organization's projects once the file reads again.
     unread: bool,
@@ -92,7 +102,11 @@ impl Default for GroupsState {
             adding: None,
             adding_in_menu: false,
             new_project: None,
+            agent_create: None,
             import_sheet: None,
+            clone_here: None,
+            link_next_added: None,
+            gateway_delete: None,
             unread: false,
         };
         state.ensure_default_section();
@@ -167,6 +181,12 @@ impl Workspace {
         }
     }
 
+    /// Reads the organization's groups again, after a handle rename moved them (`org_rename.rs`).
+    pub(super) fn reload_groups(&mut self, org: &str) {
+        self.groups.org = None;
+        self.load_groups(org);
+    }
+
     pub(super) fn save_groups(&mut self) {
         if let Some(notice) = self.groups.save_with(project_groups::load, project_groups::save) {
             self.notice = Some(notice.into());
@@ -193,10 +213,13 @@ impl Workspace {
     }
 
     /// A Gateway project's menu (`gateway_rows::project_actions`), with its rows' listeners.
+    /// `ids` are its folders, one per computer that has it: the trust row reads and writes them.
     pub(super) fn render_gateway_menu(
         &self,
         lead: &code::CodeProject,
+        ids: &[String],
         palette: Palette,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let id = super::gateway_groups::gateway_id(&lead.id)
@@ -204,6 +227,8 @@ impl Workspace {
             .to_string();
         let (pin_id, pinned) = (id.clone(), lead.pinned);
         let (rename_lead, name) = (lead.id.clone(), lead.name.clone());
+        let delete_id = id.clone();
+        let can_delete = self.org_scope.projects_mode.read(cx).can_delete(&id);
         let actions = super::gateway_rows::MenuActions {
             new_section: Box::new(cx.listener(|this, _: &ClickEvent, window, cx| this.new_section(None, window, cx))),
             pin: Box::new(
@@ -213,14 +238,19 @@ impl Workspace {
             rename: Box::new(cx.listener(move |this, _: &ClickEvent, window, cx| {
                 this.begin_project_rename(&rename_lead, &name, window, cx)
             })),
+            delete: Box::new(
+                cx.listener(move |this, _: &ClickEvent, _, cx| delete::GatewayDelete::ask(this, &delete_id, cx)),
+            ),
+            can_delete,
             close: Box::new(cx.listener(|this, _: &MouseDownEvent, _, cx| {
                 this.overlay.close_project_menu();
                 cx.notify();
             })),
         };
         let offline = self.projects_offline(cx);
+        let trust = self.render_project_trust(&lead.id, ids, palette, window, cx);
         let cloud = super::projects_mode::cloud_parts(self.project_link(&lead.id, cx), palette);
-        super::gateway_rows::project_actions(lead, offline, cloud, actions, palette)
+        super::gateway_rows::project_actions(lead, offline, trust, cloud, actions, palette)
     }
 
     /// Edit Gateway project `lead`'s name in its row (`gateway_rows::name`): Enter saves it, a click away or Escape keeps
@@ -531,9 +561,83 @@ impl Workspace {
                     this.open_settings(SettingsSection::Page(*page), window, cx);
                 }
             }
+            // An agent's create follows the dialog: closed, or its folder added (`agent_project_create.rs`).
+            this.agent_create_step(window, cx);
             cx.notify();
         });
         self.groups.new_project = Some((dialog, subscription));
+        cx.notify();
+    }
+
+    /// An agent's `project.create` (`agent_project_create.rs`): New project opens, filled in for it, and `reply` gets
+    /// the answer once the project is made.
+    pub(crate) fn agent_create_project(
+        &mut self,
+        name: String,
+        repos: Vec<String>,
+        personal: bool,
+        reply: super::AgentReply,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let mode = self.org_scope.projects_mode.clone();
+        if let Some(error) = super::agent_project_create::refusal(
+            self.groups.new_project.is_some() || self.groups.agent_create.is_some(),
+            mode.read(cx).mode().gateway() && self.projects_offline(cx),
+            !repos.is_empty() && self.projects_gateway().is_none(),
+        ) {
+            return reply(Err(error));
+        }
+        self.open_new_project(window, cx);
+        let Some(dialog) = self.groups.new_project.as_ref().map(|(dialog, _)| dialog.clone()) else {
+            return reply(Err(nexus_workbench::linked::OrchError::new(
+                nexus_workbench::linked::OrchCode::Failed,
+                "The Nexus window could not open New project.",
+            )));
+        };
+        let subscriptions = vec![
+            cx.observe_in(&dialog, window, |this, _, window, cx| {
+                this.agent_create_step(window, cx)
+            }),
+            cx.observe_in(&mode, window, |this, _, window, cx| this.agent_create_step(window, cx)),
+            cx.subscribe(&mode, |this, _, event: &ProjectsEvent, cx| {
+                if let ProjectsEvent::Made(id) = event
+                    && let Some(answer) = this.groups.agent_create.as_ref().and_then(|create| create.made(id))
+                    && let Some(create) = this.groups.agent_create.take()
+                {
+                    create.answer(answer);
+                    cx.notify();
+                }
+            }),
+        ];
+        let create = super::agent_project_create::AgentCreate::new(
+            &dialog,
+            name,
+            repos,
+            personal,
+            reply,
+            subscriptions,
+            window,
+            cx,
+        );
+        self.groups.agent_create = Some(create);
+        self.agent_create_step(window, cx);
+    }
+
+    /// Move an agent's create on (`AgentCreate::step`), and answer it once it is over.
+    pub(super) fn agent_create_step(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let open = self.groups.new_project.is_some();
+        let Some(answer) = self
+            .groups
+            .agent_create
+            .as_mut()
+            .and_then(|create| create.step(open, window, cx))
+        else {
+            return;
+        };
+        if let Some(create) = self.groups.agent_create.take() {
+            create.answer(answer);
+        }
         cx.notify();
     }
 
@@ -570,7 +674,7 @@ impl Workspace {
         self.groups.new_project = None;
     }
 
-    /// Show a made project: its group unfolds, is the one picked, and the list scrolls to it (`sidebar_reveal.rs`).
+    /// Show a made project: its group unfolds, is the one picked, and the list scrolls to it (sidebar crate, `reveal.rs`).
     pub(super) fn open_made_project(&mut self, id: &str, cx: &mut Context<Self>) {
         let lead = format!("{GATEWAY_KEY}{id}");
         self.org_scope
@@ -912,7 +1016,7 @@ impl Workspace {
                     .w(px(action_width))
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()),
             )
-            // A project just made scrolls the list to its head (`sidebar_reveal.rs`).
+            // A project just made scrolls the list to its head (sidebar crate, `reveal.rs`).
             .children(sb.reveal.marker(|key| key == project.id, &sb.filter.scroll))
             .child(glyph(
                 if folded { Lucide::Folder } else { Lucide::FolderOpen },

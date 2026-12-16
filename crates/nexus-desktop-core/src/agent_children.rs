@@ -9,6 +9,13 @@
 //! Steering (`ASSISTANT.md`, "Steering and take-over"): a child's open permission prompt or question is relayed to its
 //! card, and the person answers it there. Nexus never answers one itself. A child the person took over relays
 //! nothing: Gateway sends no prompt for it, and the card offers Hand back instead of Take over.
+//!
+//! Stop ([`Stops`]): after the person presses Stop, the card says "Stopping…" until Gateway lists the session as no
+//! longer working or waiting. Gateway may first wake a sleeping machine to stop its agent. A stop that Gateway does not
+//! confirm within [`STOP_CONFIRM`] says so, and the card offers Stop again: it never says "Stopping…" for ever.
+
+use std::collections::HashMap;
+use std::time::{Duration, Instant};
 
 use nexus_client::agent_routes;
 use serde_json::Value;
@@ -253,6 +260,105 @@ pub fn children_of(body: &Value) -> Option<Vec<Child>> {
 /// `POST /v1/sessions/{id}/stop`, for a valid id.
 pub fn stop_path(id: &str) -> Option<String> {
     valid_id(id).then(|| agent_routes::session_stop(id))
+}
+
+/// How long a card says "Stopping…" before it says that Gateway has not confirmed the stop. A stop can first wake the
+/// session's sleeping machine, so it can take a minute.
+pub const STOP_CONFIRM: Duration = Duration::from_secs(120);
+
+/// A Stop the person pressed, while Gateway still lists the session as working or waiting.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StopMark {
+    /// The stop is on its way, or Gateway took it and has not ended the session yet. The card says "Stopping…".
+    Stopping { since: Instant },
+    /// Gateway did not end the session within [`STOP_CONFIRM`]. The card says so and offers Stop again.
+    Unconfirmed,
+}
+
+/// The stops the person pressed on a conversation's cards, by session id.
+///
+/// The states of one session: no mark, [`StopMark::Stopping`] and [`StopMark::Unconfirmed`].
+/// - Stop pressed: no mark or `Unconfirmed` goes to `Stopping`. A second press while `Stopping` sends nothing.
+/// - The stop call failed: `Stopping` goes to no mark, and the strip says that it did not go through.
+/// - A list in which the session is not open, or is missing: any mark goes away. The card shows Gateway's state.
+/// - A list at or after [`STOP_CONFIRM`] in which the session is still open: `Stopping` goes to `Unconfirmed`.
+/// - The press's own deadline passed ([`Stops::expired`]) with the session still marked: `Stopping` goes to
+///   `Unconfirmed`.
+#[derive(Debug, Clone, Default)]
+pub struct Stops(HashMap<String, StopMark>);
+
+impl Stops {
+    /// The person pressed Stop on `id` at `now`. False when a stop of it is already on its way: send nothing then.
+    pub fn press(&mut self, id: &str, now: Instant) -> bool {
+        if matches!(self.0.get(id), Some(StopMark::Stopping { .. })) {
+            return false;
+        }
+        self.0.insert(id.to_string(), StopMark::Stopping { since: now });
+        true
+    }
+
+    /// The stop call for `id` failed: the card shows Gateway's last state again.
+    pub fn failed(&mut self, id: &str) {
+        self.0.remove(id);
+    }
+
+    /// Gateway's list as the cards show it at `now`: the last list read, also after a failed read.
+    pub fn read(&mut self, list: &[Child], now: Instant) {
+        self.read_with(now, |id| list.iter().any(|child| child.id == id && child.open()));
+    }
+
+    /// Any list of sessions at `now`, by whether each session is `open`: still working or waiting. A Code session's
+    /// list reads it as running. A session missing from the list is not open.
+    pub fn read_with(&mut self, now: Instant, open: impl Fn(&str) -> bool) {
+        self.0.retain(|id, mark| {
+            if !open(id) {
+                return false;
+            }
+            if let StopMark::Stopping { since } = *mark
+                && now.saturating_duration_since(since) >= STOP_CONFIRM
+            {
+                *mark = StopMark::Unconfirmed;
+            }
+            true
+        });
+    }
+
+    /// The deadline of the stop of `id` pressed at `since` passed with no list that ended the session: that stop is
+    /// not confirmed. A later press keeps its own deadline. For a surface whose list may not come again in time.
+    pub fn expired(&mut self, id: &str, since: Instant) {
+        if let Some(mark) = self.0.get_mut(id)
+            && *mark == (StopMark::Stopping { since })
+        {
+            *mark = StopMark::Unconfirmed;
+        }
+    }
+
+    pub fn mark(&self, id: &str) -> Option<StopMark> {
+        self.0.get(id).copied()
+    }
+
+    /// Whether a stop of `id` is on its way: its card offers no other action.
+    pub fn stopping(&self, id: &str) -> bool {
+        matches!(self.mark(id), Some(StopMark::Stopping { .. }))
+    }
+}
+
+impl Child {
+    /// The card's state line with the person's stop: "Stopping…" until Gateway ends the session, then Gateway's own
+    /// state. A stop Gateway did not confirm adds "Stop not confirmed" to the state Gateway still gives.
+    pub fn state_line(&self, mark: Option<StopMark>) -> String {
+        let line = self.line();
+        let state = if line == self.word() {
+            line
+        } else {
+            format!("{} · {line}", self.word())
+        };
+        match mark {
+            Some(StopMark::Stopping { .. }) => "Stopping…".into(),
+            Some(StopMark::Unconfirmed) => format!("{state} · Stop not confirmed"),
+            None => state,
+        }
+    }
 }
 
 /// `POST /v1/sessions/{id}/messages` and its body `{ "text" }`, for a valid id and a non-blank text of at most
@@ -592,6 +698,95 @@ mod tests {
         assert_eq!(tell(ID, "  "), None);
         assert_eq!(tell(ID, &"x".repeat(MAX_TEXT_CHARS + 1)), None);
         assert_eq!(tell("cs_x", "hi"), None);
+    }
+
+    #[test]
+    fn a_stop_says_stopping_until_gateway_ends_the_session() {
+        let start = Instant::now();
+        let mut stops = Stops::default();
+        let running = child(Some(Lifecycle::Running));
+        assert!(stops.press(ID, start));
+        assert!(!stops.press(ID, start), "a second press sends nothing");
+        stops.read(std::slice::from_ref(&running), start + Duration::from_secs(5));
+        assert!(
+            stops.stopping(ID),
+            "Gateway still lists it as running: the stop is on its way"
+        );
+        assert_eq!(running.state_line(stops.mark(ID)), "Stopping…");
+        let stopped = child(Some(Lifecycle::Stopped));
+        stops.read(std::slice::from_ref(&stopped), start + Duration::from_secs(40));
+        assert_eq!(stops.mark(ID), None);
+        assert_eq!(stopped.state_line(stops.mark(ID)), "Stopped");
+    }
+
+    #[test]
+    fn any_state_that_is_not_open_confirms_the_stop_and_so_does_a_missing_session() {
+        let start = Instant::now();
+        for state in [None].into_iter().chain(Lifecycle::ALL.map(Some)) {
+            let mut stops = Stops::default();
+            stops.press(ID, start);
+            let row = child(state);
+            stops.read(std::slice::from_ref(&row), start);
+            assert_eq!(stops.mark(ID).is_some(), row.open(), "{state:?}");
+        }
+        let mut stops = Stops::default();
+        stops.press(ID, start);
+        stops.read(&[], start);
+        assert_eq!(stops.mark(ID), None, "a session the list no longer has keeps no mark");
+    }
+
+    #[test]
+    fn a_stop_gateway_never_confirms_says_so_and_offers_stop_again() {
+        let start = Instant::now();
+        let mut stops = Stops::default();
+        let running = child(Some(Lifecycle::Running));
+        stops.press(ID, start);
+        stops.read(
+            std::slice::from_ref(&running),
+            start + STOP_CONFIRM - Duration::from_secs(1),
+        );
+        assert!(stops.stopping(ID));
+        stops.read(std::slice::from_ref(&running), start + STOP_CONFIRM);
+        assert_eq!(stops.mark(ID), Some(StopMark::Unconfirmed));
+        assert!(!stops.stopping(ID), "the card offers its actions again");
+        assert_eq!(running.state_line(stops.mark(ID)), "Running · Stop not confirmed");
+        let later = start + STOP_CONFIRM + Duration::from_secs(10);
+        assert!(stops.press(ID, later), "Stop works again");
+        stops.read(std::slice::from_ref(&running), later + Duration::from_secs(5));
+        assert!(stops.stopping(ID), "a new press waits again from its own start");
+    }
+
+    #[test]
+    fn a_stop_whose_deadline_passes_with_no_new_list_is_not_confirmed() {
+        let start = Instant::now();
+        let mut stops = Stops::default();
+        stops.press(ID, start);
+        stops.expired(ID, start);
+        assert_eq!(stops.mark(ID), Some(StopMark::Unconfirmed));
+        let later = start + Duration::from_secs(1);
+        assert!(stops.press(ID, later), "Stop works again");
+        stops.expired(ID, start);
+        assert!(
+            stops.stopping(ID),
+            "the first press's deadline does not end the second press"
+        );
+        stops.read_with(later, |id| id != ID);
+        assert_eq!(stops.mark(ID), None, "a session that no longer runs keeps no mark");
+    }
+
+    #[test]
+    fn a_failed_stop_call_shows_gateways_state_again() {
+        let start = Instant::now();
+        let mut stops = Stops::default();
+        stops.press(ID, start);
+        stops.failed(ID);
+        assert_eq!(stops.mark(ID), None);
+        let failed = Child {
+            error: Some("The machine failed.".into()),
+            ..child(Some(Lifecycle::NeedsYou))
+        };
+        assert_eq!(failed.state_line(None), "Needs you");
+        assert!(stops.press(ID, start), "Stop works again at once");
     }
 
     #[test]

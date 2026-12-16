@@ -19,7 +19,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, UNIX_EPOCH};
 
 use futures::future::BoxFuture;
-use nexus_client::{Client, Error};
+use nexus_client::Error;
 use serde::Deserialize;
 use serde_json::json;
 use tokio::io::AsyncReadExt as _;
@@ -175,6 +175,11 @@ fn failure(error: &Error) -> Failure {
 pub trait Remote: Send + Sync {
     /// Sends one file of the folder.
     fn send<'a>(&'a self, root: &'a Path, path: &'a str, size: u64) -> BoxFuture<'a, Result<(), Failure>>;
+    /// Whether the credentials file holds another token than the one this remote last used. A remote that follows no
+    /// file answers false, so a refusal waits the whole recheck.
+    fn token_changed(&self) -> bool {
+        false
+    }
 }
 
 /// Gateway's answer: where to `PUT` the file, and the headers to send with it.
@@ -185,9 +190,9 @@ struct Link {
     headers: HashMap<String, String>,
 }
 
-/// Gateway, with the machine's own token.
+/// Gateway, with the machine's own token, read again for each upload ([`crate::gateway::TokenClient`]).
 struct Gateway {
-    client: Client,
+    client: crate::gateway::TokenClient,
     machine_id: String,
     secrets: UploadSecrets,
 }
@@ -235,8 +240,14 @@ fn file_error(error: std::io::Error) -> Failure {
 }
 
 impl Remote for Gateway {
+    fn token_changed(&self) -> bool {
+        self.client.token_changed()
+    }
+
     fn send<'a>(&'a self, root: &'a Path, path: &'a str, size: u64) -> BoxFuture<'a, Result<(), Failure>> {
         Box::pin(async move {
+            // Before the redaction snapshots: a fresh token joins them, and must not change them mid-upload.
+            let client = self.client.client();
             let file = tokio::fs::File::open(root.join(path)).await.map_err(file_error)?;
             let redactor = self
                 .secrets
@@ -263,8 +274,7 @@ impl Remote for Gateway {
                 return Err(Failure::Retry("Known secret values changed before upload.".into()));
             }
             // Inline, so scripts/api-requirement.mjs reads the operation.
-            let answer = self
-                .client
+            let answer = client
                 .post(
                     &format!("/v1/cloud/machines/{}/files", self.machine_id),
                     json!({ "path": upload_path.as_deref().unwrap_or(path), "size": size, "contentType": mime }),
@@ -282,7 +292,7 @@ impl Remote for Gateway {
             ) {
                 return Err(Failure::Retry("Known secret values changed before upload.".into()));
             }
-            let mut request = self.client.http().put(&link.url).header("content-length", size);
+            let mut request = client.http().put(&link.url).header("content-length", size);
             for (name, value) in &link.headers {
                 request = request.header(name.as_str(), value.as_str());
             }
@@ -376,21 +386,21 @@ pub(crate) async fn begin(cloud: PathBuf, credentials: PathBuf, record: PathBuf,
         }
         tokio::time::sleep(LOOK).await;
     };
-    let Some(credentials) = Credentials::load(&credentials) else {
+    let Some(saved) = Credentials::load(&credentials) else {
         eprintln!("{NO_KEY}");
         return;
     };
-    secrets.values.remember([credentials.token.as_str()]);
+    secrets.values.remember([saved.token.as_str()]);
     let _ = std::fs::create_dir_all(&root);
     let gateway = file
         .gateway_url
         .filter(|url| !url.trim().is_empty())
-        .unwrap_or_else(|| credentials.gateway.clone());
-    let client = Client::new(crate::gateway::client_options(
-        &gateway,
-        Some(credentials.token.clone()),
-    ));
-    let mut copier = Copier::new(
+        .unwrap_or_else(|| saved.gateway.clone());
+    // A wake rewrites the credentials file with a fresh token: each upload reads it, so the task follows the wake.
+    let client = crate::gateway::TokenClient::new(&gateway, Some(saved.token))
+        .following(credentials)
+        .remembering(secrets.values.clone());
+    let copier = Copier::new(
         root,
         record,
         Gateway {
@@ -399,28 +409,38 @@ pub(crate) async fn begin(cloud: PathBuf, credentials: PathBuf, record: PathBuf,
             secrets,
         },
     );
+    run(copier).await;
+}
+
+/// Runs until the host stops (the caller aborts it): each listing, then the wait its outcome names.
+async fn run<R: Remote>(mut copier: Copier<R>) {
     let mut backoff = FIRST_BACKOFF;
     loop {
-        let pause = match copier.round().await {
+        let (pause, refused) = match copier.round().await {
             Ok(_) => {
                 backoff = FIRST_BACKOFF;
-                TICK
+                (TICK, false)
             }
             Err(Failure::Off) => {
                 eprintln!("{OFF}");
-                RECHECK
+                (RECHECK, false)
             }
             Err(Failure::Refused) => {
                 eprintln!("{REFUSED}");
-                RECHECK
+                (RECHECK, true)
             }
             Err(Failure::Retry(_)) => {
                 let now = backoff;
                 backoff = (now * 2).min(MOST_BACKOFF);
-                now
+                (now, false)
             }
         };
-        tokio::time::sleep(pause).await;
+        if refused {
+            // A wake writes a fresh token and revokes the old: the long recheck ends at once, with a fresh token.
+            crate::gateway::refused_wait(pause, || copier.remote.token_changed()).await;
+        } else {
+            tokio::time::sleep(pause).await;
+        }
     }
 }
 
@@ -505,7 +525,7 @@ mod tests {
         })
         .await;
         let remote = Gateway {
-            client: Client::new(crate::gateway::client_options(&url, None)),
+            client: crate::gateway::TokenClient::new(&url, None),
             machine_id: "cm_1".into(),
             secrets: secrets.clone(),
         };
@@ -532,6 +552,133 @@ mod tests {
         assert_eq!(
             std::fs::read_to_string(dir.path().join(&path)).expect("local file"),
             contents
+        );
+    }
+
+    /// A cloud wake rewrites the credentials file with a fresh token, and the outputs task lives on: each upload
+    /// reads the file, so the next one asks Gateway with the fresh token, and that token joins the redaction set.
+    #[tokio::test]
+    async fn an_upload_follows_the_token_the_credentials_file_holds() {
+        const OLD: &str = "nx_old_machine_token";
+        const FRESH: &str = "nx_fresh_machine_token";
+        let dir = tempfile::tempdir().expect("outputs folder");
+        let path = "report.txt";
+        std::fs::write(dir.path().join(path), b"report").expect("write");
+        let secrets = UploadSecrets::for_test(dir.path());
+        let key = dir.path().join(nexus_credentials::machine_key::CREDENTIALS_FILE);
+        let (url, heads) = crate::test_http::gateway_heads(4, |route, url| {
+            if route.starts_with("POST ") {
+                json!({ "url": format!("{url}/signed-upload") })
+            } else {
+                json!({})
+            }
+        })
+        .await;
+        let saved = |token: &str| Credentials {
+            gateway: "https://gateway.invalid".into(),
+            token: token.into(),
+            org: Some("acme".into()),
+            label: "box".into(),
+        };
+        saved(OLD).save(&key).expect("credentials");
+        let remote = Gateway {
+            client: crate::gateway::TokenClient::new(&url, Some(OLD.into()))
+                .following(key.clone())
+                .remembering(secrets.values.clone()),
+            machine_id: "cm_1".into(),
+            secrets: secrets.clone(),
+        };
+        remote.send(dir.path(), path, 6).await.expect("first upload");
+        saved(FRESH).save(&key).expect("credentials");
+        remote.send(dir.path(), path, 6).await.expect("second upload");
+
+        let auths: Vec<String> = heads
+            .await
+            .expect("Gateway received the requests")
+            .into_iter()
+            .map(|(head, _)| crate::test_http::authorization(&head))
+            .collect();
+        // The signed storage link takes its own headers, not the machine's token.
+        assert_eq!(
+            auths,
+            [
+                format!("Bearer {OLD}"),
+                String::new(),
+                format!("Bearer {FRESH}"),
+                String::new()
+            ]
+        );
+        assert!(secrets.values.hides(FRESH), "the fresh token is redacted");
+    }
+
+    /// A refusal waits the long recheck only while the token stays the same: a wake writes a fresh one, and the next
+    /// upload carries it at once.
+    #[tokio::test]
+    async fn a_refused_upload_retries_at_once_when_a_fresh_token_is_written() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        const OLD: &str = "nx_old_machine_token";
+        const FRESH: &str = "nx_fresh_machine_token";
+        let dir = tempfile::tempdir().expect("outputs folder");
+        let root = dir.path().join("outputs");
+        std::fs::create_dir_all(&root).expect("outputs dir");
+        std::fs::write(root.join("report.txt"), b"report").expect("write");
+        let key = dir.path().join(nexus_credentials::machine_key::CREDENTIALS_FILE);
+        let saved = Credentials {
+            gateway: "https://gateway.invalid".into(),
+            token: OLD.into(),
+            org: Some("acme".into()),
+            label: "box".into(),
+        };
+        saved.save(&key).expect("credentials");
+        let secrets = UploadSecrets::for_test(dir.path());
+        let calls = Arc::new(AtomicUsize::new(0));
+        let answered = calls.clone();
+        let rewrite = key.clone();
+        let (url, heads) = crate::test_http::gateway_replies_heads(3, move |route, url| {
+            if !route.starts_with("POST ") {
+                return (200, json!({}));
+            }
+            if answered.fetch_add(1, Ordering::SeqCst) == 0 {
+                let fresh = Credentials {
+                    token: FRESH.into(),
+                    ..saved.clone()
+                };
+                fresh.save(&rewrite).expect("fresh credentials");
+                (
+                    403,
+                    json!({ "error": { "message": "refused", "code": "unauthorized" } }),
+                )
+            } else {
+                (200, json!({ "url": format!("{url}/signed-upload") }))
+            }
+        })
+        .await;
+        let remote = Gateway {
+            client: crate::gateway::TokenClient::new(&url, Some(OLD.into()))
+                .following(key)
+                .remembering(secrets.values.clone()),
+            machine_id: "cm_1".into(),
+            secrets,
+        };
+        let mut copier = Copier::new(root.clone(), dir.path().join("outputs.json"), remote);
+        // As if the folder had been listed once already: the file is ready to send on the first round.
+        copier.last = list(&root);
+        let task = tokio::spawn(run(copier));
+        let seen = tokio::time::timeout(Duration::from_secs(2), heads)
+            .await
+            .expect("a second upload within 2 s, not the 10 minute recheck")
+            .expect("Gateway received the requests");
+        task.abort();
+        let auths: Vec<String> = seen
+            .into_iter()
+            .map(|(head, _)| crate::test_http::authorization(&head))
+            .collect();
+        // The signed storage link takes its own headers, not the machine's token.
+        assert_eq!(
+            auths,
+            [format!("Bearer {OLD}"), format!("Bearer {FRESH}"), String::new()]
         );
     }
 

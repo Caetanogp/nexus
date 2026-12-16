@@ -1,0 +1,45 @@
+# Nexus Desktop's sidebar (`apps/desktop/ARCHITECTURE.md`, step 8): its view and state, which reach the window
+# through a host as the side chat's do, its rows and their rules. Every dependency at the app's versions.
+[package]
+name = "nexus-desktop-sidebar"
+description = "Nexus Desktop's sidebar: its view, its rows and their rules."
+version = "0.1.0"
+edition = "2024"
+rust-version.workspace = true
+publish = false
+license = "MIT"
+
+[features]
+# `Reveal::asked`, for the app's tests. `cfg(test)` is set only for this crate's own tests.
+test-support = []
+
+[dependencies]
+gpui-kit = { version = "=0.9.0", features = ["tree-sitter-languages"] }
+nexus-desktop-ui = { path = "../nexus-desktop-ui" }
+# A session row's state mark (`rows.rs`).
+nexus-desktop-composer = { path = "../nexus-desktop-composer" }
+# A session's state and the Code sessions and projects the rows draw.
+nexus-desktop-sessions = { path = "../nexus-desktop-sessions" }
+# A Gateway project's offline line (`gateway_rows.rs`).
+nexus-desktop-models = { path = "../nexus-desktop-models" }
+# The agent's short name in a handoff line (`session_tree.rs`).
+nexus-desktop-agents = { path = "../nexus-desktop-agents" }
+# Where unlinked sessions are kept (`paths::detached_sessions`).
+nexus-desktop-services = { path = "../nexus-desktop-services" }
+nexus-workbench = { path = "../nexus-workbench", features = ["opencode"] }
+# The person's projects and sections file (`project_groups.rs`), written whole or not at all.
+nexus-desktop-core = { path = "../nexus-desktop-core" }
+serde = { version = "1", features = ["derive"] }
+# The snooze presets' times when a drag rests on Snoozed (`drag_edge.rs`).
+chrono = { version = "=0.4.45", default-features = false, features = ["clock", "std"] }
+# A folds file that would not write (`folds.rs`).
+log = { version = "=0.4.35", features = ["std"] }
+serde_json = { version = "=1.0.157", features = ["preserve_order"] }
+
+[dev-dependencies]
+# Stand-in folders for the session tree's tests (`paths.rs`).
+nexus-desktop-services = { path = "../nexus-desktop-services", features = ["test-support"] }
+# GPUI's test platform for the session tree's drawing test.
+gpui-pre = { version = "=0.3.11", features = ["test-support"] }
+# A stand-in folder for the projects file's tests.
+tempfile = "=3.27.0"

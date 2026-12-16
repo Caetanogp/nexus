@@ -1966,8 +1966,8 @@
         },
         {
           "name": "members invite",
-          "usage": "nexus members invite <email…> [--role admin] [--dry-run] [--yes]",
-          "description": "Invite people by email; the sign-in provider sends each one (owners and admins)",
+          "usage": "nexus members invite <email…> [--role admin] [--dry-run] [--yes] [--add-seats]",
+          "description": "Invite people by email; the sign-in provider sends each one (owners and admins); --add-seats buys missing seats",
           "flags": [
             {
               "name": "--role",
@@ -1983,6 +1983,10 @@
               "description": "Confirm a change that deletes or sends more than one thing"
             },
             {
+              "name": "--add-seats",
+              "description": "Buy the seats the invitations need without asking (owners and billing managers)"
+            },
+            {
               "name": "--pending",
               "description": "Everyone added to a team by email who has not joined yet"
             }
@@ -1990,7 +1994,7 @@
           "examples": [],
           "variants": [
             {
-              "usage": "nexus members invite --pending [--dry-run] [--yes]",
+              "usage": "nexus members invite --pending [--dry-run] [--yes] [--add-seats]",
               "description": "Invite everyone in a team by email who has not joined yet"
             }
           ]
@@ -3038,6 +3042,32 @@
       ]
     },
     {
+      "name": "publish",
+      "usage": "nexus publish <path> [--public] [--slug <slug>] [--title <title>]",
+      "description": "Publish skills and rules to the Nexus catalog from any folder, as one setup: a SKILL.md, a skill folder, or a folder of skill folders (also skills/, .claude/skills/, .agents/skills/ and .cursor/skills/), with its CLAUDE.md or AGENTS.md as rules. Each skill is saved to your skills first. Unlisted unless --public; publishing again updates it. Anything that looks like a secret is refused. Prints the link and the lines that install it in Claude Code, Codex and Cursor",
+      "examples": [
+        "nexus publish ./release-notes",
+        "nexus publish ~/.claude/skills/release-notes --public",
+        "nexus publish . --slug my-setup --title \"My setup\""
+      ],
+      "flags": [
+        {
+          "name": "--public",
+          "description": "List it on your profile and in the catalog (default: unlisted, so only the link opens it)"
+        },
+        {
+          "name": "--slug",
+          "value": "<slug>",
+          "description": "The setup's name in its link (default: the skill's name, or the folder's)"
+        },
+        {
+          "name": "--title",
+          "value": "<title>",
+          "description": "The title its page shows (default: the slug)"
+        }
+      ]
+    },
+    {
       "name": "routines",
       "usage": "nexus routines <command> [options]",
       "description": "Routines: work Nexus does for you without being asked, such as a morning brief on a schedule. A routine runs as you only, reads and notifies only, and reports to your Slack direct messages. You manage your own; your organization's owners and admins may read, pause and delete them",
@@ -3130,6 +3160,69 @@
           "usage": "nexus routines delete <id>",
           "description": "Delete a routine and its schedule",
           "flags": [],
+          "examples": []
+        }
+      ]
+    },
+    {
+      "name": "instructions",
+      "usage": "nexus instructions <command> [options]",
+      "description": "Instructions: yours, and a project's, that Nexus gives every cloud agent session it starts for you. Yours go into the agent's own instructions file; a project's into CLAUDE.md and AGENTS.md beside its repositories",
+      "flags": [],
+      "examples": [
+        "nexus instructions show",
+        "nexus instructions set --file ~/my-instructions.md",
+        "nexus instructions set --project prj_… --text 'Run the tests before you push.'",
+        "nexus instructions clear"
+      ],
+      "subcommands": [
+        {
+          "name": "instructions show",
+          "usage": "nexus instructions show [--project <id>]",
+          "description": "Your instructions, or a project's, as new agent sessions get them",
+          "flags": [
+            {
+              "name": "--project",
+              "value": "<id>",
+              "description": ""
+            }
+          ],
+          "examples": []
+        },
+        {
+          "name": "instructions set",
+          "usage": "nexus instructions set [--project <id>] (--file <path> | --text <text> | -)",
+          "description": "Save your instructions, or a project's (project admins); - reads standard input. At most 64 KiB",
+          "flags": [
+            {
+              "name": "--project",
+              "value": "<id>",
+              "description": ""
+            },
+            {
+              "name": "--file",
+              "value": "<path>",
+              "description": ""
+            },
+            {
+              "name": "--text",
+              "value": "<text>",
+              "description": ""
+            }
+          ],
+          "examples": []
+        },
+        {
+          "name": "instructions clear",
+          "usage": "nexus instructions clear [--project <id>]",
+          "description": "Remove your instructions, or a project's",
+          "flags": [
+            {
+              "name": "--project",
+              "value": "<id>",
+              "description": ""
+            }
+          ],
           "examples": []
         }
       ]
@@ -3718,6 +3811,26 @@
       ]
     },
     {
+      "name": "usage",
+      "usage": "nexus usage [agent] [--model M] [--json]",
+      "description": "Show quota for local agent subscriptions without a Nexus sign-in. Antigravity needs a launcher that runs without PATH lookup.",
+      "examples": [
+        "nexus usage",
+        "nexus usage agy --model 'Gemini 4 Neon' --json"
+      ],
+      "flags": [
+        {
+          "name": "--model",
+          "value": "<M>",
+          "description": "Show quota for this model"
+        },
+        {
+          "name": "--json",
+          "description": "Print only JSON on stdout"
+        }
+      ]
+    },
+    {
       "name": "memory",
       "usage": "nexus memory [status|enable|disable|list|add|edit|forget|move|copy|sharing|import|export]",
       "description": "Manage the local shared memory that coding agents use across sessions, worktrees and projects",
@@ -4103,6 +4216,49 @@
               "name": "--name",
               "value": "<N>",
               "description": "The name the app shows for this client (default: nexus CLI)"
+            }
+          ],
+          "examples": []
+        }
+      ],
+      "flags": [
+        {
+          "name": "--json",
+          "description": "Print only JSON on stdout"
+        }
+      ]
+    },
+    {
+      "name": "app",
+      "usage": "nexus app [find|do] [--json]",
+      "description": "Find and run the Nexus app's actions from a script, as agents in Nexus do: archive, pin, rename or snooze sessions, pin or fold projects, open or change settings. Through Outside access, like nexus sessions: find needs read access, do needs act unless the action only reads. A change shows an Undo notice in the app that names the nexus CLI.",
+      "examples": [
+        "nexus app find archive",
+        "nexus app do session.archive '{\"session_ids\": [\"t_1\"]}'",
+        "nexus app do side_pane.toggle",
+        "nexus app do app.undo '{\"token\": \"u_…\"}'"
+      ],
+      "subcommands": [
+        {
+          "name": "app find",
+          "usage": "nexus app find [<query>] [--json]",
+          "description": "The app actions that match the query, all for none: id, tier (read, reversible or confirm) and what it does",
+          "flags": [
+            {
+              "name": "--json",
+              "description": "Print only JSON on stdout"
+            }
+          ],
+          "examples": []
+        },
+        {
+          "name": "app do",
+          "usage": "nexus app do <id> [<json-args>] [--json]",
+          "description": "Run an action with its arguments, a JSON object (- reads stdin). A change shows an Undo notice in Nexus and prints its undo token; an action of tier confirm asks the person first, so do it in Nexus",
+          "flags": [
+            {
+              "name": "--json",
+              "description": "Print only JSON on stdout"
             }
           ],
           "examples": []

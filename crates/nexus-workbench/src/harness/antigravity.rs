@@ -17,7 +17,9 @@ use super::{
     LEGACY_TASK_CONTROL_HINTS, LinkedPolicy, McpDelivery, McpStatus, ModeSettings, PlanDepth, PlanFuture, PlanProbe,
     PlanSeen, RevertCursor, RunFacts, SessionFeatures, TaskControlHints, effort_under,
 };
-use crate::acp::{AppHttp, AutoMode, Driver, ModeMapping, Profile, ThinkingLevels};
+use crate::acp::{
+    AppHttp, AutoMode, Driver, McpTool, ModeMapping, Profile, ProfileKind, ThinkingLevels, mcp_name_segment,
+};
 use crate::driver::{Protocol, Start};
 use crate::event::{AgentCapabilities, Effort, PermissionMode, Via};
 use crate::mcp_servers::{AppServers, McpServer, Values};
@@ -58,7 +60,7 @@ static APP_HTTP: AppHttp = AppHttp {
         if spawn.args.iter().any(|arg| arg == SANDBOX_FLAG) {
             AppToolAccess::ReportOnly
         } else {
-            AppToolAccess::SubsessionsOnly
+            AppToolAccess::NoTerminal
         }
     },
     shell: "run_command",
@@ -218,15 +220,22 @@ fn instructions(servers: &AppServers) -> String {
 }
 
 pub(crate) const ACP_PROFILE: Profile = Profile {
+    steering: crate::acp::Steering::None,
     name: Cow::Borrowed("Antigravity"),
     sign_in: Some(Cow::Borrowed(SIGN_IN)),
     subscription_auth: None,
-    #[cfg(feature = "grok")]
-    plan_usage: None,
     sign_in_help: Cow::Borrowed("Run `agy` in a terminal and sign in with Google"),
     gateway_provider: None,
     app_http: Some(&APP_HTTP),
-    meta: |_, _, tools| json!({ "antigravity": { "systemPrompt": { "append": instructions(tools) } } }),
+    kind: ProfileKind::BuiltIn {
+        #[cfg(feature = "grok")]
+        plan_usage: None,
+        meta: |_, _, tools, memory| {
+            let mut text = instructions(tools);
+            crate::startup_memory::append(&mut text, memory);
+            json!({ "antigravity": { "systemPrompt": { "append": text } } })
+        },
+    },
     modes: Some(ModeMapping {
         native: |mode| Some(mode_id(mode)),
         observed: |id| Some(mode_of(id)),
@@ -253,6 +262,7 @@ pub(crate) const ACP_PROFILE: Profile = Profile {
     tool_presentation: None,
     mcp_tool_name: Some(mcp_tool_name),
     mcp_tool_output: None,
+    tool_session_failure: None,
     wait_for_tool_kind: false,
 };
 
@@ -316,20 +326,51 @@ pub(crate) fn acp_mode_id(mode: PermissionMode, auto_offered: Option<bool>) -> &
     }
 }
 
-/// agy 1.5.15 joins the server and tool with single underscores. Prefer the longest matching server name so
-/// `nexus_browser` wins over `nexus`. None for any other tool, including servers the agent configured itself.
-fn mcp_tool_name<'a>(update: &'a Value, servers: &[String]) -> Option<crate::acp::McpTool<'a>> {
+/// agy 1.5.29 wraps MCP calls in `rawInput`. Legacy names need a passed server to resolve their underscores.
+fn mcp_tool_name<'a>(update: &'a Value, servers: &[String]) -> Option<McpTool<'a>> {
     let name = update.get("name")?.as_str()?;
+    if name == "call_mcp_tool" {
+        let raw = &update["rawInput"];
+        return Some(wrapped_mcp_tool(raw, servers).unwrap_or_else(|| McpTool {
+            name: name.into(),
+            input: Some(Cow::Borrowed(raw)),
+        }));
+    }
     let rest = name.strip_prefix("mcp_")?;
-    servers
+    let (server, tool) = servers
         .iter()
         .filter_map(|server| Some((server, rest.strip_prefix(server.as_str())?.strip_prefix('_')?)))
         .filter(|(_, tool)| !tool.is_empty())
-        .max_by_key(|(server, _)| server.len())
-        .map(|(server, tool)| crate::acp::McpTool {
-            name: format!("mcp__{server}__{tool}"),
-            input: None,
-        })
+        .max_by_key(|(server, _)| server.len())?;
+    Some(McpTool {
+        name: format!("mcp__{server}__{tool}"),
+        input: None,
+    })
+}
+
+fn wrapped_mcp_tool<'a>(raw: &'a Value, servers: &[String]) -> Option<McpTool<'a>> {
+    let server = raw["ServerName"].as_str()?;
+    let tool = raw["ToolName"].as_str()?;
+    if !mcp_name_segment(server)
+        || !mcp_name_segment(tool)
+        || server.starts_with('_')
+        || server.ends_with('_')
+        || tool.starts_with('_')
+    {
+        return None;
+    }
+    // App cards and routing give these names special meaning. Keep unlaunched names in the raw wrapper.
+    if matches!(
+        server,
+        crate::mcp_servers::BUILTIN | crate::mcp_servers::BROWSER | crate::orchestra::SERVER
+    ) && !servers.iter().any(|passed| passed == server)
+    {
+        return None;
+    }
+    Some(McpTool {
+        name: format!("mcp__{server}__{tool}"),
+        input: Some(Cow::Borrowed(raw.get("Arguments").unwrap_or(raw))),
+    })
 }
 
 impl Harness for Antigravity {
@@ -365,7 +406,7 @@ impl Harness for Antigravity {
             cursor_starts_turn: false,
             local_only: true,
             deny_reason_as_message: true,
-            steers_mid_turn: false,
+            steers_mid_turn: ACP_PROFILE.steering.supports_steering(),
         }
     }
 
@@ -421,10 +462,8 @@ impl Harness for Antigravity {
         false
     }
 
-    /// agy runs on the person's Google plan with no Gateway route, so its sessions stay on this computer, as the CLI
-    /// keeps no log of them.
     fn syncs(&self) -> bool {
-        false
+        true
     }
 
     fn mode_settings(&self, mode: PermissionMode, run: &RunFacts) -> ModeSettings {
@@ -475,13 +514,17 @@ impl Harness for Antigravity {
     fn read_plan(&self, probe: PlanProbe, depth: PlanDepth) -> Option<PlanFuture> {
         match depth {
             PlanDepth::Limits | PlanDepth::CachedOnly => Some(Box::pin(plans::antigravity(probe.program, probe.env))),
+            PlanDepth::Report => Some(Box::pin(plans::antigravity_with_tier(
+                probe.program,
+                probe.env,
+                plans::TierUpdate::Skip,
+            ))),
             PlanDepth::TierOnly => None,
         }
     }
 
-    // ACP does not pass on the tier agy reports in its authenticate response.
     fn plan_tier(&self, _name: &str) -> Option<&'static str> {
-        None
+        Some("unknown")
     }
 
     fn observed_plan(&self, _observation: &Value) -> PlanSeen {

@@ -62,6 +62,9 @@ pub enum ProjectsEvent {
     /// New project saved Gateway project `id` with nothing missing (`project_writes.rs`): the dialog closes and the
     /// group opens.
     Made(String),
+    /// The Gateway deleted project `id`, as the person asked here (`gateway_project_delete.rs`): it left the list, and
+    /// its folders here go back to "On this computer".
+    Deleted(String),
 }
 
 impl EventEmitter<ProjectsEvent> for ProjectsMode {}

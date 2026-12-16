@@ -5,7 +5,7 @@
 //! The app answers each server once, and the credential ends with the run, so a copy on disk starts nothing else.
 //! Claude Code starts each of its stdio servers through it too, with its whole environment: the launcher removes the
 //! credential variables from it first ([`crate::credential_env`]).
-//! Codex starts each plugin through it as well, with the launch credential under its own names
+//! Codex starts Settings servers and plugins through it, with the launch credential under its own names
 //! ([`crate::mcp_servers::LAUNCH_TOKEN_VAR`]). A plugin runs in its own folder (`cwd`).
 
 use std::ffi::OsString;
@@ -111,7 +111,7 @@ pub fn serve() -> Option<i32> {
         eprintln!("{ARG} {name}: {why}");
         Some(1)
     };
-    // A plugin under Codex names the launch variables; every other server finds the credential in the app's.
+    // Codex names the launch variables; every other server finds the credential in the app's.
     let socket =
         crate::mcp_bridge::socket_env(LAUNCH_ADDRESS_VAR, LAUNCH_TOKEN_VAR).or_else(crate::mcp_bridge::app_socket_env);
     let Some((address, token)) = socket else {

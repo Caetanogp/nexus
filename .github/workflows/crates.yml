@@ -3,10 +3,11 @@ name: crates
 
 on:
   pull_request:
-    paths: ["crates/**", "Cargo.toml", "apps/*/Cargo.toml", "Cargo.lock", "rust-toolchain.toml", "rustfmt.toml", "deny.toml", ".cargo/**", "build/**", ".github/workflows/crates.yml"]
+  merge_group:
+    types: [checks_requested]
   push:
     branches: [main]
-    paths: ["crates/**", "Cargo.toml", "apps/*/Cargo.toml", "Cargo.lock", "rust-toolchain.toml", "rustfmt.toml", "deny.toml", ".cargo/**", "build/**", ".github/workflows/crates.yml"]
+    paths: ["crates/**", "Cargo.toml", "apps/*/Cargo.toml", "Cargo.lock", "rust-toolchain.toml", "rustfmt.toml", "deny.toml", ".cargo/**", "build/**", ".github/workflows/crates.yml", ".github/scripts/ci_changed.py"]
 
 permissions:
   contents: read
@@ -18,6 +19,9 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
+  # The paths whose change runs this workflow, the same as push's `paths:` above. Read by the changes job.
+  CI_PATHS: >-
+    crates/** Cargo.toml apps/*/Cargo.toml Cargo.lock rust-toolchain.toml rustfmt.toml deny.toml .cargo/** build/** .github/workflows/crates.yml .github/scripts/ci_changed.py
   CARGO_TERM_COLOR: always
   # No debuginfo: with it, the test binaries filled the runner's disk and the linker died with SIGBUS (signal 7).
   CARGO_PROFILE_DEV_DEBUG: 0
@@ -25,11 +29,35 @@ env:
   CRATES: --workspace --exclude nexus-desktop-gpui --exclude nexus-cli
 
 jobs:
+  # Whether this change touches CI_PATHS. The required checks must report on every pull request and merge group, so
+  # those events have no `paths:` filter: this job decides, and a skipped job counts as passed. A push to main keeps
+  # its `paths:` filter and always runs. A failed changes job runs the checks (outputs.run is then empty).
+  changes:
+    runs-on: ${{ (github.event_name == 'push' || github.event_name == 'merge_group' || (contains(fromJSON(vars.NEXUS_DEV_LOGINS || '[]'), github.event.pull_request.user.login) && contains(fromJSON(vars.NEXUS_DEV_LOGINS || '[]'), github.triggering_actor))) && vars.RUNNER_OPEN_L || 'ubuntu-latest' }}
+    timeout-minutes: 5
+    outputs:
+      run: ${{ steps.paths.outputs.run }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          # A pull request's merge commit and its first parent, the base branch. A merge group fetches its base.
+          fetch-depth: 2
+          persist-credentials: false
+      - id: paths
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE: ${{ github.event.merge_group.base_sha || 'HEAD^1' }}
+        run: |
+          if [[ "$EVENT" == push ]]; then echo "run=true" >> "$GITHUB_OUTPUT"; exit 0; fi
+          python3 .github/scripts/ci_changed.py "$BASE"
+
   crates:
-    # Boat (RUNNER_OPEN_L) for a push to main, or a pull request whose author and whoever started the run are both
-    # in NEXUS_DEV_LOGINS. Everything else, and either variable unset: ubuntu-latest. This picks a machine; it is not a
-    # security boundary.
-    runs-on: ${{ (github.event_name == 'push' || (contains(fromJSON(vars.NEXUS_DEV_LOGINS || '[]'), github.event.pull_request.user.login) && contains(fromJSON(vars.NEXUS_DEV_LOGINS || '[]'), github.triggering_actor))) && vars.RUNNER_OPEN_L || 'ubuntu-latest' }}
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.run != 'false' }}
+    # Boat (RUNNER_OPEN_L) for a push to main or a merge group (reviewed code, as on main), or a pull request whose
+    # author and whoever started the run are both in NEXUS_DEV_LOGINS. Everything else, and either variable unset:
+    # ubuntu-latest. This picks a machine; it is not a security boundary.
+    runs-on: ${{ (github.event_name == 'push' || github.event_name == 'merge_group' || (contains(fromJSON(vars.NEXUS_DEV_LOGINS || '[]'), github.event.pull_request.user.login) && contains(fromJSON(vars.NEXUS_DEV_LOGINS || '[]'), github.triggering_actor))) && vars.RUNNER_OPEN_L || 'ubuntu-latest' }}
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0

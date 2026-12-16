@@ -9,6 +9,12 @@ By taking part you agree to follow the [Code of Conduct](CODE_OF_CONDUCT.md).
 - Anyone may open a pull request. You do not need to be a member of Nexus or to ask first.
 - Only members of Nexus (the [nexus-xyz](https://github.com/nexus-xyz) organization on GitHub) merge them.
   A member reviews your pull request, and a member merges it once it is approved and its checks pass.
+- When the reviews and required checks pass, a member adds the pull request to the queue for `main`.
+  Select **Merge when ready** on GitHub. The queue runs the required checks on the pull request with `main`
+  and the pull requests ahead of it. If they pass, the queue squash-merges the pull request.
+  If they fail, the pull request leaves the queue.
+- The `main` ruleset lets designated maintainers and integrations bypass the queue on a pull request.
+  A bypass omits the queue's check run on the combined changes. Use the queue for normal merges.
 
 ## Before you start
 
@@ -56,9 +62,16 @@ The [contributor guide](docs/guides/contributing.md) says where code goes, how s
 
 ## Tests and checks
 
+Locally, run only the tests of the modules you changed, and clippy for the packages you changed.
+CI runs the full suites below on every pull request. Do not run them locally.
+Look at a failure outside your change only when CI reports it.
+Filter tests by module path, for example
+`cargo nextest run --locked -p nexus-desktop-gpui -E 'test(/^workspace::sidebar::/)'`
+or `cargo test --locked -p nexus-agents entry::`.
+
 CI checks each package on its own, never with `--workspace`. The desktop app turns on features of shared crates
-that the CLI leaves off, so a workspace build tests a different CLI. Run the checks for the parts you changed
-before you push. They are the commands the workflows in `.github/workflows` run.
+that the CLI leaves off, so a workspace build tests a different CLI. These are the commands the workflows in
+`.github/workflows` run.
 
 Formatting, for every change:
 
@@ -157,7 +170,7 @@ By contributing, you agree that your contribution is licensed under the [MIT lic
 4. Update the docs if behavior changes.
 5. Open a pull request and fill in the template. Say what changed, why, and how you tested it.
 6. A member of Nexus reviews it. Answer comments by pushing more commits to the same branch.
-7. When it is approved and the checks pass, a member of Nexus squash-merges it.
+7. When it is approved and the required checks pass, a member of Nexus adds it to the merge queue.
 
 ## What to expect
 
@@ -169,7 +182,8 @@ By contributing, you agree that your contribution is licensed under the [MIT lic
   request. Mentioning or emailing maintainers does not move it up the queue.
 - A maintainer may decline a change that does not fit the project, even a good one. We say why.
 
-`.greptile/`, `.review-bot/`, `AGENTS.md` and `CLAUDE.md` are maintainer tooling, for review bots and coding agents.
+`.greptile/`, `.review-bot/`, `AGENTS.md`, `AGENT.md`, `CLAUDE.md` and `.agent/` are entry points for review bots and coding agents.
+They point to the same docs people read, such as [docs/engineering/rules.md](docs/engineering/rules.md).
 
 ## Help
 

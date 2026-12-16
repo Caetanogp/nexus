@@ -39,6 +39,7 @@ impl Host for TestHost {
                     cwd: request.cwd,
                 },
                 nexus_session: Some("ns_1".into()),
+                subscription_usage: None,
                 local_run: None,
                 local_provider: None,
                 model: None,
@@ -221,7 +222,7 @@ impl Machine for SlowDiscovery {
                 #[cfg(feature = "grok")]
                 SessionAgent::Grok => Some(one_model("grok-model")),
                 SessionAgent::Claude => Some(one_model("claude-model")),
-                SessionAgent::Nexus => None,
+                SessionAgent::Nexus | SessionAgent::Acp => None,
             }
         })
     }
@@ -501,19 +502,21 @@ async fn a_sessions_files_are_read_and_searched_inside_its_folder_only() {
 async fn a_session_that_never_starts_leaves_no_attachments_folder() {
     let s = setup("files-failed");
     let project = call(&s.api, "wb_project_add", json!({ "path": s.repo })).await;
-    // Files are saved before the arguments are checked: an unknown agent fails after them.
-    let created = s
-        .api
-        .call(
-            "wb_thread_create_files",
-            json!({
-                "projectId": project["id"], "agent": "nope", "model": null, "permissionMode": "default",
-                "effort": null, "via": "nexus", "text": "Read this", "images": [], "worktree": null,
-                "files": [{ "name": "notes.txt", "data": "aGk=" }]
-            }),
-        )
-        .await;
-    assert!(created.is_err());
+    let args = json!({
+        "projectId": project["id"], "agent": "nope", "model": null, "permissionMode": "default",
+        "effort": null, "via": "nexus", "text": "Read this", "images": [], "worktree": null,
+        "files": [{ "name": "notes.txt", "data": "aGk=" }]
+    });
+    assert!(s.api.call("wb_thread_create_files", args.clone()).await.is_err());
+    let mut custom = args.clone();
+    custom["agent"] = json!("acp");
+    let mut builtin_with_profile = args;
+    builtin_with_profile["agent"] = json!("claude");
+    builtin_with_profile["profileId"] = json!(nexus_workbench::acp_profile::ProfileId::generate().to_string());
+    for request in [custom, builtin_with_profile] {
+        let refused = s.api.call("wb_thread_create_files", request).await;
+        assert_eq!(refused.err().as_deref(), Some(nexus_workbench::local_acp::LOCAL_ONLY));
+    }
     let root = s.root.join("home/.nexus/attachments");
     assert_eq!(std::fs::read_dir(&root).map(Iterator::count).unwrap_or_default(), 0);
     s.api.workbench().shutdown().await;
@@ -775,7 +778,7 @@ async fn overview_answers_as_the_code_page_reads_it() {
             "persistent": true,
             "agentSubscriptions": true,
             "executionIdentities": [],
-            "features": ["orchestration", "session-commands", "session-connection", "orchestration-controls", "session-start-choice", "project-clone", "project-dirs", "diff-sources", "project-files", "file-previews", "file-preview-pieces", "inline-media", "project-pin-archive", "side-chats", "side-chats-read-only", "move-to-worktree"],
+            "features": ["orchestration", "session-commands", "session-connection", "orchestration-controls", "session-start-choice", "project-clone", "project-dirs", "diff-sources", "project-files", "file-previews", "file-preview-pieces", "file-write", "inline-media", "project-pin-archive", "side-chats", "side-chats-read-only", "move-to-worktree"],
             // The fixture's Sandbox switch is off, and no agy has run.
             "runFacts": { "sandbox": false, "autoOffered": null },
         })
@@ -1270,7 +1273,17 @@ async fn every_shared_command_takes_the_contracts_arguments() {
             "wb_session_start_answer",
             json!({ "threadId": t, "requestId": "r", "choice": "here", "remember": false }),
         ),
+        ("wb_app_action_undo", json!({ "token": "u_gone" })),
+        (
+            "wb_app_action_answer",
+            json!({ "threadId": t, "requestId": "r", "approve": false }),
+        ),
+        ("wb_app_action", json!({ "client": "test", "id": "session.list" })),
         ("wb_project_setup_set", json!({ "projectId": p, "script": null })),
+        (
+            "wb_folder_setup_run_set",
+            json!({ "folder": "/srv/shop", "run": { "atMs": 1, "status": "done", "exitCode": 0, "log": "" } }),
+        ),
         ("wb_project_scripts", json!({ "projectId": p })),
         (
             "wb_project_scripts_set",
@@ -1321,6 +1334,10 @@ async fn every_shared_command_takes_the_contracts_arguments() {
             "wb_file_media",
             json!({ "threadId": t, "path": "shot.png", "offset": 0 }),
         ),
+        (
+            "wb_file_write",
+            json!({ "threadId": t, "path": "missing.rs", "expected": "", "text": "fn main() {}" }),
+        ),
         ("wb_file_read", json!({ "threadId": t, "path": "src/main.rs" })),
         ("wb_file_search", json!({ "threadId": t, "query": "main" })),
         (
@@ -1361,6 +1378,7 @@ async fn every_shared_command_takes_the_contracts_arguments() {
         ("wb_worktree_remove", json!({ "threadId": t })),
         ("wb_worktrees", json!({})),
         ("wb_worktree_remove_orphan", json!({ "path": "/nowhere" })),
+        ("wb_worktree_clear_output", json!({ "path": "/nowhere" })),
         (
             "wb_worktree_cleanup",
             json!({ "rules": { "merged": false, "archived": true, "idleDays": 14 } }),
@@ -1405,6 +1423,8 @@ async fn every_shared_command_takes_the_contracts_arguments() {
         ("wb_task_stop", json!({ "threadId": t, "taskId": "a1" })),
         ("wb_task_background", json!({ "threadId": t, "toolUseId": "toolu_1" })),
         ("wb_task_output", json!({ "threadId": t, "taskId": "b1" })),
+        ("wb_process_stop", json!({ "threadId": t, "pid": 1 })),
+        ("wb_idle_holds", json!({})),
         ("wb_connection", json!({ "threadId": t })),
         ("wb_compact", json!({ "threadId": t, "instructions": null })),
         ("wb_stop", json!({ "threadId": t })),
@@ -1426,6 +1446,15 @@ async fn every_shared_command_takes_the_contracts_arguments() {
             "wb_link_pull_request",
             json!({ "threadId": t, "url": "https://github.com/example/repo/pull/7" }),
         ),
+        (
+            "wb_attach_pull_requests",
+            json!({ "threadId": t, "urls": ["https://github.com/example/repo/pull/8"] }),
+        ),
+        (
+            "wb_detach_pull_requests",
+            json!({ "threadId": t, "urls": ["https://github.com/example/repo/pull/8"] }),
+        ),
+        ("wb_pushed_branches", json!({ "threadId": t })),
         (
             "wb_voice_call",
             json!({ "threadId": t, "call": { "startedAt": 1, "length": "40 s", "line": "40 s · 1 question",
@@ -1486,10 +1515,10 @@ impl nexus_workbench::cloud_setup::TokenSource for Withdrawn {
     }
 }
 
-/// Try again after `.agents/setup` failed, with its clone kept, runs on that clone without asking Gateway for a token:
+/// Try again after the setup script failed, with its clone kept, runs on that clone without asking Gateway for a token:
 /// after the grant's hour Gateway refuses one, and the setup must not go `withdrawn` and leave the app a taken folder.
 #[tokio::test]
-async fn try_again_after_a_failed_agents_setup_needs_no_token() {
+async fn try_again_after_a_failed_setup_script_needs_no_token() {
     let s = setup("cloud-setup-retry");
     let clone = s.machine.home.join("web");
     std::fs::create_dir_all(&clone).unwrap_or_else(|e| panic!("{e}"));
@@ -1501,7 +1530,7 @@ async fn try_again_after_a_failed_agents_setup_needs_no_token() {
     assert!(init, "git init");
     let file = s.root.join("host/setup.json");
     std::fs::create_dir_all(s.root.join("host")).unwrap_or_else(|e| panic!("{e}"));
-    let saved = json!({ "repo": "acme/web", "state": "failed", "path": clone, "reason": ".agents/setup failed", "cloned": true });
+    let saved = json!({ "repo": "acme/web", "state": "failed", "path": clone, "reason": "The project's setup script failed", "cloned": true });
     std::fs::write(&file, saved.to_string()).unwrap_or_else(|e| panic!("{e}"));
     let asks = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     s.api
@@ -1811,6 +1840,40 @@ async fn a_project_is_renamed_over_the_wire() {
     assert_eq!(blank, "A project needs a name.");
     let overview = call(&s.api, "wb_overview", json!({})).await;
     assert_eq!(overview["projects"][0]["name"], json!("Web app"));
+    s.api.workbench().shutdown().await;
+    let _ = std::fs::remove_dir_all(&s.root);
+}
+
+/// A folder the person adds in the app (`own`) and the empty workspace start trusted for their own settings. A folder
+/// an agent's tool adds keeps the question, and adding a folder again never undoes Don't trust.
+#[tokio::test]
+async fn the_persons_own_projects_start_trusted() {
+    let s = setup("own-trust");
+    let trusted = |project: &Value| {
+        let id = project["id"].as_str().unwrap_or_default().to_string();
+        let api = &s.api;
+        async move { call(api, "wb_project_claude_trust", json!({ "projectId": id })).await["trusted"].clone() }
+    };
+    let by_tool = call(&s.api, "wb_project_add", json!({ "path": s.repo })).await;
+    assert_eq!(trusted(&by_tool).await, Value::Null);
+
+    let mine = s.root.join("mine");
+    std::fs::create_dir_all(&mine).unwrap_or_else(|e| panic!("{e}"));
+    let own = call(&s.api, "wb_project_add", json!({ "path": mine, "own": true })).await;
+    assert_eq!(trusted(&own).await, json!(true));
+
+    let default = call(&s.api, "wb_project_default", json!({})).await;
+    assert_eq!(trusted(&default).await, json!(true));
+
+    let id = by_tool["id"].clone();
+    call(
+        &s.api,
+        "wb_project_claude_trust_set",
+        json!({ "projectId": id, "trusted": false }),
+    )
+    .await;
+    let again = call(&s.api, "wb_project_add", json!({ "path": s.repo, "own": true })).await;
+    assert_eq!(trusted(&again).await, json!(false));
     s.api.workbench().shutdown().await;
     let _ = std::fs::remove_dir_all(&s.root);
 }

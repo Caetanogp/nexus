@@ -38,7 +38,7 @@ impl Workbench {
         }
         let agent = if idle { agent_running(&state) } else { Vec::new() };
         let owed = state.owed > 0 && state.owed_since.elapsed() < OWED_GRACE;
-        list(terminals, agent, idle && (state.book.agents_running() || owed))
+        list(terminals, agent, idle && (state.agents_running() || owed))
     }
 
     /// Whether any session's shared-terminal command still runs: the computer stays awake for it.

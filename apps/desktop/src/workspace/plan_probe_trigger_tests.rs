@@ -1,6 +1,6 @@
 //! The plans are probed from the events that change what they are read for, not while drawing.
 
-use super::super::{View, Workspace, code_view::CodeView};
+use super::super::{View, Workspace};
 use gpui_kit::{Context, Entity, Task, TestAppContext, VisualTestContext, Window};
 use serde_json::json;
 use std::sync::Arc;
@@ -46,7 +46,7 @@ fn list(workspace: &mut Workspace, machine: &str) {
 
 fn open(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
     list(workspace, "server-a");
-    let view = CodeView::new(ID.into(), window, cx);
+    let view = crate::workspace::code_view::new_code_view(ID.into(), window, cx);
     workspace.set_view(View::Code(view), cx);
 }
 
@@ -75,5 +75,81 @@ fn the_working_tick_meets_a_change_no_event_probed(cx: &mut TestAppContext) {
     cx.run_until_parked();
     workspace.update(cx, |workspace, _| {
         assert_eq!(workspace.plan_probe.host(), Some("server-b"), "the tick probed");
+    });
+}
+
+#[gpui_kit::test]
+fn opening_cloud_uses_the_device_probe_without_assuming_the_local_account(cx: &mut TestAppContext) {
+    use super::super::usage_meter::PlanRead;
+    use nexus_desktop_core::settings::{MachineSetting, Settings};
+    use nexus_workbench::event::{RuntimeAccount, SessionAgent, SessionConnection};
+    use nexus_workbench::plans::PlanUsage;
+
+    let (workspace, cx) = fixture(cx);
+    workspace.update_in(cx, |workspace, window, cx| {
+        let mut settings = Settings::default();
+        settings.machines.push(MachineSetting {
+            id: "server-a".into(),
+            name: "Cloud".into(),
+            kind: "cloud".into(),
+            ssh: String::new(),
+            cloud: None,
+        });
+        workspace.machine_source.sync(&settings);
+        let mut plan = PlanUsage::signed_out(SessionAgent::Claude, None);
+        plan.signed_in = true;
+        plan.limits.push(nexus_workbench::plans::Limit {
+            label: "Session".into(),
+            used_percent: 28.,
+            resets_at: Some(crate::code::now_ms() + 3_600_000),
+            models: Vec::new(),
+        });
+        plan.email = Some("local@example.org".into());
+        workspace.plan_probe.set_reading(Some(Ok(vec![plan.clone()])));
+        list(workspace, "server-a");
+        workspace.code_list.archived[0].agent = SessionAgent::Claude;
+        let view = super::super::code_view::new_code_view(ID.into(), window, cx);
+        workspace.set_view(View::Code(view), cx);
+        assert_eq!(workspace.plan_probe.host(), None, "Cloud cannot answer wb_plans");
+        let palette = crate::palette::Palette::expected_at_launch();
+        assert!(matches!(
+            workspace.composer_plan(),
+            Some((_, PlanRead::NotReported(SessionAgent::Claude), _))
+        ));
+        // This computer saved the Claude sign-in it puts on cloud machines: the machine runs on it.
+        workspace.plan_probe.set_cloud_claude(true);
+        assert!(matches!(
+            workspace.composer_plan(),
+            Some((_, PlanRead::Read(Some(_)), _))
+        ));
+        workspace.plan_probe.forget();
+        assert!(!workspace.plan_probe.cloud_claude(), "another sign-in reads it again");
+        workspace.plan_probe.set_reading(Some(Ok(vec![plan])));
+        workspace.plan_probe.set_cloud_claude(true);
+        // A reported account still decides, whatever sign-in this computer gave.
+        for (email, expected) in [("other@example.org", false), ("LOCAL@example.org", true)] {
+            workspace.code_list.archived[0].connection = Some(Box::new(SessionConnection {
+                account: Some(RuntimeAccount {
+                    kind: "subscription".into(),
+                    email: Some(email.into()),
+                    plan: None,
+                }),
+                ..Default::default()
+            }));
+            assert_eq!(
+                matches!(workspace.composer_plan(), Some((_, PlanRead::Read(Some(_)), _))),
+                expected,
+                "{email}"
+            );
+            let gauge = workspace.usage_parts(palette).expect("Claude plan gauge");
+            assert!(!gauge.hint.contains("wb_plans"), "{}", gauge.hint);
+            if expected {
+                assert_eq!(gauge.text.as_deref(), Some("28%"));
+                assert!(gauge.hint.starts_with("5-hour limit: 28% used."), "{}", gauge.hint);
+            } else {
+                assert!(gauge.text.is_none());
+                assert!(gauge.hint.contains("can't read"), "{}", gauge.hint);
+            }
+        }
     });
 }

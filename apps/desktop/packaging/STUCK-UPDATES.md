@@ -53,8 +53,8 @@ Use the smallest step that works, in this order.
 1. Publish a build that the stuck builds read. The feed they read must carry a version that sorts above theirs.
    `RELEASE.md` says how to publish each channel. For internal, see "The retired internal feed".
 2. Post a notice (below). Builds from 0.11.4 on show it, even when their updater is stuck.
-3. Withdraw the version on Nexus's Gateway, with `PUT /v1/desktop/revocations` (`docs/openapi/gateway.json`). A
-   withdrawn build gets `426 desktop_revoked` on every Gateway call, except sign-in, sign-out and the update check. It
+3. Withdraw the version on Nexus's Gateway with `PUT /v1/desktop/revocations`.
+   A withdrawn build gets `426 desktop_revoked` on every Gateway call except sign-in, sign-out and the update check. It
    shows a card that offers the update or the download page. This blocks the app's Gateway features until the user
    updates, so use it only for a version that must not run. Only a person with a platform role on the Gateway can.
 

@@ -10,6 +10,7 @@ use super::{Workspace, glyph};
 use crate::pages::PageId;
 use crate::palette::Palette;
 use crate::setup::{Fix, SetupLine, Tone};
+use crate::workspace::overlay::OverlaySlot;
 
 /// What the GitHub section shows in place of its repositories.
 #[derive(Debug, Clone, PartialEq)]
@@ -30,6 +31,15 @@ pub(super) fn github_note(read: Option<Result<(), SharedString>>, cloud: bool) -
 }
 
 impl Workspace {
+    /// Settings › Cloud at its GitHub step: Nexus's own GitHub connection, which a project's setup check clones with.
+    /// It closes the project page and the project menu first, so Settings shows.
+    pub(super) fn open_github_connection(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.overlay.close_project_menu();
+        self.close_project_page(cx);
+        let fix = Fix::open_at(PageId::Cloud, crate::pages::CLOUD_GITHUB_ANCHOR);
+        self.run_setup_fix("project:setup-github".into(), fix, window, cx);
+    }
+
     pub(super) fn render_github_note(&self, note: GitHubNote, palette: Palette, cx: &mut Context<Self>) -> AnyElement {
         match note {
             GitHubNote::Reading => div()

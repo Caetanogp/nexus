@@ -27,9 +27,11 @@ impl NexusCloudProvider {
 
     /// Nexus's own agent, and each coding agent Gateway has a route for.
     fn runs(&self, agent: SessionAgent) -> bool {
-        agent
-            .coding()
-            .is_none_or(|coding| coding.entry().billing.gateway.is_some())
+        match agent.kind() {
+            crate::event::SessionKind::Coding(coding) => coding.entry().billing.gateway.is_some(),
+            crate::event::SessionKind::Nexus => true,
+            crate::event::SessionKind::Acp => false,
+        }
     }
 
     /// Whether this provider starts `agent` itself: a coding agent Gateway has a route for. Nexus's own agent runs on

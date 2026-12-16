@@ -1,3 +1,5 @@
+#[path = "shared_memory/acp.rs"]
+mod acp;
 mod support;
 
 use nexus_agent_memory::{Scope, Sharing, Source, Store};
@@ -185,23 +187,6 @@ async fn review_worktrees_and_store_errors_keep_memory_to_the_repository() {
             ..config
         }
     });
-    let repo = s.root.join("repo");
-    let origin = s.root.join("origin.git");
-    support::git(
-        &s.root,
-        &[
-            "clone",
-            "--bare",
-            "--quiet",
-            repo.to_str().expect("UTF-8 repository path"),
-            origin.to_str().expect("UTF-8 origin path"),
-        ],
-    );
-    support::git(&origin, &["update-ref", "refs/pull/17/head", "HEAD"]);
-    support::git(
-        &repo,
-        &["remote", "add", "origin", origin.to_str().expect("UTF-8 origin path")],
-    );
 
     let memory = Store::new(s.root.join("shared-memory"));
     memory.set_enabled(true).expect("enable fixture memory");
@@ -219,16 +204,7 @@ async fn review_worktrees_and_store_errors_keep_memory_to_the_repository() {
         .expect("lock fixture host environment")
         .insert("FAKE_PROMPT_CAPTURE".into(), capture.display().to_string());
     let mut request = new_root(&s.project, "Review this change");
-    request.worktree = Some(nexus_workbench::NewWorktree {
-        review: Some(nexus_workbench::NewReview {
-            number: 17,
-            url: "https://github.com/example/repository/pull/17".into(),
-            base: "main".into(),
-            tool_path: std::env::var("PATH").unwrap_or_default(),
-            commit: None,
-        }),
-        ..Default::default()
-    });
+    request.worktree = Some(review_worktree(&s));
     let session = root(&s, request).await;
     assert_eq!(
         session
@@ -267,4 +243,35 @@ async fn review_worktrees_and_store_errors_keep_memory_to_the_repository() {
             .memory_sharing,
         Sharing::Repository
     );
+}
+
+fn review_worktree(s: &support::Setup) -> nexus_workbench::NewWorktree {
+    let repo = s.root.join("repo");
+    let origin = s.root.join("origin.git");
+    support::git(
+        &s.root,
+        &[
+            "clone",
+            "--bare",
+            "--quiet",
+            repo.to_str().expect("UTF-8 repository path"),
+            origin.to_str().expect("UTF-8 origin path"),
+        ],
+    );
+    support::git(&origin, &["update-ref", "refs/pull/17/head", "HEAD"]);
+    support::git(
+        &repo,
+        &["remote", "add", "origin", origin.to_str().expect("UTF-8 origin path")],
+    );
+
+    nexus_workbench::NewWorktree {
+        review: Some(nexus_workbench::NewReview {
+            number: 17,
+            url: "https://github.com/example/repository/pull/17".into(),
+            base: "main".into(),
+            tool_path: std::env::var("PATH").unwrap_or_default(),
+            commit: None,
+        }),
+        ..Default::default()
+    }
 }

@@ -201,11 +201,11 @@ pub const MEMBER_COMMANDS: Rows = &[
         "People in teams by email who have not joined yet (owners and admins)",
     ),
     (
-        "invite <email…> [--role admin] [--dry-run] [--yes]",
-        "Invite people by email; the sign-in provider sends each one (owners and admins)",
+        "invite <email…> [--role admin] [--dry-run] [--yes] [--add-seats]",
+        "Invite people by email; the sign-in provider sends each one (owners and admins); --add-seats buys missing seats",
     ),
     (
-        "invite --pending [--dry-run] [--yes]",
+        "invite --pending [--dry-run] [--yes] [--add-seats]",
         "Invite everyone in a team by email who has not joined yet",
     ),
     (
@@ -776,6 +776,19 @@ pub const ROUTINE_COMMANDS: Rows = &[
     ("delete <id>", "Delete a routine and its schedule"),
 ];
 
+/// Under `nexus instructions`.
+pub const INSTRUCTION_COMMANDS: Rows = &[
+    (
+        "show [--project <id>]",
+        "Your instructions, or a project's, as new agent sessions get them",
+    ),
+    (
+        "set [--project <id>] (--file <path> | --text <text> | -)",
+        "Save your instructions, or a project's (project admins); - reads standard input. At most 64 KiB",
+    ),
+    ("clear [--project <id>]", "Remove your instructions, or a project's"),
+];
+
 pub const APP_COMMANDS: Rows = &[
     (
         "deploy [dir] [--name N] [--framework F]",
@@ -947,6 +960,10 @@ pub fn help_groups() -> Vec<HelpGroup> {
                 "Your skills: SKILL.md files in versions that never change (export, delete), and promoting them to your organization or a team (library)",
             ),
             (
+                "publish <path> [--public]",
+                "Publish skills and a CLAUDE.md or AGENTS.md from any folder as a setup on your profile, with the lines that install it in Claude Code, Codex and Cursor",
+            ),
+            (
                 "policy show|set|test|controls|pause|limit|override|clear|connectors|connector|grants|review-events|agent-writes",
                 "Model access: allow and deny lists per organization, team and agent; which connectors members may use",
             ),
@@ -1079,6 +1096,7 @@ pub fn help_groups() -> Vec<HelpGroup> {
                 "agents setup <agent>",
                 "How to run an agent through Gateway, from its recipe: the limits first, then each step",
             ),
+            ("usage [agent] [--model M]", "Show quota for local agent subscriptions"),
             ("memory <command>", "Manage local shared memory for coding agents"),
             (
                 "recordings [list|show|path|frames]",
@@ -1087,6 +1105,10 @@ pub fn help_groups() -> Vec<HelpGroup> {
             (
                 "sessions [list|show|wait|start|send|stop]",
                 "Code sessions in Nexus for desktop, from scripts and other agents (turn on Outside access in the app)",
+            ),
+            (
+                "app [find|do]",
+                "The Nexus app's actions, as agents in Nexus run them: archive, pin, rename or snooze sessions, fold projects, change settings",
             ),
             (
                 "mcp",
@@ -1319,6 +1341,10 @@ const FLAG_TEXT: &[(&str, &str)] = &[
     ),
     ("--description", "A description"),
     ("--yes", "Confirm a change that deletes or sends more than one thing"),
+    (
+        "--add-seats",
+        "Buy the seats the invitations need without asking (owners and billing managers)",
+    ),
     ("--cascade", "Also delete every team under it"),
     ("--lead", "Add the person as a lead"),
     ("--home", "Make it the person's default team"),
@@ -1519,6 +1545,7 @@ const FLAG_TEXT: &[(&str, &str)] = &[
         "spend --person",
         "With calls, --csv or --jsonl: only this person's calls (a user id)",
     ),
+    ("usage --model", "Show quota for this model"),
     (
         "spend --model",
         "With calls, --csv or --jsonl: only this model; - for calls with none",
@@ -1774,6 +1801,15 @@ const FLAG_TEXT: &[(&str, &str)] = &[
         "The design system's name (default: the folder's package.json name, else the folder's own)",
     ),
     ("design-system --default", "Make it the default for new designs too"),
+    (
+        "publish --public",
+        "List it on your profile and in the catalog (default: unlisted, so only the link opens it)",
+    ),
+    (
+        "publish --slug",
+        "The setup's name in its link (default: the skill's name, or the folder's)",
+    ),
+    ("publish --title", "The title its page shows (default: the slug)"),
     (
         "skills --update",
         "Write a new version if you already have a skill of that name, unless the file is already its latest version",
@@ -2901,6 +2937,16 @@ pub fn command_catalog(version: &str) -> Value {
                 ],
             )
         }),
+        command(lit(
+            "publish",
+            "nexus publish <path> [--public] [--slug <slug>] [--title <title>]",
+            "Publish skills and rules to the Nexus catalog from any folder, as one setup: a SKILL.md, a skill folder, or a folder of skill folders (also skills/, .claude/skills/, .agents/skills/ and .cursor/skills/), with its CLAUDE.md or AGENTS.md as rules. Each skill is saved to your skills first. Unlisted unless --public; publishing again updates it. Anything that looks like a secret is refused. Prints the link and the lines that install it in Claude Code, Codex and Cursor",
+            &[
+                "nexus publish ./release-notes",
+                "nexus publish ~/.claude/skills/release-notes --public",
+                "nexus publish . --slug my-setup --title \"My setup\"",
+            ],
+        )),
         command(Literal {
             flags: Some(vec![]),
             after: vec![("subcommands", subcommands(merge_rows("routines", ROUTINE_COMMANDS)))],
@@ -2913,6 +2959,24 @@ pub fn command_catalog(version: &str) -> Value {
                     "nexus routines list",
                     "nexus routines pause rtn_…",
                     "nexus routines resume rtn_…",
+                ],
+            )
+        }),
+        command(Literal {
+            flags: Some(vec![]),
+            after: vec![(
+                "subcommands",
+                subcommands(merge_rows("instructions", INSTRUCTION_COMMANDS)),
+            )],
+            ..lit(
+                "instructions",
+                "nexus instructions <command> [options]",
+                "Instructions: yours, and a project's, that Nexus gives every cloud agent session it starts for you. Yours go into the agent's own instructions file; a project's into CLAUDE.md and AGENTS.md beside its repositories",
+                &[
+                    "nexus instructions show",
+                    "nexus instructions set --file ~/my-instructions.md",
+                    "nexus instructions set --project prj_… --text 'Run the tests before you push.'",
+                    "nexus instructions clear",
                 ],
             )
         }),
@@ -3072,6 +3136,12 @@ pub fn command_catalog(version: &str) -> Value {
             "nexus runner help",
         ],
     )));
+    commands.push(command(lit(
+        crate::usage::COMMAND,
+        crate::usage::SYNOPSIS,
+        "Show quota for local agent subscriptions without a Nexus sign-in. Antigravity needs a launcher that runs without PATH lookup.",
+        &["nexus usage", "nexus usage agy --model 'Gemini 4 Neon' --json"],
+    )));
     commands.push(command(Literal {
         after: vec![(
             "subcommands",
@@ -3107,6 +3177,23 @@ pub fn command_catalog(version: &str) -> Value {
                 "nexus sessions show <id>",
                 "nexus sessions wait <id>",
                 "nexus sessions mcp --name \"Claude Code\"",
+            ],
+        )
+    }));
+    commands.push(command(Literal {
+        after: vec![(
+            "subcommands",
+            subcommands(merge_rows("app", crate::app_actions::APP_COMMANDS)),
+        )],
+        ..lit(
+            "app",
+            "nexus app [find|do] [--json]",
+            "Find and run the Nexus app's actions from a script, as agents in Nexus do: archive, pin, rename or snooze sessions, pin or fold projects, open or change settings. Through Outside access, like nexus sessions: find needs read access, do needs act unless the action only reads. A change shows an Undo notice in the app that names the nexus CLI.",
+            &[
+                "nexus app find archive",
+                "nexus app do session.archive '{\"session_ids\": [\"t_1\"]}'",
+                "nexus app do side_pane.toggle",
+                "nexus app do app.undo '{\"token\": \"u_…\"}'",
             ],
         )
     }));

@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-/// How many watched commands can wake one session between messages from the person.
+/// How many watched commands can wake one session between messages from the person or, for a subsession, from its parent.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(try_from = "Option<usize>", into = "Option<usize>")]
 pub struct WatchNoticeLimit(Option<usize>);

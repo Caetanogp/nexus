@@ -1,6 +1,6 @@
 //! The panel: Ask Nexus, the small chat window under the tray item or menu-bar item. A click on the item and the
 //! global shortcut open it or close it; the tray's Ask Nexus opens it. The tray's other rows go to an app window
-//! (`workspace/shell.rs`). Esc, Close or a click in another app closes it. "Open in the app window" (Ctrl+Enter,
+//! (`workspace/dispatch.rs`). Esc, Close or a click in another app closes it. "Open in the app window" (Ctrl+Enter,
 //! Cmd+Enter on macOS) moves its chat to the main window and closes it.
 //!
 //! The window is 440 by 600 points, or the larger size the person left it at, kept in `settings.json` (`panel_size`).

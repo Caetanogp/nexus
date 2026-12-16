@@ -30,6 +30,8 @@ pub mod fakes;
 pub mod gateway_voice;
 mod latency;
 mod mark;
+pub mod mic;
+pub mod mic_view;
 mod microphone;
 pub mod motion;
 pub mod pane;

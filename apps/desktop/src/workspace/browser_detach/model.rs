@@ -3,6 +3,7 @@ use super::super::{
     drafts::BrowserDraft,
     runs::{Runs, Source},
 };
+use crate::workspace::gateway_access::AccountApp;
 use crate::{
     backend::ExecutionAuthority,
     side::browser::{Browser, RetainedBrowser},

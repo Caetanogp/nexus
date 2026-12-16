@@ -25,7 +25,7 @@ Name the future edit and the extra site it must reach.
   Cite the Rust source and the mirror.
 - New behavior in a large, frequently edited file when a separate module can own it.
   Examples include [the workbench root](../../crates/nexus-workbench/src/lib.rs),
-  [the Desktop launcher](../../apps/desktop/src/code_run.rs) and
+  [the Desktop launcher](../../crates/nexus-desktop-sessions/src/code_run.rs) and
   [the workspace root](../../apps/desktop/src/workspace/mod.rs).
 
 ## Exceptions

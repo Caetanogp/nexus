@@ -2,9 +2,15 @@
 //! Rows open activity and controls inside the panel; the conversation remains visible.
 #[path = "agent_view.rs"]
 mod agent_view;
+mod context_fold;
+mod context_limit;
 mod detail;
 mod environment;
+mod fact_parts;
+pub(super) use fact_parts::{DETAILS_INSET, fold_head};
+pub(super) use sections::Section;
 mod facts;
+mod session_fold;
 
 mod crew_status;
 mod crew_waiting;
@@ -19,6 +25,7 @@ pub(super) mod model;
 mod needs_card;
 mod render;
 mod rows;
+mod sections;
 mod side_chats;
 mod subsession_controls;
 use gpui_kit::component::text::TextViewState;
@@ -43,7 +50,14 @@ pub(super) struct AgentsTool {
     events: Arc<Vec<StoredEvent>>,
     folds: Arc<std::sync::Mutex<CrewFolder>>,
     pub(super) summary: Option<ThreadSummary>,
+    compaction: context_limit::Reports,
+    /// The current model's last confirmed command result, computed with the summary off the UI thread.
+    pub(super) autocompact: Option<u64>,
     facts_open: std::collections::HashSet<&'static str>,
+    /// The sections the person folded or opened (`sections.rs`); the rest open by what they hold.
+    sections: std::collections::HashMap<sections::Section, bool>,
+    /// The mini map shows over the agents' tree: the Agents head's map button.
+    show_map: bool,
     side_chats: Vec<ThreadSummary>,
     /// When each side chat's title last changed while listed, for its row's motion (`motion::retitle`).
     side_chat_retitled: std::collections::HashMap<String, Instant>,
@@ -104,7 +118,11 @@ impl AgentsTool {
             events: Arc::new(vec![]),
             folds: Arc::new(std::sync::Mutex::new(CrewFolder::new(provider))),
             summary: None,
+            compaction: Default::default(),
+            autocompact: None,
             facts_open: Default::default(),
+            sections: Default::default(),
+            show_map: false,
             side_chats: vec![],
             side_chat_retitled: Default::default(),
             show_all_side_chats: false,
@@ -308,6 +326,7 @@ impl Workspace {
         let state = self.side.agents.as_mut().unwrap();
         state.loading = true;
         let old = state.events.clone();
+        let mut compaction = state.compaction.clone();
         let folds = state.folds.clone();
         let selected = state.selected.clone();
         let generation = state.generation;
@@ -340,6 +359,10 @@ impl Workspace {
                     store.reader().agent_tree_events(&request_id, after)?
                 };
                 let summary = summaries.iter().find(|summary| summary.id == request_id).cloned();
+                compaction.push(&new);
+                let autocompact = summary
+                    .as_ref()
+                    .and_then(|s| compaction.limit(s.agent, s.model.as_deref()));
                 let side_chats = summaries
                     .iter()
                     .filter(|s| s.side_chat && s.source_thread_id.as_deref() == Some(request_id.as_str()))
@@ -380,7 +403,7 @@ impl Workspace {
                     ),
                     None => None,
                 };
-                Ok::<_, String>((events, crew, summary, side_chats, output, asks))
+                Ok::<_, String>((events, crew, summary, side_chats, output, asks, compaction, autocompact))
             };
             read.await
         });
@@ -394,7 +417,9 @@ impl Workspace {
                 state.read_at = Some(Instant::now());
                 state.next = Instant::now() + every;
                 match result {
-                    Ok((events, crew, summary, side_chats, output, asks)) => {
+                    Ok((events, crew, summary, side_chats, output, asks, compaction, autocompact)) => {
+                        state.compaction = compaction;
+                        state.autocompact = autocompact;
                         let changed = !Arc::ptr_eq(&state.events, &events);
                         state.events = events;
                         state.linked_asks = asks;
@@ -697,12 +722,31 @@ impl Workspace {
             }
         } else if ["up", "down", "home", "end"].contains(&key) {
             let rows = model::folded_rows(crew, state.show_finished, state.cursor.as_deref(), &state.collapsed);
-            // The keys walk the rows on screen: a command folded under "N more" is skipped.
+            // The keys walk the rows on screen: a command folded under "N more" is skipped, and so is a folded
+            // section's every row.
+            let kept = |section| state.sections.get(&section).copied();
+            let agents_open = sections::is_open(
+                sections::Section::Agents,
+                sections::Holds {
+                    count: rows.agents.len(),
+                    notable: false,
+                },
+                kept(sections::Section::Agents),
+            );
+            let commands_open = sections::is_open(
+                sections::Section::Commands,
+                sections::Holds {
+                    count: rows.commands.len(),
+                    notable: rows.commands.iter().any(|node| model::port_of(node).is_some()),
+                },
+                kept(sections::Section::Commands),
+            );
             let commands = model::shown_commands(&rows.commands, state.show_all_commands, state.cursor.as_deref());
             let ids: Vec<_> = rows
                 .agents
                 .iter()
-                .chain(commands.shown.iter())
+                .filter(|_| agents_open)
+                .chain(commands.shown.iter().filter(|_| commands_open))
                 .map(|n| n.id.as_str())
                 .collect();
             let next = model::step(&ids, state.cursor.as_deref(), key);

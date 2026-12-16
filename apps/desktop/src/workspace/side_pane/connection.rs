@@ -102,7 +102,7 @@ impl Workspace {
                         self.cloud_machines
                             .iter()
                             .find(|cloud| cloud.id == machine)
-                            .map(|cloud| cloud.name.clone())
+                            .map(|cloud| cloud.label(crate::machines::Room::Compact))
                     });
                 let connected_as = machines.connected_as(&machine);
                 let host = words::execution_host(Some(words::Machine {

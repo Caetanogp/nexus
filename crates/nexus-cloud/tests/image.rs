@@ -54,7 +54,7 @@ esac"#
             "echo \"$*\" >> '{h}/.npx'\ncase \"$*\" in *' install chromium') mkdir -p \"$PLAYWRIGHT_BROWSERS_PATH/chromium-1234\" ;; esac"
         ),
     );
-    // boat's base image has ffmpeg: the image installs nothing through apt.
+    // boat's base image has ffmpeg; apt installs only the build packages (stage build).
     script(&bin.join("apt-get"), &format!("echo \"$*\" >> '{h}/.apt-get'"));
     script(&bin.join("ffmpeg"), "echo ffmpeg");
     script(&bin.join("sudo"), "[ \"$1\" = -n ] && shift; exec \"$@\"");
@@ -263,7 +263,11 @@ async fn builds_the_image_saves_it_twice_keeps_three_versions_and_deletes_every_
             .contains("PLAYWRIGHT_BROWSERS_PATH")
     );
     assert!(home.join(".nexus/cloud-image.json").is_file());
-    assert!(!home.join(".apt-get").exists(), "nothing installed through apt");
+    let apt = std::fs::read_to_string(home.join(".apt-get")).unwrap_or_default();
+    assert!(
+        apt.contains("libgtk-3-dev") && apt.contains("clang"),
+        "the build packages: {apt}"
+    );
     // The Nexus CLI, in the installer's layout and on the agents' PATH, not signed in.
     let nexus = nexus_workbench::process::command(home.join(".local/bin/nexus"))
         .arg("--version")
@@ -484,6 +488,42 @@ async fn a_boat_base_without_https_is_refused_before_the_key_is_sent() {
     assert!(!output.status.success());
     assert!(text(&output).contains("must be https"), "{}", text(&output));
     assert!(fake.calls().is_empty());
+}
+
+/// The packages an `apt-get install` command in `text` names: the words after `install` on its line and the lines it
+/// continues with a trailing `\`, without options.
+fn apt_packages(text: &str) -> Vec<String> {
+    let mut lines = text.lines().skip_while(|line| !line.contains("apt-get install"));
+    let mut command = String::new();
+    for line in lines.by_ref() {
+        let line = line.trim_end();
+        command.push_str(line.trim_end_matches('\\'));
+        command.push(' ');
+        if !line.ends_with('\\') {
+            break;
+        }
+    }
+    command
+        .split_whitespace()
+        .skip_while(|word| *word != "install")
+        .skip(1)
+        .filter(|word| !word.starts_with('-'))
+        .map(str::to_string)
+        .collect()
+}
+
+#[test]
+fn the_image_installs_every_package_ci_builds_the_workspace_with() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let read = |path: &str| std::fs::read_to_string(root.join(path)).unwrap_or_else(|e| panic!("{path}: {e}"));
+    let ci = apt_packages(&read(".github/workflows/crates.yml"));
+    let image = apt_packages(&read("crates/nexus-cloud/scripts/cloud-image-install.sh"));
+    assert!(ci.contains(&"libgtk-3-dev".to_string()), "read CI's list: {ci:?}");
+    let missing: Vec<_> = ci.iter().filter(|package| !image.contains(package)).collect();
+    assert!(
+        missing.is_empty(),
+        "CI builds with these, the image lacks them: {missing:?}"
+    );
 }
 
 #[test]

@@ -12,6 +12,8 @@
 //!    started under systemd survives the SSH session), each agent's first-run screen marked done
 //!    (`CloudAgent::first_run`), boat's pre-stop hook (stop the host cleanly before the disk is saved), and the person's GitHub token for `gh` and git. Gateway decides
 //!    when the machine sleeps (from the host's heartbeat), so the idle timer an older app installed is removed.
+//!    With [`Provision::git_credential`], a machine Gateway gave a push grant keeps no GitHub token on disk: `gh` is
+//!    not signed in, and git asks the host's own helper, which gets a short-lived token from Gateway for each push.
 //!
 //! Then it is a server like any other: [`SshLink`] over [`Target::Direct`] installs the app's own `nexus-host`,
 //! starts it, and opens `nexus-host proxy`.
@@ -27,7 +29,7 @@ use nexus_remote::install::{Fetch, Installer, Source, parse};
 use nexus_remote::machine::{Link, Opened, SshLink};
 use nexus_remote::ssh::{Target, ssh_error, write_known_hosts};
 use nexus_workbench::cloud_agent::{FirstRun, InstructionsFile, first_run_files, instructions_files};
-use nexus_workbench::provision::{Github, HostProvision};
+use nexus_workbench::provision::{Github, HostProvision, PlanAccount};
 use serde::Serialize;
 
 use crate::keys::KeyPair;
@@ -75,11 +77,22 @@ pub struct Provision {
     /// The person's GitHub token (`gho_…`), kept in the app's keychain: the machine's `gh` signs in with it and git
     /// uses it for github.com. Applied only when the machine's own differs; None leaves the machine's `gh` as it is.
     pub github_token: Option<String>,
+    /// Keep [`Provision::github_token`] off the disk of a machine that has a push grant in `cloud.json`: no
+    /// `gh auth login` there (a sign-in the app made earlier is signed out), and git's helper for github.com is the
+    /// host's own (`nexus-host git-credential`), which asks Gateway for a short-lived token for each push. A machine
+    /// without a push grant has no such route, so its `gh` signs in as before. From [`git_credential_on`].
+    pub git_credential: bool,
     /// What the agents should know about the machine, as Markdown: kept in its own marked block of each agent's
     /// instructions file (`CloudAgent::instructions`: `~/.claude/CLAUDE.md`, Codex's `~/.codex/AGENTS.md` or
     /// `$CODEX_HOME`), [`CLAUDE_MD_BEGIN`] to [`CLAUDE_MD_END`], which each agent reads in every session. The rest of
     /// each file is the person's and stays as it is. None removes the block from each.
     pub claude_md: Option<String>,
+    /// The person's own instructions and skills from this computer (`nexus_workbench::personal_files`), for a machine
+    /// reached through Gateway only: the SSH setup does not carry them. None leaves the machine's copy as it is.
+    pub personal: Option<nexus_workbench::personal_files::PersonalFiles>,
+    /// The extra plan accounts picked for sessions on the machine, or removed since. They go only through the host
+    /// ([`Provision::host_provision`]): the SSH script writes none.
+    pub plan_accounts: Vec<PlanAccount>,
 }
 
 impl Provision {
@@ -102,8 +115,20 @@ impl Provision {
             agent_env,
             mcp: self.mcp_json.clone(),
             instructions: self.claude_md.clone(),
+            git_credential: self.git_credential,
+            personal: self.personal.clone(),
+            plan_accounts: self.plan_accounts.clone(),
         }
     }
+}
+
+/// The switch for [`Provision::git_credential`] and the machine's GitHub device sign-in: `1` turns it on. Off, which
+/// is the default, everything is as before.
+pub const GIT_CREDENTIAL_FLAG: &str = "NEXUS_CLOUD_GIT_CREDENTIAL";
+
+/// Whether [`GIT_CREDENTIAL_FLAG`] is on in this process's environment.
+pub fn git_credential_on() -> bool {
+    std::env::var(GIT_CREDENTIAL_FLAG).is_ok_and(|value| value.trim() == "1")
 }
 
 /// The first line of the app's block in `~/.claude/CLAUDE.md` ([`Provision::claude_md`]). The host writes the same.
@@ -225,6 +250,10 @@ impl Link for CloudLink {
             self.ssh_link(target).update().await
         })
     }
+
+    fn own_host(&self) -> bool {
+        self.source.is_own_host()
+    }
 }
 
 /// Wakes machine `id` when it sleeps (or waits while it goes to sleep, then wakes it) and waits until it runs, saying
@@ -268,9 +297,10 @@ pub fn alias(id: &str) -> String {
     format!("nexus-cloud-{id}")
 }
 
-/// `prepare <git name> <git email> <playwright package> <block begin> <block end>`, standard input four lines, each
+/// `prepare <git name> <git email> <playwright package> <block begin> <block end> <helper>`, standard input four lines, each
 /// base64 or `-` for none: the GitHub token, agent.env's content (or `=`: keep the file as it is), mcp.json's content,
-/// the instructions block's content (in each agent's instructions file, its `CloudAgent::instructions`). Prints
+/// the instructions block's content (in each agent's instructions file, its `CloudAgent::instructions`). `<helper>` is
+/// `helper` for [`Provision::git_credential`], else empty. Prints
 /// `key=value` lines and `provisioned=yes` last. Every step is best effort except the two files: a machine without
 /// its Claude token would start sessions that cannot sign in.
 /// Public for the tests, which run it with input [`provision`] never sends.
@@ -346,7 +376,7 @@ IFS= read -r env64 || env64=-
 IFS= read -r mcp64 || mcp64=-
 IFS= read -r md64 || md64=-
 github="$(unpack "$github64")" || github=""
-# While the machine sets its repository up itself, the repository's `.agents/setup` runs as this user. Nothing
+# While the machine sets its repository up itself, the project's setup script runs as its own user. Nothing
 # secret is written until that setup is ready, failed or withdrawn (`provisioned=wait`: the app asks again). A machine
 # whose host never saved a state (an older host) holds it only while `cloud.json` is new.
 if [ -f "$root/cloud.json" ] && grep -q '"setup"' "$root/cloud.json" 2>/dev/null; then
@@ -387,9 +417,51 @@ fi
 if [ -n "$1" ]; then git config --global user.name "$1" 2>/dev/null && echo "gitName=set" || echo "gitName=failed"; fi
 if [ -n "$2" ]; then git config --global user.email "$2" 2>/dev/null && echo "gitEmail=set" || echo "gitEmail=failed"; fi
 
+# With the app's switch on ($6 = helper) and a push grant from Gateway in cloud.json, the token stays off the disk:
+# `gh` is not signed in (a sign-in with this same token, the app's, is signed out), and git's helper for github.com
+# is the host's own, which asks Gateway for a short-lived token for each push. Without a push grant there is no such
+# route, and `gh` signs in as below.
+helper=""; [ "${6:-}" = helper ] && grep -q '"push"[[:space:]]*:[[:space:]]*{' "$root/cloud.json" 2>/dev/null && helper=yes
+if [ -z "$helper" ]; then
+  for marker in gh-credential gh-credential-pending; do
+    if [ -f "$root/$marker" ]; then rm -f "$root/$marker"; fi
+  done
+fi
+if [ -n "$helper" ]; then
+  export GH_NO_UPDATE_NOTIFIER=1 GH_PROMPT_DISABLED=1
+  if [ -n "$github" ] && command -v gh >/dev/null 2>&1 && [ "$(gh auth token --hostname github.com 2>/dev/null)" = "$github" ]; then
+    gh auth logout --hostname github.com >/dev/null 2>&1 && echo "githubLogout=yes" || echo "githubLogout=failed"
+  fi
+  hb=""
+  hpid="$(cat "$root/run/host.lock" 2>/dev/null)" || hpid=""
+  if [ -n "$hpid" ]; then hb="$(readlink "/proc/$hpid/exe" 2>/dev/null)" || hb=""; fi
+  if [ -z "$hb" ] || [ ! -x "$hb" ]; then hb="$(ls -1t "$root"/*/nexus-host 2>/dev/null | head -n 1)" || hb=""; fi
+  if [ -n "$hb" ] && [ -x "$hb" ]; then
+    git config --global --replace-all credential.https://github.com.helper "!$(q "$hb") git-credential" 2>/dev/null \
+      && git config --global credential.https://github.com.useHttpPath true 2>/dev/null \
+      && echo "gitHelper=set" || echo "gitHelper=failed"
+  elif git config --global --get-all credential.https://github.com.helper 2>/dev/null | grep -q 'gh auth git-credential'; then
+    # No host yet: `gh`'s helper goes, and the host points git at itself when it starts.
+    git config --global --unset-all credential.https://github.com.helper 2>/dev/null
+    echo "gitHelper=later"
+  fi
+  if [ -n "$hb" ] && [ -x "$hb" ]; then
+    if NEXUS_HOST_DIR="$root" "$hb" install-gh-wrapper >/dev/null 2>&1; then
+      echo "ghCredential=set"
+    elif touch "$root/gh-credential-pending"; then
+      echo "ghCredential=later"
+    else
+      echo "ghCredential=failed"
+    fi
+  elif touch "$root/gh-credential-pending"; then
+    echo "ghCredential=later"
+  else
+    echo "ghCredential=failed"
+  fi
+  echo "github=helper"
 # The person's GitHub token from the app's keychain: `gh` signs in with it (from standard input, never the command
 # line), and git uses `gh` for github.com. Only when the machine's own token differs.
-if [ -n "$github" ]; then
+elif [ -n "$github" ]; then
   export GH_NO_UPDATE_NOTIFIER=1 GH_PROMPT_DISABLED=1
   if ! command -v gh >/dev/null 2>&1; then echo "github=no-gh"
   elif [ "$(gh auth token --hostname github.com 2>/dev/null)" = "$github" ]; then echo "github=already"
@@ -582,6 +654,7 @@ pub async fn provision(target: &Target, provision: &Provision) -> Result<HashMap
     };
     let git_name = one_line(&provision.git_name);
     let git_email = one_line(&provision.git_email);
+    let helper = if provision.git_credential { "helper" } else { "" };
     let line = |value: Option<&str>| match value {
         Some(value) => base64::engine::general_purpose::STANDARD.encode(value.as_bytes()),
         None => "-".to_string(),
@@ -604,6 +677,7 @@ pub async fn provision(target: &Target, provision: &Provision) -> Result<HashMap
         PLAYWRIGHT_MCP,
         CLAUDE_MD_BEGIN,
         CLAUDE_MD_END,
+        helper,
     ];
     let mut tries = 0;
     loop {
@@ -638,6 +712,8 @@ pub async fn provision(target: &Target, provision: &Provision) -> Result<HashMap
 }
 
 /// How long the app holds the person's secrets back while the machine's own setup runs ([`prepare`] says `wait`).
+/// Meanwhile a desktop app hands them to the machine's running host through Gateway, when that host is online
+/// (`desktop::Inner::hand_over`), so a session Gateway starts at the end of the setup is signed in.
 const SETUP_HOLD: Duration = Duration::from_secs(20 * 60);
 
 /// Runs [`prepare`] again every few seconds until it writes (the setup is ready, failed or withdrawn), or [`SETUP_HOLD`]
@@ -684,7 +760,14 @@ mod tests {
             git_name: Some("Ada".into()),
             git_email: None,
             github_token: Some("gho_1".into()),
+            git_credential: false,
             claude_md: Some("# Hi".into()),
+            personal: None,
+            plan_accounts: vec![PlanAccount {
+                agent: nexus_workbench::event::SessionAgent::Claude,
+                id: "c_1".into(),
+                token: None,
+            }],
         }
         .host_provision();
         assert_eq!(
@@ -694,7 +777,24 @@ mod tests {
                 "agentEnv": "A=1\n",
                 "mcp": "{}",
                 "instructions": "# Hi",
+                "planAccounts": [{ "agent": "claude", "id": "c_1", "token": null }],
             })
+        );
+        let helper = Provision {
+            git_credential: true,
+            ..Provision::default()
+        }
+        .host_provision();
+        assert!(helper.git_credential, "the switch reaches the host");
+        let personal = Provision {
+            personal: Some(nexus_workbench::personal_files::PersonalFiles::none()),
+            ..Provision::default()
+        }
+        .host_provision();
+        assert_eq!(
+            personal.personal,
+            Some(nexus_workbench::personal_files::PersonalFiles::none()),
+            "the person's files reach the host"
         );
     }
 
@@ -736,7 +836,8 @@ mod tests {
     fn each_first_run_variable_is_its_own() {
         let taken = [
             "root", "cloud", "md", "md64", "env64", "mcp64", "github", "github64", "link", "key", "block", "dir",
-            "part", "mode", "me", "st", "units", "log", "lim", "begin", "end", "bin", "pid", "HOME", "PATH",
+            "part", "mode", "me", "st", "units", "log", "lim", "begin", "end", "bin", "pid", "HOME", "PATH", "helper",
+            "hb", "hpid",
         ];
         for first_run in first_run_files() {
             let block = first_run_block(&first_run);

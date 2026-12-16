@@ -1,0 +1,19 @@
+{
+  "tools": [
+    "inbox_send",
+    "message_session"
+  ],
+  "input": {
+    "interrupt": {
+      "type": "boolean",
+      "default": false,
+      "description": "Cancel a direct local child's current turn and deliver the message in its next turn. Nexus cancels the approvals asked in that turn. An idle child ignores this flag."
+    }
+  },
+  "result": {
+    "interrupted": {
+      "type": "boolean",
+      "description": "Whether this send sent or armed cancellation of the current turn."
+    }
+  }
+}

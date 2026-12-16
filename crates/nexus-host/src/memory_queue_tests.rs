@@ -1,0 +1,143 @@
+use nexus_agent_memory::{Scope, Source};
+
+use super::*;
+use crate::app_relay::AppRelay;
+use crate::server::Hub;
+
+fn queue(root: &std::path::Path) -> MemoryQueue {
+    MemoryQueue::new(
+        root.join("memory-queue.json"),
+        root.join("memory-copy"),
+        Arc::new(|thread: &str| (thread == "t1").then(|| ("codex".to_string(), PathBuf::from("/nowhere")))),
+    )
+}
+
+fn message(name: &str, arguments: Value) -> Value {
+    json!({"jsonrpc": "2.0", "id": 7, "method": "tools/call", "params": {"name": name, "arguments": arguments}})
+}
+
+/// The tool's result, and whether it is an error.
+fn result(answer: &Value) -> (Value, bool) {
+    let text = answer["result"]["content"][0]["text"].as_str().expect("text");
+    let value = serde_json::from_str(text).unwrap_or_else(|_| json!(text));
+    (value, answer["result"]["isError"] == true)
+}
+
+fn shown(queue: &MemoryQueue) -> Vec<String> {
+    let mut texts: Vec<String> = queue
+        .copy
+        .copied_notes()
+        .expect("read")
+        .notes
+        .into_iter()
+        .map(|note| note.text)
+        .collect();
+    texts.sort();
+    texts
+}
+
+/// The notes the app sends: one shared note.
+fn fresh(root: &std::path::Path) -> (CloudNotes, nexus_agent_memory::Uuid) {
+    let app = Store::new(root.join("app"));
+    app.set_enabled(true).expect("memory on");
+    let note = app
+        .remember(Scope::Shared, Source::Person, "From the app")
+        .expect("a note");
+    let copy = app
+        .cloud_notes(None, nexus_agent_memory::Sharing::Shared)
+        .expect("read")
+        .expect("memory is on");
+    (copy, note.id)
+}
+
+#[test]
+fn a_write_with_no_app_waits_on_disk_and_recall_sees_it() {
+    let tmp = tempfile::tempdir().expect("a folder");
+    let kept = queue(tmp.path());
+    let answer = kept
+        .answer("t1", &message("remember", json!({"text": "Use the VPN"})), false)
+        .expect("kept here");
+    assert_eq!(answer["id"], 7);
+    let (value, failed) = result(&answer);
+    assert!(!failed, "{answer}");
+    assert_eq!(value["kept"], tools::QUEUED);
+    assert_eq!(shown(&kept), ["Use the VPN"]);
+
+    // The host started again: the change still waits, with the session and the agent that made it.
+    let again = queue(tmp.path());
+    let next = again.next(None).expect("read").expect("a change");
+    assert_eq!(value["id"], next.id.to_string());
+    assert_eq!((next.session.as_str(), next.agent.as_str()), ("t1", "codex"));
+    assert_eq!(again.next(Some(next.id)).expect("removed"), None);
+
+    // A refused write keeps nothing.
+    let refused = message("remember", json!({"text": "x", "scope": "personal"}));
+    let (_, failed) = result(&again.answer("t1", &refused, false).expect("answered here"));
+    assert!(failed);
+    assert_eq!(again.next(None).expect("read"), None);
+}
+
+#[test]
+fn a_fresh_copy_hides_no_change_that_waits() {
+    let tmp = tempfile::tempdir().expect("a folder");
+    let kept = queue(tmp.path());
+    let (copy, note) = fresh(tmp.path());
+    kept.install(copy.clone()).expect("installed");
+    let write = |name: &str, arguments: Value| kept.answer("t1", &message(name, arguments), false).expect("kept");
+    write("remember", json!({"text": "New"}));
+    write("edit", json!({"id": note, "text": "Edited here"}));
+    assert_eq!(shown(&kept), ["Edited here", "New"]);
+
+    // An app that takes no changes (an older one) sends its copy: both still show.
+    kept.install(copy.clone()).expect("installed");
+    assert_eq!(shown(&kept), ["Edited here", "New"]);
+    // Memory is off there, so its copy is empty: what waits stays.
+    kept.install(CloudNotes::default()).expect("installed");
+    assert_eq!(shown(&kept), ["New"]);
+
+    // Once the app is done with both, its copy is the whole truth.
+    let first = kept.next(None).expect("read").expect("a change");
+    let second = kept.next(Some(first.id)).expect("read").expect("a change");
+    assert_eq!(kept.next(Some(second.id)).expect("read"), None);
+    kept.install(copy).expect("installed");
+    assert_eq!(shown(&kept), ["From the app"]);
+}
+
+#[test]
+fn with_an_app_connected_only_a_note_that_waits_stays_here() {
+    let tmp = tempfile::tempdir().expect("a folder");
+    let kept = queue(tmp.path());
+    let saved = kept
+        .answer("t1", &message("remember", json!({"text": "Draft"})), false)
+        .expect("kept");
+    let id = result(&saved).0["id"].clone();
+    for other in [
+        message("remember", json!({"text": "Live"})),
+        message("forget", json!({"id": nexus_agent_memory::Uuid::new_v4()})),
+    ] {
+        assert_eq!(kept.answer("t1", &other, true), None, "it goes to the app");
+    }
+    // The app does not have this note yet: the edit waits behind it.
+    let edit = message("edit", json!({"id": id, "text": "Final"}));
+    assert!(!result(&kept.answer("t1", &edit, true).expect("kept")).1);
+    assert_eq!(shown(&kept), ["Final"]);
+}
+
+/// The agent's call on the host's socket, with no app connected, is kept instead of refused.
+#[test]
+fn the_relay_keeps_a_write_while_no_app_is_connected() {
+    let tmp = tempfile::tempdir().expect("a folder");
+    let relay = AppRelay::bind(Hub::new(), Arc::new(|| ("gw|acme".into(), "me".into()))).expect("bind");
+    relay.keep_memory(Arc::new(queue(tmp.path())));
+    let token = relay.grant("t1", "gw|acme", "ns_1", "me");
+    let arguments = json!({"text": "Kept"});
+    let result = nexus_workbench::memory::relay_write(&relay.address(), &token, "remember", &arguments);
+    assert_ne!(result["isError"], true, "{result}");
+    assert!(result.to_string().contains("Kept on this machine"), "{result}");
+    // A credential that is not the run's keeps nothing.
+    let refused = nexus_workbench::memory::relay_write(&relay.address(), "wrong", "remember", &arguments);
+    assert_eq!(refused["isError"], true);
+    let waiting = relay.memory_queue().expect("the queue");
+    let first = waiting.next(None).expect("read").expect("a change");
+    assert_eq!(waiting.next(Some(first.id)).expect("read"), None);
+}

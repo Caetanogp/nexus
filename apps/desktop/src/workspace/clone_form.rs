@@ -316,7 +316,7 @@ impl Workspace {
             }
             Err(error) => match self.clones.form().cloned() {
                 Some(form) => form.update(cx, |form, cx| form.failed(error.into(), cx)),
-                None => self.composer.edit(cx, |composer, _| composer.note = Some(error.into())),
+                None => self.composer.pass_note(error, cx),
             },
         }
     }

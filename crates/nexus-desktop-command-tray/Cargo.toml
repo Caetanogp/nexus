@@ -1,0 +1,23 @@
+# The desktop app's command tray: the shared height budget and the cards for command activity above the composer
+# (`apps/desktop/ARCHITECTURE.md`, step 4). Uses only the ui crate. Every dependency at the app's versions.
+[package]
+name = "nexus-desktop-command-tray"
+description = "Nexus Desktop's command tray: command activity above the composer."
+version = "0.1.0"
+edition = "2024"
+rust-version.workspace = true
+publish = false
+license = "MIT"
+
+[dependencies]
+gpui-kit = { version = "=0.9.0", features = ["tree-sitter-languages"] }
+nexus-desktop-ui = { path = "../nexus-desktop-ui" }
+
+[features]
+# The app's tests: `Pane::set` measures a pane by hand. `cfg(test)` is set only for this crate's own tests.
+test-support = []
+
+[dev-dependencies]
+# GPUI's test platform (`TestAppContext`) for the tray's tests.
+gpui-pre = { version = "=0.3.11", features = ["test-support"] }
+nexus-desktop-ui = { path = "../nexus-desktop-ui", features = ["test-support"] }

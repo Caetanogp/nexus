@@ -8,22 +8,27 @@ pub(crate) const SCHEMA: &str = "
 create table if not exists local_children (
   session_id text primary key,
   thread_id text not null unique,
-  reported_seq integer not null default 0
+  reported_seq integer not null default 0,
+  reports_blocked integer not null default 0
 );
 ";
 
-/// A table made before turns were reported gets the mark, with no turn reported.
+/// Existing children keep their report cursor and pending turns.
 pub(crate) fn migrate(db: &rusqlite::Connection) -> Result<()> {
-    let has: i64 = db
-        .query_row(
-            "select count(*) from pragma_table_info('local_children') where name = 'reported_seq'",
-            [],
-            |row| row.get(0),
-        )
-        .map_err(sql)?;
-    if has == 0 {
-        db.execute_batch("alter table local_children add column reported_seq integer not null default 0")
+    for column in ["reported_seq", "reports_blocked"] {
+        let has: bool = db
+            .query_row(
+                "select exists(select 1 from pragma_table_info('local_children') where name=?1)",
+                [column],
+                |row| row.get(0),
+            )
             .map_err(sql)?;
+        if !has {
+            db.execute_batch(&format!(
+                "alter table local_children add column {column} integer not null default 0"
+            ))
+            .map_err(sql)?;
+        }
     }
     Ok(())
 }
@@ -48,11 +53,50 @@ impl Store {
         Ok(())
     }
 
-    /// Every local child this computer runs.
-    pub(crate) fn local_children(&self) -> Result<Vec<LocalChildRow>> {
+    /// A refusal removes the input from the queue. Remember it before confirming so an empty poll cannot send history.
+    pub(crate) fn block_child_reports(&self, session: &str, thread: &str, scope: &str) -> Result<()> {
+        let changed = self
+            .db
+            .execute(
+                "update local_children set reports_blocked=1 where session_id=?1 and thread_id=?2
+             and not exists(select 1 from threads where id=?2 and scope<>?3)",
+                params![session, thread, scope],
+            )
+            .map_err(sql)?;
+        if changed != 1 {
+            return Err("The local session mapping changed.".into());
+        }
+        Ok(())
+    }
+
+    /// After a fresh lease, recheck the saved identity in the write that releases the pending turn.
+    pub(crate) fn resume_child_reports(
+        &self,
+        session: &str,
+        thread: &str,
+        scope: &str,
+        agent: super::SessionAgent,
+        via: super::Via,
+    ) -> Result<()> {
+        let changed = self
+            .db
+            .execute(
+                "update local_children set reports_blocked=0 where session_id=?1 and thread_id=?2
+             and exists(select 1 from threads where id=?2 and scope=?3 and agent=?4 and via=?5)",
+                params![session, thread, scope, agent.as_str(), via.as_str()],
+            )
+            .map_err(sql)?;
+        if changed != 1 {
+            return Err("The local session identity changed.".into());
+        }
+        Ok(())
+    }
+
+    /// Only children eligible to report their pending turn.
+    pub(crate) fn reporting_children(&self) -> Result<Vec<LocalChildRow>> {
         let mut statement = self
             .db
-            .prepare_cached("select session_id, thread_id, reported_seq from local_children order by session_id")
+            .prepare_cached("select session_id, thread_id, reported_seq from local_children where reports_blocked=0 order by session_id")
             .map_err(sql)?;
         let rows = statement
             .query_map([], |row| {
@@ -77,16 +121,20 @@ impl Store {
         Ok(())
     }
 
-    /// The thread this computer runs Gateway session `session` as, when it is a local child here.
-    pub(crate) fn thread_of_local_child(&self, session: &str) -> Result<Option<String>> {
+    pub(crate) fn child_mapping(&self, session: &str) -> Result<Option<(String, bool)>> {
         self.db
             .query_row(
-                "select thread_id from local_children where session_id = ?1",
+                "select thread_id,reports_blocked from local_children where session_id=?1",
                 [session],
-                |row| row.get(0),
+                |row| Ok((row.get(0)?, row.get(1)?)),
             )
             .optional()
             .map_err(sql)
+    }
+
+    /// The thread this computer runs Gateway session `session` as, when it is a local child here.
+    pub(crate) fn thread_of_local_child(&self, session: &str) -> Result<Option<String>> {
+        Ok(self.child_mapping(session)?.map(|(id, _)| id))
     }
 
     /// The Gateway session thread `thread` runs as, when it is a local child.

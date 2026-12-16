@@ -429,6 +429,9 @@ pub fn display_of(text: &str, picks: &[ContextItem], skill: Option<Skill>) -> St
     parts.join(" ")
 }
 
+/// The surface a texting ask names when it names none: the agent API turns texts on only for the desktop app.
+pub const TEXTS_SURFACE: &str = "desktop";
+
 /// The body of an ask with picks and a skill: streamed, in the conversation when there is one.
 pub fn ask_body(
     message: &str,
@@ -436,20 +439,28 @@ pub fn ask_body(
     context: &[(ContextKind, String)],
     skill: Option<&str>,
 ) -> String {
-    ask_body_on(message, conversation, context, skill, None)
+    ask_body_on(message, conversation, context, skill, None, false)
 }
 
-/// [`ask_body`] from a named surface (`desktop` for the Mac chat bar), as `agent::ask_body_on` sends it.
+/// [`ask_body`] from a named surface (`desktop` for the Mac chat bar), as `agent::ask_body_on` sends it. `texts`: this
+/// app texts the person's contacts from the device (the Mac's thread, `agent_texts::TEXTS`), so the agent may prepare
+/// text cards. The agent API honours it only from the `desktop` surface, which it then names.
 pub fn ask_body_on(
     message: &str,
     conversation: Option<&str>,
     context: &[(ContextKind, String)],
     skill: Option<&str>,
     surface: Option<&str>,
+    texts: bool,
 ) -> String {
     let mut body = json!({ "message": message, "stream": true });
-    if let Some(surface) = surface.filter(|surface| !surface.is_empty()) {
+    let surface = surface.filter(|surface| !surface.is_empty());
+    if let Some(surface) = surface {
         body["surface"] = json!(surface);
+    }
+    if texts {
+        body["surface"] = json!(surface.unwrap_or(TEXTS_SURFACE));
+        body["texts"] = json!(true);
     }
     if let Some(conversation) = conversation.filter(|id| !id.is_empty()) {
         body["conversation"] = json!(conversation);
@@ -658,5 +669,25 @@ mod tests {
         assert_eq!(value["conversation"], "c1");
         let plain: Value = serde_json::from_str(&ask_body("hi", None, &[], None)).expect("json");
         assert!(plain.get("context").is_none() && plain.get("skill").is_none());
+        assert!(plain.get("texts").is_none() && plain.get("surface").is_none());
+    }
+
+    #[test]
+    fn a_texting_ask_names_the_desktop_surface() {
+        let read = |surface, texts| -> Value {
+            serde_json::from_str(&ask_body_on("hi", None, &[], None, surface, texts)).expect("json")
+        };
+        let texting = read(None, true);
+        assert_eq!(
+            (texting["surface"].as_str(), texting["texts"].as_bool()),
+            (Some("desktop"), Some(true))
+        );
+        let bar = read(Some("desktop"), false);
+        assert_eq!(bar["surface"], "desktop");
+        assert!(
+            bar.get("texts").is_none(),
+            "only the thread that draws text cards asks for them"
+        );
+        assert!(read(None, false).get("texts").is_none());
     }
 }

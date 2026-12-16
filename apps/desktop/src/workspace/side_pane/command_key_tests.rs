@@ -7,7 +7,6 @@ use nexus_workbench::scripts::ProjectScript;
 
 use super::{Scope, Tool};
 use crate::side::terminals::TerminalSet;
-use crate::workspace::code_view::CodeView;
 use crate::workspace::machine_source::MachineSource;
 use crate::workspace::{Auth, View, Workspace};
 
@@ -33,7 +32,7 @@ fn fixture(cx: &mut TestAppContext) -> (Entity<Workspace>, &mut VisualTestContex
         workspace.code = None;
         workspace.runner = None;
         workspace.auth = Auth::SignedIn;
-        let mut view = CodeView::new(ID.into(), window, cx);
+        let mut view = crate::workspace::code_view::new_code_view(ID.into(), window, cx);
         view.loaded = true;
         workspace.view = View::Code(view);
         workspace.side.terminal_factory = TerminalSet::for_view_test;

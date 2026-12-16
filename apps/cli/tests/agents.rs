@@ -49,6 +49,7 @@ struct Setup {
     catalog_models: Option<Vec<Value>>,
     /// `POST /v1/agents/sessions/{id}/token`'s status and answer; `None`: a Gateway without the route (404).
     mint: Option<(u16, Value)>,
+    machine_cli_config: bool,
 }
 
 /// The person's skills on the stand-in Gateway (`GET /v1/skills`, `GET /v1/tenants/me`, the exports).
@@ -621,6 +622,7 @@ fn run(argv: &[&str], env: &[(&str, &str)], setup: Setup) -> Run {
 fn run_in(home: &Home, argv: &[&str], env: &[(&str, &str)], setup: Setup) -> Run {
     stand_ins();
     let (signed_out, wrong_key, unreachable) = (setup.signed_out, setup.wrong_key, setup.unreachable);
+    let machine_cli_config = setup.machine_cli_config;
     let (url, seen) = gateway(setup);
     let url = if unreachable {
         "http://127.0.0.1:1".to_string()
@@ -628,7 +630,12 @@ fn run_in(home: &Home, argv: &[&str], env: &[(&str, &str)], setup: Setup) -> Run
         url
     };
     let dir = home.dir.clone();
-    let config_path = dir.join("config.json");
+    let config_path = if machine_cli_config {
+        dir.join(nexus_credentials::machine_key::CLI_CONFIG_PATH)
+    } else {
+        dir.join("config.json")
+    };
+    std::fs::create_dir_all(config_path.parent().expect("config folder")).expect("config folder");
     let config = match (signed_out, wrong_key) {
         (true, _) => json!({ "url": url }),
         (_, true) => json!({ "url": url, "apiKey": "nx_wrong" }),
@@ -910,10 +917,9 @@ fn a_gateway_without_session_keys_keeps_the_sign_in_key() {
     );
 }
 
-/// A cloud machine's key gets 403 `machine_token_scope` on the token route: the agent runs on that key, as before,
-/// and the run says so in a warning that names no key.
+/// Local launches still warn and keep their key on a 403.
 #[test]
-fn a_machine_key_gateway_refuses_to_mint_for_keeps_its_launch() {
+fn a_local_key_gateway_refuses_to_mint_for_keeps_its_launch() {
     let claude = run(
         &["claude", "--via", "gateway", "-p", "hi"],
         &[],
@@ -926,6 +932,34 @@ fn a_machine_key_gateway_refuses_to_mint_for_keeps_its_launch() {
     assert_eq!(line(agent, "ANTHROPIC_AUTH_TOKEN"), KEY);
     assert!(claude.err.contains("machine_token_scope"), "no machine scope warning");
     assert!(!claude.err.contains(KEY), "the warning named the key");
+}
+
+#[test]
+fn machine_cli_config_stops_on_refusal_and_supports_a_missing_route() {
+    for (status, code, message, starts) in [
+        (403, "machine_token_scope", "outside machine scope", false),
+        (404, "not_found", "the agent session was not found", false),
+        (404, "not_found", "no such endpoint", true),
+    ] {
+        let claude = run(
+            &["claude", "--via", "gateway", "-p", "hi"],
+            &[],
+            Setup {
+                machine_cli_config: true,
+                ..minting(status, json!({ "error": { "message": message, "code": code } }))
+            },
+        );
+        assert_eq!(claude.agent.is_some(), starts, "{message}");
+        if !starts {
+            assert_ne!(claude.code, 0);
+            assert!(claude.err.contains("Start a local session"), "{message}");
+            assert!(
+                claude
+                    .asked("POST", "/v1/agents/sessions/ags_claude_nexus/end")
+                    .is_some()
+            );
+        }
+    }
 }
 
 /// A 5xx or a malformed answer stops the launch and closes the session: the agent never starts on the sign-in's key.

@@ -9,6 +9,7 @@ mod agents;
 mod analytics;
 mod artifacts;
 mod billing;
+mod bots;
 mod budget;
 mod budgets;
 mod catalog;
@@ -35,6 +36,7 @@ mod policy_controls;
 mod provider_keys;
 mod provider_names;
 mod proxy_errors;
+mod publish;
 mod recipes;
 mod review_status;
 mod routines;
@@ -51,3 +53,6 @@ mod skill_promotions;
 mod skills;
 mod slack;
 mod tokens;
+
+#[cfg(unix)]
+mod usage;

@@ -8,8 +8,8 @@
   // On, the page gets no clicks: the word under the pointer is boxed, a control is outlined, a container is outlined
   // and tinted; a click is a point comment (`pin` on board "page", named by the element's role and text), a drag over
   // text is a passage comment (`quote-pick`). Each thread shows a pin, an avatar stack, at the end of its passage or
-  // at its point: hovering it asks for its preview (`pin-hover`, `pin-leave`), a click opens it (`pin-open`). Only the
-  // thread shown gets the yellow wash.
+  // at its point, in comment mode only: hovering it asks for its preview (`pin-hover`, `pin-leave`), a click opens it
+  // (`pin-open`). Only the thread shown gets the yellow wash, in the mode or not.
   if (window.top !== window) return;
   var binding = "__nexusPageMessage";
   var BOARD = "page";
@@ -267,10 +267,12 @@
     CSS.highlights.set("nexus-comment-active", shown);
     place();
   }
-  // The pins, where their passages end and their points are now: only in comment mode, or the thread shown.
+  // The pins, where their passages end and their points are now: only in comment mode. Out of it the thread shown
+  // keeps only its yellow wash.
   function place() {
     if (!ensure()) return;
     Array.prototype.slice.call(layer.querySelectorAll(".nexus-pin")).forEach(function (pin) { pin.remove(); });
+    if (!mode) return;
     var all = [];
     marks.forEach(function (mark) {
       var rects = mark.range.getClientRects();
@@ -290,7 +292,6 @@
       all.push({ id: point.id, x: x, y: y, avatars: point.avatars, pending: point.id === "new" });
     });
     all.forEach(function (spot) {
-      if (!mode && spot.id !== active) return;
       var pin = document.createElement("div");
       pin.className = "nexus-pin" + (spot.pending ? " pending" : "");
       pin.style.left = Math.round(spot.x) + "px";

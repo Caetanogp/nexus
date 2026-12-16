@@ -603,6 +603,9 @@ pub fn policy_command(args: &[String], cmd: &Cmd) -> Result<i32> {
         "grants" => grants_command(args.get(1..).unwrap_or(&[]), cmd),
         "review-events" => review_events_command(args.get(1..).unwrap_or(&[]), cmd),
         "agent-writes" => agent_writes_command(args.get(1..).unwrap_or(&[]), cmd),
+        "bots" if crate::bots::enabled(cmd.ctx, cmd.config) => {
+            crate::bots::policy_bots_command(args.get(1..).unwrap_or(&[]), cmd)
+        }
         _ => usage(
             format!("Usage: nexus policy {} …", POLICY_VERBS.join("|")),
             Some("Run `nexus policy help`."),

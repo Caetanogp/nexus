@@ -36,9 +36,6 @@ pub struct Identity {
 pub struct Install {
     /// How to install it: the vendor's own package.
     pub command: &'static str,
-    /// How to update an installed copy to the vendor's latest release, with the vendor's own command. Nexus Desktop
-    /// runs it only when the person presses Update.
-    pub update: &'static str,
     /// Where its own installer puts it under the home folder, beyond `PATH` and the common folders.
     pub dirs: &'static [&'static str],
 }
@@ -77,8 +74,8 @@ pub struct Billing {
     /// How it runs through Gateway. `None` for an agent that runs only on the person's own plan: both CLIs then
     /// refuse the Gateway route (`route_unsupported`), and the offline catalog marks it unavailable.
     pub gateway: Option<GatewayBinding>,
-    /// Whether Gateway accepts usage reports for a run on the person's own plan. Without them Gateway refuses the report
-    /// (`usage_unsupported`), and the CLI shows the run's usage as unavailable.
+    /// Whether Gateway accepts usage reports for a run on the person's own plan.
+    /// Gateway refuses reports from other runs with `usage_unsupported`.
     pub accepts_subscription_usage: bool,
     /// What would make it bill something other than the person's plan: removed for a subscription run and for its
     /// status check.

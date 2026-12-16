@@ -28,6 +28,13 @@
 //! subfolder's `CLAUDE.md`, which Claude Code reads only once it works there, is not passed on. When the file cannot be
 //! written (a full disk), the instructions go inline without them.
 //!
+//! A project the person made their own starts trusted, as other agent apps load a project's settings without asking
+//! (t3code passes `settingSources: ["user", "project", "local"]` to every Claude session). Their own projects are the
+//! empty workspace (`wb_project_default`) and a folder they add in the app (`wb_project_add` with `own`), through
+//! [`Workbench::trust_own_project`]. A project an agent adds (the `add_project` tool), a repository the app or the
+//! machine clones, and a project answered before keep the question: a clone carries someone else's settings until the
+//! person looks.
+//!
 //! The answer is kept per project in the store (`project_claude_trust`) and changed in the project's settings. It is
 //! about the project's own folder, but a session can run in a worktree whose branch says something else, so two
 //! launches keep the limit even in a trusted project ([`Place`]):
@@ -761,6 +768,17 @@ impl Workbench {
         store.set_claude_trust(project_id, trusted)?;
         drop(store);
         self.claude_trust(project_id)
+    }
+
+    /// Trusts a project the person made their own: the empty workspace, or a folder they added in the app. A project
+    /// already answered keeps its answer, so this never undoes Don't trust. Answers whether it trusted the project now.
+    pub fn trust_own_project(&self, project_id: &str) -> Result<bool> {
+        let store = self.store();
+        if store.claude_trust(project_id)?.is_some() {
+            return Ok(false);
+        }
+        store.set_claude_trust(project_id, true)?;
+        Ok(true)
     }
 
     /// A launch's settings limit ([`launch`]) for a session of `project` in `folder` (a review worktree when

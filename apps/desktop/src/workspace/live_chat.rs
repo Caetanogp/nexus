@@ -532,6 +532,10 @@ impl Workspace {
         if !self.navigation_allowed() {
             return;
         }
+        // Enter while a queued message is rewritten in the composer saves the rewrite (`queued_edit.rs`).
+        if self.save_queued_edit(window, cx) {
+            return;
+        }
         self.sync_gateway_chat(window, cx);
         self.sync_draft(window, cx);
         if matches!(self.view, View::Code(_) | View::NewCode) {
@@ -634,11 +638,13 @@ impl Workspace {
         if self.stop_focused_agent(cx) {
             return;
         }
+        // On a server or a cloud machine, the composer says "Stopping…" until the turn ends (`code_stop.rs`).
         if let View::Code(view) = &self.view
             && self.code_running()
-            && let Some(runs) = self.runs(&view.id)
+            && self.runs(&view.id).is_some()
         {
-            runs.interrupt(view.id.clone());
+            let id = view.id.clone();
+            self.stop_code_turn(id, cx);
             return;
         }
         if self.stop_gateway_chat(window, cx) {

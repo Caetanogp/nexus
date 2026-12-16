@@ -9,6 +9,11 @@
 //! names): `<root>/<agent>/<id>.link` holds its path, as written. Nexus hands the agent that path unchanged, since
 //! Claude Code on macOS names its keychain item after it, and never writes into the folder. [`discover`] finds them,
 //! so a computer with a work and a personal login lists both.
+//!
+//! A token account is an extra plan on a cloud machine: the app's setup call writes its sign-in to
+//! `<root>/<agent>/<id>/agent.env` ([`crate::provision::PlanAccount`]). The folder is not a config folder. The agent
+//! keeps its own one, with the person's instructions and skills, and gets the account's token in its environment.
+//! Its id starts with `c_`. [`list`] leaves it out, and no session moves to or from it on its own ([`crate::rotate`]).
 
 use std::path::{Path, PathBuf};
 
@@ -43,6 +48,7 @@ pub fn account_variable(agent: SessionAgent) -> Option<&'static str> {
     match agent.kind() {
         SessionKind::Coding(coding) => coding.entry().profile.var,
         SessionKind::Nexus => Some("NEXUS_CONFIG_DIR"),
+        SessionKind::Acp => None,
     }
 }
 
@@ -53,8 +59,9 @@ pub fn variable(agent: SessionAgent) -> &'static str {
 }
 
 /// The agent's profile, using the catalog's supported override and the caller's home-folder fallback.
-pub fn profile_dir(agent: SessionAgent, home: &Path, env: &dyn Fn(&str) -> Option<String>) -> PathBuf {
-    match agent.kind() {
+pub fn profile_dir(agent: SessionAgent, home: &Path, env: &dyn Fn(&str) -> Option<String>) -> Option<PathBuf> {
+    Some(match agent.kind() {
+        SessionKind::Acp => return None,
         SessionKind::Coding(coding) => nexus_local_agents::profile_dir(coding, &|name| {
             if name == "HOME" {
                 home.to_str().map(String::from)
@@ -68,11 +75,15 @@ pub fn profile_dir(agent: SessionAgent, home: &Path, env: &dyn Fn(&str) -> Optio
             .filter(|dir| !dir.is_empty())
             .map(PathBuf::from)
             .unwrap_or_else(|| home.join(".nexus")),
-    }
+    })
 }
 
 pub(crate) fn plan(agent: SessionAgent) -> &'static str {
-    agent.coding().map_or("Nexus", |coding| coding.entry().identity.plan)
+    match agent.kind() {
+        SessionKind::Coding(coding) => coding.entry().identity.plan,
+        SessionKind::Nexus => "Nexus",
+        SessionKind::Acp => "Unavailable",
+    }
 }
 
 /// The data folder of the Desktop app and its background service.
@@ -94,7 +105,9 @@ pub fn memory_profiles(
     home: &Path,
     env: &dyn Fn(&str) -> Option<String>,
 ) -> Vec<PathBuf> {
-    let default = profile_dir(agent, home, env);
+    let Some(default) = profile_dir(agent, home, env) else {
+        return Vec::new();
+    };
     let mut profiles = vec![default];
     if let Some(root) = root
         && crate::harness::harness(agent).accounts().is_some()
@@ -108,6 +121,28 @@ pub fn memory_profiles(
 pub fn valid_id(id: &str) -> bool {
     id.strip_prefix("a_")
         .is_some_and(|ms| !ms.is_empty() && ms.len() <= 20 && ms.bytes().all(|b| b.is_ascii_digit()))
+}
+
+/// The id of a token account (the module's notes): `c_` and the time the app made it, in milliseconds.
+pub fn token_id(id: &str) -> bool {
+    id.strip_prefix("c_")
+        .is_some_and(|ms| !ms.is_empty() && ms.len() <= 20 && ms.bytes().all(|b| b.is_ascii_digit()))
+}
+
+/// Whether `dir` is a token account's folder (`<root>/<agent>/c_…`), as [`dir`] answers it.
+pub fn is_token_dir(dir: &Path) -> bool {
+    let name = |path: &Path| path.file_name().and_then(|name| name.to_str()).map(String::from);
+    name(dir).is_some_and(|id| token_id(&id))
+        && dir
+            .parent()
+            .and_then(name)
+            .is_some_and(|agent| SessionAgent::parse(&agent).is_some())
+}
+
+/// The folder to hand the agent as its config folder ([`account_variable`]) for an account in `dir`: none for a token
+/// account.
+pub fn config_dir(dir: Option<&Path>) -> Option<&Path> {
+    dir.filter(|dir| !is_token_dir(dir))
 }
 
 /// The agent's accounts in `root`, its own folders and its linked profiles, oldest first.
@@ -278,6 +313,7 @@ fn holds_login(agent: SessionAgent, dir: &Path) -> bool {
 /// A new account of `agent` in `root`, sharing what `home` (the agent's own folder) has. It is signed out until the
 /// agent's login runs with its folder.
 pub fn add(root: &Path, agent: SessionAgent, home: &Path) -> Result<String> {
+    crate::local_acp::require_builtin(agent)?;
     let id = format!("a_{}", crate::now_ms());
     let parent = root.join(agent.as_str());
     let dir = parent.join(&id);
@@ -290,9 +326,20 @@ pub fn add(root: &Path, agent: SessionAgent, home: &Path) -> Result<String> {
     Ok(id)
 }
 
-/// The account's folder, while it is there: its own, or the profile it links to.
+/// The account's folder, while it is there: its own, the profile it links to, or a token account's.
 pub fn dir(root: &Path, agent: SessionAgent, id: &str) -> Result<PathBuf> {
     let dir = root.join(agent.as_str()).join(id);
+    if token_id(id) {
+        return if dir.join(nexus_credentials::AGENT_ENV_FILE).is_file() {
+            Ok(dir)
+        } else {
+            Err(format!(
+                "That {} account's sign-in is not on this cloud machine. Pick an account for this session in Nexus \
+                 Desktop, then send the message again.",
+                plan(agent)
+            ))
+        };
+    }
     if valid_id(id) && dir.is_dir() {
         Ok(dir)
     } else if let Some(profile) = linked(root, agent, id).filter(|profile| profile.is_dir()) {
@@ -367,6 +414,28 @@ mod tests {
     }
 
     #[test]
+    fn a_token_account_resolves_with_its_sign_in_and_is_no_config_folder() {
+        let root = temp("token");
+        let agent = SessionAgent::Claude;
+        let folder = root.join("claude/c_7");
+        assert!(dir(&root, agent, "c_7").is_err_and(|error| error.contains("not on this cloud machine")));
+        std::fs::create_dir_all(&folder).expect("the account's folder");
+        assert!(dir(&root, agent, "c_7").is_err(), "a folder with no sign-in");
+        std::fs::write(folder.join(nexus_credentials::AGENT_ENV_FILE), "").expect("its sign-in");
+        assert_eq!(dir(&root, agent, "c_7"), Ok(folder.clone()));
+        assert_eq!(config_dir(Some(&folder)), None);
+        assert!(list(&root, agent).is_empty());
+        // A local account, and a folder of the person's that is only named like one, are config folders.
+        for other in [root.join("claude/a_7"), root.join("c_7")] {
+            assert_eq!(config_dir(Some(&other)), Some(other.as_path()));
+        }
+        for id in ["c_", "c_x", "c_../a", "a_7", "c_123456789012345678901"] {
+            assert!(!token_id(id), "{id}");
+        }
+        std::fs::remove_dir_all(&root).expect("clean up");
+    }
+
+    #[test]
     fn profile_resolution_uses_catalog_overrides_and_the_callers_home() {
         let home = Path::new("/users/person");
         for (agent, folder) in [
@@ -375,12 +444,15 @@ mod tests {
             (SessionAgent::Antigravity, ".gemini/antigravity-cli"),
             (SessionAgent::Nexus, ".nexus"),
         ] {
-            assert_eq!(profile_dir(agent, home, &|_| None), home.join(folder));
-            assert_eq!(profile_dir(agent, home, &|_| Some(String::new())), home.join(folder));
+            assert_eq!(profile_dir(agent, home, &|_| None), Some(home.join(folder)));
+            assert_eq!(
+                profile_dir(agent, home, &|_| Some(String::new())),
+                Some(home.join(folder))
+            );
         }
         for agent in [SessionAgent::Claude, SessionAgent::Codex, SessionAgent::Nexus] {
             let env = |name: &str| (Some(name) == account_variable(agent)).then(|| "/accounts/other".to_string());
-            assert_eq!(profile_dir(agent, home, &env), PathBuf::from("/accounts/other"));
+            assert_eq!(profile_dir(agent, home, &env), Some(PathBuf::from("/accounts/other")));
         }
         let env = |name: &str| match name {
             "ANTIGRAVITY_ACCOUNT_DIR" => Some("/unsupported".into()),
@@ -389,11 +461,17 @@ mod tests {
         };
         assert_eq!(
             profile_dir(SessionAgent::Antigravity, home, &env),
-            home.join(".gemini/antigravity-cli")
+            Some(home.join(".gemini/antigravity-cli"))
         );
         assert_eq!(
             profile_dir(SessionAgent::Claude, Path::new(""), &|_| None),
-            PathBuf::from(".claude")
+            Some(PathBuf::from(".claude"))
+        );
+        assert_eq!(
+            profile_dir(SessionAgent::Acp, home, &|_| panic!(
+                "custom profile cannot read legacy overrides"
+            )),
+            None
         );
     }
 

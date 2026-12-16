@@ -14,6 +14,7 @@
 pub mod cells;
 pub mod knowledge;
 pub mod mcp;
+pub mod memory;
 pub mod prompt;
 pub mod sessions;
 pub mod stdio;
@@ -69,20 +70,23 @@ pub struct Work {
     pub workspace: PathBuf,
     /// Where the agent runs: the terminal session, or the program that drives `nexus __agent`.
     pub host: Host,
-    pub memory: Option<nexus_agent_memory::Store>,
+    pub memory: Option<Arc<nexus_agent_memory::tools::Session>>,
     pub history: Arc<Mutex<Vec<Value>>>,
     /// The MCP servers this run was given (`nexus __agent --mcp-config`), whose tools join the agent's own.
     pub mcp: Option<Arc<mcp::Mcp>>,
 }
 
 /// The agent's tools, its knowledge base's and its MCP servers', as `/v1/chat/completions` takes them.
-pub(crate) fn specs(mcp: Option<&mcp::Mcp>) -> Value {
+pub(crate) fn specs(mcp: Option<&mcp::Mcp>, memory: Option<&nexus_agent_memory::tools::Session>) -> Value {
     let mut specs = tools::specs();
     if let Some(list) = specs.as_array_mut() {
         if shared_terminal(mcp) {
             list.retain(|spec| spec["function"]["name"] != "run_command");
         }
         list.push(knowledge::spec());
+        if memory.is_some() {
+            list.extend(memory::specs());
+        }
         if let Some(mcp) = mcp {
             list.extend(mcp.specs());
         }
@@ -120,7 +124,7 @@ pub fn system_prompt(
     workspace: &Path,
     host: Host,
     mcp: Option<&mcp::Mcp>,
-    memory: Option<&nexus_agent_memory::Store>,
+    memory: Option<&nexus_agent_memory::tools::Session>,
 ) -> String {
     let servers = mcp.map(mcp::Mcp::servers).unwrap_or_default();
     let mut prompt = prompt::system_prompt(&prompt::Setting {
@@ -128,58 +132,10 @@ pub fn system_prompt(
         host,
         servers: &servers,
     });
-    if let Some(store) = memory {
-        // Desktop names the project's Memory choice; otherwise the repository's CLI choice applies.
-        let notes = match std::env::var(nexus_agent_memory::tools::SHARING_ENV) {
-            Ok(value) => store.instructions_for(workspace, None, nexus_agent_memory::Sharing::from_env_value(&value)),
-            Err(_) => store.instructions(workspace, None),
-        };
-        match notes {
-            Ok(memory) if !memory.is_empty() => {
-                prompt.push_str("\n\n");
-                prompt.push_str(&memory);
-            }
-            Err(error) => eprintln!("Could not load shared memory: {error}"),
-            _ => {}
-        }
+    if let Some(session) = memory {
+        memory::append_startup(&mut prompt, workspace, session);
     }
     prompt
-}
-
-/// A call to an MCP server's tool, once the person allows it.
-fn call_mcp(
-    mcp: &mcp::Mcp,
-    name: &str,
-    arguments: &str,
-    ask: &mut dyn FnMut(Ask) -> Decision,
-) -> (String, tools::Action) {
-    let input: Value = serde_json::from_str(arguments).unwrap_or_else(|_| json!({}));
-    let shown = input.to_string();
-    if ask(Ask::Tool {
-        name: name.to_string(),
-        input: shown.clone(),
-    }) == Decision::Deny
-    {
-        return tools::declined(&format!("call {name}"));
-    }
-    let (output, error) = match mcp.call(name, &input) {
-        Ok(output) => (output, false),
-        Err(error) => (error, true),
-    };
-    let result = if error {
-        format!("Error: {output}")
-    } else {
-        output.clone()
-    };
-    (
-        result,
-        tools::Action::Called {
-            name: name.to_string(),
-            input: shown,
-            output,
-            error,
-        },
-    )
 }
 
 /// Most of a subagent's steps, before it must answer with what it has.
@@ -210,7 +166,7 @@ struct Run<'a> {
     model: &'a str,
     workspace: &'a Path,
     host: Host,
-    memory: Option<&'a nexus_agent_memory::Store>,
+    memory: Option<&'a nexus_agent_memory::tools::Session>,
     mcp: Option<&'a mcp::Mcp>,
     control: &'a Control,
     send: &'a dyn Fn(TurnEvent),
@@ -265,7 +221,7 @@ impl Run<'_> {
             None => told,
             Some(_) => format!("{told}\n\n{SUBAGENT_BRIEF}"),
         } });
-        let mut tools = specs(self.mcp);
+        let mut tools = specs(self.mcp, self.memory);
         if task.is_none()
             && let Some(list) = tools.as_array_mut()
         {
@@ -411,18 +367,25 @@ impl Run<'_> {
                         wait_for(self.control)
                     };
                     let (result, action) = match self.mcp.filter(|mcp| mcp.has(&call.name)) {
-                        Some(mcp) => call_mcp(mcp, &call.name, &call.arguments, &mut ask),
+                        Some(mcp) => tools::call_named(&call.name, &call.arguments, Some(&mut ask), |input| {
+                            mcp.call(&call.name, input)
+                        }),
                         // The knowledge base reads only, so it never asks; `status` is Gateway's answer, now.
                         None if call.name == knowledge::TOOL => {
                             knowledge::run(&call.arguments, &|| knowledge::status(self.client, self.url, self.host))
                         }
-                        None => run_builtin(
-                            &call.name,
-                            &call.arguments,
-                            self.workspace,
-                            &mut ask,
-                            shared_terminal(self.mcp),
-                        ),
+                        None => self
+                            .memory
+                            .and_then(|session| memory::run(session, &call.name, &call.arguments, &mut ask))
+                            .unwrap_or_else(|| {
+                                run_builtin(
+                                    &call.name,
+                                    &call.arguments,
+                                    self.workspace,
+                                    &mut ask,
+                                    shared_terminal(self.mcp),
+                                )
+                            }),
                     };
                     send(match task {
                         None => TurnEvent::Tool(action),
@@ -569,7 +532,7 @@ pub fn spawn(
             model: &model,
             workspace: &workspace,
             host,
-            memory: memory.as_ref(),
+            memory: memory.as_deref(),
             mcp: mcp.as_deref(),
             control: &control,
             send: &send,
@@ -595,7 +558,7 @@ pub fn compact(work: &Work) -> Result<(usize, usize, f64), CliError> {
     }
     let size = |messages: &[Value]| serde_json::to_string(messages).map_or(0, |text| text.len());
     let before = size(&history);
-    let told = system_prompt(&work.workspace, work.host, work.mcp.as_deref(), work.memory.as_ref());
+    let told = system_prompt(&work.workspace, work.host, work.mcp.as_deref(), work.memory.as_deref());
     let mut messages = vec![json!({ "role": "system", "content": told })];
     messages.extend(model_history(&history));
     messages.push(json!({
@@ -604,7 +567,7 @@ pub fn compact(work: &Work) -> Result<(usize, usize, f64), CliError> {
                     you changed (files and how), what is left, and anything the person asked for. Be complete but \
                     short. Reply with the summary only.",
     }));
-    let body = json!({ "model": work.model, "messages": messages, "tools": specs(work.mcp.as_deref()), "tool_choice": "none" });
+    let body = json!({ "model": work.model, "messages": messages, "tools": specs(work.mcp.as_deref(), work.memory.as_deref()), "tool_choice": "none" });
     let client = cli_client(&work.gateway.url, Some(&work.gateway.api_key));
     let answer = client
         .post("/v1/chat/completions", body)
@@ -685,7 +648,7 @@ mod tests {
     /// The model is offered the knowledge base beside the agent's own tools, whatever servers the run has.
     #[test]
     fn the_tools_offered_include_the_knowledge_base() {
-        let offered = specs(None);
+        let offered = specs(None, None);
         let names: Vec<&str> = offered
             .as_array()
             .into_iter()

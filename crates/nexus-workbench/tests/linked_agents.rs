@@ -1,14 +1,12 @@
 //! Subsessions of another agent through the public workbench, with the stand-ins: an agent Gateway has no route for
-//! runs on the person's own sign-in, and only once the person turns it on for subsessions (it is off by default), a
-//! signed-out agent's failure reaches the parent as its result, the person's
-//! "Enable cross-agent subsessions" switch, turned off, refuses another agent on both routes, and a mode the agent
-//! does not offer is refused rather than run looser. Each test replays one scenario.
+//! runs on the person's own sign-in. The per-agent switch gates starts and handoffs. A signed-out agent's failure
+//! reaches the parent as its result. The cross-agent switch applies on both routes, and unsupported modes are refused.
 
 mod support;
 
 use std::time::Duration;
 
-use nexus_workbench::event::{SessionAgent, Via};
+use nexus_workbench::event::{SessionAgent, TurnStatus, Via};
 use nexus_workbench::{
     HandOff, Limits, NewThread, OrchCode, ResultStatus, SubsessionAgents, Subsessions, Wait, WaitMode,
 };
@@ -35,14 +33,14 @@ async fn result_of(s: &Setup, parent: &str, child: &str) -> nexus_workbench::Ses
         .unwrap_or_else(|| panic!("no result for {child}"))
 }
 
-/// Antigravity is off for subsessions by default: a lead can neither start one nor hand off to one, and the refusal
-/// names the setting. Turned on, a Claude Code lead on Gateway starts one: it runs on the person's Google sign-in, as
-/// Gateway has no route for Antigravity, and its answer reaches the lead.
 #[tokio::test]
-async fn an_antigravity_subsession_of_a_gateway_lead_runs_on_the_persons_own_sign_in() {
-    let s = setup("agents-antigravity", Limits::default());
+async fn turning_antigravity_off_refuses_start_and_handoff() {
+    let s = setup("agents-antigravity-off", Limits::default());
+    s.workbench.set_subsessions(Subsessions {
+        agents: SubsessionAgents::default().with(SessionAgent::Antigravity, false),
+        ..Subsessions::default()
+    });
     let lead = root_at_work(&s, new_root(&s.project, "relay Plan the release")).await;
-    assert_eq!(lead.via, Via::Nexus);
     let refused = s
         .workbench
         .start_child(&lead.id, child(SessionAgent::Antigravity, "Review the changelog"))
@@ -56,19 +54,17 @@ async fn an_antigravity_subsession_of_a_gateway_lead_runs_on_the_persons_own_sig
         "{}",
         refused.message
     );
-    let hand_off = HandOff {
-        agent: SessionAgent::Antigravity,
-        prompt: "Go on with the release".into(),
-        title: None,
-        model: None,
-        effort: None,
-    };
-    let refused = s.workbench.hand_off(&lead.id, hand_off).await.err();
+    let refused = s.workbench.hand_off(&lead.id, antigravity_handoff()).await.err();
     assert_eq!(refused.map(|e| e.code), Some(OrchCode::AgentNotAllowed));
-    s.workbench.set_subsessions(Subsessions {
-        agents: SubsessionAgents::all(),
-        ..Subsessions::default()
-    });
+    s.workbench.shutdown().await;
+    let _ = std::fs::remove_dir_all(&s.root);
+}
+
+#[tokio::test]
+async fn an_antigravity_subsession_of_a_gateway_lead_runs_on_the_persons_own_sign_in_by_default() {
+    let s = setup("agents-antigravity", Limits::default());
+    let lead = root_at_work(&s, new_root(&s.project, "relay Plan the release")).await;
+    assert_eq!(lead.via, Via::Nexus);
     let done = finished_child(&s, &lead.id, child(SessionAgent::Antigravity, "Review the changelog")).await;
     assert_eq!(
         (done.agent, done.via, done.account),
@@ -90,11 +86,64 @@ async fn an_antigravity_subsession_of_a_gateway_lead_runs_on_the_persons_own_sig
     let _ = std::fs::remove_dir_all(&s.root);
 }
 
+#[tokio::test]
+async fn a_nexus_subsession_of_a_subscription_lead_runs_through_gateway() {
+    let s = setup("agents-nexus-gateway", Limits::default());
+    let lead = root_at_work(
+        &s,
+        NewThread {
+            via: Via::Subscription,
+            ..new_root(&s.project, "relay Plan the release")
+        },
+    )
+    .await;
+    let done = finished_child(&s, &lead.id, child(SessionAgent::Nexus, "Review the changelog")).await;
+    assert_eq!((done.agent, done.via), (SessionAgent::Nexus, Via::Nexus));
+    let launch = launches_of(&s, &done.id).pop().unwrap_or_else(|| panic!("a launch"));
+    assert_eq!((launch.agent, launch.via), (SessionAgent::Nexus, Via::Nexus));
+    assert_eq!(result_of(&s, &lead.id, &done.id).await.status, ResultStatus::Completed);
+    s.workbench.shutdown().await;
+    let _ = std::fs::remove_dir_all(&s.root);
+}
+
+#[tokio::test]
+async fn antigravity_accepts_a_handoff_by_default() {
+    let s = setup("agents-antigravity-handoff", Limits::default());
+    let lead = root(
+        &s,
+        NewThread {
+            via: Via::Subscription,
+            ..new_root(&s.project, "Plan the release")
+        },
+    )
+    .await;
+    let next = s
+        .workbench
+        .hand_off(&lead.id, antigravity_handoff())
+        .await
+        .unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!((next.agent, next.via), (SessionAgent::Antigravity, Via::Subscription));
+    let events = wait_for(&s.workbench, &next.id, |events| turn_ends(events).len() == 1).await;
+    assert_eq!(turn_ends(&events), [TurnStatus::Completed]);
+    s.workbench.shutdown().await;
+    let _ = std::fs::remove_dir_all(&s.root);
+}
+
+fn antigravity_handoff() -> HandOff {
+    HandOff {
+        agent: SessionAgent::Antigravity,
+        prompt: "Go on with the release".into(),
+        title: None,
+        model: None,
+        effort: None,
+    }
+}
+
 /// Nexus does not read a harness's sign-in before a subsession starts: the start goes ahead, and a signed-out agent's
 /// own failure is the subsession's result, naming the agent and where to sign in.
 #[tokio::test]
 async fn a_signed_out_agents_failure_reaches_the_parent_as_its_result() {
-    let s = setup_all_agents("agents-signed-out", Limits::default());
+    let s = setup("agents-signed-out", Limits::default());
     s.host
         .extra
         .lock()
@@ -112,6 +161,45 @@ async fn a_signed_out_agents_failure_reaches_the_parent_as_its_result() {
         "{}",
         result.last_message
     );
+    s.workbench.shutdown().await;
+    let _ = std::fs::remove_dir_all(&s.root);
+}
+
+#[cfg(feature = "grok")]
+#[tokio::test]
+async fn grok_bind_failure_reaches_the_parent_with_the_notice() {
+    let s = setup("grok-bind-failure", Limits::default());
+    s.host
+        .extra
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .insert("FAKE_GROK_BIND_FAILURE".into(), "1".into());
+    let lead = root_at_work(&s, new_root(&s.project, "relay Plan the release")).await;
+    let worker = finished_child(
+        &s,
+        &lead.id,
+        nexus_workbench::StartChild {
+            permission_mode: Some(nexus_workbench::event::PermissionMode::Default),
+            ..child(SessionAgent::Grok, "Read the changelog")
+        },
+    )
+    .await;
+    let result = result_of(&s, &lead.id, &worker.id).await;
+    assert_eq!(result.status, ResultStatus::Failed);
+
+    let events = s.workbench.events(&worker.id, 0).expect("read the worker's events");
+    let notice = events
+        .iter()
+        .find_map(|row| match &row.event {
+            nexus_workbench::event::WbEvent::Notice { text }
+                if text.starts_with("Grok could not set up its session") =>
+            {
+                Some(text)
+            }
+            _ => None,
+        })
+        .expect("the Grok setup failure notice");
+    assert_eq!(&result.last_message, notice);
     s.workbench.shutdown().await;
     let _ = std::fs::remove_dir_all(&s.root);
 }

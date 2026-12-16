@@ -9,7 +9,8 @@ import type { ComputerSession, ComputerState } from "./computer-session";
 import { replacesComputerEffort, requestedSettings, validSettings } from "./computer-session";
 import { haptic } from "./haptics";
 import { SessionDetails } from "./native-session-header";
-import { COMPUTER_EFFORT, RemoteChoice, RemoteEfforts, RemoteModels, SettingsAction, SettingsNote, effortLabel } from "./remote-settings-ui";
+import { COMPUTER_EFFORT, EffortMeter, RemoteChoice, RemoteDivider, RemoteEfforts, RemoteModels, SettingsAction, SettingsNote, effortLabel, payerIcon } from "./remote-settings-ui";
+import { ProviderMark } from "./provider-mark";
 import { SessionHandoffView } from "./session-handoff-view";
 import { Sheet, SheetRow, SheetTitle } from "./sheet";
 import { SessionChanges, SessionTerminal } from "./session-workbench";
@@ -58,7 +59,7 @@ export function SessionSettingsSheet({ page, onPage, onClose, session, state, er
       <SheetTitle>{page === "changes" ? "Changes" : "Terminal"}</SheetTitle>
       <ScrollView key={page} style={{ maxHeight: height * 0.7 }}>
         {page === "changes" ? <SessionChanges session={session} state={state} error={error} /> : <SessionTerminal commands={terminal ?? []} />}
-        <SettingsAction label="Back to session settings" onPress={() => onPage("summary")} />
+        <SettingsAction icon="back" label="Back to session settings" onPress={() => onPage("summary")} />
       </ScrollView>
     </Sheet>;
   }
@@ -67,28 +68,29 @@ export function SessionSettingsSheet({ page, onPage, onClose, session, state, er
     {TRANSCRIPT_VIEWS.map(({ id, label, detail }) => (
       <RemoteChoice key={id} label={label} detail={detail} selected={id === transcriptView} onPress={() => onTranscriptView(id)} />
     ))}
-    <SettingsAction label="Back to session settings" onPress={() => onPage("summary")} />
+    <SettingsAction icon="back" label="Back to session settings" onPress={() => onPage("summary")} />
   </Sheet>;
   return <Sheet visible={page !== null} onClose={onClose}><SheetTitle>{page === "handoff" ? "Continue in another agent" : page === "model" ? "Model" : page === "effort" ? "Reasoning effort" : page === "payer" ? "Who pays" : "Session settings"}</SheetTitle>
     <ScrollView key={page} style={{ maxHeight: height * 0.7 }} keyboardShouldPersistTaps="handled">
     {page === "summary" ? <>
       <SessionDetails title={title} origin={origin} project={project} agent={agent} />
-      <RemoteChoice label="Transcript view" detail={TRANSCRIPT_VIEWS.find(({ id }) => id === transcriptView)?.label}
+      <RemoteChoice icon="chats" opens label="Transcript view" detail={TRANSCRIPT_VIEWS.find(({ id }) => id === transcriptView)?.label}
         onPress={() => onPage("transcript")} />
       {workbench ? <>
-        <RemoteChoice label="Changes" detail="Recorded file changes" onPress={() => onPage("changes")} />
-        <RemoteChoice label="Terminal" detail="Synced agent command output" onPress={() => onPage("terminal")} />
+        <RemoteChoice icon="file" opens label="Changes" detail="Recorded file changes" onPress={() => onPage("changes")} />
+        <RemoteChoice icon="command" opens label="Terminal" detail="Synced agent command output" onPress={() => onPage("terminal")} />
       </> : null}
       {settings && edit ? <>
-        <RemoteChoice label={settings.pending ? "Requested model" : "Model"} detail={model?.name ?? displayed?.model ?? "Computer default"} disabled={disabled} onPress={() => onPage("model")} />
-        <RemoteChoice label={settings.pending ? "Requested effort" : "Reasoning effort"} detail={kept ? COMPUTER_EFFORT : effortLabel(displayed?.effort ?? null)} disabled={disabled || (!model?.efforts.length && !kept)} onPress={() => onPage("effort")} />
-        <RemoteChoice label="Who pays" detail={settings.payer.label} onPress={() => onPage("payer")} />
-        {handoff ? <RemoteChoice label="Continue in another agent" disabled={!awake || !supports} onPress={() => {
+        <RemoteDivider />
+        <RemoteChoice leading={<ProviderMark model={displayed?.model ?? "nexus"} size={17} />} opens label={settings.pending ? "Requested model" : "Model"} detail={model?.name ?? displayed?.model ?? "Computer default"} disabled={disabled} onPress={() => onPage("model")} />
+        <RemoteChoice leading={<EffortMeter effort={kept ? null : displayed?.effort ?? null} />} opens label={settings.pending ? "Requested effort" : "Reasoning effort"} detail={kept ? COMPUTER_EFFORT : effortLabel(displayed?.effort ?? null)} disabled={disabled || (!model?.efforts.length && !kept)} onPress={() => onPage("effort")} />
+        <RemoteChoice icon={payerIcon(settings.payer.kind)} opens label="Who pays" detail={settings.payer.label} onPress={() => onPage("payer")} />
+        {handoff ? <RemoteChoice icon="agents" opens label="Continue in another agent" disabled={!awake || !supports} onPress={() => {
           onPage("handoff");
           if (!state?.pending && !state?.created) void session?.describeHandoff();
         }} /> : null}
         {settings.agent === "claude" || settings.agent === "codex" ? (
-          <RemoteChoice label={state?.pending?.kind === "compactSession" ? "Compacting…" : "Compact now"}
+          <RemoteChoice icon="archive" label={state?.pending?.kind === "compactSession" ? "Compacting…" : "Compact now"}
             detail="Summarize earlier turns and keep your draft" disabled={running || !awake || !supports || busy || !!settings.pending}
             onPress={() => void session?.compact()} />
         ) : null}
@@ -109,14 +111,14 @@ export function SessionSettingsSheet({ page, onPage, onClose, session, state, er
     </> : page === "model" && settings && edit ? <RemoteModels models={settings.models} selected={displayed?.model ?? null} disabled={disabled} onPick={(model) => { session?.edit({ model, effort: settings.models.find((m) => m.id === model)?.efforts.some((effort) => effort === edit.effort) ? edit.effort : null }); onPage("summary"); }} />
       : page === "effort" && edit ? <RemoteEfforts efforts={model?.efforts ?? []} selected={kept ? undefined : displayed?.effort ?? null} disabled={disabled} onPick={(effort) => { session?.edit({ ...edit, effort }, true); onPage("summary"); }} /> : null}
     {settings?.pending ? <SettingsNote>{`Effective: ${settings.models.find((m) => m.id === settings.model)?.name ?? settings.model ?? "Computer default"} · ${settings.effortUnknown ? COMPUTER_EFFORT : effortLabel(settings.effort)}\nWaiting for the agent to apply the saved change.`}</SettingsNote> : null}
-    <SettingsNote danger={!!(error ?? state?.error)}>{status ?? " "}</SettingsNote>
-    {page !== "summary" ? <SettingsAction label="Back to session settings" onPress={() => onPage("summary")} /> : null}
-    {page !== "handoff" && changed && edit && settings && !settings.pending ? <SettingsAction label={busy ? "Saving…" : "Apply model settings"} disabled={disabled || blocked || !validSettings(settings.models, edit)} onPress={() => void session?.apply()} /> : null}
-    {page !== "handoff" && session && !state?.pending ? <SettingsAction label="Refresh settings" disabled={busy || !awake || !supports} onPress={() => void session.describe()} /> : null}
+    <SettingsNote danger={!!(error ?? state?.error)} icon={status ? (error ?? state?.error ? "warning" : "info") : undefined}>{status ?? " "}</SettingsNote>
+    {page !== "summary" ? <SettingsAction icon="back" label="Back to session settings" onPress={() => onPage("summary")} /> : null}
+    {page !== "handoff" && changed && edit && settings && !settings.pending ? <SettingsAction icon="check" label={busy ? "Saving…" : "Apply model settings"} disabled={disabled || blocked || !validSettings(settings.models, edit)} onPress={() => void session?.apply()} /> : null}
+    {page !== "handoff" && session && !state?.pending ? <SettingsAction icon="refresh" label="Refresh settings" disabled={busy || !awake || !supports} onPress={() => void session.describe()} /> : null}
     {state?.pending?.kind === "compactSession" && state.pending.state !== "uncertain" ? (
-      <SettingsAction label="Check compaction" onPress={() => { haptic("tap"); void session?.retry(); }} />
+      <SettingsAction icon="refresh" label="Check compaction" onPress={() => { haptic("tap"); void session?.retry(); }} />
     ) : null}
-    {state?.pending && (state.pending.state === "uncertain" || session && session.now() >= state.pending.envelope.expiresAt) ? <SettingsAction label="Stop checking · change may already have run" onPress={() => session?.dismiss()} /> : null}
+    {state?.pending && (state.pending.state === "uncertain" || session && session.now() >= state.pending.envelope.expiresAt) ? <SettingsAction icon="close" label="Stop checking · change may already have run" onPress={() => session?.dismiss()} /> : null}
     </ScrollView>
   </Sheet>;
 }

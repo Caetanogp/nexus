@@ -13,7 +13,7 @@
 //! download.
 //! A left click on the item opens or closes the panel. Linux trays report no clicks, so there the
 //! menu's Ask Nexus opens it. Only those two open the panel: New Chat starts a chat in the app window focused last, and
-//! Settings… opens its Settings › This computer (`workspace/shell.rs`).
+//! Settings… opens its Settings › This computer (`workspace/dispatch.rs`).
 //!
 //! On Linux the item is a StatusNotifierItem through libappindicator. Its menu is a GTK 3 menu, so
 //! GTK runs on a thread of its own, beside GPUI's loop, and that thread owns the item. On macOS and Windows the item is

@@ -2,6 +2,8 @@
 //! session strip and a refused chat answer show one setup line, "Acme has no Anthropic key yet.", with "Add key" for
 //! who may add one and Ask for everyone else. A send pressed meanwhile is held, and goes once the key lands: the
 //! Providers page completes `providers::key_added`, the window reads who pays again, and the start line's key is done.
+//! OpenCode runs on the organization's key of any provider: its line asks for a provider key, and a saved key of any
+//! provider that can pay completes its wait (`providers::ANY`).
 
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::{Icon, h_flex};
@@ -24,18 +26,32 @@ const MANAGE: &str = "provider_keys.manage";
 /// A missing key in the New session strip, as `start_blocker_items` finds it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct NoKey {
-    /// The provider's name, as Gateway and the agent's vendor write it ("Anthropic").
+    /// The provider's name, as Gateway and the agent's vendor write it ("Anthropic"), or `providers::ANY` when a key of
+    /// any provider pays.
     pub provider: String,
     /// The person's plan that can start the session instead ("Max plan"), when it can.
     pub plan: Option<String>,
 }
 
 /// The provider whose key `agent` runs on through Gateway: its plan's vendor sells it; Nexus's own agent runs on
-/// Anthropic's.
+/// Anthropic's. An agent on its configured provider (OpenCode) calls Gateway's chat completions, so the organization's
+/// key of any provider pays it: [`providers::ANY`].
 pub(super) fn provider(agent: SessionAgent) -> &'static str {
+    if agent.configured_provider().is_some() {
+        return providers::ANY;
+    }
     agent
         .coding()
         .map_or("Anthropic", |coding| coding.entry().identity.vendor)
+}
+
+/// The provider's name in the line's words: "provider" when a key of any provider pays.
+fn named(provider: &str) -> &str {
+    if provider == providers::ANY {
+        "provider"
+    } else {
+        provider
+    }
 }
 
 /// The line's words: what is missing, naming the account.
@@ -45,25 +61,31 @@ pub(super) fn what(org: &str, provider: &str) -> String {
         "" | "your organization" => "Your organization",
         org => org,
     };
-    format!("{org} has no {provider} key yet.")
+    format!("{org} has no {} key yet.", named(provider))
 }
 
 /// What Ask copies for the owners and admins.
 fn ask_message(org: &str, provider: &str) -> String {
     let org = if org.is_empty() { "our organization" } else { org };
+    let command = if provider == providers::ANY {
+        "nexus keys add <provider> <key>".to_string()
+    } else {
+        format!("nexus keys add {}", provider.to_lowercase())
+    };
+    let provider = named(provider);
     let article = if provider.starts_with(['A', 'E', 'I', 'O', 'U']) {
         "an"
     } else {
         "a"
     };
-    format!(
-        "Could you add {article} {provider} key for {org} in Nexus Gateway? `nexus keys add {}`",
-        provider.to_lowercase()
-    )
+    format!("Could you add {article} {provider} key for {org} in Nexus Gateway? `{command}`")
 }
 
-/// Settings › Providers on the provider's row, for who may add a key.
+/// Settings › Providers on the provider's row, for who may add a key. A key of any provider opens the page at its top.
 pub(super) fn add_key(provider: &str) -> Fix {
+    if provider == providers::ANY {
+        return Fix::open(PageId::Providers).needs(MANAGE);
+    }
     Fix::open_at(PageId::Providers, providers::anchor(provider)).needs(MANAGE)
 }
 
@@ -87,7 +109,7 @@ impl Workspace {
             .gap(px(6.))
             .text_color(palette.muted)
             .child(Icon::new(Lucide::KeyRound).size(px(12.)).text_color(palette.icon))
-            .child(format!("No {provider} key yet"))
+            .child(format!("No {} key yet", named(provider)))
             .when(can_add, |reason| {
                 reason.child(
                     div()
@@ -327,6 +349,82 @@ mod tests {
         });
         cx.run_until_parked();
         cx.update(|_, cx| assert!(!state::waiting(&START.into(), cx), "the held send went"));
+    }
+
+    /// OpenCode runs on the organization's key of any provider: the line names no OpenCode key and no `opencode`
+    /// provider, and its fix opens the Providers page at its top.
+    #[test]
+    fn opencode_asks_for_a_key_of_any_provider() {
+        let provider = provider(SessionAgent::Opencode);
+        assert_eq!(provider, providers::ANY);
+        assert_eq!(what("Acme", provider), "Acme has no provider key yet.");
+        assert_eq!(
+            ask_message("Acme", provider),
+            "Could you add a provider key for Acme in Nexus Gateway? `nexus keys add <provider> <key>`"
+        );
+        let Fix::Open { page, focus, needs } = add_key(provider) else {
+            panic!("Add key opens a page");
+        };
+        assert_eq!((page, focus, needs), (PageId::Providers, None, Some(MANAGE)));
+        assert_eq!(super::provider(SessionAgent::Claude), "Anthropic");
+    }
+
+    /// OpenCode on Team API with no own key of any provider: the start waits for a provider key, never an OpenCode key,
+    /// and an own key of any provider lets it start.
+    #[gpui_kit::test]
+    fn opencode_with_no_own_key_waits_for_a_key_of_any_provider(cx: &mut gpui_kit::TestAppContext) {
+        use crate::code_run::AgentAccess;
+        use crate::workspace::machine_source::MachineSource;
+        use nexus_workbench::api::AgentInfo;
+        use serde_json::json;
+        use std::sync::Arc;
+
+        let _agents = crate::code_run::fixture_agents(Vec::new());
+        cx.update(gpui_kit::init);
+        let (gateway, _gateway_events) = crate::gateway::Gateway::start();
+        let (_send, events) = futures::channel::mpsc::unbounded();
+        let (_arrive, arrivals) = futures::channel::mpsc::unbounded();
+        let (workspace, cx) = cx.add_window_view(|window, cx| {
+            Workspace::with_machine_source(
+                Arc::new(gateway),
+                events,
+                arrivals,
+                false,
+                MachineSource::isolated(),
+                window,
+                cx,
+            )
+        });
+        let access = |gateway: serde_json::Value| AgentAccess {
+            subscriptions: false,
+            answer: Some(json!({ "agents": [{ "agent": "opencode", "routes": [gateway] }] })),
+        };
+        workspace.update_in(cx, |workspace, _, cx| {
+            workspace.auth = crate::workspace::Auth::SignedIn;
+            workspace.view = View::NewCode;
+            workspace.cloud_ui.on = false;
+            workspace.code_form.project = None;
+            workspace.code_form.agent = SessionAgent::Opencode;
+            workspace.code_form.via = Some(Via::Nexus);
+            workspace.code_form.access = Some(access(
+                json!({ "route": "gateway", "access": null, "available": false }),
+            ));
+            workspace.code_agents = vec![AgentInfo {
+                agent: SessionAgent::Opencode,
+                path: Some("/fixture/opencode".into()),
+                version: None,
+                models: None,
+                problem: None,
+            }];
+            let no_key = workspace.start_no_key(cx).expect("no own key blocks the start");
+            assert_eq!(no_key.provider, providers::ANY);
+            assert_eq!(what("Acme", &no_key.provider), "Acme has no provider key yet.");
+
+            workspace.code_form.access = Some(access(
+                json!({ "route": "gateway", "access": "byok", "available": true }),
+            ));
+            assert!(workspace.start_no_key(cx).is_none(), "an own key pays");
+        });
     }
 
     #[test]

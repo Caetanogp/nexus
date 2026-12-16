@@ -2,7 +2,7 @@
 //! with the row's padding to its right. At the names' width the count ran into the row's edge, against its hover fill.
 //! It also leaves its corner to a Code session's find bar.
 use super::*;
-use crate::workspace::{code_view::CodeView, machine_source::MachineSource};
+use crate::workspace::machine_source::MachineSource;
 use core::prelude::v1::test;
 use gpui_kit::{TestAppContext, VisualTestContext};
 
@@ -27,7 +27,7 @@ fn closed_workbench_with_a_live_subagent(cx: &mut TestAppContext) -> (Entity<Wor
         workspace.code = None;
         workspace.runner = None;
         workspace.auth = crate::workspace::Auth::SignedIn;
-        let mut view = CodeView::new(ID.into(), window, cx);
+        let mut view = crate::workspace::code_view::new_code_view(ID.into(), window, cx);
         view.loaded = true;
         workspace.view = View::Code(view);
         workspace.side.fixture_session(ID);

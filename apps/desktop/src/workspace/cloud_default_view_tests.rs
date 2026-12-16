@@ -1,7 +1,7 @@
 //! Cloud by default (`cloud_default.rs`) against a scripted Backend: each state of New session in a Gateway project,
-//! the default following the setup status, the pick kept only when the person changed it, a repository start left as
-//! it was with projects on and off, a refused start back on this computer with the message, a cloud session placed by
-//! its project, and Local mode with no project call.
+//! the default in the cloud whatever the setup status, the default following Nexus back online, the pick kept only
+//! when the person changed it, a repository start left as it was with projects on and off, a refused start back on
+//! this computer with the message, a cloud session placed by its project, and Local mode with no project call.
 #[path = "project_writes_harness.rs"]
 mod harness;
 #[path = "team_sessions/test_backend.rs"]
@@ -11,6 +11,8 @@ use gpui_kit::{Entity, TestAppContext, VisualTestContext};
 use serde_json::json;
 
 use super::cloud_default::{InProject, RunDefault, Why};
+use super::new_code::LaunchMenu;
+use super::overlay::Overlay;
 use super::{View, Workspace};
 use crate::cloud::CloudRepo;
 use crate::code::CodeProject;
@@ -41,7 +43,8 @@ fn status(value: &str) -> serde_json::Value {
     json!({"status": value, "currentVersion": 4, "verifiedVersion": 4})
 }
 
-/// Gateway mode with the seeded list (`web`, `pay`), each project's status as given, and this computer's folders.
+/// Gateway mode with the seeded list (`web`, `pay`), each project's status as given, and this computer's folders: each
+/// project's own folder is linked to it.
 fn gateway_ready(
     workspace: &Entity<Workspace>,
     backend: &BackendFixture,
@@ -49,7 +52,11 @@ fn gateway_ready(
     pay: &str,
     cx: &mut VisualTestContext,
 ) {
-    workspace.update(cx, |workspace, _| workspace.projects = folders());
+    workspace.update(cx, |workspace, _| {
+        workspace.projects = folders();
+        workspace.groups.groups.set_gateway_link("f-web", "web");
+        workspace.groups.groups.set_gateway_link("f-pay", "pay");
+    });
     gateway(workspace, backend, "acme", cx);
     answer(backend, &setup("web"), Ok(status(web)), cx);
     answer(backend, &setup("pay"), Ok(status(pay)), cx);
@@ -69,13 +76,6 @@ fn open_in(workspace: &Entity<Workspace>, folder: &str, cx: &mut VisualTestConte
         workspace.open_new_code_in(folder, window, cx)
     });
     cx.run_until_parked();
-}
-
-/// Answers the status read New session asks for, when one waits.
-fn reread(backend: &BackendFixture, id: &str, value: &str, cx: &mut VisualTestContext) {
-    if waits(backend, &setup(id)) {
-        answer(backend, &setup(id), Ok(status(value)), cx);
-    }
 }
 
 fn on_cloud(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> bool {
@@ -100,15 +100,49 @@ fn chip(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> Option<Str
     })
 }
 
+/// A project whose setup was never checked: Runs on has its row checked, with no line and no button that sends the
+/// person to Setup first.
 #[gpui_kit::test]
-fn a_cloud_ready_project_starts_in_the_cloud_with_no_choice(cx: &mut TestAppContext) {
+fn runs_on_never_sends_the_person_to_setup_first(cx: &mut TestAppContext) {
     // A fixed agent catalog: New session reads none from the code thread.
     let _agents = crate::code_run::fixture_agents(Vec::new());
     let (workspace, backend, cx) = window(cx);
     gateway_ready(&workspace, &backend, "ok", "unknown", cx);
+    open_in(&workspace, "f-pay", cx);
+    // The runs-on chip's menu, drawn settled: a test frame has no animation to run.
+    workspace.update_in(cx, |workspace, _, cx| {
+        cx.set_reduce_motion(true);
+        workspace.open_overlay(Overlay::LaunchMenu(LaunchMenu::Machine));
+        cx.notify();
+    });
+    cx.run_until_parked();
+    // A menu opens below its chip on its first frame and takes its measured side after (`menu_side.rs`).
+    for _ in 0..3 {
+        draw(cx);
+        cx.run_until_parked();
+    }
+    assert!(
+        cx.debug_bounds("launch-cloud-default-blocked").is_none(),
+        "no line keeps the session here"
+    );
+    let row = workspace.update(cx, |workspace, cx| {
+        workspace.default_row(cx).map(|row| (row.checked, row.blocked))
+    });
+    assert_eq!(
+        row,
+        Some((true, None)),
+        "checked: the session follows the cloud default"
+    );
+}
+
+#[gpui_kit::test]
+fn a_new_project_starts_in_the_cloud_with_no_choice(cx: &mut TestAppContext) {
+    // A fixed agent catalog: New session reads none from the code thread.
+    let _agents = crate::code_run::fixture_agents(Vec::new());
+    let (workspace, backend, cx) = window(cx);
+    gateway_ready(&workspace, &backend, "unknown", "unknown", cx);
     open_in(&workspace, "f-web", cx);
-    reread(&backend, "web", "ok", cx);
-    assert!(on_cloud(&workspace, cx), "Cloud ready: the cloud, with no pick");
+    assert!(on_cloud(&workspace, cx), "no setup checked: the cloud, with no pick");
     assert_eq!(
         project_start(&workspace, cx).as_deref(),
         Some("web"),
@@ -130,41 +164,42 @@ fn a_cloud_ready_project_starts_in_the_cloud_with_no_choice(cx: &mut TestAppCont
 }
 
 #[gpui_kit::test]
-fn each_status_but_ready_runs_here(cx: &mut TestAppContext) {
-    for (state, why) in [
-        ("unknown", Why::NotReady),
-        ("verifying", Why::NotReady),
-        ("failed", Why::NotReady),
-    ] {
+fn every_setup_status_runs_in_the_cloud(cx: &mut TestAppContext) {
+    for state in ["ok", "unknown", "verifying", "failed"] {
         // A fixed agent catalog: New session reads none from the code thread.
         let _agents = crate::code_run::fixture_agents(Vec::new());
         let (workspace, backend, cx) = window(cx);
         gateway_ready(&workspace, &backend, "ok", state, cx);
         open_in(&workspace, "f-pay", cx);
-        reread(&backend, "pay", state, cx);
-        assert!(!on_cloud(&workspace, cx), "{state}: this computer");
-        assert_eq!(project_start(&workspace, cx), None);
+        assert!(on_cloud(&workspace, cx), "{state}: the cloud");
+        assert_eq!(project_start(&workspace, cx).as_deref(), Some("pay"), "{state}");
+        assert!(
+            !waits(&backend, &setup("pay")),
+            "{state}: New session reads no setup status"
+        );
         workspace.read_with(cx, |workspace, cx| {
             let project = workspace.cloud_ui.project.clone().expect("in the project");
-            assert_eq!(run_default(workspace, &project, cx), RunDefault::Here(why), "{state}");
-            let mode = workspace.org_scope.projects_mode.read(cx);
-            let row = workspace
-                .cloud_ui
-                .default_row(mode, &workspace.groups.groups)
-                .expect("the project's row");
-            assert!(row.1.is_some(), "{state}: the row is greyed with why");
+            assert_eq!(run_default(workspace, &project, cx), RunDefault::Cloud, "{state}");
         });
     }
 }
 
 #[gpui_kit::test]
-fn the_default_flips_when_the_setup_is_checked(cx: &mut TestAppContext) {
+fn the_default_flips_when_nexus_is_back(cx: &mut TestAppContext) {
     // A fixed agent catalog: New session reads none from the code thread.
     let _agents = crate::code_run::fixture_agents(Vec::new());
     let (workspace, backend, cx) = window(cx);
-    gateway_ready(&workspace, &backend, "verifying", "unknown", cx);
+    gateway_ready(&workspace, &backend, "unknown", "unknown", cx);
+    // The list's next read cannot reach the Gateway.
+    workspace.update(cx, |workspace, cx| workspace.projects_refresh(cx));
+    cx.run_until_parked();
+    answer(&backend, PROBE_PATH, offline(), cx);
     open_in(&workspace, "f-web", cx);
-    assert!(!on_cloud(&workspace, cx), "verifying: here meanwhile");
+    assert!(!on_cloud(&workspace, cx), "offline: here meanwhile");
+    workspace.read_with(cx, |workspace, cx| {
+        let project = workspace.cloud_ui.project.clone().expect("in the project");
+        assert_eq!(run_default(workspace, &project, cx), RunDefault::Here(Why::Offline));
+    });
     workspace.update_in(cx, |workspace, window, cx| {
         workspace
             .composer
@@ -172,12 +207,11 @@ fn the_default_flips_when_the_setup_is_checked(cx: &mut TestAppContext) {
             .update(cx, |state, cx| state.set_value("Fix the login".to_string(), window, cx));
         workspace.sync_draft(window, cx);
     });
-    // The read New session asked for answers: checked.
-    answer(&backend, &setup("web"), Ok(status("ok")), cx);
-    assert!(
-        on_cloud(&workspace, cx),
-        "the default follows the status while nobody picked"
-    );
+    // The list reads again: Nexus is back.
+    workspace.update(cx, |workspace, cx| workspace.projects_refresh(cx));
+    cx.run_until_parked();
+    answer(&backend, PROBE_PATH, Ok(seeded()), cx);
+    assert!(on_cloud(&workspace, cx), "the default follows while nobody picked");
     // What a frame does first: the draft follows the place. (No draw: a frame wakes the code thread.)
     workspace.update_in(cx, |workspace, window, cx| workspace.sync_draft(window, cx));
     workspace.read_with(cx, |workspace, cx| {
@@ -211,7 +245,7 @@ fn the_draft_follows_the_view_without_a_frame(cx: &mut TestAppContext) {
         workspace.read_with(cx, |workspace, cx| workspace.composer.text.read(cx).value().to_string())
     };
     workspace.update_in(cx, |workspace, window, cx| {
-        workspace.view = View::Code(crate::workspace::code_view::CodeView::new("s-draft".into(), window, cx));
+        workspace.view = View::Code(crate::workspace::code_view::new_code_view("s-draft".into(), window, cx));
         cx.notify();
     });
     cx.run_until_parked();
@@ -230,12 +264,11 @@ fn a_pick_is_kept_only_when_it_changes_the_default(cx: &mut TestAppContext) {
     let _agents = crate::code_run::fixture_agents(Vec::new());
     let (workspace, backend, cx) = window(cx);
     gateway_ready(&workspace, &backend, "ok", "unknown", cx);
-    // "This computer" in a project whose default is already here: nothing kept.
+    // The cloud picked where it is the default already: nothing kept.
     open_in(&workspace, "f-pay", cx);
-    reread(&backend, "pay", "unknown", cx);
     workspace.update_in(cx, |workspace, window, cx| {
-        workspace.run_picked(false, cx);
-        workspace.run_on(None, window, cx);
+        workspace.run_picked(true, cx);
+        workspace.pick_cloud(window, cx);
     });
     workspace.read_with(cx, |workspace, _| {
         assert!(
@@ -243,9 +276,8 @@ fn a_pick_is_kept_only_when_it_changes_the_default(cx: &mut TestAppContext) {
             "the same as the default: not kept"
         );
     });
-    // "This computer" in a Cloud ready project: kept for it.
+    // "This computer": kept for the project.
     open_in(&workspace, "f-web", cx);
-    reread(&backend, "web", "ok", cx);
     assert!(on_cloud(&workspace, cx));
     workspace.update_in(cx, |workspace, window, cx| {
         workspace.run_picked(false, cx);
@@ -255,7 +287,6 @@ fn a_pick_is_kept_only_when_it_changes_the_default(cx: &mut TestAppContext) {
     workspace.read_with(cx, |workspace, _| assert!(workspace.groups.groups.runs_here("web")));
     // The next new session there runs here, and says why.
     open_in(&workspace, "f-web", cx);
-    reread(&backend, "web", "ok", cx);
     assert!(!on_cloud(&workspace, cx), "the kept pick holds");
     workspace.read_with(cx, |workspace, cx| {
         let project = workspace.cloud_ui.project.clone().expect("in the project");
@@ -275,7 +306,7 @@ fn a_repository_start_stays_as_it_was_with_projects_on(cx: &mut TestAppContext) 
     let _agents = crate::code_run::fixture_agents(Vec::new());
     let (workspace, backend, cx) = window(cx);
     gateway_ready(&workspace, &backend, "ok", "ok", cx);
-    // acme/notes is in no project: Cloud runs the repository alone, on /v1/cloud/machines.
+    // acme/notes is in no project: Cloud runs the repository alone, through Gateway's sessions.
     open_in(&workspace, "f-notes", cx);
     assert!(!on_cloud(&workspace, cx), "no project: this computer, as before");
     workspace.update_in(cx, |workspace, window, cx| {
@@ -290,7 +321,6 @@ fn a_repository_start_stays_as_it_was_with_projects_on(cx: &mut TestAppContext) 
     );
     // Another repository picked from the menu inside a ready project starts from that repository alone.
     open_in(&workspace, "f-web", cx);
-    reread(&backend, "web", "ok", cx);
     workspace.update_in(cx, |workspace, window, cx| {
         let repo = CloudRepo {
             name: "acme/notes".into(),
@@ -342,7 +372,6 @@ fn a_refused_start_comes_back_here_with_the_message(cx: &mut TestAppContext) {
     let (workspace, backend, cx) = window(cx);
     gateway_ready(&workspace, &backend, "ok", "unknown", cx);
     open_in(&workspace, "f-web", cx);
-    reread(&backend, "web", "ok", cx);
     workspace.update_in(cx, |workspace, window, cx| {
         workspace
             .composer
@@ -378,6 +407,157 @@ fn a_refused_start_comes_back_here_with_the_message(cx: &mut TestAppContext) {
             "a refusal is not the person's pick"
         );
     });
+    // The complete reason wraps above the setup link, even with the sidebar open.
+    workspace.update(cx, |_, cx| cx.set_reduce_motion(true));
+    cx.simulate_resize(gpui_kit::size(gpui_kit::px(560.), gpui_kit::px(760.)));
+    for _ in 0..2 {
+        draw(cx);
+        cx.run_until_parked();
+    }
+    let link = cx
+        .debug_bounds("composer-connect-github")
+        .expect("the Connect GitHub link");
+    let note = cx.debug_bounds("composer-note-line").unwrap();
+    assert!(
+        link.top() - note.top() > gpui_kit::px(55.),
+        "the reason needs multiple lines at this width: {note:?} {link:?}"
+    );
+    cx.simulate_click(link.center(), gpui_kit::Modifiers::none());
+    cx.run_until_parked();
+    workspace.read_with(cx, |workspace, _| {
+        assert!(
+            matches!(
+                workspace.view,
+                View::Settings(super::SettingsSection::Page(crate::pages::PageId::Cloud))
+            ),
+            "Connect GitHub opens Settings › Cloud"
+        );
+    });
+    workspace.update_in(cx, |workspace, window, cx| workspace.open_new_code(window, cx));
+    cx.run_until_parked();
+    workspace.update_in(cx, |workspace, window, cx| workspace.sync_draft(window, cx));
+    workspace.read_with(cx, |workspace, cx| {
+        assert_eq!(
+            workspace.composer.text.read(cx).value().to_string(),
+            "Fix the login",
+            "the restored draft survives the setup link"
+        );
+    });
+}
+
+/// The where line's project chip, as New session draws it.
+fn project_chip(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> String {
+    workspace.read_with(cx, |workspace, cx| workspace.where_project_label(false, cx).to_string())
+}
+
+/// A session Gateway starts from a project names the project, not the repository it opens on. A repository picked
+/// alone names the repository, and this computer names the folder.
+#[gpui_kit::test]
+fn the_project_chip_names_the_project_a_session_starts_from(cx: &mut TestAppContext) {
+    // A fixed agent catalog: New session reads none from the code thread.
+    let _agents = crate::code_run::fixture_agents(Vec::new());
+    let (workspace, backend, cx) = window(cx);
+    gateway_ready(&workspace, &backend, "ok", "ok", cx);
+    open_in(&workspace, "f-web", cx);
+    assert_eq!(project_start(&workspace, cx).as_deref(), Some("web"));
+    assert_eq!(project_chip(&workspace, cx), "Web App", "the project, not acme/web");
+    workspace.update_in(cx, |workspace, window, cx| {
+        let repo = CloudRepo {
+            name: "acme/notes".into(),
+            url: "https://github.com/acme/notes".into(),
+            private: false,
+            pushed_at: None,
+        };
+        workspace.pick_repo(repo, window, cx);
+    });
+    assert_eq!(project_start(&workspace, cx), None);
+    assert_eq!(
+        project_chip(&workspace, cx),
+        "acme/notes",
+        "a repository alone names itself"
+    );
+    open_in(&workspace, "f-web", cx);
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.run_picked(false, cx);
+        workspace.run_on(None, window, cx);
+    });
+    assert_eq!(project_chip(&workspace, cx), "f-web", "this computer: the folder");
+}
+
+/// The project's "+" with no copy here opens New session in the project, on its first repository: the chip names the
+/// project, not that repository.
+#[gpui_kit::test]
+fn the_plus_with_no_copy_here_names_the_project(cx: &mut TestAppContext) {
+    // A fixed agent catalog: New session reads none from the code thread.
+    let _agents = crate::code_run::fixture_agents(Vec::new());
+    let (workspace, backend, cx) = window(cx);
+    gateway(&workspace, &backend, "acme", cx);
+    answer(&backend, &setup("web"), Ok(status("ok")), cx);
+    answer(&backend, &setup("pay"), Ok(status("ok")), cx);
+    workspace.update_in(cx, |workspace, window, cx| {
+        let lead = workspace
+            .gateway_view(cx)
+            .expect("Gateway mode")
+            .leads()
+            .into_iter()
+            .find(|lead| lead.name == "Web App")
+            .expect("Web App's group");
+        workspace.open_new_in_gateway(&lead, None, window, cx);
+    });
+    cx.run_until_parked();
+    assert!(on_cloud(&workspace, cx), "the project's cloud default");
+    workspace.read_with(cx, |workspace, _| {
+        let repo = workspace.cloud_ui.repo.as_ref().map(|repo| repo.name.clone());
+        assert_eq!(repo.as_deref(), Some("acme/web"), "it opens on the first repository");
+    });
+    assert_eq!(project_start(&workspace, cx).as_deref(), Some("web"));
+    assert_eq!(project_chip(&workspace, cx), "Web App");
+}
+
+/// The project's "+" after a New session with No project on Cloud, on another repository: the chip names the project,
+/// as the where line draws it, and the session opens on the project's repository.
+#[gpui_kit::test]
+fn the_plus_after_no_project_names_the_project(cx: &mut TestAppContext) {
+    // A fixed agent catalog: New session reads none from the code thread.
+    let _agents = crate::code_run::fixture_agents(Vec::new());
+    let (workspace, backend, cx) = window(cx);
+    gateway(&workspace, &backend, "acme", cx);
+    answer(&backend, &setup("web"), Ok(status("ok")), cx);
+    answer(&backend, &setup("pay"), Ok(status("ok")), cx);
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.open_new_code(window, cx);
+        workspace.code_form.plain = true;
+        workspace.cloud_ui.on = true;
+        workspace.cloud_ui.repo = Some(CloudRepo {
+            name: "acme/notes".into(),
+            url: "https://github.com/acme/notes".into(),
+            private: false,
+            pushed_at: None,
+        });
+    });
+    workspace.update_in(cx, |workspace, window, cx| {
+        let lead = workspace
+            .gateway_view(cx)
+            .expect("Gateway mode")
+            .leads()
+            .into_iter()
+            .find(|lead| lead.name == "Web App")
+            .expect("Web App's group");
+        workspace.open_new_in_gateway(&lead, None, window, cx);
+    });
+    cx.run_until_parked();
+    workspace.read_with(cx, |workspace, cx| {
+        assert!(!workspace.code_form.plain, "the project's session has a project");
+        let label = workspace.where_project_label(workspace.code_form.plain, cx);
+        assert_eq!(label.to_string(), "Web App", "not No project");
+        let repo = workspace.cloud_ui.repo.as_ref().map(|repo| repo.name.clone());
+        assert_eq!(
+            repo.as_deref(),
+            Some("acme/web"),
+            "the project's repository, not the last one"
+        );
+    });
+    assert_eq!(project_start(&workspace, cx).as_deref(), Some("web"));
 }
 
 #[gpui_kit::test]

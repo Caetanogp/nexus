@@ -1,11 +1,11 @@
 //! Where a Code session's browser shows pages: a session on this computer, one on a cloud machine, or one on a server.
-//! A cloud session's browser opens the machine's ports, forwarded to this computer over SSH (`cloud_preview`). It keeps
-//! them in the machine's own unsaved profile ([`crate::profile::cloud_scope`]). The agent does not drive it: the agent
-//! runs on the machine, with its own browser. The person's browser sign-ins are not copied into it: the page is the
-//! machine's. A server session's browser is the same, except that the local addresses its agent prints are the
-//! server's: Nexus GPUI checks and opens them through an SSH forward ([`session_with_servers`]). Its agent drives it
-//! too: the server's host passes the agent's browser calls to the app over the SSH connection. Nexus GPUI
-//! (`side_pane.rs`) decides here.
+//! A cloud session's browser opens the machine's ports, forwarded to this computer over SSH: the local addresses its
+//! agent prints are the machine's, and Nexus GPUI checks and opens them through that forward. It keeps them in the
+//! machine's own unsaved profile ([`crate::profile::cloud_scope`]). The agent does not drive it: the agent runs on the
+//! machine, with its own browser, which the Browser tab shows read-only. The person's browser sign-ins are not copied
+//! into it: the page is the machine's. A server session's browser is the same ([`session_with_servers`]), except that
+//! its agent drives it too: the server's host passes the agent's browser calls to the app over the SSH connection.
+//! Nexus GPUI (`side_pane.rs`) decides here.
 
 use serde_json::Value;
 
@@ -62,7 +62,8 @@ pub fn session_with_servers(
 }
 
 impl Place {
-    /// The machine, for a cloud or a server session.
+    /// The machine, for a cloud or a server session: the browser checks and opens the session's local addresses
+    /// through an SSH forward to it.
     pub fn machine(&self) -> Option<&str> {
         match self {
             Place::Local => None,
@@ -70,24 +71,9 @@ impl Place {
         }
     }
 
-    /// The server, for a server session: its dev servers open through an SSH forward.
-    pub fn server(&self) -> Option<&str> {
-        match self {
-            Place::Server(machine) => Some(machine),
-            _ => None,
-        }
-    }
-
     /// Whether "Import sign-ins" copies the person's browser cookies into it: only on this computer.
     pub fn imports_sign_ins(&self) -> bool {
         matches!(self, Place::Local)
-    }
-
-    /// Whether its browser checks and opens the local addresses the session prints: this computer's, or a server's
-    /// through an SSH forward. A cloud machine's `localhost` is the machine's own: its pages come only from the Cloud
-    /// panel's Preview.
-    pub fn checks_servers(&self) -> bool {
-        matches!(self, Place::Local | Place::Server(_))
     }
 
     /// Whether the session's agent drives its browser: on this computer, and on a server, whose host passes the
@@ -147,7 +133,6 @@ mod tests {
         let cloud = Place::Cloud("m_cloud".into());
         assert_eq!(cloud.machine(), Some("m_cloud"));
         assert!(!cloud.imports_sign_ins());
-        assert!(!cloud.checks_servers());
         for action in ["open", "info", "reload", "back", "screenshot", "pick", "tabs", "close"] {
             assert_eq!(cloud.allows(action, &json!({})), Ok(()), "{action}");
         }
@@ -180,10 +165,7 @@ mod tests {
         assert!(session_with_servers(false, thread, Some("m_other"), |_| false, is_server).is_err());
         let server = Place::Server("m_server".into());
         assert_eq!(server.machine(), Some("m_server"));
-        assert_eq!(server.server(), Some("m_server"));
-        assert_eq!(Place::Cloud("m".into()).server(), None);
-        assert_eq!(Place::Local.server(), None);
-        assert!(server.checks_servers());
+        assert_eq!(Place::Local.machine(), None);
         assert!(!server.imports_sign_ins());
     }
 
@@ -205,7 +187,7 @@ mod tests {
     fn a_local_sessions_browser_does_everything() {
         let local = Place::Local;
         assert_eq!(local.machine(), None);
-        assert!(local.imports_sign_ins() && local.checks_servers());
+        assert!(local.imports_sign_ins());
         for action in ["agentControl", "authorizeAll", "cookieSources", "importCookies", "open"] {
             assert_eq!(local.allows(action, &json!({ "enabled": true })), Ok(()), "{action}");
         }

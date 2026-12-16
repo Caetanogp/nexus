@@ -3,42 +3,27 @@ use core::prelude::v1::test;
 use super::*;
 
 #[test]
-fn only_a_checked_setup_runs_in_the_cloud_by_default() {
-    assert_eq!(default_for(false, Some(SetupStatus::Ok), false), RunDefault::Cloud);
-    for status in [
-        None,
-        Some(SetupStatus::Unknown),
-        Some(SetupStatus::Verifying),
-        Some(SetupStatus::Failed),
-    ] {
-        assert_eq!(
-            default_for(false, status, false),
-            RunDefault::Here(Why::NotReady),
-            "{status:?}"
-        );
-    }
+fn a_gateway_project_runs_in_the_cloud_by_default_whatever_its_setup() {
+    assert_eq!(default_for(false, false), RunDefault::Cloud);
 }
 
 #[test]
 fn offline_and_a_kept_pick_run_here() {
     assert_eq!(
-        default_for(true, Some(SetupStatus::Ok), false),
+        default_for(true, false),
         RunDefault::Here(Why::Offline),
         "nothing starts in the cloud offline, and nothing waits to"
     );
+    assert_eq!(default_for(false, true), RunDefault::Here(Why::Kept));
     assert_eq!(
-        default_for(false, Some(SetupStatus::Ok), true),
-        RunDefault::Here(Why::Kept)
-    );
-    assert_eq!(
-        default_for(true, Some(SetupStatus::Ok), true),
+        default_for(true, true),
         RunDefault::Here(Why::Kept),
         "the person's pick wins"
     );
 }
 
 #[test]
-fn the_chip_names_the_project() {
+fn the_chip_names_the_project_and_the_lines_say_why() {
     let project = InProject {
         id: "prj_abcdefabcdef".into(),
         name: "Checkout".into(),
@@ -46,6 +31,9 @@ fn the_chip_names_the_project() {
         keys: Vec::new(),
     };
     assert_eq!(chip_label(&project), "Checkout's default");
-    assert!(why_line(Why::NotReady).contains("setup"));
     assert!(why_line(Why::Offline).contains("reached"));
+    assert!(why_line(Why::Kept).contains("You set"));
+    for why in [Why::Offline, Why::Kept] {
+        assert!(!why_line(why).contains("setup"), "setup never keeps a session here");
+    }
 }

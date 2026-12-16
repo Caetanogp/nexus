@@ -1,10 +1,10 @@
 //! Turns two reads of the process table into rates: CPU, disk I/O and page faults since the sample before.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use crate::classify::{Facts, classify, find_app};
-use crate::model::{GroupUsage, ProcUsage, Role, SessionInfo, Snapshot, SystemUsage};
+use crate::model::{GroupUsage, ProcSample, ProcUsage, Role, SessionInfo, Snapshot, SystemUsage};
 use crate::procfs::{self, Identity, PAGE_BYTES, RawProc, RawSystem, TICKS_PER_SECOND};
 
 /// A pid and its start time: one process, even after the pid is reused.
@@ -21,14 +21,29 @@ struct Counters {
 const TOP: usize = 8;
 const MIB: f64 = 1024.0 * 1024.0;
 
+/// Which processes' `/proc/<pid>/io` a sample reads.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum IoScope {
+    /// Every process: the report's groups include other programs' disk I/O.
+    #[default]
+    All,
+    /// Nexus's processes and sessions' processes only. See [`Sampler::io_for_nexus_only`].
+    Nexus,
+}
+
 /// Samples the computer. Keep one and call [`Sampler::sample`] at an interval: the first sample has no rates.
 pub struct Sampler {
     /// The app's pid. None looks for it on each sample, as the report does from its own process.
     app: Option<u32>,
     this: u32,
+    io_scope: IoScope,
     identities: HashMap<Key, Identity>,
     cwds: HashMap<Key, Option<String>>,
     before: HashMap<Key, Counters>,
+    /// The processes the last sample found to be Nexus's or a session's (any role but [`Role::Other`]).
+    watched: HashSet<Key>,
+    /// How many `io` files the last sample read.
+    io_reads: usize,
     system_before: Option<RawSystem>,
     at_before: Option<Instant>,
 }
@@ -39,16 +54,61 @@ impl Sampler {
         Self {
             app,
             this: std::process::id(),
+            io_scope: IoScope::All,
             identities: HashMap::new(),
             cwds: HashMap::new(),
             before: HashMap::new(),
+            watched: HashSet::new(),
+            io_reads: 0,
             system_before: None,
             at_before: None,
         }
     }
 
+    /// Reads disk I/O only for the processes the last sample found to be Nexus's or a session's, and for processes
+    /// new since then. Every other process gets no I/O rate: its group's I/O reads zero. `stat` is still read for
+    /// every process, as the process tree needs each parent.
+    pub fn io_for_nexus_only(mut self) -> Self {
+        self.io_scope = IoScope::Nexus;
+        self
+    }
+
+    /// How many `/proc/<pid>/io` files the last sample read.
+    pub fn io_reads(&self) -> usize {
+        self.io_reads
+    }
+
+    /// Forgets the time and the computer's counters of the last sample, so the next sample primes again: it has no
+    /// rates. A sampler that paused for a while calls it, so its first rates do not average over the pause.
+    pub fn restart(&mut self) {
+        self.at_before = None;
+        self.system_before = None;
+    }
+
+    /// Whether a sample reads `process`'s `io`.
+    fn wants_io(&self, process: &RawProc) -> bool {
+        let key = (process.pid, process.start);
+        match self.io_scope {
+            IoScope::All => true,
+            IoScope::Nexus => self.watched.contains(&key) || !self.before.contains_key(&key),
+        }
+    }
+
     pub fn sample(&mut self) -> std::io::Result<Snapshot> {
-        let raw = procfs::processes(|_| true)?;
+        self.sample_procs().map(|(snapshot, _)| snapshot)
+    }
+
+    /// [`Sampler::sample`], with every process in full beside the snapshot: what the Resources page splits a
+    /// session by ([`crate::breakdown`]).
+    pub fn sample_procs(&mut self) -> std::io::Result<(Snapshot, Vec<ProcSample>)> {
+        let mut io_reads = 0;
+        let raw = procfs::processes(|process| {
+            let wanted = self.wants_io(process);
+            io_reads += usize::from(wanted);
+            wanted
+        })?;
+        self.io_reads = io_reads;
+        let uptime = procfs::uptime();
         let system = procfs::system()?;
         let now = Instant::now();
         let seconds = self
@@ -84,6 +144,7 @@ impl Sampler {
 
         let mut groups: BTreeMap<(Role, Option<String>), GroupUsage> = BTreeMap::new();
         let mut procs = Vec::with_capacity(raw.len());
+        let mut full = Vec::with_capacity(raw.len());
         let mut sessions: BTreeMap<String, SessionInfo> = BTreeMap::new();
         for (process, facts) in raw.iter().zip(&facts) {
             let key = (process.pid, process.start);
@@ -114,6 +175,21 @@ impl Sampler {
                     },
                 );
             }
+            full.push(ProcSample {
+                pid: process.pid,
+                ppid: process.ppid,
+                role,
+                session: session.clone(),
+                name: name(facts, role),
+                args: facts.args.clone(),
+                cpu: round1(rates.cpu),
+                rss_mb: rss_mb.round() as u32,
+                read_mb_s: round1(rates.read_mb_s),
+                write_mb_s: round1(rates.write_mb_s),
+                age_s: uptime
+                    .map(|up| (up - process.start as f64 / TICKS_PER_SECOND).max(0.0) as u64)
+                    .unwrap_or(0),
+            });
             procs.push(ProcUsage {
                 pid: process.pid,
                 role,
@@ -162,9 +238,15 @@ impl Sampler {
                 )
             })
             .collect();
+        self.watched = full
+            .iter()
+            .zip(&raw)
+            .filter(|(sample, _)| sample.role != Role::Other)
+            .map(|(_, process)| (process.pid, process.start))
+            .collect();
         self.system_before = Some(system);
         self.at_before = Some(now);
-        Ok(snapshot)
+        Ok((snapshot, full))
     }
 }
 
@@ -178,19 +260,20 @@ struct Rates {
 
 impl Rates {
     /// The rates since `before`. A process that started since then counts from zero, so its first sample shows
-    /// its whole use so far, spread over the interval.
+    /// its whole use so far, spread over the interval. A process seen before without its `io` read (or readable)
+    /// has no I/O rate yet: its total so far is not this interval's.
     fn between(before: Option<&Counters>, now: &RawProc, seconds: Option<f64>) -> Self {
         let Some(seconds) = seconds else {
             return Self::default();
         };
-        let before = before.copied().unwrap_or_default();
-        let io = match (before.io, now.io) {
-            (Some((read_before, write_before)), Some((read, write))) => {
+        let io = match (before.map(|before| before.io), now.io) {
+            (Some(Some((read_before, write_before))), Some((read, write))) => {
                 (read.saturating_sub(read_before), write.saturating_sub(write_before))
             }
             (None, Some(io)) => io,
             _ => (0, 0),
         };
+        let before = before.copied().unwrap_or_default();
         Self {
             cpu: (now.cpu_ticks.saturating_sub(before.cpu_ticks) as f64 / TICKS_PER_SECOND / seconds * 100.0) as f32,
             read_mb_s: (io.0 as f64 / MIB / seconds) as f32,
@@ -250,3 +333,7 @@ fn name(facts: &Facts, role: Role) -> String {
 fn round1(value: f32) -> f32 {
     (value * 10.0).round() / 10.0
 }
+
+#[cfg(test)]
+#[path = "sampler_tests.rs"]
+mod tests;

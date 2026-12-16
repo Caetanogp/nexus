@@ -255,7 +255,7 @@ impl Store {
         owner: &str,
         project: &str,
     ) -> Result<Option<crate::store::ThreadRecord>> {
-        let id:Option<String>=self.db.query_row("select t.id from threads t join session_sync_threads s on s.thread_id=t.id where s.scope=?1 and s.owner=?2 and t.scope=s.scope and t.project_id=?3 and t.native_started=1 order by t.updated_at desc,t.id desc limit 1",params![scope,owner,project],|r|r.get(0)).optional().map_err(sql)?;
+        let id:Option<String>=self.db.query_row("select t.id from threads t join eligible_bindings s on s.thread_id=t.id where s.scope=?1 and s.owner=?2 and t.scope=s.scope and t.project_id=?3 and t.native_started=1 order by t.updated_at desc,t.id desc limit 1",params![scope,owner,project],|r|r.get(0)).optional().map_err(sql)?;
         id.map(|id| self.thread(&id)).transpose().map(Option::flatten)
     }
     pub(crate) fn phone_invitation_save(&self, scope: &str, owner: &str, record: &InvitationRecord) -> Result<()> {
@@ -356,7 +356,7 @@ impl Store {
         limit: usize,
     ) -> Result<Vec<String>> {
         let (at, id) = before.unwrap_or((i64::MAX, String::new()));
-        let mut stmt=self.db.prepare("select id from threads where scope=?1 and (updated_at<?2 or (updated_at=?2 and id<?3)) order by updated_at desc,id desc limit ?4").map_err(sql)?;
+        let mut stmt=self.db.prepare("select id from known_threads where scope=?1 and (updated_at<?2 or (updated_at=?2 and id<?3)) order by updated_at desc,id desc limit ?4").map_err(sql)?;
         stmt.query_map(params![scope, at, id, limit as i64], |r| r.get(0))
             .map_err(sql)?
             .collect::<rusqlite::Result<_>>()

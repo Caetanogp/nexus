@@ -10,13 +10,15 @@
 //! - [`link`]: [`link::CloudLink`], a `nexus_remote::machine::Link` that wakes the machine, re-registers the key and
 //!   pins the new host key (both change on every wake), prepares the machine (Claude's token file, git's name,
 //!   sleeping when idle), then installs and reaches `nexus-host` exactly as on a person's server.
-//! - [`desktop`]: a desktop app's cloud machines, one per Code session, through Gateway (`/v1/cloud/machines`): their
-//!   list, create, wake, sleep and delete, the relay to each one's host, its setup, and the Claude and GitHub
-//!   sign-ins it gets. Nexus GPUI runs it over its own [`desktop::CloudEnv`].
+//! - [`desktop`]: a desktop app's cloud machines, one for each Code session, through Gateway: a start
+//!   (`POST /v1/sessions`) makes the session's machine, and `/v1/cloud/machines` lists, wakes, sleeps and deletes them,
+//!   with the relay to each one's host, its setup, and the Claude and GitHub sign-ins it gets. Nexus GPUI runs it over
+//!   its own [`desktop::CloudEnv`].
 //! - `boat` (feature `fake`): [`Provider`] over boat.dev's API (`https://boat.dev/api/v1`). The app reaches cloud
 //!   machines through Gateway, so only the tests and the fake boat call a provider directly, and this does not ship.
 //! - `fake` (feature `fake`): boat's API in memory, for the tests and the `fake-boat` binary; `fake_gateway`: Gateway's
-//!   `/v1/cloud/machines` over it, as the app reaches cloud machines (Gateway holds Nexus's boat key).
+//!   `/v1/cloud/machines` and `/v1/sessions` over it, as the app reaches cloud machines (Gateway holds Nexus's boat
+//!   key).
 
 #[cfg(feature = "fake")]
 pub mod boat;
@@ -140,9 +142,14 @@ impl Error {
     }
 }
 
-/// Gateway's refusals that last hours or until a person acts (`429`s of the plan and the day): a connect stops on them
+/// Gateway's refusals that last hours or until a person acts: a connect stops on them
 /// instead of asking again every 30 seconds, and each ask would count as a start.
-const LASTING: [&str; 3] = ["cloud_trial_limit", "cloud_daily_starts", "cloud_machine_limit"];
+const LASTING: [&str; 4] = [
+    "cloud_trial_limit",
+    "cloud_daily_starts",
+    "cloud_machine_limit",
+    "snapshot_data_expired",
+];
 
 impl Error {
     /// Gateway's code for this refusal, so the app can word it.

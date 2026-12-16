@@ -97,13 +97,18 @@ fn facts_name_status_steps_cost_time_and_model() {
     node.role = None;
     node.status = AgentStatus::Running;
     assert_eq!(
-        facts(&node, "Working", 72_000),
+        facts(&node, "Working", 72_000, true),
         "Working · 14 steps · $0.19 · 1m 12s · opus"
+    );
+    assert_eq!(
+        facts(&node, "Working", 72_000, false),
+        "Working · 14 steps · 1m 12s · opus",
+        "a session on the person's plan shows no dollars"
     );
     node.steps = 1;
     node.cost_usd = None;
     node.model = None;
-    assert_eq!(facts(&node, "Working", 5_000), "Working · 1 step · 5s");
+    assert_eq!(facts(&node, "Working", 5_000, true), "Working · 1 step · 5s");
 }
 
 #[test]

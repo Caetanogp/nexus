@@ -225,6 +225,9 @@ impl Workspace {
         let crumb = session
             .and_then(|session| self.started_from(session))
             .map(|link| super::started_from::started_from_tag(link, palette, cx));
+        // A cloud session not read yet (its machine sleeps) has a menu too, from what Gateway keeps.
+        let stand_in = session.is_none().then(|| self.cloud_stand_in(id)).flatten();
+        let menu_session = session.or(stand_in.as_ref());
         let tags = (name.is_some() || tag.is_some() || controlled.is_some()).then(|| {
             // One measured group, so the bar knows what the tags take (`title_fit.rs`).
             h_flex()
@@ -255,7 +258,7 @@ impl Workspace {
             .child(title_fit::measure(&self.code_state.title_fit.row, cx))
             .children(crumb)
             .child(div().relative().min_w(px(0.)).flex_shrink_1().child(title).when_some(
-                session.and_then(|session| {
+                menu_session.and_then(|session| {
                     motion::presence_of(
                         format!("session-menu-title-{}", session.id),
                         self.overlay
@@ -307,7 +310,7 @@ impl Workspace {
             .and_then(|machine| self.servers.iter().find(|server| server.id == machine));
         // Where it runs shows only when it isn't here: a server's name or the cloud.
         let machine: Option<(Lucide, String)> = match server {
-            _ if cloud => Some((Lucide::Cloud, tr("Cloud").to_string())),
+            _ if cloud => Some((Lucide::Cloud, tr(crate::machines::CLOUD).to_string())),
             Some(server) => Some((Lucide::Server, server.name.clone())),
             None => None,
         };
@@ -467,7 +470,7 @@ impl Workspace {
             }))
             .into_any_element();
         let offered = match &session.machine {
-            Some(machine) => crate::machines::get().has_feature(machine, nexus_workbench::orchestra::FEATURE),
+            Some(machine) => crate::machines::get().offers(machine, nexus_workbench::orchestra::FEATURE),
             None => self.runner.is_some(),
         };
         let mut subsessions = None;
@@ -659,12 +662,8 @@ impl Workspace {
                         }
                     }
                     Err(error) => {
-                        this.composer.set_note(
-                            Some(
-                                tr("Couldn't turn subsessions on or off: {error}")
-                                    .replace("{error}", &error.to_string())
-                                    .into(),
-                            ),
+                        this.composer.pass_note(
+                            tr("Couldn't turn subsessions on or off: {error}").replace("{error}", &error.to_string()),
                             cx,
                         );
                     }

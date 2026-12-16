@@ -89,6 +89,11 @@ In `nexus-workbench`:
 3. Give unsupported capabilities explicit values. Test the agent's offered modes and launch behavior.
 4. Leave `Harness::syncs` off until the server side accepts the agent's synced sessions (step 6).
 
+5. For ACP usage on a subscription, report counts from the agent's turn through the workbench.
+   Reuse native call ids when another client reports the same conversation.
+   Exclude preexisting calls from a resumed run's report.
+   Gateway deduplicates calls within each session.
+
 #### Nexus tools
 
 Until you choose a delivery, return `McpDelivery::NotOffered` from `mcp_servers`.
@@ -107,6 +112,8 @@ Return `AppTools::NotOffered` from `app_tools`.
 - Set the ACP `Profile` hooks `mcp_tool_name` and `mcp_tool_output` when the agent wraps or renames tool calls.
 - Pass `ToolNames::ServerQualified` in `Instructions::SessionTools` when the agent calls tools as `<server>__<tool>`.
   Pass `ToolNames::Bare` when the agent uses the tool's own name.
+- Use `Instructions::SessionFile` when the agent reads a startup instruction file.
+  Pass the naming convention for its memory tools.
 - Update the [MCP delivery guard test](../nexus-workbench/src/harness/mcp_delivery_tests.rs) with the agent's delivery, launcher and app tool choices.
 
 ### 4. Cloud and desktop
@@ -142,8 +149,8 @@ An agent also needs a half on the server, which Nexus maintains outside this rep
 - the stored rows and synced sessions that name it.
 
 Say in your pull request that the agent needs its server half, or open an issue that names the agent.
-Nexus adds that half and then refreshes `nexus-client`'s `contract/` folder, a byte-for-byte copy of the server's
-API contract. Do not edit `contract/` by hand. An agent does not ship until its server half does.
+After Nexus adds the server half, follow the [MCP contract refresh steps](../../docs/openapi/README.md#refresh-the-mcp-contract).
+An agent does not ship until its server half does.
 
 ## Checks
 

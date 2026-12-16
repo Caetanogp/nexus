@@ -165,7 +165,9 @@ impl Provider for CliSubscriptionProvider {
     ) -> BoxFuture<'a, Result<Credential, ProviderError>> {
         Box::pin(async move {
             self.launches(agent, cx)?;
-            let account_dir = cx.request.account_dir.clone();
+            // A token account keeps the agent's own config folder: its token is in the launch's environment.
+            let account_dir =
+                crate::accounts::config_dir(cx.request.account_dir.as_deref()).map(std::path::Path::to_path_buf);
             let (gateway, session_id, agent_token) = match (&cx.route, prepared) {
                 (
                     LaunchRoute::Gateway(gateway),

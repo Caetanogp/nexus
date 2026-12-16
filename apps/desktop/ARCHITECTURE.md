@@ -2,7 +2,7 @@
 
 This file describes how the desktop app is built today and where it must go.
 People and agents who change `apps/desktop` read it before they add a feature or move code.
-[AGENTS.md](AGENTS.md) holds the day-to-day rules. [README.md](README.md) covers install, run and package.
+[docs/code-guide.md](docs/code-guide.md) holds the day-to-day rules. [README.md](README.md) covers install, run and package.
 
 ## Today
 
@@ -30,7 +30,7 @@ One struct that owns everything causes four kinds of bugs.
 
 Some code already follows the target shape.
 
-- `src/pages/` and `src/side/` hold self-contained views. They never add fields to `Workspace`.
+- `crates/nexus-desktop-pages/` and `crates/nexus-desktop-side/` hold self-contained views. They never add fields to `Workspace`.
 - `src/workspace/overlay.rs` keeps the open menu or dialog in one `Option<Overlay>`.
   Esc closes every overlay through one path.
 
@@ -87,7 +87,7 @@ src/
 
 Each step ships on its own. The app builds and passes tests after every step.
 
-1. **Docs and guardrails.** Write this file and AGENTS.md. Add the check that stops the counts from growing.
+1. **Docs and guardrails.** Write this file and the code guide. Add the check that stops the counts from growing.
 2. **Moves that keep old paths.** A moved module stays reachable at its old path.
    A `pub(crate) use` re-export at the crate root does this, so open branches keep compiling.
 3. **One extraction at a time from `Workspace`.** Order:
@@ -142,6 +142,7 @@ The crates, from the bottom up. Each one uses only the crates listed before it.
 1. `nexus-desktop-ui` (`crates/nexus-desktop-ui`): done. No app state.
    It reads and writes its saved choices through the `Saved` trait (`saved.rs`), which `main` installs.
    `main.rs` names it `crate::ui`, so the app's paths did not change.
+   `settings_fields` (the Settings search anchors) and the card row corners (`card_edge.rs`) joined it later too.
    `motion` (the shared animations every feature folder draws with) joined it later, with the two things it took
    from the app: `quiet_ink` and the crew `Mark`, both now in `palette.rs`.
 2. `nexus-desktop-services` (`crates/nexus-desktop-services`): done. No views.
@@ -155,6 +156,8 @@ The crates, from the bottom up. Each one uses only the crates listed before it.
    What the models took from the app now comes in as arguments: the agents' `PATH` getter for cloning, and the
    account's ids for the projects mode's key. The few reads only the app's tests use sit behind its `test-support`
    feature.
+   `plan_book` (the limits each login's plan reports) and `inbox` (the Inbox's items and their order) joined it later,
+   at their old paths. `pages::org_url` now lives in `nexus-desktop-core`'s `web_url.rs`, beside `org_base`.
    The models still inside `Workspace` (`ChatList`, `ChatHead`, `ChatEntries`, `PlanProbe`, ...) join it as each one
    stops using app modules. A model's data types go with it. For example `ChatEntries` holds `transcript::Entry`, so
    `Entry` moves out of `workspace/transcript.rs` first.
@@ -174,7 +177,46 @@ The crates, from the bottom up. Each one uses only the crates listed before it.
      (`crate::agent`), the end card (`voice_summary.rs`) and the Code transcript's blocks (`code_blocks.rs`,
      `subagent_rows.rs`) moved to the models crate, and the note link to the ui crate (`note_link.rs`), all still at
      their old paths. Its stand-ins for the app's tests (`fakes`) sit behind its `test-support` feature.
-   - Next, `chat_bar`: it still uses `pages::agent::avatar` and `workspace::prose`.
+   - `nexus-desktop-chat-bar` (`crates/nexus-desktop-chat-bar`): done. The Mac chat bar. `main.rs` names it
+     `crate::chat_bar`. Ahead of it, `prose`, the code block actions and the avatar moved to the ui crate, and the
+     bar takes the app's windows through `Host`, which `main.rs` installs from `windows::chat_bar_host`.
+   - `nexus-desktop-command-tray` (`crates/nexus-desktop-command-tray`): done. The height budget and cards for command
+     activity above the composer. `main.rs` names it `crate::command_tray`. Ahead of it, the page buttons moved to the
+     ui crate (`buttons.rs`).
+   - `nexus-desktop-rich-text` (`crates/nexus-desktop-rich-text`): done. Math and diagrams in Markdown, drawn by a
+     small page in a web view. `main.rs` names it `crate::rich_text`. Its page files stay in `apps/desktop/rich-text/`.
+   - `nexus-desktop-keep-awake` (`crates/nexus-desktop-keep-awake`): done. What holds the computer awake, and the OS
+     inhibitor. `main.rs` names it `crate::keep_awake`. The app hands `start` a function that reads the servers' holds.
+   - `nexus-desktop-setup` (`crates/nexus-desktop-setup`): done. Setup lines: what blocks an action, its fix, and who
+     can fix it. `main.rs` names it `crate::setup` and sets where it reads the agents' `PATH` (`set_agent_path`).
+     The budget and limit stops (`limit_stop.rs`) and the composer's paying words (`pay_notice.rs`) joined it later.
+   - `nexus-desktop-gateway` (`crates/nexus-desktop-gateway`): done. The Gateway calls, their events and the
+     `Backend` the views hold. `main.rs` names it `crate::gateway` and `crate::backend`. Sign-out first runs a hook the
+     app sets at start (`set_before_sign_out`): it revokes the notification device (`path_notices.rs`). The view-test
+     constructors sit behind its `test-support` feature. The `pages` and `side` crates wait on it.
+   - `nexus-desktop-sessions` (`crates/nexus-desktop-sessions`): done. The Code session code: `code`, `code_run`,
+     `machines`, `cloud`, `outside`, `pr_watch`, `pull_page`, `app_socket`, `service` and `code_media`. They import
+     each other, so they move as one crate. `main.rs` re-exports each at its old path. The app reaches back only
+     through function hooks it sets at start (`code_run::app_hooks`). It builds `NEXUS_HOST_VERSION` itself.
+   - `nexus-desktop-pages` (`crates/nexus-desktop-pages`): done. Settings, Overview, Usage and the pull request
+     page. `main.rs` names it `crate::pages`. Its own `agent`, `agents`, `cloud`, `keep_awake`, `mcp` and `ui` modules
+     shadow the app's names for those crates, so it names them in full. Settings › Privacy reads the Settings
+     navigation's resolver through a hook the app sets at start (`pages::install_settings_resolver`). Test helpers the
+     app's tests use sit behind its `test-support` feature.
+   - `nexus-desktop-side` (`crates/nexus-desktop-side`): done. Changes, Files, Terminal and Browser. `main.rs` names
+     it `crate::side`. The shell hands the browser its window finder at start (`browser::agent::install`). Test
+     helpers the app's tests use sit behind its `test-support` feature.
+   - `nexus-desktop-composer` (`crates/nexus-desktop-composer`): done. The prompt box's state, view and cached
+     drawing, its menus, and the transcript pieces the session view and the side chat share (tool rows, entries,
+     status marks). The app draws the box's contents through a hook (`Workspace::render_composer`).
+   - `nexus-desktop-side-chat` (`crates/nexus-desktop-side-chat`): done. The side chat beside a Code session. Its
+     window is its host (`host::SideHost`). The app keeps the window's side in `workspace/side_chat`: opening,
+     binding, creation, retention, dictation and budget. The fake Workbench (`fakes`) and a few test reads sit behind
+     its `test-support` feature.
+   - `nexus-desktop-sidebar` (`crates/nexus-desktop-sidebar`): done. The sidebar's view and state (`view::Sidebar`),
+     its rows, and the rules for its lists, drags, folds, find field and edge cue. Its window is its host
+     (`host::SidebarHost`). The app draws the panel from the window's data and keeps the window's side of each action
+     in `workspace/sidebar*.rs`.
 5. The binary keeps `main`, the windows, the tray and the thin `Workspace` shell.
 
 How each move ships:
@@ -187,6 +229,7 @@ How each move ships:
   A lower layer does not count. A folder at zero on all three is ready to move.
   With `ui`, `services` and `models` out, it reports the feature folders (`pages`, `side`, `chat_bar`, `agents`,
   `voice`, `web`). A feature may use the three base crates, not another feature.
+  The web crate also counts as a base here. It draws any page and knows no feature, so `rich_text` builds on it.
 - Tests that join a feature to `ui` live on the feature's side, as `agents/marks_tests.rs` does for the marks.
 - The import lists above were taken on 2026-12-09 with `grep -rhoE 'crate::[a-z_]+'`, leaving out names that
   `main.rs` re-exports from the same layer.

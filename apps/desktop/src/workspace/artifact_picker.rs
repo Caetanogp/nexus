@@ -27,23 +27,13 @@ use crate::library::{self, Kind, Row, Tab};
 use crate::motion::{self, Phase};
 use crate::pages::ui;
 use crate::palette::Palette;
+pub(super) use nexus_desktop_composer::attachment_chips::kind_icon;
 
 const WIDTH: f32 = 520.;
 /// The Library's tabs a picker offers: shared by you holds the same pages as your own.
 const TABS: [Tab; 3] = [Tab::All, Tab::Pages, Tab::With];
 /// Recent sessions listed under the two new ones.
 const RECENT: usize = 40;
-
-/// A Library kind's icon, as the Library's rows draw it (`ROW_ICON`).
-pub(super) fn kind_icon(kind: Kind) -> Lucide {
-    match kind {
-        Kind::Chat => Lucide::MessageSquare,
-        Kind::Doc => Lucide::FileText,
-        Kind::Sheet => Lucide::Table,
-        Kind::Board => Lucide::LayoutDashboard,
-        Kind::Site | Kind::All => Lucide::AppWindow,
-    }
-}
 
 enum Mode {
     /// Pick artifacts for the composer on screen.

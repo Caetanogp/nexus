@@ -15,6 +15,8 @@ license = "MIT"
 rusqlite = { version = "=0.41.1", features = ["bundled"] }
 # The managed config (`config`) and the device key's crypto (`e2e`).
 nexus-client = { path = "../nexus-client" }
+# The `nexus` CLI's config variable, for the agents' own config (src/agent_cli_config.rs).
+nexus-credentials.workspace = true
 nexus-local-agents = { path = "../nexus-local-agents" }
 # Settings' orchestration limits and worktree cleanup rules.
 nexus-workbench = { path = "../nexus-workbench" }
@@ -54,14 +56,16 @@ zbus = "=5.19.0"
 # Group Policy on Windows (src/policy.rs): HKLM\Software\Policies\Nexus.
 [target.'cfg(windows)'.dependencies]
 winreg = "=0.56.0"
+# The sealed vault's DPAPI (src/dpapi.rs), with the agent sandbox on.
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security_Cryptography"] }
 
 [dev-dependencies]
-nexus-credentials.workspace = true
 # src/path_notices.rs's and src/signals.rs's tests run against a fake Gateway on a local port.
 tokio = { version = "=1.53.3", features = ["io-util", "macros", "net", "rt-multi-thread", "sync", "time"] }
 
 [lints.rust]
-# Denied, not forbidden: src/policy.rs's macOS reader calls CFPreferences (two FFI calls), allowed in that module alone.
+# Denied, not forbidden: src/policy.rs's macOS reader calls CFPreferences (two FFI calls), and src/dpapi.rs calls DPAPI
+# on Windows; allowed in those modules alone.
 unsafe_code = "deny"
 
 [lints.clippy]

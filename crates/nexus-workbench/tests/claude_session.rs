@@ -82,6 +82,7 @@ impl Host for TestHost {
                     cwd: request.cwd,
                 },
                 nexus_session: Some(format!("ns_{n}")),
+                subscription_usage: None,
                 local_run: None,
                 local_provider: None,
                 model,
@@ -3582,6 +3583,30 @@ async fn a_queued_message_can_be_taken_back_or_rewritten_before_the_agent_reads_
     let _ = std::fs::remove_dir_all(&s.root);
 }
 
+/// A rewrite made in the composer can add images: they join the message's own, so words alone may go.
+#[tokio::test]
+async fn a_queued_rewrite_that_adds_an_image_may_have_no_words() {
+    let s = setup("queue-edit-adding");
+    let (id, seqs) = busy_with_queue(&s, &["first recall"]).await;
+    assert!(s.workbench.queue_edit(&id, seqs[0], "  ").is_err());
+    let image = nexus_workbench::event::Image {
+        media_type: "image/png".into(),
+        data: "iVBORw0KGgo=".into(),
+        name: Some("shot.png".into()),
+    };
+    s.workbench
+        .queue_edit_adding(&id, seqs[0], "  ", vec![image])
+        .unwrap_or_else(|e| panic!("{e}"));
+    let events = s.workbench.events(&id, 0).unwrap_or_default();
+    assert!(events.iter().any(|e| e.event
+        == WbEvent::QueueEdit {
+            seq: seqs[0],
+            text: "".into()
+        }));
+    s.workbench.shutdown().await;
+    let _ = std::fs::remove_dir_all(&s.root);
+}
+
 #[tokio::test]
 async fn a_queued_message_moved_in_the_queue_reaches_the_agent_in_its_new_order() {
     let s = setup("queue-move");
@@ -4472,13 +4497,11 @@ async fn deleting_a_dirty_worktree_requires_confirmation_and_preserves_local_com
     git(path, &["switch", "--detach", "--quiet"]);
     git(path, &["commit", "--quiet", "-m", "detached worktree changes"]);
 
+    // A confirmed delete goes through a lock too, with the side chat that shares the folder.
     let side = workbench.side_chat(&created.id).await.expect("create side chat");
+    assert_eq!(workbench.folder(&side.id).expect("side chat exists"), path);
     let path_arg = path.to_str().expect("worktree path");
     git(&repo, &["worktree", "lock", path_arg]);
-    assert!(workbench.delete_thread_with_options(&created.id, true).await.is_err());
-    assert_eq!(workbench.folder(&side.id).expect("side chat still exists"), path);
-    assert!(draft.exists() && nested.join(".git").exists() && submodule.join("scratch.txt").exists());
-    git(&repo, &["worktree", "unlock", path_arg]);
 
     workbench
         .delete_thread_with_options(&created.id, true)
@@ -5242,6 +5265,7 @@ async fn moves_a_session_on_the_plan_to_the_account_with_the_most_left() {
         }],
         resets: None,
         error: None,
+        no_reading: None,
         google_cloud: false,
         unavailable: false,
         source: nexus_workbench::plans::PlanSource::Live,
@@ -5386,6 +5410,130 @@ async fn moves_a_session_on_the_plan_to_the_account_with_the_most_left() {
     wait_for(&workbench, &id, |e| turn_ends(e).len() == 4).await;
     assert_eq!(last_launch().and_then(|l| l.account_dir), None);
     assert_eq!(workbench.active_account(), Some(extra.clone()));
+
+    workbench.shutdown().await;
+    let _ = std::fs::remove_dir_all(&s.root);
+}
+
+#[tokio::test]
+async fn a_pick_moves_a_running_session_at_its_next_turn() {
+    let s = setup("pick");
+    let (accounts, home) = (s.root.join("accounts"), s.root.join("home-claude"));
+    let _ = std::fs::create_dir_all(&home);
+    let extra =
+        nexus_workbench::accounts::add(&accounts, SessionAgent::Claude, &home).unwrap_or_else(|e| panic!("{e}"));
+    let plan = |account: Option<&str>, email: &str, session: f64| PlanUsage {
+        agent: SessionAgent::Claude,
+        account: account.map(String::from),
+        email: Some(email.into()),
+        plan: Some("Claude Max".into()),
+        signed_in: true,
+        active: false,
+        limits: vec![Limit {
+            models: Vec::new(),
+            label: "Session".into(),
+            used_percent: session,
+            resets_at: None,
+        }],
+        resets: None,
+        error: None,
+        no_reading: None,
+        google_cloud: false,
+        unavailable: false,
+        source: nexus_workbench::plans::PlanSource::Live,
+        fetched_at: None,
+    };
+    // Both have room: nothing moves by itself.
+    *s.host.plans.lock().unwrap_or_else(|p| p.into_inner()) = vec![
+        plan(None, "work@example.com", 30.0),
+        plan(Some(&extra), "me@example.com", 10.0),
+    ];
+    let config = Config {
+        scope: "gw|org".into(),
+        accounts: Some(accounts.clone()),
+        shell: nexus_workbench::process::Shell::sh(),
+        ..Config::default()
+    };
+    let workbench = Workbench::new(
+        Store::in_memory().unwrap_or_else(|e| panic!("{e}")),
+        s.host.clone(),
+        config,
+    )
+    .unwrap_or_else(|e| panic!("{e}"));
+    let project = workbench
+        .add_project(&s.root.join("repo"))
+        .map(|p| p.id)
+        .unwrap_or_default();
+    let account_dir = || {
+        s.host
+            .launches
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .last()
+            .and_then(|launch| launch.account_dir.clone())
+    };
+    let launches = || s.host.launches.lock().unwrap_or_else(|p| p.into_inner()).len();
+    let notices = |events: &[StoredEvent]| -> Vec<String> {
+        events
+            .iter()
+            .filter_map(|e| match &e.event {
+                WbEvent::Notice { text } => Some(text.clone()),
+                _ => None,
+            })
+            .collect()
+    };
+    let pick = |account: Option<String>| nexus_workbench::ThreadPatch {
+        account: Some(account),
+        ..Default::default()
+    };
+    let id = workbench
+        .create_thread(NewThread {
+            name: None,
+            via: Via::Subscription,
+            provider: None,
+            ..new_thread(&project, "hello")
+        })
+        .await
+        .map(|t| t.id)
+        .unwrap_or_else(|e| panic!("{e}"));
+    wait_for(&workbench, &id, |e| turn_ends(e).len() == 1).await;
+    assert_eq!(account_dir(), None);
+    let started = launches();
+
+    // Picked between turns: saved at once, and the agent runs on until the next message.
+    let summary = workbench
+        .update(&id, pick(Some(extra.clone())))
+        .unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(summary.account.as_deref(), Some(extra.as_str()));
+    assert!(workbench.is_live(&id));
+    assert_eq!(launches(), started);
+    // The next message resumes the conversation on the pick, and the log says where.
+    workbench.send(&id, "again").await.unwrap_or_else(|e| panic!("{e}"));
+    let events = wait_for(&workbench, &id, |e| turn_ends(e).len() == 2).await;
+    assert_eq!(notices(&events), ["Moved to me@example.com's Claude plan."]);
+    assert_eq!(account_dir(), Some(accounts.join("claude").join(&extra)));
+    assert_eq!(launches(), started + 1);
+    // A pick for one session leaves where new sessions start.
+    assert_eq!(workbench.active_account(), None);
+
+    // Back to Claude Code's own login, the same way.
+    workbench.update(&id, pick(None)).unwrap_or_else(|e| panic!("{e}"));
+    workbench.send(&id, "back").await.unwrap_or_else(|e| panic!("{e}"));
+    let events = wait_for(&workbench, &id, |e| turn_ends(e).len() == 3).await;
+    assert_eq!(
+        notices(&events).last().map(String::as_str),
+        Some("Moved to work@example.com's Claude plan.")
+    );
+    assert_eq!(account_dir(), None);
+    assert_eq!(turn_ends(&events), [TurnStatus::Completed; 3]);
+
+    // An account no longer on this computer is refused, and the session keeps its own.
+    let refused = workbench.update(&id, pick(Some("a_gone".into())));
+    assert_eq!(
+        refused.err().as_deref(),
+        Some("That account is no longer on this computer.")
+    );
+    assert_eq!(thread(&workbench, &id).account, None);
 
     workbench.shutdown().await;
     let _ = std::fs::remove_dir_all(&s.root);
@@ -5575,6 +5723,7 @@ async fn another_claude_account_with_room_goes_before_the_continue_at_reset() {
         }],
         resets: None,
         error: None,
+        no_reading: None,
         google_cloud: false,
         unavailable: false,
         source: nexus_workbench::plans::PlanSource::Live,
@@ -5659,6 +5808,7 @@ async fn a_used_up_session_continues_on_the_account_the_person_chose() {
         }],
         resets: None,
         error: None,
+        no_reading: None,
         google_cloud: false,
         unavailable: false,
         source: nexus_workbench::plans::PlanSource::Live,
@@ -6018,19 +6168,71 @@ async fn a_crash_is_reported_even_while_a_leftover_process_holds_the_agents_outp
 #[cfg(unix)]
 #[tokio::test]
 async fn a_crash_is_reported_when_a_process_out_of_the_agents_group_holds_its_output() {
-    // The leftover left the agent's process group, so ending the group misses it: only the drain deadline ends the
-    // read, in about `DRAIN`, not when the leftover ends (30 s).
+    // The leftover left the agent's process group, so ending the group misses it. The crash still shows within about
+    // `DRAIN`, not when the leftover would end by itself (30 s), and the run's mark ends the leftover (`run_mark`).
     let started = std::time::Instant::now();
     let (s, id, pid) = crash_leaving_a_process("detach", "orphan holdout detach").await;
     until_stopped(&s.workbench, &id).await;
     let took = started.elapsed();
     let status = thread(&s.workbench, &id).status;
-    let still = running(pid);
+    let ended = until_gone(pid).await;
     kill_pid(pid);
-    assert!(still, "the detached process {pid} should be out of the stop's reach");
+    assert!(ended, "the detached process {pid} still runs");
     assert_eq!(status, ThreadStatus::Interrupted);
     assert!(took < Duration::from_secs(8), "the crash took {took:?} to show");
     let _ = std::fs::remove_dir_all(&s.root);
+}
+
+/// Waits up to 5 s for `pid` to end: the sweep of a run's mark gives a process 2 s after SIGTERM.
+#[cfg(unix)]
+async fn until_gone(pid: i32) -> bool {
+    for _ in 0..200 {
+        if !running(pid) {
+            return true;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    false
+}
+
+/// A session whose agent keeps a child running, as an MCP server, out of the agent's process group (`detach`, as
+/// Codex starts one) or session (`session`, as OpenCode does). Stopping the session ends that child too.
+#[cfg(target_os = "linux")]
+async fn a_stop_ends_a_child_out_of_the_agents_reach(name: &str, words: &str) {
+    let s = setup(name);
+    let id = s
+        .workbench
+        .create_thread(new_thread(&s.project, words))
+        .await
+        .map(|t| t.id)
+        .unwrap_or_else(|e| panic!("{e}"));
+    wait_for(&s.workbench, &id, |e| turn_ends(e).len() == 1).await;
+    let pids = std::fs::read_to_string(s.root.join("repo/keepchild.pids")).unwrap_or_default();
+    let child: i32 = pids
+        .split_whitespace()
+        .nth(1)
+        .and_then(|pid| pid.parse().ok())
+        .unwrap_or_else(|| panic!("fake-claude wrote no keepchild.pids: {pids:?}"));
+    let group = std::fs::read_to_string(format!("/proc/{child}/stat")).unwrap_or_default();
+    assert!(running(child), "the child {child} is not running before the stop");
+    s.workbench.stop(&id).unwrap_or_else(|e| panic!("{e}"));
+    until_stopped(&s.workbench, &id).await;
+    let ended = until_gone(child).await;
+    kill_pid(child);
+    assert!(ended, "the child {child} outlived the session's stop ({group})");
+    let _ = std::fs::remove_dir_all(&s.root);
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_stop_ends_a_child_in_a_process_group_of_its_own() {
+    a_stop_ends_a_child_out_of_the_agents_reach("stop-detached", "keepchild detach").await;
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_stop_ends_a_child_in_a_session_of_its_own() {
+    a_stop_ends_a_child_out_of_the_agents_reach("stop-session", "keepchild session").await;
 }
 
 #[tokio::test]
@@ -6846,6 +7048,93 @@ async fn forks_with_another_subscription_without_reusing_private_agent_state() {
             .await
             .is_err()
     );
+    workbench.shutdown().await;
+    let _ = std::fs::remove_dir_all(&s.root);
+}
+
+/// A cloud machine's token account takes a fork and a pick like a local extra account, and a session on one whose
+/// sign-in is gone says so: it never starts on another plan.
+#[tokio::test]
+async fn a_token_account_takes_a_fork_and_a_pick_and_never_moves_by_itself() {
+    use nexus_workbench::{ForkSubscription, ThreadPatch};
+
+    let s = setup("fork-token-account");
+    let (workbench, project) = forking_bench(&s);
+    let source = workbench
+        .create_thread(new_thread(&project, "write it"))
+        .await
+        .expect("token account fixture");
+    wait_for(&workbench, &source.id, |e| turn_ends(e).len() == 1).await;
+    turns_recorded(&workbench, &source.id, 1).await;
+    let local = workbench
+        .add_account(SessionAgent::Claude, &s.root.join("home"))
+        .expect("token account fixture");
+    let root = workbench
+        .account_dir(SessionAgent::Claude, &local)
+        .expect("token account fixture");
+    workbench
+        .remove_account(SessionAgent::Claude, &local)
+        .expect("token account fixture");
+    let folder = root.with_file_name("c_7");
+    let on_token = || ForkSubscription {
+        agent: SessionAgent::Claude,
+        account: Some("c_7".into()),
+    };
+    assert!(
+        workbench
+            .fork_thread_with_subscription(&source.id, None, Some(on_token()))
+            .await
+            .is_err(),
+        "the machine has no such account yet"
+    );
+    std::fs::create_dir_all(&folder).expect("token account fixture");
+    std::fs::write(folder.join("agent.env"), "CLAUDE_CODE_OAUTH_TOKEN=fake\n").expect("token account fixture");
+    let last_dir = || {
+        let launches = s.host.launches.lock().expect("token account fixture");
+        launches.last().and_then(|launch| launch.account_dir.clone())
+    };
+
+    let fork = workbench
+        .fork_thread_with_subscription(&source.id, None, Some(on_token()))
+        .await
+        .expect("token account fixture");
+    workbench
+        .send(&fork.id, "continue")
+        .await
+        .expect("token account fixture");
+    wait_for(&workbench, &fork.id, |e| turn_ends(e).len() == 2).await;
+    assert_eq!(last_dir(), Some(folder.clone()));
+
+    let pick = |account: Option<&str>| ThreadPatch {
+        account: Some(account.map(String::from)),
+        ..Default::default()
+    };
+    for (account, dir, turns) in [(None, None, 3), (Some("c_7"), Some(folder.clone()), 4)] {
+        workbench.update(&fork.id, pick(account)).expect("the pick");
+        workbench.send(&fork.id, "again").await.expect("token account fixture");
+        wait_for(&workbench, &fork.id, |e| turn_ends(e).len() == turns).await;
+        assert_eq!(last_dir(), dir, "after {turns} turns");
+    }
+    assert_eq!(
+        workbench.active_account(),
+        None,
+        "new sessions keep the machine's own sign-in"
+    );
+
+    // The account is removed from the machine: the fork's next start is refused, not moved to another plan.
+    workbench.stop(&fork.id).expect("token account fixture");
+    until_stopped(&workbench, &fork.id).await;
+    std::fs::remove_dir_all(&folder).expect("token account fixture");
+    let launches = || s.host.launches.lock().expect("token account fixture").len();
+    let before = launches();
+    let _ = workbench.send(&fork.id, "more").await;
+    wait_for(&workbench, &fork.id, |events| {
+        events.iter().any(|stored| {
+            serde_json::to_string(&stored.event).is_ok_and(|text| text.contains("not on this cloud machine"))
+        })
+    })
+    .await;
+    assert_eq!(launches(), before);
     workbench.shutdown().await;
     let _ = std::fs::remove_dir_all(&s.root);
 }

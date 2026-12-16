@@ -1,0 +1,72 @@
+# Nexus Desktop's side pane tools: Changes, Files, Terminal and Browser (`apps/desktop/ARCHITECTURE.md`, step 8).
+# Every dependency at the app's versions.
+[package]
+name = "nexus-desktop-side"
+description = "Nexus Desktop's side pane tools: Changes, Files, Terminal and Browser."
+version = "0.1.0"
+edition = "2024"
+rust-version.workspace = true
+publish = false
+license = "MIT"
+
+[features]
+# Test-only fixtures and fakes the app's tests use (`cfg(test)` never reaches a dependent crate's tests).
+test-support = ["nexus-desktop-services/test-support", "nexus-desktop-sessions/test-support"]
+
+[dependencies]
+nexus-desktop-sessions = { path = "../nexus-desktop-sessions" }
+nexus-desktop-pages = { path = "../nexus-desktop-pages" }
+nexus-client = { path = "../nexus-client", features = ["mcp"] }
+nexus-workbench = { path = "../nexus-workbench", features = ["opencode"] }
+nexus-desktop-core = { path = "../nexus-desktop-core" }
+nexus-desktop-ui = { path = "../nexus-desktop-ui" }
+nexus-desktop-services = { path = "../nexus-desktop-services" }
+nexus-desktop-setup = { path = "../nexus-desktop-setup" }
+nexus-desktop-gateway = { path = "../nexus-desktop-gateway" }
+nexus-desktop-web = { path = "../nexus-desktop-web" }
+nexus-desktop-command-tray = { path = "../nexus-desktop-command-tray" }
+nexus-browser = { path = "../nexus-browser" }
+# The browser tools' moves and routes (`browser/agent.rs`).
+nexus-desktop-mcp = { path = "../nexus-desktop-mcp" }
+gpui-kit = { version = "=0.9.0", features = ["tree-sitter-languages"] }
+lsp-types = "=0.97.0"
+# GPUI Kit does not include highlight queries for these two grammars.
+tree-sitter-swift = "=0.7.4"
+tree-sitter-c-sharp = "=0.23.5"
+similar = "=2.7.0"
+serde_json = { version = "=1.0.157", features = ["preserve_order"] }
+serde = { version = "1", features = ["derive"] }
+tokio = { version = "=1.53.3", features = ["rt-multi-thread", "sync", "time", "process", "io-util", "macros"] }
+futures = "=0.3.34"
+file_watch = { package = "notify", version = "8", default-features = false, features = ["macos_fsevent"] }
+chrono = { version = "=0.4.45", default-features = false, features = ["clock", "std"] }
+dirs = "=6.0.0"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
+# The Files tool's PDF preview (`pdf.rs`): a pure-Rust rasterizer on the CPU, with no system library to ship.
+hayro = "=0.9.0"
+base64 = "=0.22.1"
+uuid = { version = "=1.28.0", features = ["v4"] }
+anyhow = "=1.0.104"
+log = { version = "=0.4.35", features = ["std"] }
+regex = "=1.13.1"
+url = "=2.5.9"
+# The Terminal tab (`terminal.rs`): the person's shell in a pseudo-terminal, parsed into a grid by Alacritty's core.
+portable-pty = "=0.9.0"
+alacritty_terminal = "=0.26.0"
+tempfile = "=3.27.0"
+
+[dev-dependencies]
+nexus-desktop-sessions = { path = "../nexus-desktop-sessions", features = ["test-support"] }
+nexus-desktop-ui = { path = "../nexus-desktop-ui", features = ["test-support"] }
+nexus-desktop-services = { path = "../nexus-desktop-services", features = ["test-support"] }
+nexus-desktop-web = { path = "../nexus-desktop-web", features = ["test-support"] }
+nexus-desktop-gateway = { path = "../nexus-desktop-gateway", features = ["test-support"] }
+gpui-pre = { version = "=0.3.11", features = ["test-support"] }
+# A server shell over an in-memory host (`terminal/server_shell_tests.rs`).
+nexus-remote = { path = "../nexus-remote" }
+
+# The activity pill's window grows and shrinks with AppKit's animation (`browser/activity/placement.rs`).
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6.3"
+objc2-app-kit = { version = "0.3.2", features = ["NSAnimation", "NSAnimationContext", "NSResponder", "NSView", "NSWindow"] }
+raw-window-handle = "0.6"

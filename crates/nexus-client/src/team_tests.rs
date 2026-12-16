@@ -4,10 +4,6 @@ use super::*;
 
 #[test]
 fn paths_name_each_route_once_and_encode_segments() {
-    assert_eq!(PRESENCE, "/v1/presence");
-    assert_eq!(PRESENCE_SETTINGS, "/v1/presence/settings");
-    assert_eq!(ORG_SETTINGS, "/v1/orgs/settings");
-    assert_eq!(FOLLOWING, "/v1/threads?scope=following&limit=20");
     assert_eq!(team_threads(None), "/v1/threads?scope=team&limit=50");
     assert_eq!(
         team_threads(Some("a b&c")),

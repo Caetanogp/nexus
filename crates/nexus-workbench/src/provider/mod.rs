@@ -130,6 +130,7 @@ impl<'a> LaunchRoute<'a> {
 pub struct SessionFacts {
     /// The person turned usage data on (`nexus_desktop_core::usage`): only then is the plan tier sent.
     pub usage_data: bool,
+    pub session_key_policy: crate::agent_launch::SessionKeyPolicy,
 }
 
 /// A launch after [`Provider::prepare`]. `args` already carry the model it chose.

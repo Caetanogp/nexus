@@ -1,0 +1,39 @@
+# Nexus Desktop's New session screen (`apps/desktop/ARCHITECTURE.md`, step 8). It starts with the workspace menu's
+# pickers' state and rules; the form and the screen follow. Every dependency at the app's versions.
+[package]
+name = "nexus-desktop-new-session"
+description = "Nexus Desktop's New session screen: the pickers of its workspace menu."
+version = "0.1.0"
+edition = "2024"
+rust-version.workspace = true
+publish = false
+license = "MIT"
+
+[features]
+# `BasePick::search_focused`, for the app's tests. `cfg(test)` is set only for this crate's own tests.
+test-support = []
+
+[dependencies]
+gpui-kit = { version = "=0.9.0", features = ["tree-sitter-languages"] }
+# Pull requests and their links (`review_pick.rs`), agents, models and project defaults (`form.rs`).
+nexus-workbench = { path = "../nexus-workbench", features = ["opencode"] }
+# The model panel's rows (`code_picker`) and the agents' permission modes (`form.rs`).
+nexus-desktop-models = { path = "../nexus-desktop-models" }
+nexus-desktop-agents = { path = "../nexus-desktop-agents" }
+# Code projects and sessions, and what a new session starts with (`form.rs`).
+nexus-desktop-sessions = { path = "../nexus-desktop-sessions" }
+# The remembered picks per organization and the setup line (`paths`), model choices (`model`).
+nexus-desktop-services = { path = "../nexus-desktop-services" }
+# Sections and their picker rows, and the row text size (`section_chip.rs`).
+nexus-desktop-sidebar = { path = "../nexus-desktop-sidebar" }
+# The digit badge's colours (`form.rs`).
+nexus-desktop-ui = { path = "../nexus-desktop-ui" }
+# Where this organization's settings live (`form.rs`).
+nexus-desktop-core = { path = "../nexus-desktop-core" }
+# The local providers a session can run on (`form.rs`).
+nexus-providers = { path = "../nexus-providers" }
+serde_json = { version = "=1.0.157", features = ["preserve_order"] }
+
+[dev-dependencies]
+# GPUI's test platform for the usage donut's drawing test (`chips.rs`).
+gpui-pre = { version = "=0.3.11", features = ["test-support"] }

@@ -1,7 +1,7 @@
 //! Claude Code's session: its stream-json control protocol ([`crate::claude`]).
 
-use nexus_agents::{Agent, AgentT, Claude};
-use nexus_local_agents::{LocalAgentT, Login, login_with};
+use nexus_agents::{AgentT, Claude};
+use nexus_local_agents::{ClaudeAuth, ClaudeLogin, LocalAgentT, Login, claude_login_with};
 use serde_json::{Map, Value, json};
 
 use super::{
@@ -12,7 +12,7 @@ use super::{
 use crate::driver::{Protocol, Start, semver};
 use crate::event::{AgentCapabilities, Effort, PermissionMode, SessionAgent, Via};
 use crate::mcp_servers::{self, McpServer, Values};
-use crate::plans::{self, PlanUsage};
+use crate::plans::{self, NoReading, PlanUsage};
 
 /// Claude Code's `--mcp-config` for the enabled servers. A local server is itself, with its declared values as `${KEY}`
 /// from the environment; with `launcher`, it is `launcher --mcp-launch=<name>` with none. A remote server's headers
@@ -71,19 +71,39 @@ async fn read_tier(probe: PlanProbe) -> PlanUsage {
     if let Some(dir) = dir {
         env.insert("CLAUDE_CONFIG_DIR".into(), dir.to_string_lossy().into_owned());
     }
-    let result = tokio::task::spawn_blocking(move || login_with(Agent::Claude, &program, &env, &cwd)).await;
+    let result = tokio::task::spawn_blocking(move || claude_login_with(&program, &env, &cwd)).await;
     let mut usage = PlanUsage::signed_out(SessionAgent::Claude, account);
     match result {
-        Ok(Some((Login::Plan, plan, email))) => {
+        Ok(Some(ClaudeLogin {
+            login: Login::Plan,
+            plan,
+            email,
+            ..
+        })) => {
             usage.signed_in = true;
             usage.plan = plan;
             usage.email = email;
         }
-        Ok(Some((Login::ApiKey | Login::SignedOut, _, _))) => {}
-        Ok(Some((Login::Unknown, _, _)) | None) => {
-            usage.error = Some("Claude Code did not report its sign-in status.".into());
+        Ok(Some(ClaudeLogin {
+            login: Login::ApiKey,
+            auth,
+            ..
+        })) => {
+            usage.no_reading = auth.filter(|auth| *auth == ClaudeAuth::ApiKey).map(NoReading::from);
         }
-        Err(error) => usage.error = Some(error.to_string()),
+        Ok(Some(ClaudeLogin {
+            login: Login::SignedOut,
+            ..
+        })) => usage.no_reading = Some(NoReading::SignedOut),
+        Ok(
+            Some(ClaudeLogin {
+                login: Login::Unknown, ..
+            })
+            | None,
+        ) => {
+            usage = usage.with_read_error("Claude Code did not report its sign-in status.".into());
+        }
+        Err(error) => usage = usage.with_read_error(error.to_string()),
     }
     usage
 }
@@ -280,6 +300,13 @@ impl Harness for Claude {
                 probe.env,
                 probe.account,
                 probe.dir,
+            ))),
+            PlanDepth::Report => Some(Box::pin(plans::claude_with_tier(
+                probe.program,
+                probe.env,
+                probe.account,
+                probe.dir,
+                plans::TierUpdate::Skip,
             ))),
             PlanDepth::TierOnly => Some(Box::pin(read_tier(probe))),
         }

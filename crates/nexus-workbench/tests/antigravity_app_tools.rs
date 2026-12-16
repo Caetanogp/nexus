@@ -166,7 +166,7 @@ async fn antigravity_notices_distinguish_an_old_build_from_a_missing_connection(
 
 #[tokio::test]
 async fn antigravity_passes_its_app_tool_approval_to_the_person() {
-    let s = setup_agy("agy-app-approval", "1.5.24", true);
+    let s = setup_agy("agy-app-approval", "1.5.29", true);
     let id = start_agy(&s, PermissionMode::Default, "list projects").await;
     let ask = approval(&s.workbench, &id).await;
     assert!(!s.host.memory.join("app-call").exists());
@@ -176,6 +176,10 @@ async fn antigravity_passes_its_app_tool_approval_to_the_person() {
         .expect("person approves the MCP call");
     let events = wait_for(&s.workbench, &id, |events| turn_ends(events).len() == 1).await;
     assert_eq!(turn_ends(&events), [nexus_workbench::event::TurnStatus::Completed]);
+    assert!(events.iter().any(|event| matches!(
+        &event.event,
+        WbEvent::Approval { tool, input, .. } if tool == "mcp__nexus_app__list_projects" && input == &json!({})
+    )));
     assert_eq!(recorded(&s, "app-call")["isError"], false);
     s.workbench.shutdown().await;
     let _ = std::fs::remove_dir_all(s.root);

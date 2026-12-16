@@ -1,0 +1,50 @@
+# Nexus Desktop's open Code session view (`apps/desktop/ARCHITECTURE.md`, step 8). It starts with what the transcript
+# shows while the reader is scrolled up and the keys that move from prompt to prompt; the view's state and the view
+# follow. Every dependency at the app's versions.
+[package]
+name = "nexus-desktop-code-view"
+description = "Nexus Desktop's open Code session: its transcript's scrollback and keys."
+version = "0.1.0"
+edition = "2024"
+rust-version.workspace = true
+publish = false
+license = "MIT"
+
+[dependencies]
+gpui-kit = { version = "=0.9.0", features = ["tree-sitter-languages"] }
+# The pinned prompt's floating ground and the palette.
+nexus-desktop-ui = { path = "../nexus-desktop-ui" }
+# The transcript's blocks (`code::Block`) and a session being made (`state.rs`).
+nexus-desktop-sessions = { path = "../nexus-desktop-sessions" }
+# A message edited in place (`state.rs`).
+nexus-desktop-composer = { path = "../nexus-desktop-composer" }
+# A turn's changed files (`answer_files.rs`).
+nexus-workbench = { path = "../nexus-workbench", features = ["opencode"] }
+# An agent's request for a secret (`secret_card.rs`).
+nexus-desktop-mcp = { path = "../nexus-desktop-mcp" }
+# The command tray's layout, kept with the dock (`dock.rs`).
+nexus-desktop-command-tray = { path = "../nexus-desktop-command-tray" }
+# The automatic Browser's rules (`auto_browser.rs`).
+nexus-desktop-services = { path = "../nexus-desktop-services" }
+tokio = { version = "=1.53.3", features = ["rt-multi-thread", "sync", "time", "process", "io-util", "macros"] }
+# Find's query (`find_query.rs`) and its parts (`find.rs`).
+regex = "=1.13.1"
+unicode-normalization = "=0.1.26"
+smallvec = "1"
+# The approval answers' words and session rule (`subsession_card`); question and plan tools, a request's id
+# (`permission_queue.rs`).
+nexus-desktop-models = { path = "../nexus-desktop-models" }
+# A `start_session` call's input (`subsession_card/block.rs`).
+serde_json = { version = "=1.0.157", features = ["preserve_order"] }
+# A session's `/compact` state, held by the view (`view.rs`).
+nexus-desktop-setup = { path = "../nexus-desktop-setup" }
+# A message receipt's local time (`transcript_parts.rs`).
+chrono = { version = "=0.4.45", default-features = false, features = ["clock", "std"] }
+# The permission modes' words and order, the Stop tooltip (`dock_parts.rs`).
+nexus-desktop-agents = { path = "../nexus-desktop-agents" }
+# A move that waited on a page that never came.
+log = { version = "=0.4.35", features = ["std"] }
+
+[dev-dependencies]
+# GPUI's test platform for the pinned prompt's drawing test (`scrollback.rs`).
+gpui-pre = { version = "=0.3.11", features = ["test-support"] }

@@ -8,68 +8,8 @@ use super::overlay::OverlaySlot;
 use nexus_workbench::event::SessionAgent;
 
 use super::new_code::agent_maker;
-use crate::model::{AUTO, maker_name, provider_of};
-use crate::palette::Palette;
-
-/// How far past the screen the model list lays its rows out, so a fast scroll shows no gap.
-const OVERDRAW: f32 = 400.;
-/// The height a row is taken to have until the list measures it: a row and the 1px under it. Without it an unmeasured
-/// row counts as 0px, and the list cannot scroll the cursor's row into view.
-const ROW_HINT: f32 = 29.;
-
-/// The model panel's search, whether it browses every model (More models), the row under the cursor and the list's
-/// places. The composer holds it (`ComposerState::picker`).
-pub(super) struct ModelPicker {
-    pub(super) search: Entity<gpui_kit::component::input::InputState>,
-    pub(super) query: String,
-    pub(super) browse: bool,
-    pub(super) cursor: usize,
-    pub(super) cursor_on_open: bool,
-    /// The row whose Who pays select is open; `None` when it is closed.
-    pub(super) who_pays_open: Option<super::new_code::LaunchRow>,
-    pub(super) visible_rows: Vec<String>,
-    /// The list lays out and builds only the rows near the screen.
-    pub(super) list: ListState,
-    /// The width the list last gave its unmeasured rows the hint's height for.
-    hinted: std::cell::Cell<Option<Pixels>>,
-}
-
-impl ModelPicker {
-    pub(super) fn new(search: Entity<gpui_kit::component::input::InputState>) -> Self {
-        ModelPicker {
-            search,
-            query: String::new(),
-            browse: false,
-            cursor: 0,
-            cursor_on_open: false,
-            who_pays_open: None,
-            visible_rows: Vec::new(),
-            list: ListState::new(0, ListAlignment::Top, px(OVERDRAW)),
-            hinted: std::cell::Cell::new(None),
-        }
-    }
-
-    /// Show the list from its first row, as a new search does.
-    pub(super) fn to_top(&self) {
-        self.list.scroll_to(ListOffset::default());
-    }
-
-    /// Keep the list's places in step with the items it draws: its count, and the height its unmeasured rows are taken
-    /// to have. The list drops every height hint on its first layout and whenever its width changes, so the hint is
-    /// given again then. Without it an unmeasured row counts as 0px, and a row far below the screen cannot be
-    /// scrolled into view.
-    pub(super) fn sync(&self, items: usize) {
-        if self.list.item_count() != items {
-            self.list.reset(items);
-            self.hinted.set(None);
-        }
-        let width = self.list.viewport_bounds().size.width;
-        if width > px(0.) && self.hinted.get() != Some(width) {
-            self.list.clone().with_uniform_item_height(px(ROW_HINT));
-            self.hinted.set(Some(width));
-        }
-    }
-}
+use crate::model::{AUTO, provider_of};
+pub(super) use nexus_desktop_new_session::form::listed_models;
 
 impl Workspace {
     /// Empty the search and show the list from the top.
@@ -144,50 +84,6 @@ impl Workspace {
     }
 }
 
-/// The models a picker lists beside its "Default" row: the agent's own, without its default entry and without the
-/// model that entry runs, which the "Default" row already names ("Opus 5.5 · Default"). Claude Code reports Opus both
-/// as its default and as itself; listing both shows "Opus 5.5" twice.
-pub(super) fn listed_models(
-    models: &[nexus_workbench::agent_models::Model],
-) -> Vec<nexus_workbench::agent_models::Model> {
-    // "anthropic/claude-opus-5-5" and "claude-opus-5-5-20261101" are the same model; "claude-opus-5-5[1m]" isn't.
-    let raw = |id: &str| crate::code::model_label(id.rsplit('/').next().unwrap_or(id));
-    let runs = models
-        .iter()
-        .find(|model| crate::code::is_default_entry(model))
-        .and_then(|model| model.resolved_id.as_deref())
-        .map(raw);
-    models
-        .iter()
-        .filter(|model| !crate::code::is_default_entry(model))
-        .filter(|model| {
-            runs.as_ref().is_none_or(|runs| {
-                ![Some(model.id.as_str()), model.resolved_id.as_deref()]
-                    .into_iter()
-                    .flatten()
-                    .any(|id| raw(id) == *runs)
-            })
-        })
-        .cloned()
-        .collect()
-}
-
-/// A 16px fade into the menu's fill at the foot of a scrolling list, so a row the edge cuts reads as "more below"
-/// rather than as clipped.
-pub(super) fn bottom_fade(color: Hsla) -> impl IntoElement {
-    div()
-        .absolute()
-        .bottom_0()
-        .left_0()
-        .right_0()
-        .h(px(16.))
-        .bg(linear_gradient(
-            180.,
-            linear_color_stop(color.opacity(0.), 0.),
-            linear_color_stop(color, 1.),
-        ))
-}
-
 /// Every model in a harness takes the agent's mark.
 pub(super) fn harness_mark(agent: SessionAgent) -> &'static str {
     agent_maker(agent)
@@ -237,46 +133,7 @@ fn maker_of(model: &str) -> Option<&'static str> {
     }
 }
 
-/// Draws a brand mark, or a neutral chip when the key has no artwork.
-pub(super) fn maker_mark(maker: &str, size: f32, palette: Palette) -> AnyElement {
-    match crate::assets::mark(maker, palette.dark) {
-        Some(crate::assets::Mark::Colored { path, inset }) => {
-            super::logo::colored_mark(path, size, inset).into_any_element()
-        }
-        Some(crate::assets::Mark::Tinted(path)) => {
-            let ink = if maker == "nexus" {
-                palette.foreground
-            } else if path.as_ref() == crate::assets::MARK_STAND_IN {
-                palette.strong
-            } else {
-                crate::assets::mark_color(maker).unwrap_or(palette.strong)
-            };
-            svg()
-                .path(path)
-                .size(px(size))
-                .flex_none()
-                .text_color(ink)
-                .into_any_element()
-        }
-        None => div()
-            .size(px(size))
-            .flex_none()
-            .flex()
-            .items_center()
-            .justify_center()
-            .rounded(px(3.))
-            .bg(palette.selected)
-            .text_size(px((size * 0.64).round()))
-            .font_weight(FontWeight::SEMIBOLD)
-            .text_color(palette.muted)
-            .child(maker_initial(maker))
-            .into_any_element(),
-    }
-}
-
-fn maker_initial(maker: &str) -> String {
-    maker_name(maker).chars().take(1).flat_map(char::to_uppercase).collect()
-}
+pub(super) use nexus_desktop_composer::marks::maker_mark;
 
 #[cfg(test)]
 #[path = "model_menu_tests.rs"]

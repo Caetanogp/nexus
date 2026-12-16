@@ -7,7 +7,8 @@
 //!
 //! It keeps out of the conversation's text: beside a gutter wide enough, each row shows its icon and name; beside a
 //! narrower one, its icon only; beside none, it hides. Either way it sits left of the minimap's rail (`minimap.rs`).
-//! A row's tooltip names it with its shortcut, so a row keeps no room for a hint and its name is never cut.
+//! A row's tooltip names it with its shortcut, so a row keeps no room for a hint and its name is never cut. A project
+//! page over the session hides it: the page fills the main area, with no gutter to sit in.
 //!
 //! Its rows are the Workbench's entries (`entries.rs`), as "+" offers them: the tools under their tabs' names, with
 //! their tabs' unread dot and Agents count, then New terminal under a hairline. Side chat carries its side chat's
@@ -133,7 +134,10 @@ impl Workspace {
         }
         // The find bar takes the same corner (`find_bar.rs`): a chat's find, or a Code session's (`code_find.rs`).
         let finding = self.find.open || matches!(&self.view, View::Code(view) if view.find.open);
-        if !matches!(self.side_scope(cx), Scope::Session(_) | Scope::Chat(_)) || finding {
+        // A project page takes the whole main area over the session (`project_ui.rs`): there is no conversation, so no
+        // gutter, and the column would lie over the page's head.
+        let paged = self.org_scope.project_ui.page().is_some();
+        if !matches!(self.side_scope(cx), Scope::Session(_) | Scope::Chat(_)) || finding || paged {
             return None;
         }
         let mut room = f32::from(window.viewport_size().width);

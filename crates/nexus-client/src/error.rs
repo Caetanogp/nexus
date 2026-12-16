@@ -196,10 +196,31 @@ impl CoreError {
     }
 }
 
-/// [`failed_answer`] with the answer's `Retry-After`: a 503 `cutover_paused` keeps its whole seconds as `interval`.
+impl CoreError {
+    /// A 429 as a person reads it: Gateway's limit, and when to try again: its `Retry-After` ([`failed_answer_after`]
+    /// keeps it as `interval`), or a minute, Gateway's window, when it named none. None for any other error.
+    pub fn rate_limited_message(&self) -> Option<String> {
+        if self.status != 429 {
+            return None;
+        }
+        let seconds = self
+            .interval
+            .filter(|seconds| seconds.is_finite() && *seconds > 0.0)
+            .map(|seconds| seconds.ceil() as u64)
+            .unwrap_or(60);
+        let unit = if seconds == 1 { "second" } else { "seconds" };
+        Some(format!(
+            "Nexus Gateway's rate limit for this sign-in is reached (HTTP 429: {}). Try again in {seconds} {unit}.",
+            self.message
+        ))
+    }
+}
+
+/// [`failed_answer`] with the answer's `Retry-After`: a 429 (Gateway's rate limit) and a 503 `cutover_paused` keep its
+/// whole seconds as `interval`.
 pub(crate) fn failed_answer_after(status: u16, text: &str, retry_after: Option<&str>) -> CoreError {
     let mut error = failed_answer(status, text);
-    if error.code.as_deref() == Some(CUTOVER_PAUSED) {
+    if status == 429 || error.code.as_deref() == Some(CUTOVER_PAUSED) {
         error.interval = retry_after
             .and_then(|value| value.trim().parse::<u64>().ok())
             .map(|seconds| seconds as f64);
@@ -355,5 +376,31 @@ mod tests {
         assert_eq!(Error::from(error).to_string(), "draining");
         assert!(retryable(503, body));
         assert!(retryable(503, "<html>"));
+    }
+
+    #[test]
+    fn a_429_names_the_limit_and_when_to_try_again() {
+        let body = r#"{"error":{"message":"more than 600 requests a minute; slow down","code":"rate_limited"}}"#;
+        let error = failed_answer_after(429, body, Some("5"));
+        assert_eq!(error.interval, Some(5.0));
+        assert_eq!(
+            error.rate_limited_message().as_deref(),
+            Some(
+                "Nexus Gateway's rate limit for this sign-in is reached (HTTP 429: more than 600 requests a minute; \
+                 slow down). Try again in 5 seconds."
+            )
+        );
+        let one = failed_answer_after(429, body, Some("1"))
+            .rate_limited_message()
+            .expect("429");
+        assert!(one.ends_with("Try again in 1 second."), "{one}");
+        // No wait named, or an HTTP date: Gateway's window.
+        for retry_after in [None, Some("Wed, 09 Dec 2026 18:00:00 GMT")] {
+            let unknown = failed_answer_after(429, body, retry_after)
+                .rate_limited_message()
+                .expect("429");
+            assert!(unknown.ends_with("Try again in 60 seconds."), "{unknown}");
+        }
+        assert_eq!(failed_answer_after(503, body, Some("5")).rate_limited_message(), None);
     }
 }

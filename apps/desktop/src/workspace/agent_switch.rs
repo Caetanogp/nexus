@@ -9,21 +9,21 @@ use nexus_workbench::event::{Effort, Via};
 use serde_json::json;
 
 use super::new_code::LaunchRow;
-use super::runs::{Runs, Source};
 use super::{View, Workspace};
 use crate::palette::Palette;
 
-pub(super) struct PendingSwitch {
-    pub target: AgentSwitch,
-    source: Source,
-    pub(super) runs: Runs,
-    pub busy: bool,
-    pub skip_notice: bool,
-    error: Option<String>,
-    context_tokens: Option<u64>,
-}
+pub(super) use nexus_desktop_code_view::agent_switch::PendingSwitch;
 
 impl Workspace {
+    /// Derive the payer notice from the original runner. Keep it separate from a lost reply or other command error.
+    fn switch_plan_refusal(&self, switch: &PendingSwitch) -> Option<&'static str> {
+        let super::runs::Source::Machine(id) = &switch.source else {
+            return None;
+        };
+        self.cloud_machines.iter().find(|cloud| &cloud.id == id)?;
+        crate::cloud::words::plan_refused_line(switch.target.agent, switch.target.via)
+    }
+
     pub(super) fn request_agent_switch(&mut self, row: LaunchRow, effort: Option<Effort>, cx: &mut Context<Self>) {
         let Some(session) = self.code_session() else { return };
         if session.agent == row.agent || !self.launch_rows(cx).contains(&row) {
@@ -74,7 +74,7 @@ impl Workspace {
     pub(super) fn confirm_agent_switch(&mut self, cx: &mut Context<Self>) {
         let View::Code(view) = &self.view else { return };
         let Some(switch) = &view.agent_switch else { return };
-        if switch.busy {
+        if switch.busy || self.switch_plan_refusal(switch).is_some() {
             return;
         }
         let id = view.id.clone();
@@ -182,6 +182,7 @@ impl Workspace {
                         .map(|(via, text)| {
                             div()
                                 .id(SharedString::from(format!("agent-switch-payer-{}", via.as_str())))
+                                .debug_selector(move || format!("agent-switch-payer-{}", via.as_str()))
                                 .px(px(8.))
                                 .py(px(4.))
                                 .rounded(px(6.))
@@ -225,6 +226,15 @@ impl Workspace {
                 .text_color(palette.muted)
                 .child(format!("Pays for the new agent: {payer}")),
         );
+        if let Some(reason) = self.switch_plan_refusal(switch) {
+            card = card.child(
+                div()
+                    .id("agent-switch-plan-refusal")
+                    .debug_selector(|| "agent-switch-plan-refusal".into())
+                    .text_color(palette.destructive)
+                    .child(reason),
+            );
+        }
         if let Some(error) = &switch.error {
             card = card.child(div().text_color(palette.destructive).child(error.clone()));
         }

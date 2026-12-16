@@ -1,0 +1,27 @@
+# The desktop app's Mac chat bar: the Assistant's small bar that floats over any app (`apps/desktop/ARCHITECTURE.md`,
+# step 4). Uses only the base crates; the app hands in its windows through `Host`. Every dependency at the app's
+# versions.
+[package]
+name = "nexus-desktop-chat-bar"
+description = "Nexus Desktop's Mac chat bar: ask the Assistant from a bar over any app."
+version = "0.1.0"
+edition = "2024"
+rust-version.workspace = true
+publish = false
+license = "MIT"
+
+[dependencies]
+gpui-kit = { version = "=0.9.0", features = ["tree-sitter-languages"] }
+nexus-desktop-core = { path = "../nexus-desktop-core" }
+nexus-desktop-ui = { path = "../nexus-desktop-ui" }
+nexus-desktop-services = { path = "../nexus-desktop-services" }
+nexus-desktop-models = { path = "../nexus-desktop-models" }
+serde_json = { version = "=1.0.157", features = ["preserve_order"] }
+futures = "=0.3.34"
+
+[dev-dependencies]
+# GPUI's test platform (`TestAppContext`) for the bar's tests.
+gpui-pre = { version = "=0.3.11", features = ["test-support"] }
+nexus-desktop-ui = { path = "../nexus-desktop-ui", features = ["test-support"] }
+nexus-desktop-services = { path = "../nexus-desktop-services", features = ["test-support"] }
+nexus-desktop-models = { path = "../nexus-desktop-models", features = ["test-support"] }

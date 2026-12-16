@@ -69,7 +69,18 @@ fn last_ask(backend: &BackendProbe) -> (String, futures::channel::mpsc::Unbounde
     let Call::Ask { body } = call else {
         panic!("an ask: {call:?}")
     };
-    (body.clone(), answer.clone())
+    (plain_ask(body.clone()), answer.clone())
+}
+
+/// The ask's body without the fields the Mac's thread adds to its asks for its text cards (`pages/agent/text_card.rs`).
+/// They are never there off the Mac.
+fn plain_ask(body: String) -> String {
+    const MAC: &str = r#","surface":"desktop","texts":true"#;
+    assert!(
+        !body.contains(MAC) || nexus_desktop_core::agent_texts::TEXTS,
+        "text cards on the Mac only: {body}"
+    );
+    body.replace(MAC, "")
 }
 
 fn asks(backend: &BackendProbe) -> usize {
@@ -199,6 +210,12 @@ fn the_palette_hands_typed_text_off_to_the_assistant(cx: &mut TestAppContext) {
         assert!(matches!(workspace.view, View::Page(PageId::Agent)));
     });
     assert_eq!(last_ask(&backend).0, r#"{"message":"dinner","stream":true}"#);
+    // The Mac's thread asks for text cards, and only the Mac's.
+    let raw = match backend.agent_calls.lock().expect("agent calls").last() {
+        Some((Call::Ask { body }, _)) => body.contains(r#""texts":true"#),
+        _ => false,
+    };
+    assert_eq!(raw, nexus_desktop_core::agent_texts::TEXTS);
     assert_eq!(asks(&backend), 1);
 
     // Cmd+J while the field has text does the same.

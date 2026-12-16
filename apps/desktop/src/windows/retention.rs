@@ -1,45 +1,7 @@
 //! Primary-window resource ownership, independent of GPUI handles and view lifetimes.
-use crate::backend::Backend;
+pub(crate) use crate::gateway::identity::Identity;
 use crate::gateway::{Account, Event};
 use std::sync::atomic::Ordering;
-
-/// Credential fingerprints are opaque identifiers, never the credential itself.
-#[derive(Clone, PartialEq, Eq)]
-pub(crate) struct Identity {
-    gateway: String,
-    credential: String,
-    person: Option<String>,
-    user: Option<String>,
-    org: String,
-}
-
-impl Identity {
-    pub(crate) fn current(gateway: &dyn Backend, account: &Account) -> Option<Self> {
-        Self::at(gateway.url(), gateway.marker()?, account)
-    }
-
-    pub(crate) fn at(url: &str, marker: String, account: &Account) -> Option<Self> {
-        Some(Self {
-            gateway: url.to_string(),
-            credential: marker,
-            person: account.person_id.clone(),
-            user: account.user_id.clone(),
-            org: account.org.clone(),
-        })
-    }
-
-    pub(crate) fn org(&self) -> &str {
-        &self.org
-    }
-
-    pub(crate) fn matches_gateway(&self, gateway: &dyn Backend) -> bool {
-        self.matches_credential(gateway.url(), gateway.marker().as_deref())
-    }
-
-    pub(crate) fn matches_credential(&self, url: &str, marker: Option<&str>) -> bool {
-        self.gateway == url && marker == Some(self.credential.as_str())
-    }
-}
 
 /// Account reads use the same epoch/revision envelope as Workspace::handle. A reply may
 /// already be queued when a sign-out or local write invalidates it.

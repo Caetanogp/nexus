@@ -16,6 +16,7 @@
  */
 // A copied list, as the Rust client's: derive it from the published contract once it ships `x-if-match`.
 export const IF_MATCH_REQUIRED: readonly (readonly [method: string, path: string])[] = [
+  ["PUT", "/v1/agent-instructions"],
   ["PUT", "/v1/agents/access"],
   ["PATCH", "/v1/chat/sessions/{id}"],
   ["DELETE", "/v1/chat/sessions/{id}"],
@@ -29,6 +30,7 @@ export const IF_MATCH_REQUIRED: readonly (readonly [method: string, path: string
   ["PUT", "/v1/policies/review-events"],
   ["PUT", "/v1/policies/teams/{slug}"],
   ["PUT", "/v1/presence/settings"],
+  ["PUT", "/v1/projects/{id}/instructions"],
   ["PATCH", "/v1/teams/{slug}"],
   ["DELETE", "/v1/teams/{slug}"],
 ];

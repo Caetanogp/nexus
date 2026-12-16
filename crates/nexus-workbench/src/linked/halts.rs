@@ -98,6 +98,7 @@ impl Workbench {
         if Halt::of(record) == halt {
             return Ok(());
         }
+        // No inbox poke on a clear: only the person's own turn clears a halt here, and its `TurnEnd` runs the pump.
         self.store().set_halt(&record.summary.id, halt.map(Halt::as_str))
     }
 
@@ -141,9 +142,14 @@ impl Workbench {
                 if let Some(live) = self.live(id) {
                     self.stop_live(&live, StopReason::Stop, None);
                 }
-                marked = marked.and(self.store().clear_idle_reaped(id));
+                marked = marked.and(self.store().disarm_result_resume(id));
             }
             self.stop_one(id, record);
+            if halt.is_none() {
+                // A launch can register between the first clear and stop_one.
+                let cleared = self.store().disarm_result_resume(id);
+                marked = marked.and(cleared);
+            }
         }
         marked.map(|()| below)
     }
@@ -254,12 +260,6 @@ impl Workbench {
         Ok(())
     }
 
-    /// A person message to the session: its own halt is cleared, and the cascade's on the
-    /// sessions below it. A halt the person put on one of those stays.
-    pub(crate) fn person_clears(&self, record: &ThreadRecord) -> crate::Result<()> {
-        self.store().clear_halts(&record.summary.id)
-    }
-
     /// `start`'s check, under the lock of the running agents: a halted linked session does not start.
     /// Its halt; None when it may start.
     pub(crate) fn halted_link(&self, thread_id: &str) -> crate::Result<Option<Halt>> {
@@ -305,16 +305,17 @@ impl Workbench {
 
     /// The turn of the person's own message begins, under its run's state lock: the session's halt goes, so an
     /// Interrupt after the message was sent holds only until then. The halts below it
-    /// went when the message was logged ([`Workbench::person_clears`]).
-    pub(crate) fn person_turn_begins(&self, thread_id: &str) {
+    /// went when the message was logged ([`Workbench::person_wrote`]). Returns whether a halt was cleared.
+    pub(crate) fn person_turn_begins(&self, thread_id: &str) -> bool {
         let cleared = match self.reader().thread(thread_id) {
-            Ok(Some(record)) => self.put_halt(&record, None),
-            Ok(None) => Ok(()),
+            Ok(Some(record)) if record.halt.is_some() => self.put_halt(&record, None).map(|()| true),
+            Ok(_) => Ok(false),
             Err(error) => Err(error),
         };
-        if let Err(error) = cleared {
+        cleared.unwrap_or_else(|error| {
             eprintln!("nexus-workbench: {thread_id}: {error}");
-        }
+            false
+        })
     }
 
     /// Why `start_session` refuses for `parent_id`: a halt on it or on any session above it, read now. None when there

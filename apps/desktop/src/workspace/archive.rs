@@ -15,6 +15,7 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 use nexus_desktop_core::notice::{self, archived_text, restore_failed_text};
 use nexus_workbench::api::UpdateArgs;
+use nexus_workbench::app_actions::Notice as AppActionNotice;
 use nexus_workbench::crew_chips::{Crews, Session};
 use serde_json::{Value, json};
 
@@ -39,8 +40,8 @@ struct Leaving {
 }
 
 /// "Archive with subsessions"'s tooltip.
-pub(super) const ARCHIVE_TREE_TIP: &str =
-    "Stop what still runs, then archive this session and every subsession under it. Undo brings them all back.";
+pub(super) const ARCHIVE_TREE_TIP: &str = "Stop what still runs, then archive this session and every subsession under \
+     it. Undo brings back the ones on this computer and on servers. Cloud sessions are deleted with their machines.";
 
 impl Workspace {
     /// The sessions below `id` that are not archived, as this window knows them.
@@ -118,6 +119,46 @@ impl Workspace {
                 this.note_failure(failed, cx);
             }),
         );
+    }
+
+    /// An agent changed the app through an app action: the notice `archive_with_undo` shows, naming the agent's
+    /// session, with Undo when the change has one. It stays as long as any notice: the person did not ask for it.
+    pub(super) fn show_app_action(&mut self, notice: AppActionNotice, cx: &mut Context<Self>) {
+        let action = notice.undo.map(|token| {
+            (
+                "Undo",
+                NoticeDo::UndoAppAction {
+                    thread_id: notice.thread_id,
+                    token,
+                },
+            )
+        });
+        self.show_notice(notice.text, action, notice::NOTICE, cx);
+    }
+
+    /// The person's Undo on an agent's app action: the store that ran it replays its undo. A failure shows in the
+    /// notice, since the button that asked is gone.
+    pub(super) fn undo_app_action(&mut self, thread_id: &str, token: String, cx: &mut Context<Self>) {
+        let Some(runs) = self.runs(thread_id) else {
+            self.show_notice(undo_failed_text(GONE), None, notice::NOTICE, cx);
+            return;
+        };
+        let answer = runs.call("wb_app_action_undo", json!({ "token": token }));
+        cx.spawn(async move |this, cx| {
+            let failed = match answer.await {
+                Ok(Ok(_)) => None,
+                Ok(Err(error)) => Some(error),
+                Err(_) => Some("The command's answer was lost.".to_string()),
+            };
+            let _ = this.update(cx, |this, cx| {
+                if let Some(error) = failed {
+                    this.show_notice(undo_failed_text(&error), None, notice::NOTICE, cx);
+                }
+                this.refresh_code(cx);
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     /// Settle the sessions among `ids` not settled or archived yet, as a merge settles them: each goes to the
@@ -244,7 +285,7 @@ impl Workspace {
     /// The first failure, over the composer.
     fn note_failure(&mut self, failed: Option<String>, cx: &mut Context<Self>) {
         if let Some(error) = failed {
-            self.composer.edit(cx, |composer, _| composer.note = Some(error.into()));
+            self.composer.pass_note(error, cx);
         }
     }
 
@@ -280,6 +321,14 @@ impl Workspace {
         })
         .detach();
     }
+}
+
+/// Why an agent's change can't be undone from this window: its session is not one it reaches.
+const GONE: &str = "The session that made the change is gone.";
+
+/// What the notice says when Undo could not put an agent's change back.
+fn undo_failed_text(error: &str) -> String {
+    format!("Couldn\u{2019}t undo: {error}")
 }
 
 /// `wb_thread_update`'s arguments that archive session `id`, or bring it back.

@@ -8,7 +8,6 @@ use gpui_kit::{Entity, TestAppContext, VisualTestContext, px};
 use crate::code::CodeProject;
 use crate::tokens::SIDEBAR;
 use crate::workspace::agents_tool::AgentsTool;
-use crate::workspace::code_view::CodeView;
 use crate::workspace::machine_source::MachineSource;
 use crate::workspace::session_keys::tests::session;
 use crate::workspace::{Auth, View, Workspace};
@@ -127,7 +126,7 @@ fn workspace_with<'a>(
         workspace.side.fixture_session(&open);
         workspace.side.agents = Some(AgentsTool::resting(open.clone(), cx));
         crate::project_commands::saved("project", Vec::new(), cx);
-        let mut view = CodeView::new(open, window, cx);
+        let mut view = crate::workspace::code_view::new_code_view(open, window, cx);
         view.loaded = true;
         workspace.view = View::Code(view);
         workspace

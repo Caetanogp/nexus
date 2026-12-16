@@ -114,6 +114,7 @@ mod tests {
             text: "next".into(),
             images: Vec::new(),
             from: None,
+            inbox_ids: vec![],
         };
         let interrupted = || end(TurnStatus::Interrupted);
         let completed = || end(TurnStatus::Completed);
@@ -159,6 +160,7 @@ mod tests {
                 thread_id: "s".into(),
                 title: "S".into(),
             }),
+            inbox_ids: vec![],
         };
         assert!(interrupted_since_message(&log(vec![
             user(),

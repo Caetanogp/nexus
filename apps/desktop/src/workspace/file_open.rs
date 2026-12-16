@@ -44,15 +44,7 @@ pub(super) fn touched_files(blocks: &[crate::code::Block]) -> Vec<String> {
         .collect()
 }
 
-/// Where the file an answer names as `path` is, from the session's `folder` and the paths its calls `touched`
-/// (`file_refs::locate`). Blocking: run it off the UI thread.
-pub(super) async fn locate(folder: PathBuf, path: String, touched: Vec<String>) -> Option<String> {
-    file_refs::locate(&folder, &path, &touched, |folder| {
-        nexus_workbench::files::list(folder)
-            .map(|list| list.files.to_vec())
-            .unwrap_or_default()
-    })
-}
+pub(super) use crate::side::file_peek::locate;
 
 impl Workspace {
     /// The chips for the open Code session's answers; None outside a stored session.
@@ -183,6 +175,56 @@ impl Workspace {
             }
             Err(_) => false,
         }
+    }
+
+    /// The open Code session's server or cloud machine, where its files are read; None for a session on this computer
+    /// or a draft.
+    pub(super) fn reference_machine(&self) -> Option<crate::side::server::ServerPlace> {
+        let View::Code(view) = &self.view else {
+            return None;
+        };
+        if view.is_draft() {
+            return None;
+        }
+        let machines = crate::machines::get();
+        let machine = machines.machine_of(&view.id)?;
+        Some(crate::side::server::ServerPlace {
+            machines,
+            machine,
+            thread: Some(view.id.clone()),
+            project: None,
+        })
+    }
+
+    /// Open a server's or cloud machine's file `path` in this computer's app for its format: it is copied here first,
+    /// through the host's reads (`code_media::copies`), off the UI thread.
+    pub(super) fn open_machine_file_in_app(
+        &mut self,
+        server: crate::side::server::ServerPlace,
+        path: String,
+        cx: &mut Context<Self>,
+    ) {
+        let name = file_refs::file_name(&path).to_string();
+        self.show_notice(format!("Copying {name} from its machine…"), None, NOTICE, cx);
+        let copy = cx
+            .background_executor()
+            .spawn(async move { crate::code_media::copies::copy_here(&server, &path).await });
+        cx.spawn(async move |this, cx| {
+            let copied = copy.await;
+            let shown = this.update(cx, |this, cx| match copied {
+                Ok(file) => {
+                    cx.open_with_system(&file);
+                    this.show_notice(format!("Opened {name} in its app."), None, NOTICE, cx);
+                }
+                Err(error) => {
+                    this.show_notice(error, None, NOTICE, cx);
+                }
+            });
+            if let Err(error) = shown {
+                eprintln!("nexus-desktop-gpui: the window closed before a machine's file opened: {error}");
+            }
+        })
+        .detach();
     }
 
     /// Open `reference` in the person's editor, at its line, as Ctrl-click on a tool row does. The file is looked for

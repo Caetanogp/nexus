@@ -184,7 +184,6 @@ impl Workspace {
 
     fn render_account_menu(&self, accounts: &[&PlanUsage], palette: Palette, cx: &mut Context<Self>) -> AnyElement {
         let agent = self.code_form.agent;
-        let switching = subscriptions::switching(agent);
         let rows: Vec<_> = accounts
             .iter()
             .enumerate()
@@ -199,38 +198,13 @@ impl Workspace {
             .child(menu_label("New sessions start on", palette))
             .children(rows)
             .child(rule())
-            .child(
-                // The whole row toggles: a bigger target than the switch alone.
-                h_flex()
-                    .id("launch-account-switching")
-                    .w_full()
-                    .px(px(10.))
-                    .py(px(6.))
-                    .gap(px(12.))
-                    .rounded(px(8.))
-                    .cursor_pointer()
-                    .hover(|style| menu_item_hover(style, palette))
-                    .child(
-                        v_flex()
-                            .flex_1()
-                            .min_w_0()
-                            .child(div().text_size(px(13.5)).child("Switch accounts automatically"))
-                            .child(
-                                div()
-                                    .text_size(px(12.))
-                                    .line_height(px(17.))
-                                    .text_color(palette.muted)
-                                    .child("Near a limit, a session moves to the account with the most left"),
-                            ),
-                    )
-                    .child(crate::pages::ui::switch(
-                        "launch-account-switch",
-                        switching,
-                        false,
-                        palette,
-                    ))
-                    .on_click(cx.listener(move |this, _, _, cx| this.set_account_switching(!switching, cx))),
-            )
+            .child(switching_row(
+                "launch-account-switching",
+                agent,
+                "Near a limit, a session moves to the account with the most left".into(),
+                palette,
+                cx,
+            ))
             .child(rule())
             // The plan chip stands in for the usage donut, so its menu reaches the usage popover.
             .when(self.composer_plan().is_some(), |menu| {
@@ -279,7 +253,7 @@ impl Workspace {
                         this.recheck_readiness(cx);
                     }
                     Err(error) => {
-                        this.composer.edit(cx, |composer, _| composer.note = Some(error.into()));
+                        this.composer.pass_note(error, cx);
                         this.plan_probe.forget();
                         this.probe_plans(cx);
                     }
@@ -294,10 +268,9 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Whether sessions of the form's agent move to the account with the most left near a limit. The switch moves at
-    /// once, and moves back when the save fails.
-    fn set_account_switching(&mut self, on: bool, cx: &mut Context<Self>) {
-        let agent = self.code_form.agent;
+    /// Whether sessions of `agent` move to the account with the most left near a limit. The switch moves at once, and
+    /// moves back when the save fails.
+    fn set_account_switching(&mut self, agent: SessionAgent, on: bool, cx: &mut Context<Self>) {
         subscriptions::note_switching(agent, on);
         let saving = subscriptions::set_switching(agent, on);
         cx.spawn(async move |this, cx| {
@@ -307,7 +280,7 @@ impl Workspace {
                     Ok(settings) => this.settings_saved(&settings),
                     Err(error) => {
                         subscriptions::note_switching(agent, !on);
-                        this.composer.edit(cx, |composer, _| composer.note = Some(error.into()));
+                        this.composer.pass_note(error, cx);
                     }
                 }
                 cx.notify();
@@ -319,6 +292,48 @@ impl Workspace {
         .detach();
         cx.notify();
     }
+}
+
+/// "Switch accounts automatically" for `agent`'s sessions, with `caption` under it. The whole row toggles: a bigger
+/// target than the switch alone. The New session account menu and the open session's usage popover share it.
+pub(super) fn switching_row(
+    id: &'static str,
+    agent: SessionAgent,
+    caption: String,
+    palette: Palette,
+    cx: &mut Context<Workspace>,
+) -> AnyElement {
+    let switching = subscriptions::switching(agent);
+    h_flex()
+        .id(id)
+        .w_full()
+        .px(px(10.))
+        .py(px(6.))
+        .gap(px(12.))
+        .rounded(px(8.))
+        .cursor_pointer()
+        .hover(|style| menu_item_hover(style, palette))
+        .child(
+            v_flex()
+                .flex_1()
+                .min_w_0()
+                .child(div().text_size(px(13.5)).child("Switch accounts automatically"))
+                .child(
+                    div()
+                        .text_size(px(12.))
+                        .line_height(px(17.))
+                        .text_color(palette.muted)
+                        .child(caption),
+                ),
+        )
+        .child(crate::pages::ui::switch(
+            SharedString::from(format!("{id}-switch")),
+            switching,
+            false,
+            palette,
+        ))
+        .on_click(cx.listener(move |this, _, _, cx| this.set_account_switching(agent, !switching, cx)))
+        .into_any_element()
 }
 
 /// One account: its name and plan, checked when new sessions start on it, and what its session and week have left.

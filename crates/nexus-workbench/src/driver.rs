@@ -39,7 +39,7 @@ pub const WEB_OUTPUT_GUIDANCE: &str = "When asked to build a website or web app,
 
 /// Proof the person sees in the reply: screenshots and short videos, saved in the project and linked, show
 /// inline in Nexus ([`crate::output_media`] sets the types and caps named here).
-pub const MEDIA_GUIDANCE: &str = "When the person asks to see the work, such as a screenshot or a video of a feature, save each file under `.nexus/artifacts/` in the project. Before the first file, make sure that the file at `git rev-parse --git-path info/exclude` has the line `.nexus/artifacts/`, so git ignores the folder. Do not change `.gitignore` for this. In your reply, link each file with its path from the folder you started in: `![Login page](.nexus/artifacts/login.png)` for an image, `[Login flow](.nexus/artifacts/login.webm)` for a video. Nexus shows PNG, JPEG, GIF and WebP images up to 10 MB and MP4, WebM and MOV videos up to 50 MB in the reply. Keep each video shorter than 60 seconds. With the Playwright browser tools, give `browser_take_screenshot` a `filename` under `.nexus/artifacts/`. To record when the tools have `browser_start_video`, call it with a `filename` under `.nexus/artifacts/`, do the steps, then call `browser_stop_video`. When `ffmpeg` is available, use it to cut a long video or to make a GIF. Never claim that a file shows the result before you saved it.";
+pub const MEDIA_GUIDANCE: &str = "When the person asks to see the work, such as a screenshot or a video of a feature, save each file under `.nexus/artifacts/` in the project. Before the first file, make sure that the file at `git rev-parse --git-path info/exclude` has the line `.nexus/artifacts/`, so git ignores the folder. Do not change `.gitignore` for this. In your reply, link each file with its path from the folder you started in: `![Login page](.nexus/artifacts/login.png)` for an image, `[Login flow](.nexus/artifacts/login.webm)` for a video. Nexus shows PNG, JPEG, GIF and WebP images up to 10 MB and MP4, WebM and MOV videos up to 50 MB in the reply. Keep each video shorter than 60 seconds. With the Nexus browser tools, give `browser_screenshot` a `filename` such as `login.png`: it saves the capture under `.nexus/artifacts/` and its result names the saved path to link. An image a tool shows you is not a file in the project: link only a path under `.nexus/artifacts/` that a tool saved or that you saved. With the Playwright browser tools, give `browser_take_screenshot` a `filename` under `.nexus/artifacts/`. To record when the tools have `browser_start_video`, call it with a `filename` under `.nexus/artifacts/`, do the steps, then call `browser_stop_video`. When `ffmpeg` is available, use it to cut a long video or to make a GIF. Never claim that a file shows the result before you saved it.";
 
 /// Files the person keeps: on a cloud machine the host names a folder in `NEXUS_OUTPUTS_DIR` and copies each file
 /// saved there to Nexus, where the person downloads it from the session after the machine sleeps.
@@ -266,6 +266,11 @@ pub enum Say {
         images: Vec<Image>,
         person: bool,
     },
+    /// A linked session's message or inbox nudge. Its refusal leaves the message in the inbox.
+    LinkedSteer {
+        seq: i64,
+        text: String,
+    },
     Interrupt {
         request: String,
     },
@@ -317,6 +322,23 @@ pub enum Say {
     },
 }
 
+/// Who supplied the input that must run in a reserved turn.
+#[derive(Debug, Clone, PartialEq)]
+pub enum QueuedTurn {
+    Person,
+    Notice(String),
+}
+
+impl QueuedTurn {
+    pub(crate) fn steer(person: bool, text: &str) -> Self {
+        if person {
+            Self::Person
+        } else {
+            Self::Notice(text.into())
+        }
+    }
+}
+
 /// What one line of the agent's output means for the session.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Out {
@@ -350,9 +372,12 @@ pub enum Out {
         usage: Usage,
         parent: Option<String>,
     },
-    /// A refused steer will run as another turn. Reserve its place before the active turn ends. `person`: the steer's
-    /// own (`Say::Steer`), so a notice's turn is never the person's.
-    TurnQueued { person: bool },
+    /// The input needs its own turn. Reserve it before the active turn ends.
+    TurnQueued(QueuedTurn),
+    /// The agent's admission decision for a linked steer. A read receipt can come later.
+    LinkedSteer { seq: i64, taken: bool },
+    /// The provider injected a notice into the running prompt.
+    NoticeInjected { text: String },
     /// The turn ended. `total_cost_usd` counts every turn of this process so far, when the agent reports it.
     Result {
         total_cost_usd: Option<f64>,
@@ -421,10 +446,14 @@ pub trait Protocol: Send {
     /// ([`crate::mcp_servers::session_entries`]). Comes after [`Protocol::open`] and before the agent's first line is
     /// read, so before the conversation opens; other agents ignore it.
     fn session_mcp(&mut self, _mcp: crate::mcp_servers::SessionMcp) {}
+    /// Instructions for the ACP session, resolved after the host grants its tools.
+    fn startup_instructions(&mut self, _instructions: crate::acp::StartupInstructions) {}
     /// The capability checked for the installed binary before configuring the app's HTTP server.
     fn app_http_capability(&mut self, _probe: crate::acp::AppHttpProbe) {}
     /// Evidence that a run's authenticated MCP server was asked for its tools.
     fn app_http_discovery(&mut self, _discovered: std::sync::Arc<std::sync::atomic::AtomicBool>) {}
+    /// The temporary directory resolved from the child process's launch environment.
+    fn agent_temp_dir(&mut self, _path: PathBuf) {}
     /// The model the host resolved for this run (for example, after Auto routing).
     fn launch_model(&mut self, _model: &str) {}
     /// A saved server's native model reference must be active before the first prompt.
@@ -446,7 +475,10 @@ pub trait Protocol: Send {
     fn plan_version(&self) -> Option<&str> {
         None
     }
-    /// How long the agent may say nothing before [`Protocol::quiet`] runs. None: its silence means nothing now.
+    /// The live protocol's steering capability when it negotiates or selects one.
+    fn live_steering(&self) -> Option<bool> {
+        None
+    }
     fn quiet_after(&self) -> Option<std::time::Duration> {
         None
     }
@@ -479,6 +511,7 @@ pub struct Start<'a> {
     /// [`instructions`] as a file ([`instructions_file`]), for Claude Code; None: they go inline on the command line,
     /// which a batch-file install on Windows can't be started with.
     pub instructions: Option<&'a Path>,
+    /// Inline launch instructions.
     pub prompt: Option<&'a str>,
     /// The session's name (session_name.rs), which Claude Code gets as `--name`; None: no name.
     pub name: Option<&'a str>,

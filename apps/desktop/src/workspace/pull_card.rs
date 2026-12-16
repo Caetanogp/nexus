@@ -6,8 +6,9 @@
 //!
 //! The watch (`pr_watch.rs`) reads the pull request and pushes each change; this reads what it last pushed, and asks it
 //! to read once when a session first shows. The words are `nexus_pull_requests::card`'s, shared with the Nexus app's
-//! `pull-watch.ts`. A session on a person's own server shows here too: this computer's watch reads its pull request
-//! (`machines/pull_sessions.rs`). A cloud session shows nothing here.
+//! `pull-watch.ts`. A session on a person's own server or cloud machine shows here too: this computer's watch reads its
+//! pull request by the repository's name (`machines/pull_sessions.rs`), once this computer has read the machine's
+//! sessions.
 
 use std::collections::{HashMap, HashSet};
 
@@ -41,21 +42,30 @@ pub(super) struct PullCard {
     picked: HashMap<String, String>,
     /// The reviews the person opened whole, by pull request URL and the review's place in it.
     whole_reviews: HashSet<String>,
+    /// The pull requests whose passed and skipped checks the person opened, by URL.
+    whole_checks: HashSet<String>,
     busy: bool,
     /// Why the last action failed, and for which session.
     problem: Option<(String, String)>,
+    /// Each parent session's pull requests with its subsessions' (`pull_rollup.rs`), for its row and its card.
+    pub(super) rollups: super::pull_rollup::PullRollups,
     _changes: Option<Task<()>>,
 }
 
 impl PullCard {
-    /// Draws the window again each time a session's watch changes: the section and the sidebar's dot read it.
+    /// Draws the window again each time a session's watch changes: the section and the sidebar's dot read it, and the
+    /// parents' roll-ups are worked out again.
     pub(super) fn new(cx: &mut Context<Workspace>) -> PullCard {
         let mut changes = crate::pr_watch::subscribe();
         let task = cx.spawn(async move |this, cx| {
             while changes.next().await.is_some() {
                 // A burst of changes draws once.
                 while changes.try_recv().is_ok() {}
-                if this.update(cx, |_, cx| cx.notify()).is_err() {
+                let drawn = this.update(cx, |this, cx| {
+                    this.roll_up_pulls();
+                    cx.notify();
+                });
+                if drawn.is_err() {
                     break;
                 }
             }
@@ -76,6 +86,28 @@ fn review_is_long(body: &str) -> bool {
     body.chars().count() > 200 || body.lines().count() > REVIEW_LINES
 }
 
+/// Whether a check is quiet: it passed or was skipped, so the card can fold it under one line.
+fn check_is_quiet(state: &str) -> bool {
+    state != "failure" && state != "pending"
+}
+
+/// Whether the quiet checks fold under one line: only when there are more than two of them.
+fn folds_checks(quiet: usize) -> bool {
+    quiet > 2
+}
+
+/// Whether the card shows a check's row: a failed or running one always; a quiet one when they do not fold, or the
+/// person opened them.
+fn shows_check(state: &str, quiet: usize, whole: bool) -> bool {
+    !check_is_quiet(state) || !folds_checks(quiet) || whole
+}
+
+/// Whether this computer's watch reads a session's pull request: a session of this computer, or one on a server or
+/// cloud machine whose sessions this computer has read (`read_there`).
+fn reads_pull(on_machine: bool, read_there: bool) -> bool {
+    !on_machine || read_there
+}
+
 /// Whether the section starts open: when something needs fixing.
 fn starts_open(fix: bool, kept: Option<(bool, bool)>) -> bool {
     match kept {
@@ -85,19 +117,38 @@ fn starts_open(fix: bool, kept: Option<(bool, bool)>) -> bool {
 }
 
 impl Workspace {
-    /// The session shown, on this computer or on an SSH server, whose pull request the section reads.
+    /// Works out each parent's roll-up again, from the listed sessions and the watch's last reads: after a watch
+    /// changed and after the session list landed. Whether any changed.
+    pub(super) fn roll_up_pulls(&mut self) -> bool {
+        let members = self
+            .projects
+            .iter()
+            .flat_map(|project| &project.sessions)
+            .filter(|session| !session.archived)
+            .map(|session| super::pull_rollup::Member {
+                id: &session.id,
+                parent: session.parent.as_deref(),
+                title: &session.title,
+            });
+        self.pull_card.rollups.rebuild(members)
+    }
+
+    /// The session shown, on this computer, a server or a cloud machine, whose pull request the section reads.
     fn pull_session(&self) -> Option<String> {
         let View::Code(view) = &self.view else {
             return None;
         };
         let session = self.session_by_id(&view.id)?;
-        self.watches_pull(&session).then(|| session.id.clone())
+        self.watches_pull(session).then(|| session.id.clone())
     }
 
-    /// Whether this computer's watch reads `session`'s pull request: one of its own, or an SSH server's. A cloud
-    /// session's runs on its machine.
+    /// Whether this computer's watch reads `session`'s pull request ([`reads_pull`]).
     pub(super) fn watches_pull(&self, session: &crate::code::CodeSession) -> bool {
-        session.machine.is_none() || self.machine_source.ssh_session(&session.id).is_some()
+        let on_machine = session.machine.is_some();
+        reads_pull(
+            on_machine,
+            on_machine && self.machine_source.machine_session(&session.id).is_some(),
+        )
     }
 
     /// Asks the watch to read the shown session's pull request, once each time another session shows (the Nexus app's
@@ -157,7 +208,9 @@ impl Workspace {
         .detach();
     }
 
-    /// The "Pull request" section, once the watch has read one.
+    /// The Overview's "Pull requests" section, once the watch has read one: the Overview's fold head (the count and
+    /// what the shown one needs), then the session's list when it has several, and the picked one's card. It opens by
+    /// itself when something needs fixing.
     pub(super) fn render_pull_section(&self, p: Palette, cx: &mut Context<Self>) -> Option<AnyElement> {
         let id = self.pull_session()?;
         let watch = crate::pr_watch::known(&id)?;
@@ -174,10 +227,24 @@ impl Workspace {
         let open = starts_open(fix, self.pull_card.open.get(&id).copied());
         let host = pull.host;
         let summary = card::pull_summary(Some(&pull)).unwrap_or_default();
-        let title = match stack::count_line(&pulls) {
-            Some(count) => count,
-            None => host.request_title().to_string(),
+        let count = pulls.len().max(1);
+        // GitLab's are merge requests: its word, in the Overview's number.
+        let label = match (host, count) {
+            (Host::GitLab, 1) => host.request_title().to_string(),
+            (Host::GitLab, _) => format!("{}s", host.request_title()),
+            _ => super::agents_tool::Section::PullRequests.label(count).to_string(),
         };
+        // A failed check is a real failure: its words take the destructive ink. The rest stay quiet.
+        let failed = chip::tally(&pull).failed > 0 && pull.state == "OPEN";
+        let summary = h_flex()
+            .gap(px(4.))
+            .when(count > 1, |line| line.child(format!("{count} ·")))
+            .child(
+                div()
+                    .when(failed, |words| words.text_color(p.destructive))
+                    .child(summary),
+            )
+            .into_any_element();
         let toggle = {
             let id = id.clone();
             cx.listener(move |this, _, _, cx| {
@@ -185,38 +252,102 @@ impl Workspace {
                 cx.notify();
             })
         };
-        let head = h_flex()
-            .id("pull-section-head")
-            .gap(px(8.))
-            .cursor_pointer()
-            .child(div().flex_1().font_weight(FontWeight::SEMIBOLD).child(title))
-            .child(div().text_color(p.muted).child(summary))
-            .child(ui::icon(
-                if open {
-                    Lucide::ChevronDown
-                } else {
-                    Lucide::ChevronRight
-                },
-                p.icon,
-            ))
-            .on_click(toggle);
-        let mut section = v_flex().id("pull-section").gap(px(8.)).child(head);
-        if open {
-            if pulls.len() > 1 {
-                let this = cx.entity().downgrade();
-                let picked_for = id.clone();
-                let pick: Pick = std::rc::Rc::new(move |url, _, cx| {
-                    this.update(cx, |this, cx| {
-                        this.pull_card.picked.insert(picked_for.clone(), url);
-                        cx.notify();
-                    })
-                    .ok();
-                });
-                section = section.child(pull_list(&pulls, Some(&pull.url), Density::Card, p, Some(pick)).mx(px(-6.)));
-            }
-            section = section.child(self.render_pull_card(&id, &watch, &pull, &pulls, p, cx));
+        let head =
+            super::agents_tool::fold_head("pull-section-head".into(), label.into(), open, Some(summary), None, p)
+                .on_click(toggle);
+        let mut body = v_flex().w_full().min_w(px(0.)).pt_1().gap(px(8.));
+        if pulls.len() > 1 {
+            let this = cx.entity().downgrade();
+            let picked_for = id.clone();
+            let pick: Pick = std::rc::Rc::new(move |url, _, cx| {
+                this.update(cx, |this, cx| {
+                    this.pull_card.picked.insert(picked_for.clone(), url);
+                    cx.notify();
+                })
+                .ok();
+            });
+            body = body.child(pull_list(&pulls, Some(&pull.url), Density::Card, p, Some(pick)));
         }
-        Some(section.into_any_element())
+        body = body.child(
+            self.render_pull_card(&id, &watch, &pull, &pulls, p, cx)
+                .pl(px(super::agents_tool::DETAILS_INSET))
+                .pr_2(),
+        );
+        Some(
+            v_flex()
+                .id("pull-section")
+                .w_full()
+                .min_w(px(0.))
+                .child(head)
+                .child(crate::motion::reveal(
+                    "pull-section-body",
+                    open,
+                    Some(body.into_any_element()),
+                ))
+                .into_any_element(),
+        )
+    }
+
+    /// The Overview's pinned line while the shown pull request needs a fix: what it needs, and "Send to agent". A click
+    /// on the line opens the Pull requests section. None while nothing needs fixing.
+    pub(super) fn render_pull_fix(&self, p: Palette, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let id = self.pull_session()?;
+        let watch = crate::pr_watch::known(&id)?;
+        let shown = watch.status.clone()?;
+        if !card::needs_fix(Some(&shown)) {
+            return None;
+        }
+        let summary = card::pull_summary(Some(&shown)).unwrap_or_default();
+        let send = if self.pull_card.busy {
+            ui::disabled_button("pull-fix-send", "Send to agent", p)
+        } else {
+            let id = id.clone();
+            ui::primary_button("pull-fix-send", "Send to agent", p).on_click(cx.listener(move |this, _, _, cx| {
+                cx.stop_propagation();
+                this.pull_action(id.clone(), PullAction::Send, cx)
+            }))
+        };
+        Some(
+            h_flex()
+                .id("pull-fix")
+                .debug_selector(|| "pull-fix".into())
+                .w_full()
+                .min_w(px(0.))
+                .py(px(6.))
+                .pl(px(12.))
+                .pr(px(6.))
+                .gap(px(8.))
+                .rounded(px(12.))
+                .bg(p.selected)
+                .border_1()
+                .border_color(p.border)
+                .cursor_pointer()
+                .text_size(px(12.5))
+                .child(
+                    ui::icon(Lucide::GitPullRequest, p.destructive)
+                        .size(px(14.))
+                        .flex_none(),
+                )
+                .child(
+                    h_flex()
+                        .flex_1()
+                        .min_w(px(0.))
+                        .gap(px(6.))
+                        .child(
+                            div()
+                                .flex_none()
+                                .text_color(p.strong)
+                                .child(shown.host.reference(shown.number)),
+                        )
+                        .child(div().min_w(px(0.)).truncate().text_color(p.muted).child(summary)),
+                )
+                .child(send.flex_none())
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.pull_card.open.insert(id.clone(), (true, true));
+                    cx.notify();
+                }))
+                .into_any_element(),
+        )
     }
 
     fn render_pull_card(
@@ -258,7 +389,12 @@ impl Workspace {
         if let Some(note) = stack::stack_note(pull, pulls) {
             body = body.child(stack_callout(note, p));
         }
+        let whole_checks = self.pull_card.whole_checks.contains(&pull.url);
+        let quiet = pull.checks.iter().filter(|check| check_is_quiet(&check.state)).count();
         for (ix, check) in pull.checks.iter().enumerate() {
+            if !shows_check(&check.state, quiet, whole_checks) {
+                continue;
+            }
             let name = div().flex_1().min_w(px(0.)).truncate().child(check.name.clone());
             let name = match check.url.clone() {
                 Some(url) => div().flex_1().min_w(px(0.)).child(
@@ -283,6 +419,27 @@ impl Workspace {
                             .text_color(p.muted)
                             .child(check.state.clone()),
                     ),
+            );
+        }
+        if folds_checks(quiet) {
+            let url = pull.url.clone();
+            let words = if whole_checks {
+                "Fewer checks".to_string()
+            } else {
+                format!("{quiet} passed or skipped")
+            };
+            body = body.child(
+                h_flex().child(
+                    ui::ghost_button("pull-card-checks-more", words, p)
+                        .ml(px(-6.))
+                        .text_size(px(12.))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if !this.pull_card.whole_checks.remove(&url) {
+                                this.pull_card.whole_checks.insert(url.clone());
+                            }
+                            cx.notify();
+                        })),
+                ),
             );
         }
         if pull.checks.is_empty() {
@@ -466,7 +623,31 @@ enum PullAction {
 
 #[cfg(test)]
 mod tests {
-    use super::{review_is_long, starts_open};
+    use super::{reads_pull, review_is_long, shows_check, starts_open};
+
+    #[test]
+    fn the_card_reads_this_computers_sessions_and_the_machine_sessions_it_has_read() {
+        assert!(reads_pull(false, false), "a session on this computer");
+        assert!(
+            reads_pull(true, true),
+            "a server or cloud session this computer has read"
+        );
+        assert!(
+            !reads_pull(true, false),
+            "a cloud machine not read since it slept: its saved link shows instead"
+        );
+    }
+
+    #[test]
+    fn failed_and_running_checks_always_show_and_more_than_two_quiet_ones_fold() {
+        assert!(shows_check("failure", 9, false));
+        assert!(shows_check("pending", 9, false));
+        assert!(!shows_check("success", 3, false));
+        assert!(!shows_check("skipped", 3, false));
+        assert!(shows_check("success", 3, true));
+        // Two quiet checks take no more room than the line that would fold them.
+        assert!(shows_check("success", 2, false));
+    }
 
     #[test]
     fn a_review_folds_only_when_it_runs_past_three_lines() {

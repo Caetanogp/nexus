@@ -73,7 +73,7 @@ const NEXUS: &str = "What Nexus has. The words in brackets are its topics in nex
 - Organizations, teams, roles, keys and the audit log. [organization, auth]\n\
 - Connectors, skills, the desktop app, and @nexus, the person's own assistant, which is not you. [connectors, \
 skills, desktop, desktop-sessions, assistant, slack-and-inbox]\n\
-The nexus CLI reaches most of it. More topics: [overview], [session] for the terminal's keys and slash commands, \
+The nexus CLI reaches most of it. More topics: [overview], [about-nexus] for the product, its site and docs, [session] for the terminal's keys and slash commands, \
 [agent] for your own tools and limits, [api], [errors], [status] for who you act as now, [commands] for every nexus \
 command, and the topic `nexus <command>`, such as `nexus pages share`, for one command's usage and flags.";
 
@@ -223,7 +223,7 @@ fn server_line((name, tools): &Server) -> String {
         APP_SERVER => {
             let mut sets = Vec::new();
             if has("start_session") {
-                sets.push("subsessions (start_session, message_session, wait_sessions, list_sessions, list_projects, stop_session)");
+                sets.push("subsessions (start_session, inbox_send, inbox_read, wait_sessions, list_sessions, list_projects, stop_session)");
             }
             if has("schedule_session") {
                 sets.push("schedules (schedule_session, list_schedules, cancel_schedule)");

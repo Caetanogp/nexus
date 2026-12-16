@@ -39,7 +39,7 @@ impl Workspace {
     fn crew_controls_offered(&self, id: &str) -> bool {
         let machine = self.session_by_id(id).and_then(|session| session.machine.clone());
         match machine {
-            Some(machine) => crate::machines::get().has_feature(&machine, nexus_workbench::orchestra::CONTROLS_FEATURE),
+            Some(machine) => crate::machines::get().offers(&machine, nexus_workbench::orchestra::CONTROLS_FEATURE),
             None => self.runner.is_some(),
         }
     }

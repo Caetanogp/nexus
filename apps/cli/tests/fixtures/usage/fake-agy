@@ -1,0 +1,24 @@
+#!/bin/sh
+[ "${GEMINI_API_KEY+x}" != x ] || exit 21
+if [ "$1" = "--version" ]; then
+  printf '1.5.23\n'
+  exit 0
+fi
+[ "$*" = "-p /usage --output-format json" ] || exit 22
+[ -z "${DISPLAY-}${WAYLAND_DISPLAY-}" ] || exit 23
+[ -x "$BROWSER" ] || exit 24
+if [ -n "$USAGE_TEST_TRY_BROWSER" ]; then
+  [ "$DBUS_SESSION_BUS_ADDRESS" = "unix:path=/fake/keyring" ] || exit 25
+  [ "$PATH" = "/dev/null" ] || exit 26
+  ! command -v xdg-open >/dev/null || exit 27
+  ! command -v open >/dev/null || exit 28
+  ! "$BROWSER" "https://browser.example.invalid/" || exit 29
+fi
+printf 'agy\n' >> "$USAGE_TEST_CALLS"
+if [ -n "$USAGE_TEST_AGY_ANSWER" ]; then
+  while IFS= read -r line || [ -n "$line" ]; do
+    printf '%s\n' "$line"
+  done < "$USAGE_TEST_AGY_ANSWER"
+else
+  printf '%s\n' '{"status":"SUCCESS","num_turns":0,"command":{"name":"usage","data":{"groups":[{"name":"Gemini Models","description":"Models within this group: Gemini 4 Neon","buckets":[{"id":"gemini-weekly","name":"Weekly Limit Remaining","window":"weekly","remaining_fraction":0.80,"reset_time":"2099-01-02T03:04:05Z"}]},{"name":"Claude and GPT models","description":"Models within this group: Claude Sonnet 5.5","buckets":[{"id":"third-party-weekly","name":"Weekly Limit Remaining","window":"weekly","remaining_fraction":0.05,"reset_time":"2099-01-03T03:04:05Z"}]}]}}}'
+fi

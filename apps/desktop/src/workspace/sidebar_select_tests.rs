@@ -161,6 +161,78 @@ fn esc_closes_the_bar_s_menu_then_leaves_select_mode(cx: &mut TestAppContext) {
     assert!(picked(cx, &workspace).is_empty());
 }
 
+fn archived(id: &str) -> CodeSession {
+    let mut session = session(id, 0);
+    session.archived = true;
+    session
+}
+
+#[gpui_kit::test]
+fn a_project_head_s_check_picks_its_sessions_and_never_folds_it(cx: &mut TestAppContext) {
+    let _agents = crate::code_run::fixture_agents(Vec::new());
+    let (workspace, cx) = fixture(cx);
+    assert!(
+        cx.debug_bounds("group-check-p").is_none(),
+        "no group check out of select mode"
+    );
+    open_menu(cx, &workspace, "a");
+    click(cx, "session-select-a");
+    click(cx, "group-check-p");
+    assert_eq!(picked(cx, &workspace), ["a", "b", "c"]);
+    // All picked: the next click lets the group go, and select mode stays.
+    click(cx, "group-check-p");
+    assert!(picked(cx, &workspace).is_empty());
+    assert!(selecting(cx, &workspace));
+    workspace.update_in(cx, |workspace, _, cx| {
+        assert!(
+            !workspace.sidebar.state(cx).folded_projects.contains("p"),
+            "the check never folds the project"
+        );
+    });
+}
+
+#[gpui_kit::test]
+fn archived_s_check_picks_the_folded_group_and_the_bar_offers_restore(cx: &mut TestAppContext) {
+    let _agents = crate::code_run::fixture_agents(Vec::new());
+    let (workspace, cx) = fixture(cx);
+    workspace.update_in(cx, |workspace, _, cx| {
+        workspace.code_list.archived = vec![archived("x"), archived("y")];
+        cx.notify();
+    });
+    open_menu(cx, &workspace, "a");
+    click(cx, "session-select-a");
+    click(cx, "group-check-archived");
+    assert_eq!(picked(cx, &workspace), ["a", "x", "y"]);
+    workspace.update_in(cx, |workspace, _, cx| {
+        assert!(!workspace.sidebar.state(cx).archived_open, "Archived stays folded");
+    });
+    // A mixed pick archives.
+    assert!(cx.debug_bounds("bulk-archive").is_some());
+    assert!(cx.debug_bounds("bulk-restore").is_none());
+    // Only archived ones picked: Restore takes Archive's place.
+    click(cx, "code-a-title");
+    assert_eq!(picked(cx, &workspace), ["x", "y"]);
+    assert!(cx.debug_bounds("bulk-restore").is_some());
+    assert!(cx.debug_bounds("bulk-archive").is_none());
+}
+
+#[gpui_kit::test]
+fn an_open_archived_group_s_rows_count_as_shown(cx: &mut TestAppContext) {
+    let _agents = crate::code_run::fixture_agents(Vec::new());
+    let (workspace, cx) = fixture(cx);
+    workspace.update_in(cx, |workspace, _, cx| {
+        workspace.code_list.archived = vec![archived("x")];
+        workspace.sidebar.edit(cx, |sidebar, cx| {
+            sidebar.archived_open = true;
+            cx.notify();
+        });
+    });
+    open_menu(cx, &workspace, "a");
+    click(cx, "session-select-a");
+    click(cx, "select-all");
+    assert_eq!(picked(cx, &workspace), ["a", "b", "c", "x"]);
+}
+
 struct BulkMenuCard {
     which: super::BulkMenu,
     palette: crate::palette::Palette,

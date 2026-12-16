@@ -174,6 +174,65 @@ async fn a_call_still_refused_after_two_waits_fails_as_rate_limited() {
     assert_eq!(calls.always.load(Ordering::SeqCst), before + 1);
 }
 
+/// A stand-in Gateway that refuses the start check and the session key mint every time, counting the calls.
+async fn serve_over_the_limit() -> (String, Arc<AtomicUsize>, Arc<AtomicUsize>) {
+    let settings = Arc::new(AtomicUsize::new(0));
+    let mints = Arc::new(AtomicUsize::new(0));
+    let (s, m) = (settings.clone(), mints.clone());
+    let app = Router::new()
+        .route(
+            "/v1/orgs/settings",
+            get(move || async move {
+                s.fetch_add(1, Ordering::SeqCst);
+                refused("1")
+            }),
+        )
+        .route(
+            "/v1/agents/sessions/ags_1/token",
+            post(move || async move {
+                m.fetch_add(1, Ordering::SeqCst);
+                refused("1")
+            }),
+        );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let url = format!("http://{}", listener.local_addr().expect("address"));
+    tokio::spawn(async move { axum::serve(listener, app).await.expect("serve") });
+    (url, settings, mints)
+}
+
+#[tokio::test]
+async fn a_start_check_over_the_limit_waits_three_tries_then_says_when_to_try_again() {
+    let (url, settings, _) = serve_over_the_limit().await;
+    let client = client(&url, "nx_start_check");
+    let started = Instant::now();
+    let error = nexus_client::agent_setup::subscriptions_allowed(&client)
+        .await
+        .expect_err("still over the limit");
+    assert_eq!(settings.load(Ordering::SeqCst), 3, "sent, then twice more");
+    assert!(
+        started.elapsed() >= Duration::from_millis(1_900),
+        "{:?}",
+        started.elapsed()
+    );
+    assert!(error.contains("600 requests a minute"), "{error}");
+    assert!(error.ends_with("Try again in 1 second."), "{error}");
+}
+
+#[tokio::test]
+async fn a_session_key_mint_over_the_limit_stops_the_launch() {
+    use nexus_client::agent_routes::{AgentKey, Mint, agent_session_token, mint_result};
+    let (url, _, mints) = serve_over_the_limit().await;
+    let client = client(&url, "nx_mint");
+    let answer = client.post(&agent_session_token("ags_1"), json!({})).await;
+    let (mint, key) = mint_result(answer);
+    assert_eq!(mints.load(Ordering::SeqCst), 3, "sent, then twice more");
+    assert_eq!(key, AgentKey::None, "never the sign-in key");
+    let Mint::Failed(message) = mint else {
+        panic!("a 429 stops the launch: {mint:?}");
+    };
+    assert!(message.ends_with("Try again in 1 second."), "{message}");
+}
+
 #[tokio::test]
 async fn the_settings_are_read_once_for_every_client_of_the_credential() {
     let (url, calls) = serve().await;

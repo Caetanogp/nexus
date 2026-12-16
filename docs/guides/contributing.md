@@ -14,8 +14,8 @@ The architecture check fails when `Workspace` grows.
 
 - **A settings or account page.** Add a file in `apps/desktop/src/pages/`, a `PageId` variant and a `mod` line in `apps/desktop/src/pages/mod.rs`.
   A page reads Gateway through its context, so it touches no shared file. Copy a small page, such as `apps/desktop/src/pages/audit.rs`.
-- **A side pane tool.** Add it in `apps/desktop/src/side/`, next to the browser, terminals, files and changes.
-- **Feature state.** Follow "My feature needs state" in [apps/desktop/AGENTS.md](../../apps/desktop/AGENTS.md).
+- **A side pane tool.** Add it in `crates/nexus-desktop-side/src/`, next to the browser, terminals, files and changes.
+- **Feature state.** Follow "My feature needs state" in the [desktop code guide](../../apps/desktop/docs/code-guide.md#my-feature-needs-state).
   State that changes often becomes its own `Entity` with typed events. `NoticeHost` (`apps/desktop/src/workspace/notice_host.rs`) is the example.
 - **Logic with no UI.** Sorting, labels, parsing and defaults go in a plain function with unit tests, not in `render`.
 - **A widget or a token.** Put it in `apps/desktop/src/ui/`. That folder never calls Gateway.
@@ -33,9 +33,9 @@ The architecture check fails when `Workspace` grows.
 - Name the path once in `crates/nexus-client/src/`, in the module for its area.
   `crates/nexus-client/src/notifications.rs` shows the pattern: a constant or a function per route.
 - Test the path in a sibling `*_tests.rs`, as `crates/nexus-client/src/notifications_tests.rs` does.
-- In the desktop app, call it through `apps/desktop/src/gateway.rs` and the `Backend` trait, or from a page's context.
+- In the desktop app, call it through `crates/nexus-desktop-gateway/src/lib.rs` and the `Backend` trait, or from a page's context.
   Never write a `"/v1/` literal in the app.
-- The HTTP contract is in [docs/openapi/](../openapi/). Check the route there first.
+- Check the route in the [Gateway's HTTP contract](https://api.nexus.inc/v1/openapi.json) first.
 
 ### A kit change
 
@@ -53,13 +53,13 @@ The architecture check fails when `Workspace` grows.
 
 ## How state moves in the desktop app
 
-1. A view calls a method on the `Backend` (`apps/desktop/src/backend.rs`). The call returns at once.
-2. `apps/desktop/src/gateway.rs` runs the request through `nexus-client` on its own tokio runtime.
+1. A view calls a method on the `Backend` (`crates/nexus-desktop-gateway/src/backend.rs`). The call returns at once.
+2. `crates/nexus-desktop-gateway/src/lib.rs` runs the request through `nexus-client` on its own tokio runtime.
 3. The answer comes back as a `gateway::Event` on a channel. GPUI runs its own executor, so the two meet only there.
 4. The owner of that state updates it and notifies the smallest view that changed.
 
 Code sessions follow the same shape.
-`apps/desktop/src/code_run.rs` drives `nexus-workbench`, and its reports come back as `CodeEvent`s on a channel.
+`crates/nexus-desktop-sessions/src/code_run.rs` drives `nexus-workbench`, and its reports come back as `CodeEvent`s on a channel.
 Tests can put a fake behind `Backend`, so a view's test needs no network.
 
 The rules: one state has one owner, one-of-many state is an enum, and scoped state resets by replacing its owner.
@@ -68,7 +68,7 @@ The rules: one state has one owner, one-of-many state is an enum, and scoped sta
 ## Rules that keep frames cheap
 
 GPUI draws every frame on one thread. Work in `render` freezes the window.
-The full list is "Render rules" in [apps/desktop/AGENTS.md](../../apps/desktop/AGENTS.md). In short:
+The full list is "Render rules" in the [desktop code guide](../../apps/desktop/docs/code-guide.md#render-rules). In short:
 
 - `render` only builds elements. It never spawns, fetches, parses or syncs state.
 - Compute when data changes, keep the result and read it in `render`.
@@ -92,7 +92,12 @@ Run the commands from the repository root.
 Set `CARGO_PROFILE_DEV_DEBUG=0` to keep debug info off. It fills disks fast.
 If many tests fail with "too many open files", raise the limit first: `ulimit -n 65536`.
 
-| Part | Command | CI workflow |
+Locally, run only the tests of the modules you changed: add the module path as a filter.
+For example, `cargo test --locked -p nexus-desktop-gpui workspace::sidebar::`.
+CI runs the full suites in the table on every pull request. Do not run them locally.
+Look at a failure outside your change only when CI reports it.
+
+| Part | Full suite (CI) | CI workflow |
 | --- | --- | --- |
 | One shared crate | `cargo test --locked -p nexus-agents` | `crates.yml` |
 | All shared crates | `cargo test --locked --workspace --exclude nexus-desktop-gpui --exclude nexus-cli` | `crates.yml` |

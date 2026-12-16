@@ -1,23 +1,16 @@
 //! An agent asks the person for a secret in a private card, instead of having it pasted into the chat. The
-//! app's side (the cache folder, the commands and [`Shell`]'s implementation) is the shell's.
+//! app's side (the secrets folder, the commands and [`Shell`]'s implementation) is the shell's.
 //!
 //! The built-in `nexus` MCP server's `request_secret` tool ([`TOOL_NAME`], src/mcp.rs) reaches [`answer`] over the
 //! session's loopback socket. The app keeps the request in memory and shows it to the windows
 //! as a card: a password field with Provide and Decline. The call waits
 //! for the answer, at most [`WAIT`].
 //!
-//! The value goes from the card to the app over IPC, and from the app to one file: mode 0600, a random name, in the
-//! session's own folder (mode 0700) under the app's cache folder, never the shared /tmp. The agent gets the file's path
-//! only; it reads the value in its own shell (`"$(cat <path>)"`, a `--from-file` option), so the value enters neither
-//! the model's context nor its transcript. The value is never in the session's event log, the tool result, a
-//! notification, an event to the windows, or a log line. The file is deleted when the agent's run ends, [`TTL`] after
-//! it was written, or at the app's next start, whichever comes first.
-//!
-//! Only `delivery: "file"`: an environment variable cannot reach a running agent, and a reference the agent hands to
-//! a resolving tool would still need that tool to run the command for it. Values are not saved to the keychain.
-//! Remote sessions do not get the tool: their agent runs on the host, where this app writes no file. The sessions of the
-//! background service (src/service.rs) do: the service runs on this computer and passes the call to the app
-//! ([`crate::service_relay`]), which writes the file as for its own sessions. A side chat is a session of its own: its card shows in its tab, and its file goes in its folder.
+//! The process running the agent writes the file and owns its expiration.
+//! A server or a local service with file support receives the answer over the existing private reply channel.
+//! Desktop writes the file for its own runs and for older local services.
+//! The agent receives only the path. Window events, notifications and logs never include the value.
+//! The owner removes the file at run end or after [`TTL`], whichever comes first.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -61,7 +54,8 @@ pub use nexus_workbench::app_tools::SECRET_TTL as TTL;
 pub use nexus_workbench::mcp_servers::SECRET_TOOLS as TOOLS;
 /// How long a call waits for the person. A card still open then closes, and the call says so.
 pub use nexus_workbench::mcp_servers::SECRET_WAIT as WAIT;
-/// The app's cache folder's subfolder that holds one folder per session.
+/// The cache folder's subfolder where earlier builds kept requested secrets, one folder per session. The app now
+/// keeps them in `~/.nexus-secrets`, and deletes this one at start.
 pub const FOLDER: &str = "secret-files";
 use nexus_workbench::app_tools::{SECRET_MAX_NAME as MAX_NAME, SECRET_MAX_REASON as MAX_REASON};
 const MAX_VALUE: usize = 64 * 1024;
@@ -80,39 +74,42 @@ pub struct SecretRequest {
 
 /// What the person did with a card.
 #[derive(Debug, PartialEq)]
-pub enum Outcome {
-    Provided(PathBuf),
+pub enum Outcome<T = PathBuf> {
+    Provided(T),
     Declined,
+}
+
+// Only the server relay can receive a value. Local callers receive a path.
+struct ServerValue(String);
+
+enum Delivery {
+    Local(oneshot::Sender<Outcome>),
+    Server(oneshot::Sender<Outcome<ServerValue>>),
 }
 
 struct Pending {
     request: SecretRequest,
     run: String,
-    reply: oneshot::Sender<Outcome>,
-}
-
-struct Written {
-    path: PathBuf,
-    run: String,
-    at: Instant,
+    reply: Delivery,
 }
 
 /// The open requests and the files not deleted yet, in memory only.
 #[derive(Default)]
 pub struct Secrets {
     pending: Mutex<HashMap<String, Pending>>,
-    written: Mutex<Vec<Written>>,
+    grants: Grants,
 }
 
 impl Secrets {
     /// Opens a request for the run `run` of the session `thread`. One at a time per session.
-    fn ask(
+    fn ask<T>(
         &self,
         thread: &str,
         run: &str,
         name: &str,
         reason: &str,
-    ) -> Result<(SecretRequest, oneshot::Receiver<Outcome>), String> {
+        delivery: fn(oneshot::Sender<Outcome<T>>) -> Delivery,
+    ) -> Result<(SecretRequest, oneshot::Receiver<Outcome<T>>), String> {
         let mut pending = self.pending.lock().map_err(|_| UNAVAILABLE)?;
         if pending.values().any(|open| open.request.thread_id == thread) {
             return Err("This session already waits for a secret. Ask for one at a time.".into());
@@ -133,7 +130,7 @@ impl Secrets {
             Pending {
                 request: request.clone(),
                 run: run.into(),
-                reply,
+                reply: delivery(reply),
             },
         );
         Ok((request, answer))
@@ -149,7 +146,7 @@ impl Secrets {
         open
     }
 
-    /// The person's answer to the request `id`: the value, written to a file under `base`, or None to decline.
+    /// Send the answer to the host or write a local file under `base`. None declines.
     pub fn settle(&self, base: &Path, id: &str, value: Option<&str>) -> Result<(), String> {
         let value = value.map(|value| value.trim_end_matches(['\r', '\n']));
         if value.is_some_and(str::is_empty) {
@@ -158,29 +155,26 @@ impl Secrets {
         if value.is_some_and(|value| value.len() > MAX_VALUE) {
             return Err("The secret is longer than 64 KB.".into());
         }
-        // Taken out first: a second answer to the same card finds nothing.
-        let open = self
-            .pending
-            .lock()
-            .map_err(|_| UNAVAILABLE)?
-            .remove(id)
-            .ok_or("The agent no longer waits for this secret.")?;
+        // Keep end_run from passing between card removal and file registration.
+        let mut pending = self.pending.lock().map_err(|_| UNAVAILABLE)?;
+        let open = pending.remove(id).ok_or("The agent no longer waits for this secret.")?;
+        let reply = match open.reply {
+            Delivery::Local(reply) => reply,
+            Delivery::Server(reply) => {
+                let outcome = value.map_or(Outcome::Declined, |v| Outcome::Provided(ServerValue(v.to_owned())));
+                return reply
+                    .send(outcome)
+                    .map_err(|_| "The agent stopped waiting for this secret.".into());
+            }
+        };
         let Some(value) = value else {
-            let _ = open.reply.send(Outcome::Declined);
+            let _ = reply.send(Outcome::Declined);
             return Ok(());
         };
-        let path = write(base, &open.request.thread_id, value)?;
-        // Kept before the agent gets the path, so the run's end deletes it from then on.
-        if let Ok(mut written) = self.written.lock() {
-            written.push(Written {
-                path: path.clone(),
-                run: open.run,
-                at: Instant::now(),
-            });
-        }
-        if open.reply.send(Outcome::Provided(path.clone())).is_err() {
+        let path = self.grants.provide(base, &open.request.thread_id, &open.run, value)?;
+        if reply.send(Outcome::Provided(path.clone())).is_err() {
             // The call ended in the meantime: nobody gets the path.
-            self.remove_where(|written| written.path == path);
+            self.grants.discard(&path);
             return Err("The agent stopped waiting for this secret.".into());
         }
         Ok(())
@@ -200,35 +194,16 @@ impl Secrets {
             pending.retain(|_, open| open.run != run);
             pending.len() != before
         });
-        self.remove_where(|written| written.run == run);
+        self.grants.end_run(run);
         closed
-    }
-
-    /// Deletes the files written [`TTL`] or longer before `now`.
-    fn expire(&self, now: Instant) {
-        self.remove_where(|written| now.saturating_duration_since(written.at) >= TTL);
-    }
-
-    fn remove_where(&self, gone: impl Fn(&Written) -> bool) {
-        let Ok(mut written) = self.written.lock() else {
-            return;
-        };
-        written.retain(|file| {
-            if gone(file) {
-                remove(&file.path);
-                false
-            } else {
-                true
-            }
-        });
     }
 }
 
 const UNAVAILABLE: &str = "Secret requests are unavailable.";
 
+use nexus_workbench::secret_files::{Grants, provided_text};
 #[cfg(test)]
-use nexus_workbench::secret_files::session_dir;
-use nexus_workbench::secret_files::{provided_text, remove, write};
+use nexus_workbench::secret_files::{session_dir, write};
 
 /// The tool's definition, for the server's `tools/list` (`nexus_workbench`'s).
 pub use nexus_workbench::app_tools::secret_tool_definition as tool_definition;
@@ -277,34 +252,30 @@ pub fn end_run(shell: &impl Shell, run: &str) {
 
 /// Answers a relayed `request_secret` call of the session `thread`'s run `run`: waits for the card's answer.
 pub async fn answer(shell: &impl Shell, thread: &str, run: &str, message: &Value) -> Value {
-    let done = ask(shell, thread, run, &message["params"]["arguments"])
-        .await
-        .map(|(name, path)| provided_text(&name, &path));
-    reply(message, done)
-}
-
-/// [`answer`] for a session on a person's own server: the card opens here as for any session, but the
-/// agent reads the file there. So the value goes back in the answer ([`nexus_workbench::secret_files::VALUE_FIELD`]),
-/// over the SSH connection the call came on, and the server's host writes the file and tells the agent its path. The
-/// file written here is deleted at once.
-pub async fn answer_remote(shell: &impl Shell, thread: &str, run: &str, message: &Value) -> Value {
-    let (name, path) = match ask(shell, thread, run, &message["params"]["arguments"]).await {
+    let (name, path) = match ask(shell, thread, run, &message["params"]["arguments"], Delivery::Local).await {
         Ok(provided) => provided,
         Err(text) => return reply(message, Err(text)),
     };
-    let value = std::fs::read_to_string(&path);
-    remove(&path);
-    match value {
-        Ok(value) => {
-            let mut answer = reply(message, Ok(String::new()));
-            answer[nexus_workbench::secret_files::VALUE_FIELD] = json!({"name": name, "value": value});
-            answer
+    let later = shell.clone();
+    shell.spawn(Box::pin(async move {
+        tokio::time::sleep(TTL).await;
+        if let Some(secrets) = later.secrets() {
+            secrets.grants.expire(Instant::now());
         }
-        Err(error) => reply(
-            message,
-            Err(format!("Nexus could not read the secret's file: {}", error.kind())),
-        ),
-    }
+    }));
+    reply(message, Ok(provided_text(&name, &path)))
+}
+
+/// The server writes the file and replaces the private reply field with its path.
+pub async fn answer_remote(shell: &impl Shell, thread: &str, run: &str, message: &Value) -> Value {
+    let (name, ServerValue(value)) =
+        match ask(shell, thread, run, &message["params"]["arguments"], Delivery::Server).await {
+            Ok(provided) => provided,
+            Err(text) => return reply(message, Err(text)),
+        };
+    let mut answer = reply(message, Ok(String::new()));
+    answer[nexus_workbench::secret_files::VALUE_FIELD] = json!({"name": name, "value": value});
+    answer
 }
 
 fn reply(message: &Value, done: Result<String, String>) -> Value {
@@ -315,16 +286,21 @@ fn reply(message: &Value, done: Result<String, String>) -> Value {
     json!({"jsonrpc": "2.0", "id": message["id"], "result": {"content": [{"type": "text", "text": text}], "isError": failed}})
 }
 
-/// The person's answer to the session's request: the secret's name and the file holding it, or why there is none.
-async fn ask(shell: &impl Shell, thread: &str, run: &str, args: &Value) -> Result<(String, PathBuf), String> {
+async fn ask<T>(
+    shell: &impl Shell,
+    thread: &str,
+    run: &str,
+    args: &Value,
+    delivery: fn(oneshot::Sender<Outcome<T>>) -> Delivery,
+) -> Result<(String, T), String> {
     let (name, reason) = arguments(args)?;
     let title = shell
         .threads()
         .and_then(|threads| threads.into_iter().find(|t| t.id == thread))
         .map(|t| t.title)
-        .ok_or("This session is not one of this computer's sessions. Remote sessions can't ask for a secret.")?;
+        .ok_or("This session is no longer available.")?;
     let secrets = shell.secrets().ok_or(UNAVAILABLE)?;
-    let (request, answer) = secrets.ask(thread, run, &name, &reason)?;
+    let (request, answer) = secrets.ask(thread, run, &name, &reason, delivery)?;
     emit(shell);
     shell.show(None, thread, &title, &format!("Asks for a secret: {name}"));
     let outcome = tokio::time::timeout(WAIT, answer).await;
@@ -333,16 +309,7 @@ async fn ask(shell: &impl Shell, thread: &str, run: &str, args: &Value) -> Resul
         emit(shell);
     }
     match outcome {
-        Ok(Ok(Outcome::Provided(path))) => {
-            let later = shell.clone();
-            shell.spawn(Box::pin(async move {
-                tokio::time::sleep(TTL).await;
-                if let Some(secrets) = later.secrets() {
-                    secrets.expire(Instant::now());
-                }
-            }));
-            Ok((name, path))
-        }
+        Ok(Ok(Outcome::Provided(answer))) => Ok((name, answer)),
         Ok(Ok(Outcome::Declined)) => Err(format!(
             "The person declined to provide {name}. Go on without it, or ask them what to do."
         )),
@@ -391,7 +358,13 @@ mod tests {
         let base = dir.path().join(FOLDER);
         let secrets = Secrets::default();
         let (request, mut answer) = secrets
-            .ask("thread-1", "run-1", "OpenAI API key", "To run the evals.")
+            .ask(
+                "thread-1",
+                "run-1",
+                "OpenAI API key",
+                "To run the evals.",
+                Delivery::Local,
+            )
             .expect("ask");
         // The windows' payload: the name and the reason, never the value.
         let shown = serde_json::to_string(&secrets.open()).expect("json");
@@ -425,7 +398,7 @@ mod tests {
         let secrets = Secrets::default();
         let mut paths = Vec::new();
         for (thread, run) in [("a", "run-a"), ("b", "run-b")] {
-            let (request, mut answer) = secrets.ask(thread, run, "Token", "Why.").expect("ask");
+            let (request, mut answer) = secrets.ask(thread, run, "Token", "Why.", Delivery::Local).expect("ask");
             secrets.settle(dir.path(), &request.id, Some(VALUE)).expect("settle");
             let Ok(Outcome::Provided(path)) = answer.try_recv() else {
                 panic!("no path");
@@ -434,8 +407,7 @@ mod tests {
         }
         secrets.end_run("run-a");
         assert!(!paths[0].exists());
-        // Its empty session folder goes too.
-        assert!(!paths[0].parent().expect("dir").exists());
+        assert!(paths[0].parent().expect("dir").is_dir());
         assert!(paths[1].exists());
     }
 
@@ -443,14 +415,14 @@ mod tests {
     fn the_file_goes_after_the_ttl() {
         let dir = base();
         let secrets = Secrets::default();
-        let (request, mut answer) = secrets.ask("a", "run", "Token", "Why.").expect("ask");
+        let (request, mut answer) = secrets.ask("a", "run", "Token", "Why.", Delivery::Local).expect("ask");
         secrets.settle(dir.path(), &request.id, Some(VALUE)).expect("settle");
         let Ok(Outcome::Provided(path)) = answer.try_recv() else {
             panic!("no path");
         };
-        secrets.expire(Instant::now());
+        secrets.grants.expire(Instant::now());
         assert!(path.exists());
-        secrets.expire(Instant::now() + TTL);
+        secrets.grants.expire(Instant::now() + TTL);
         assert!(!path.exists());
     }
 
@@ -458,7 +430,7 @@ mod tests {
     fn a_decline_writes_nothing_and_a_card_takes_one_answer() {
         let dir = base();
         let secrets = Secrets::default();
-        let (request, mut answer) = secrets.ask("a", "run", "Token", "Why.").expect("ask");
+        let (request, mut answer) = secrets.ask("a", "run", "Token", "Why.", Delivery::Local).expect("ask");
         secrets.settle(dir.path(), &request.id, None).expect("decline");
         assert_eq!(answer.try_recv(), Ok(Outcome::Declined));
         assert!(!dir.path().join("a").exists());
@@ -470,37 +442,50 @@ mod tests {
     fn an_answer_after_the_call_ended_deletes_its_file_and_says_so_without_the_value() {
         let dir = base();
         let secrets = Secrets::default();
-        let (request, answer) = secrets.ask("a", "run", "Token", "Why.").expect("ask");
+        let (request, answer) = secrets.ask("a", "run", "Token", "Why.", Delivery::Local).expect("ask");
         drop(answer);
         let error = secrets
             .settle(dir.path(), &request.id, Some(VALUE))
             .expect_err("nobody waits");
         assert!(!error.contains(VALUE));
-        assert_eq!(std::fs::read_dir(dir.path()).expect("dir").count(), 0);
+        let session = session_dir(dir.path(), "a");
+        assert_eq!(std::fs::read_dir(session).expect("session folder").count(), 0);
     }
 
     #[test]
     fn a_run_that_ends_closes_its_open_card() {
         let secrets = Secrets::default();
-        let (_, mut answer) = secrets.ask("a", "run", "Token", "Why.").expect("ask");
+        let (_, mut answer) = secrets.ask("a", "run", "Token", "Why.", Delivery::Local).expect("ask");
         assert!(secrets.end_run("run"));
         assert!(secrets.open().is_empty());
         assert!(answer.try_recv().is_err());
     }
 
     #[test]
+    fn server_delivery_never_creates_a_desktop_file() {
+        let dir = base();
+        let folder = dir.path().join(FOLDER);
+        let secrets = Secrets::default();
+        let (request, mut answer) = secrets.ask("a", "run", "Token", "Why.", Delivery::Server).expect("ask");
+        secrets.settle(&folder, &request.id, Some(VALUE)).expect("provide");
+        assert!(matches!(answer.try_recv(), Ok(Outcome::Provided(ServerValue(value))) if value == VALUE));
+        assert!(!folder.exists());
+        assert!(secrets.open().is_empty());
+    }
+
+    #[test]
     fn one_open_request_per_session() {
         let secrets = Secrets::default();
-        let _first = secrets.ask("a", "run", "Token", "Why.").expect("ask");
-        assert!(secrets.ask("a", "run", "Other", "Why.").is_err());
-        assert!(secrets.ask("b", "run", "Other", "Why.").is_ok());
+        let _first = secrets.ask("a", "run", "Token", "Why.", Delivery::Local).expect("ask");
+        assert!(secrets.ask("a", "run", "Other", "Why.", Delivery::Local).is_err());
+        assert!(secrets.ask("b", "run", "Other", "Why.", Delivery::Local).is_ok());
     }
 
     #[test]
     fn an_empty_or_oversized_value_is_refused_and_the_card_stays_open() {
         let dir = base();
         let secrets = Secrets::default();
-        let (request, _answer) = secrets.ask("a", "run", "Token", "Why.").expect("ask");
+        let (request, _answer) = secrets.ask("a", "run", "Token", "Why.", Delivery::Local).expect("ask");
         assert!(secrets.settle(dir.path(), &request.id, Some("\n")).is_err());
         assert!(
             secrets

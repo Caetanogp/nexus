@@ -50,7 +50,8 @@ Grok documents its [installation](https://docs.x.ai/build/overview),
 
 ## OpenCode
 
-On a cloud machine, OpenCode runs on Nexus credits (Team API).
+On a cloud machine, OpenCode runs on Team API.
+Gateway pays its calls with one of the organization's own provider keys, never with Nexus credits.
 Pick OpenCode, or an open-weight model, for a Cloud session in Nexus Desktop or on the website.
 In Nexus Desktop, the model menu also lists the organization's open-weight models as OpenCode rows on this computer.
 Pick one before the first message. The session runs on the organization's budget.

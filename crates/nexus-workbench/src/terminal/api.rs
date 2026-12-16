@@ -1,13 +1,19 @@
 //! The shared terminal API for authenticated agent tools and the app window.
 use super::*;
 use crate::Workbench;
-use crate::harness::harness;
 
 #[cfg(test)]
 #[path = "guarded_tests.rs"]
 mod guarded_tests;
 
 impl Workbench {
+    /// Whether this run can take a notice before its current turn ends.
+    pub(crate) fn live_steering(&self, thread: &str, agent: crate::event::SessionAgent) -> bool {
+        self.live(thread)
+            .and_then(|live| live.protocol().live_steering())
+            .unwrap_or_else(|| crate::harness::harness(agent).session_features().steers_mid_turn)
+    }
+
     /// Native callers pass `human` only after checking the invoking app window. MCP callers always pass false.
     pub async fn terminal(&self, thread: &str, op: &str, args: Value, human: bool) -> Result<Value, String> {
         self.terminal_guarded(thread, op, args, human, &|| true).await
@@ -101,7 +107,7 @@ impl Workbench {
                 if op != "run" {
                     return Err("terminal_invalid_arguments: watch is supported only on terminal_run.".into());
                 }
-                if !human && !harness(record.summary.agent).session_features().steers_mid_turn {
+                if !human && !self.live_steering(thread, record.summary.agent) {
                     return Err(watch::unsupported_error());
                 }
             }
@@ -118,6 +124,14 @@ impl Workbench {
                 object.insert("command".into(), json!("Interactive shell"));
             }
             let entry = terminals.stage(&scope, thread, self.folder(thread)?, &args)?;
+            // Checked before the state lock: the budget sits under the registry's lock, taken before an entry's. A
+            // retry of a staged command asks again; one that started already answers from its receipt below.
+            let wants_watch = watch
+                && !human
+                && op == "run"
+                && mode != PermissionMode::Plan
+                && entry.state().info.status == "awaitingUser";
+            let watch_refused = wants_watch && !self.admit_watch(thread);
             {
                 let mut state = entry.state();
                 // A retry reads the receipt. Current permissions cannot rewrite a launched or ended command.
@@ -135,7 +149,9 @@ impl Workbench {
                 // Marked when staged, so a command the person approves in Ask first mode keeps it. A shell the agent
                 // opens is one the person may type into, so it keeps the person's pager.
                 state.info.agent_written = !human && !state.info.interactive;
-                state.watch.requested = watch && !human && op == "run";
+                // A refused watch is never requested, so no reader expects a notice for it (`pending_watch_command`).
+                state.watch.requested = wants_watch && !watch_refused;
+                state.info.watched = state.watch.requested;
                 state.keep_running = keep_running && !human;
                 state.info.decision_source = Some(
                     if human {
@@ -164,12 +180,18 @@ impl Workbench {
                 if !valid() {
                     return Err("terminal_not_found".into());
                 }
+                let send_token = self.run_send_token(thread);
                 self.settle_failed_start(
                     thread,
-                    process::start(&entry, human, &self.config().shell, None, marked),
+                    process::start(&entry, human, &self.config().shell, None, marked, send_token.as_deref()),
                 )?;
             }
-            return Ok(json!(entry.view(human)));
+            let mut view = json!(entry.view(human));
+            if watch_refused {
+                view["watch"] = json!("refused");
+                view["watchNote"] = json!(watch::WATCH_REFUSED);
+            }
+            return Ok(view);
         }
         let entry = terminals.find(&scope, thread, &text(&args, "id", 128)?)?;
         if op == "submissions" {
@@ -266,9 +288,18 @@ impl Workbench {
             if !valid() {
                 return Err("terminal_not_found".into());
             }
+            // The person approved the agent's command as it was: it still speaks as the session.
+            let send_token = self.run_send_token(thread);
             self.settle_failed_start(
                 thread,
-                process::start(&entry, true, &self.config().shell, args["command"].as_str(), marked),
+                process::start(
+                    &entry,
+                    true,
+                    &self.config().shell,
+                    args["command"].as_str(),
+                    marked,
+                    send_token.as_deref(),
+                ),
             )?;
             return Ok(json!(entry.info()));
         }

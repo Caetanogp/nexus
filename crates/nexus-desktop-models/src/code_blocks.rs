@@ -119,6 +119,10 @@ pub enum Block {
     /// The agent's plan (its latest TodoWrite; Codex's plan comes as one too), when it shows above the composer
     /// (`timeline.ts` `planVisible`). The dock shows it, not the transcript; it comes last.
     Plan(Vec<Todo>),
+    /// Another session's message in this session's agent inbox, with its state (`inbox_message.rs`). It never shows
+    /// as the person's message and never waits in the dock. A waiting one comes last, pinned; a delivered one sits at
+    /// the `User` row that carried it, which draws nothing itself.
+    Inbox(Box<crate::inbox_message::InboxMessage>),
 }
 
 impl Block {

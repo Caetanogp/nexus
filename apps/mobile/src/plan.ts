@@ -309,6 +309,12 @@ export function explainRefusal(failure: { code?: string; message: string; detail
       open: KEYS,
     };
   }
+  // Gateway refuses "nobody pays" as a missing key. Where it bills, `next` names Billing: the cause is billing, which an
+  // owner sets up, not a key an admin adds.
+  const next = Array.isArray(details?.next) ? details.next : [];
+  if (next.includes("billing") && /^no \w+ key for this organization/i.test(message)) {
+    return { title: titleOf("billing_off"), ...keepGoing(plan, "Your own provider keys still work.", "Ask an owner about model access", "billing"), usedUp: false };
+  }
   const missing = MISSING_KEY.exec(message)?.[1];
   if (missing) {
     return { title: `No ${missing} key for this organization`, body: "An owner or admin adds one under Settings → API keys.", usedUp: false, open: KEYS };

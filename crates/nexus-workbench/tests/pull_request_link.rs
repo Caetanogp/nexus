@@ -160,6 +160,210 @@ async fn a_session_saves_the_pull_request_its_agents_shell_opened() {
     let _ = std::fs::remove_dir_all(&s.root);
 }
 
+/// The agent's tools (`attach_pull_requests`, `detach_pull_requests`): a session takes on pull requests another session
+/// opened, and lets go of some, in a worktree and in its project's folder.
+#[tokio::test]
+async fn an_agent_attaches_and_detaches_several_pull_requests() {
+    const THIRD: &str = "https://github.com/example/other/pull/7";
+    let s = setup("pull-request-attach", bounded());
+    let own = root(
+        &s,
+        nexus_workbench::NewThread {
+            worktree: Some(NewWorktree::default()),
+            ..new_root(&s.project, "In a worktree")
+        },
+    )
+    .await;
+    let shared = root(&s, new_root(&s.project, "In the folder")).await;
+    let urls = |list: &[&str]| list.iter().map(|url| url.to_string()).collect::<Vec<_>>();
+
+    let attached = s
+        .workbench
+        .attach_pull_requests(&own.id, &urls(&[FIRST, SECOND, FIRST]))
+        .unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(pulls(&attached), (urls(&[FIRST, SECOND]), Some(SECOND.to_string())));
+    assert_eq!(attached.updated_at, own.updated_at, "attaching is not activity");
+    s.workbench
+        .attach_pull_requests(&own.id, &urls(&[THIRD]))
+        .unwrap_or_else(|e| panic!("{e}"));
+
+    let detached = s
+        .workbench
+        .detach_pull_requests(
+            &own.id,
+            &urls(&[THIRD, SECOND, "https://github.com/example/repo/pull/1"]),
+        )
+        .unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(
+        pulls(&detached),
+        (urls(&[FIRST]), Some(FIRST.to_string())),
+        "the latest is the last one left; one it never had changes nothing"
+    );
+    assert_eq!(
+        pulls(&thread(&s.workbench, &own.id)),
+        pulls(&detached),
+        "saved in the store"
+    );
+
+    let folder = s
+        .workbench
+        .attach_pull_requests(&shared.id, &urls(&[SECOND, FIRST]))
+        .unwrap_or_else(|e| panic!("{e}"));
+    assert!(folder.worktree.is_none());
+    assert_eq!(folder.pulls(), vec![SECOND, FIRST]);
+    let folder = s
+        .workbench
+        .detach_pull_requests(&shared.id, &urls(&[SECOND, FIRST]))
+        .unwrap_or_else(|e| panic!("{e}"));
+    assert!(folder.pulls().is_empty());
+    assert_eq!(folder.latest_pull(), None);
+
+    s.workbench.shutdown().await;
+    let _ = std::fs::remove_dir_all(&s.root);
+}
+
+/// A settled session that gets a new pull request comes back to the list: new work. The merge that settled it still
+/// does not settle it again.
+#[tokio::test]
+async fn a_new_pull_request_brings_a_settled_session_back() {
+    let s = setup("pull-request-unsettle", bounded());
+    let own = root(
+        &s,
+        nexus_workbench::NewThread {
+            worktree: Some(NewWorktree::default()),
+            ..new_root(&s.project, "In a worktree")
+        },
+    )
+    .await;
+    let shared = root(&s, new_root(&s.project, "In the folder")).await;
+    let settle = |id: &str| {
+        s.workbench
+            .settle_merged(id, 42)
+            .unwrap_or_else(|e| panic!("{e}"))
+            .unwrap_or_else(|| panic!("an idle session settles on its merge"))
+    };
+
+    settle(&own.id);
+    let linked = s
+        .workbench
+        .link_pull_request(&own.id, SECOND)
+        .unwrap_or_else(|e| panic!("{e}"))
+        .unwrap_or_else(|| panic!("a new pull request is saved"));
+    assert_eq!(linked.aside.settled_at, None, "a new pull request unsettles it");
+    assert_eq!(linked.aside.settled_by, Some(42), "the merge that settled it is kept");
+    assert_eq!(thread(&s.workbench, &own.id).aside.settled_at, None, "in the store");
+
+    settle(&shared.id);
+    let created = s
+        .workbench
+        .link_created_pull_request(&shared.id, SECOND)
+        .unwrap_or_else(|e| panic!("{e}"))
+        .unwrap_or_else(|| panic!("the agent's new pull request is saved"));
+    assert_eq!(
+        created.aside.settled_at, None,
+        "the agent's new pull request unsettles it"
+    );
+    assert_eq!(created.aside.settled_by, Some(42));
+
+    s.workbench.shutdown().await;
+    let _ = std::fs::remove_dir_all(&s.root);
+}
+
+/// An orchestrator is idle while its subsession works: its merge does not settle it then (snooze.rs `free`).
+#[tokio::test]
+async fn a_merge_does_not_settle_a_session_whose_subsession_works() {
+    let s = setup("pull-request-busy-child", bounded());
+    let lead = root(&s, new_root(&s.project, "Plan the release")).await;
+    let builder = start(
+        &s,
+        &lead.id,
+        nexus_workbench::event::SessionAgent::Claude,
+        "Builder",
+        "slow Build it",
+    )
+    .await;
+    wait_for(&s.workbench, &builder.id, |e| {
+        e.iter()
+            .any(|e| matches!(e.event, nexus_workbench::event::WbEvent::TurnStart { .. }))
+    })
+    .await;
+    assert!(!thread(&s.workbench, &lead.id).status.busy(), "the lead is idle");
+    assert!(
+        s.workbench
+            .settle_merged(&lead.id, 7)
+            .unwrap_or_else(|e| panic!("{e}"))
+            .is_none(),
+        "its subsession still works"
+    );
+    assert_eq!(thread(&s.workbench, &lead.id).aside.settled_at, None);
+
+    s.workbench.stop(&builder.id).unwrap_or_else(|e| panic!("{e}"));
+    until_stopped(&s.workbench, &builder.id).await;
+    s.workbench.shutdown().await;
+    let _ = std::fs::remove_dir_all(&s.root);
+}
+
+/// The agent's plan still has a step to do: a merge does not settle the session (snooze.rs `plan_open`). Once the
+/// agent marks every step done, the same merge settles it.
+#[tokio::test]
+async fn a_merge_does_not_settle_a_session_whose_plan_has_a_step_left() {
+    let s = setup("pull-request-open-plan", bounded());
+    let lead = root(&s, new_root(&s.project, "Ship the series")).await;
+    // A second connection to the same store, as another process writes the log.
+    let store =
+        nexus_workbench::store::Store::open(&s.root.join("workbench.sqlite3")).unwrap_or_else(|e| panic!("{e}"));
+    let write = |second: &str| {
+        let todos = serde_json::json!({"todos": [
+            {"content": "Open the first pull request", "status": "completed", "activeForm": "Opening it"},
+            {"content": "Open the second pull request", "status": second, "activeForm": "Opening it"},
+        ]});
+        let event = nexus_workbench::event::WbEvent::Tool {
+            id: format!("todo-{second}"),
+            name: "TodoWrite".into(),
+            input: todos,
+            parent: None,
+        };
+        store
+            .append(&lead.id, nexus_workbench::now_ms(), &event)
+            .unwrap_or_else(|e| panic!("{e}"));
+    };
+    let settle = || s.workbench.settle_merged(&lead.id, 7).unwrap_or_else(|e| panic!("{e}"));
+
+    write("pending");
+    assert!(settle().is_none(), "a step is left to do");
+    assert_eq!(thread(&s.workbench, &lead.id).aside.settled_at, None);
+
+    write("completed");
+    assert!(settle().is_some(), "every step is done");
+
+    s.workbench.shutdown().await;
+    let _ = std::fs::remove_dir_all(&s.root);
+}
+
+#[test]
+fn removing_a_pull_request_leaves_the_last_one_as_the_latest() {
+    let mut worktree = nexus_workbench::event::Worktree {
+        path: "/w".into(),
+        branch: "b".into(),
+        base: "origin/main".into(),
+        removed: false,
+        pull_request: Some(FIRST.into()),
+        pull_requests: Vec::new(),
+        review: None,
+        changes: None,
+    };
+    assert!(!worktree.remove_pull(SECOND), "not its");
+    assert_eq!(worktree.pull_request.as_deref(), Some(FIRST));
+    assert!(worktree.remove_pull(FIRST), "an older session's one link");
+    assert!(worktree.pulls().is_empty() && worktree.pull_request.is_none());
+
+    worktree.add_pull(FIRST);
+    worktree.add_pull(SECOND);
+    assert!(worktree.remove_pull(SECOND));
+    assert_eq!(worktree.pulls(), vec![FIRST]);
+    assert_eq!(worktree.pull_request.as_deref(), Some(FIRST));
+}
+
 #[test]
 fn an_older_sessions_one_link_joins_the_list_first() {
     let mut worktree = nexus_workbench::event::Worktree {

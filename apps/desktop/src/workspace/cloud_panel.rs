@@ -223,7 +223,15 @@ impl Workspace {
                 Ok(url) => {
                     if matches!(&this.view, View::Code(view) if view.id == id) {
                         this.overlay.close_code_top();
-                        this.show_in_side_browser(&url, window, cx);
+                        // The machine's own address, when the session's Browser forwards it: it reuses this forward.
+                        let machines = crate::machines::get();
+                        let forwards = machines.machine_of(&id).is_some_and(|m| machines.forwards_previews(&m));
+                        let shown = if forwards {
+                            format!("http://localhost:{port}/")
+                        } else {
+                            url
+                        };
+                        this.show_in_side_browser(&shown, window, cx);
                     } else {
                         crate::external_link::open(&url, cx);
                     }

@@ -122,7 +122,12 @@ fn a_long_title_stays_left_of_share_at_every_width(cx: &mut TestAppContext) {
     let long = "Quarterly roadmap review: setup and launch plan for the first four weeks";
     let _agents = crate::code_run::fixture_agents(Vec::new());
     cx.update(gpui_kit::init);
-    let gateway = crate::gateway::Gateway::for_view_test(crate::code_run::runtime());
+    // Keep Gateway completions off the real nexus-code threads: GPUI's test scheduler owns this thread.
+    // This layout fixture supplies its page data below, so its Gateway runtime stays idle.
+    let idle = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .expect("a runtime");
+    let gateway = crate::gateway::Gateway::for_view_test(idle.handle().clone());
     let (_, events) = futures::channel::mpsc::unbounded();
     let (_, arrivals) = futures::channel::mpsc::unbounded();
     let pages = serde_json::json!({"pages": [{"id": "plan", "format": "md", "title": long}]});

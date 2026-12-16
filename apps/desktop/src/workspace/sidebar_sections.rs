@@ -45,34 +45,6 @@ pub(super) struct SectionRenaming {
     pub _subscription: Subscription,
 }
 
-impl Sidebar {
-    /// Fold section `id` (`folded`) or unfold it, as `fold_project` does a project: its rows fold over
-    /// `motion::UI_LONG`. Its head's click, a drag resting on it (`session_drag_edge.rs`) and the edge cue
-    /// (`sidebar_edge_cue.rs`) fold it here.
-    pub(super) fn fold_section(&mut self, id: &str, folded: bool, cx: &mut Context<Sidebar>) {
-        // The next action on the sidebar clears a refused write's line.
-        cx.emit(SidebarEvent::ClearProjectErrors);
-        let changed = if folded {
-            self.folded_sections.insert(id.to_string())
-        } else {
-            self.folded_sections.remove(id)
-        };
-        if !changed {
-            return;
-        }
-        if folded {
-            self.section_show_all.remove(id);
-        }
-        self.save_folds();
-        let open = !folded;
-        self.section_fold_motion
-            .entry(id.to_string())
-            .or_insert_with(|| Transition::settled(if open { 0. } else { 1. }))
-            .retarget(if open { 1. } else { 0. }, motion::UI_LONG);
-        cx.notify();
-    }
-}
-
 impl Workspace {
     /// New section, from a project's or a section's menu or a session's Move to section page: a head over the projects
     /// with its name to type (board M2). From a session's menu, the session goes in it.
@@ -592,10 +564,25 @@ impl Workspace {
         let expanded = sb.section_show_all.contains(&section.id);
         let (shown, hidden) = self.shown_in_list(&full_tree, filtering || expanded, cx);
         let tree = keep_shown(&full_tree, &shown);
-        // A parent's caret folds its subsessions (`session_tree::drawn`); a search folds nothing.
-        let no_folds = std::collections::HashSet::new();
-        let (tree, summaries) =
-            super::session_tree::drawn(&tree, if filtering { &no_folds } else { &sb.folded_parents });
+        // A parent's caret folds its subsessions (`session_tree::drawn`); a search folds nothing. A parent still
+        // folding keeps them in sight until its motion ends.
+        let folds = if filtering {
+            std::collections::HashSet::new()
+        } else {
+            sb.parents_out_of_sight()
+        };
+        let (tree, summaries) = super::session_tree::drawn(&tree, &folds);
+        let unfolded = |id: &str| if filtering { 1. } else { sb.parent_unfolded(id) };
+        let at: Vec<(&str, usize)> = tree
+            .iter()
+            .map(|(session, depth)| (session.id.as_str(), *depth))
+            .collect();
+        let openness = super::session_tree::openness(&at, unfolded);
+        let folding = !filtering && sb.parents_moving();
+        if folding {
+            window.request_animation_frame();
+        }
+        let reduced = cx.reduce_motion();
         let gliding = sb.hold.moving(&key, moment);
         // A search folds nothing, as in a project.
         let folded = !filtering && sb.folded_sections.contains(&section.id);
@@ -615,17 +602,13 @@ impl Workspace {
         let listed: Option<Rc<[String]>> =
             (!filtering).then(|| active.iter().map(|session| session.id.clone()).collect());
         let place = Place::Section(section.id.clone());
-        let rows = super::sidebar_marks::in_place_while(expansion.moving() || gliding, || {
-            let at: Vec<(&str, usize)> = tree
-                .iter()
-                .map(|(session, depth)| (session.id.as_str(), *depth))
-                .collect();
+        let rows = super::sidebar_marks::in_place_while(expansion.moving() || gliding || folding, || {
             let families = super::session_tree::families(&at);
             let pinned: std::collections::HashMap<&str, bool> = active
                 .iter()
                 .map(|session| (session.id.as_str(), session.pinned))
                 .collect();
-            let rows: Vec<(AnyElement, usize)> = tree
+            let rows: Vec<(AnyElement, usize, super::session_tree::Nested)> = tree
                 .iter()
                 .zip(&families)
                 .zip(&summaries)
@@ -647,7 +630,15 @@ impl Workspace {
                     });
                     let row = self.drag_row(sb, row, session, place.clone(), *depth, slot, palette, cx);
                     let row = sb.hold.draw(&key, &session.id, row, moment, window);
-                    (row, *depth)
+                    let nested = super::session_tree::Nested {
+                        height: sb.row_exits.height(
+                            [(session.id.as_str(), super::session_tree::row_height(session))],
+                            std::time::Instant::now(),
+                            reduced,
+                        ),
+                        unfolded: unfolded(&session.id),
+                    };
+                    (row, *depth, nested)
                 })
                 .collect();
             super::session_tree::nest(rows, palette)
@@ -706,7 +697,16 @@ impl Workspace {
                 .child(tr("Move sessions here from their ⋯ menu, or drag them."))
         });
         let target = || Target::Section(section.id.clone());
-        let head = self.render_section_head(sb, section, hidden_state, palette, cx);
+        // In select mode the head's round check picks the section's sessions (`sidebar_select.rs`).
+        let check = self.group_check(
+            sb,
+            &key,
+            &section.name,
+            active.iter().map(|session| session.id.clone()).collect(),
+            palette,
+            cx,
+        );
+        let head = self.render_section_head(sb, section, hidden_state, check, palette, cx);
         // The head and foot take a drop. Only the head stays a target once the section folds.
         let head = self.drop_target(sb, head, format!("section-head-{}", section.id), target());
         let foot = expansion.visible().then(|| {
@@ -720,9 +720,11 @@ impl Workspace {
         });
         // The rows fold from their real height, as a project's (`render_projects`): only the rows the limit shows
         // count, with "Show N more" under them, or the empty line.
+        // A row under a folding parent counts as far as it shows (`session_tree::openness`).
         let rows_height = sb.row_exits.height(
             tree.iter()
-                .map(|(session, _)| (session.id.as_str(), super::session_tree::row_height(session))),
+                .zip(&openness)
+                .map(|((session, _), open)| (session.id.as_str(), super::session_tree::row_height(session) * open)),
             std::time::Instant::now(),
             cx.reduce_motion(),
         ) - sb.hold.shortfall(&key, moment);
@@ -776,11 +778,13 @@ impl Workspace {
     /// (board M2). A section just made arrives over `motion::arrive`. On hover its ⋯ slides in, one button wide, as a
     /// project head's actions do (board H3); ⋯ or a right-click opens its menu. A click elsewhere on it folds the
     /// section or opens it, as a project head's does; folded, it shows `hidden_state`, the loudest state of its rows.
+    /// In select mode `check`, the section's round check, sits at the head's end, where a project's count is.
     fn render_section_head(
         &self,
         sb: &Sidebar,
         section: &Section,
         hidden_state: Option<Status>,
+        check: Option<AnyElement>,
         palette: Palette,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -868,6 +872,7 @@ impl Workspace {
             },
         );
         let renamed = renaming.is_some();
+        let checked = check.is_some();
         let head = group_head_frame(palette)
             // The section keeps the frame's gap over it, outside its drop light (`render_section`).
             .mt_0()
@@ -906,23 +911,27 @@ impl Workspace {
                 })
             })
             // The actions slide in on hover, so a press can land where "+" is going before its hitbox is there. This
-            // fixed zone, painted under them, keeps that press from folding the section instead, as on a project's.
-            .child(
-                div()
-                    .absolute()
-                    .top_0()
-                    .bottom_0()
-                    .right(px(4.))
-                    .w(px(ACTIONS))
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()),
-            )
+            // fixed zone, painted under them, keeps that press from folding the section instead, as on a project's. In
+            // select mode the actions stay out, so the check holds still under the pointer.
+            .when(!checked, |head| {
+                head.child(
+                    div()
+                        .absolute()
+                        .top_0()
+                        .bottom_0()
+                        .right(px(4.))
+                        .w(px(ACTIONS))
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()),
+                )
+            })
             .child(name)
             .when_some(hidden_state, |head, state| {
                 let mark = format!("{}{}", super::sidebar_edge_cue::SECTION_MARK, section.id);
                 head.child(super::sidebar::status_mark(&mark, state, palette))
             })
-            .child(actions)
-            // A section just made scrolls the list to its head (`sidebar_reveal.rs`).
+            .children(check)
+            .when(!checked, |head| head.child(actions))
+            // A section just made scrolls the list to its head (sidebar crate, `reveal.rs`).
             .children(
                 sb.reveal
                     .marker(|key| key == section_key(&section.id), &sb.filter.scroll),
@@ -984,7 +993,7 @@ impl Workspace {
             if *depth == 0 || keep.is_empty() {
                 keep.push(false);
             }
-            let open = matches!(&self.view, View::Code(view) if view.id == session.id);
+            let open = self.session_open(session);
             let loud = matches!(self.session_mark(session, cx), Status::NeedsYou | Status::Running);
             *keep.last_mut().expect("a top row") |= open || loud || session.pinned;
         }

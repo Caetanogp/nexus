@@ -98,6 +98,7 @@ impl Host for TestHost {
                 cwd: request.cwd,
             },
             nexus_session: None,
+            subscription_usage: None,
             local_run: Some("keyed-run".into()),
             local_provider: Some(local_provider::Run {
                 id: request.provider.expect("provider"),

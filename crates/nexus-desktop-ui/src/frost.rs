@@ -26,8 +26,9 @@
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use crate::palette::Palette;
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    BorderStyle, BoxShadow, Corners, Hsla, IntoElement, Styled, Window, WindowBackgroundAppearance, canvas, fill,
+    BorderStyle, BoxShadow, Corners, Hsla, IntoElement, Styled, Window, WindowBackgroundAppearance, canvas, div, fill,
     linear_color_stop, linear_gradient, point, px, quad, rgb, rgba, transparent_black,
 };
 
@@ -717,6 +718,25 @@ fn paint_wallpaper(bounds: gpui_kit::Bounds<gpui_kit::Pixels>, dark: bool, windo
         let blob = gpui_kit::Bounds::new(at, gpui_kit::size(px(side), px(side)));
         window.paint_quad(fill(blob, Hsla::from(rgb(color)).opacity(0.55)).corner_radii(px(side / 2.)));
     }
+}
+
+/// A 24px fade from the page's colour at the transcript's top, so text scrolls under the top bar softly rather than
+/// being cut off. Only on an opaque window: a see-through veil (`frost.rs`) painted again over itself is darker than
+/// the bar above it, a smudge under the bar. There, text meets the bar's edge plainly.
+pub fn top_fade(palette: Palette) -> impl IntoElement {
+    let ground = Look::now(&palette).veil;
+    div()
+        .when(ground.a < 1., |fade| fade.invisible())
+        .absolute()
+        .top_0()
+        .left_0()
+        .right_0()
+        .h(px(24.))
+        .bg(linear_gradient(
+            180.,
+            linear_color_stop(ground, 0.),
+            linear_color_stop(ground.opacity(0.), 1.),
+        ))
 }
 
 #[cfg(test)]

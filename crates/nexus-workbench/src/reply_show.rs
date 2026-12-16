@@ -1,20 +1,40 @@
 //! Streamed text to the screen through the "Show replies" filter ([`crate::reply_stream`]): what it lets through, what
-//! its clock lets out later, and what a turn's end, a stop or an error lets out at once.
+//! its clock lets out later, and what happens to held text when a message or turn ends.
 
 use crate::event::{Delta, TaskStatus, WbEvent};
-use crate::reply_stream::Key;
-use crate::{Emit, Live, Workbench, delta_suffix};
+use crate::reply_stream::{Key, ReplyStreaming};
+use crate::{Emit, Live, Sent, Workbench, delta_due, delta_suffix};
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Instant;
 
 impl Workbench {
-    /// Sends `text`, a streamed message's text as the screen should now have it, as a `wb:delta`.
-    pub(crate) fn show_reply(&self, thread_id: &str, live: &Live, (id, parent): Key, text: String) {
-        if !self.shown(thread_id) {
-            return;
+    pub(crate) fn reply_delta(&self, thread_id: &str, live: &Live, key: Key, text: &str) {
+        let visible = self.shown(thread_id);
+        let mode = self.reply_streaming();
+        let now = Instant::now();
+        let arm = {
+            let mut state = live.state();
+            if let Some(text) = state.replies.delta(mode, &key, text, now)
+                && (mode != ReplyStreaming::Word || delta_due(&mut state.last_delta, &key.1, now))
+                && visible
+            {
+                self.show_reply(thread_id, &mut state.streamed, key, text);
+            }
+            let arm = state.replies.next_due().is_some() && !state.reply_timer;
+            state.reply_timer |= arm;
+            arm
+        };
+        if arm {
+            self.arm_reply_flush(thread_id);
         }
+    }
+
+    /// Sends `text`, a streamed message's text as the screen should now have it, as a `wb:delta`.
+    /// Keep the stream state locked through emission so a boundary cannot pass a delta already taken from the filter.
+    fn show_reply(&self, thread_id: &str, streamed: &mut HashMap<Key, Sent>, (id, parent): Key, text: String) {
         // Only what the screen does not have yet: the whole text every 50 ms made a long answer cost O(n²).
-        let (text, offset) = delta_suffix(&mut live.state().streamed, &id, &parent, text);
+        let (text, offset) = delta_suffix(streamed, &id, &parent, text);
         self.inner.host.emit(Emit::Delta(Delta {
             thread_id: thread_id.into(),
             id,
@@ -56,20 +76,40 @@ impl Workbench {
                 {
                     return;
                 }
-                let due = live.state().replies.due(Instant::now());
-                for (key, text) in due {
-                    this.show_reply(&thread_id, &live, key, text);
-                }
+                this.flush_due_replies(&thread_id, &live, Instant::now());
             }
         });
     }
 
+    pub(crate) fn flush_due_replies(&self, thread_id: &str, live: &Live, now: Instant) {
+        let visible = self.shown(thread_id);
+        let mut state = live.state();
+        let due = state.replies.due(now);
+        if visible {
+            for (key, text) in due {
+                self.show_reply(thread_id, &mut state.streamed, key, text);
+            }
+        }
+    }
+
+    /// The lead turn ends. A sub-agent may still be writing.
+    pub(crate) fn end_main_replies(&self, live: &Live) {
+        let mut state = live.state();
+        state.replies.end_main();
+        state.streamed.retain(|(_, parent), _| parent.is_some());
+    }
+
     /// Shows the held text of the messages `ends` picks, which are over, and forgets them.
     pub(crate) fn finish_replies(&self, thread_id: &str, live: &Live, ends: impl Fn(&Key) -> bool) {
-        let held = live.state().replies.finish(ends);
-        for (key, text) in held {
-            self.show_reply(thread_id, live, key, text);
+        let visible = self.shown(thread_id);
+        let mut state = live.state();
+        let held = state.replies.finish(&ends);
+        if visible {
+            for (key, text) in held {
+                self.show_reply(thread_id, &mut state.streamed, key, text);
+            }
         }
+        state.streamed.retain(|key, _| !ends(key));
     }
 
     /// The run `live` stops: what it holds shows, under the session it runs.
@@ -87,12 +127,17 @@ impl Workbench {
         }
     }
 
-    /// Before an event is handled: a final text replaces its draft, and a turn's end, a sub-agent's end, an error or a
-    /// new session lets out what is held (the same messages the partial snapshot drops, `stream_snapshot.rs`).
+    /// Settle drafts before publishing their boundary. Final text and TurnEnd discard the drafts they replace.
+    /// A sub-agent's end, an error or a new session shows held text before clearing it.
     pub(crate) fn replies_before(&self, thread_id: &str, live: &Live, event: &WbEvent) {
         match event {
-            WbEvent::Text { id, parent, .. } => live.state().replies.forget(&(id.clone(), parent.clone())),
-            WbEvent::TurnEnd { .. } => self.finish_replies(thread_id, live, |(_, parent)| parent.is_none()),
+            WbEvent::Text { id, parent, .. } => {
+                let mut state = live.state();
+                let key = (id.clone(), parent.clone());
+                state.replies.forget(&key);
+                state.streamed.remove(&key);
+            }
+            WbEvent::TurnEnd { .. } => self.end_main_replies(live),
             WbEvent::Task {
                 tool_use_id: Some(call),
                 status,
@@ -108,7 +153,8 @@ impl Workbench {
     /// A screen read the session's log again and dropped its drafts: they go out again soon.
     pub(crate) fn replies_reloaded(&self, thread_id: &str, live: &Arc<Live>) {
         let arm = {
-            let state = &mut *live.state();
+            let mut state = live.state();
+            state.streamed.clear();
             state.replies.screen_reloaded(Instant::now());
             let arm = state.replies.next_due().is_some() && !state.reply_timer;
             if arm {

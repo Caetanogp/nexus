@@ -4,10 +4,11 @@ name: desktop
 
 on:
   pull_request:
-    paths: ["apps/desktop/**", "crates/**", "vendor/**", "Cargo.toml", "Cargo.lock", "rust-toolchain.toml", "rustfmt.toml", "deny.toml", ".cargo/**", "build/**", ".github/workflows/desktop.yml"]
+  merge_group:
+    types: [checks_requested]
   push:
     branches: [main]
-    paths: ["apps/desktop/**", "crates/**", "vendor/**", "Cargo.toml", "Cargo.lock", "rust-toolchain.toml", "rustfmt.toml", "deny.toml", ".cargo/**", "build/**", ".github/workflows/desktop.yml"]
+    paths: ["apps/desktop/**", "crates/**", "vendor/**", "Cargo.toml", "Cargo.lock", "rust-toolchain.toml", "rustfmt.toml", "deny.toml", ".cargo/**", "build/**", ".github/workflows/desktop.yml", ".github/scripts/ci_changed.py"]
 
 permissions:
   contents: read
@@ -19,27 +20,57 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
+  # The paths whose change runs this workflow, the same as push's `paths:` above. Read by the changes job.
+  CI_PATHS: >-
+    apps/desktop/** crates/** vendor/** Cargo.toml Cargo.lock rust-toolchain.toml rustfmt.toml deny.toml .cargo/** build/** .github/workflows/desktop.yml .github/scripts/ci_changed.py
   CARGO_TERM_COLOR: always
   # The app and the desktop crates split out of it, tested on each system. crates.yml tests them on Linux only.
   DESKTOP_CRATES: >-
     -p nexus-desktop-gpui -p nexus-desktop-ui -p nexus-desktop-services -p nexus-desktop-models -p nexus-desktop-web
-    -p nexus-desktop-agents
+    -p nexus-desktop-agents -p nexus-desktop-voice -p nexus-desktop-chat-bar -p nexus-desktop-command-tray
+    -p nexus-desktop-rich-text -p nexus-desktop-keep-awake -p nexus-desktop-setup -p nexus-desktop-gateway
+    -p nexus-desktop-sessions -p nexus-desktop-pages -p nexus-desktop-side -p nexus-desktop-composer
+    -p nexus-desktop-side-chat -p nexus-desktop-sidebar -p nexus-desktop-new-session -p nexus-desktop-code-view
   # No debuginfo: with it, the test binaries filled the runner's disk and the linker died with SIGBUS (signal 7).
   CARGO_PROFILE_DEV_DEBUG: 0
 
 jobs:
+  # Whether this change touches CI_PATHS. The required checks must report on every pull request and merge group, so
+  # those events have no `paths:` filter: this job decides, and a skipped job counts as passed. A push to main keeps
+  # its `paths:` filter and always runs. A failed changes job runs the checks (outputs.run is then empty).
+  changes:
+    runs-on: ${{ (github.event_name == 'push' || github.event_name == 'merge_group' || (contains(fromJSON(vars.NEXUS_DEV_LOGINS || '[]'), github.event.pull_request.user.login) && contains(fromJSON(vars.NEXUS_DEV_LOGINS || '[]'), github.triggering_actor))) && vars.RUNNER_OPEN_L || 'ubuntu-latest' }}
+    timeout-minutes: 5
+    outputs:
+      run: ${{ steps.paths.outputs.run }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          # A pull request's merge commit and its first parent, the base branch. A merge group fetches its base.
+          fetch-depth: 2
+          persist-credentials: false
+      - id: paths
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE: ${{ github.event.merge_group.base_sha || 'HEAD^1' }}
+        run: |
+          if [[ "$EVENT" == push ]]; then echo "run=true" >> "$GITHUB_OUTPUT"; exit 0; fi
+          python3 .github/scripts/ci_changed.py "$BASE"
+
   desktop:
     # Keeps the check names desktop (ubuntu-latest), desktop (macos-latest) and desktop (windows-latest).
     name: desktop (${{ matrix.os }})
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.run != 'false' }}
     strategy:
       fail-fast: false
       matrix:
         include:
           - os: ubuntu-latest
-            # Boat (RUNNER_OPEN_L) for a push to main, or a pull request whose author and whoever started the run are both
-            # in NEXUS_DEV_LOGINS. Everything else, and either variable unset: ubuntu-latest. This picks a machine; it is not a
-            # security boundary.
-            runner: ${{ (github.event_name == 'push' || (contains(fromJSON(vars.NEXUS_DEV_LOGINS || '[]'), github.event.pull_request.user.login) && contains(fromJSON(vars.NEXUS_DEV_LOGINS || '[]'), github.triggering_actor))) && vars.RUNNER_OPEN_L || 'ubuntu-latest' }}
+            # Boat (RUNNER_OPEN_L) for a push to main or a merge group (reviewed code, as on main), or a pull request whose
+            # author and whoever started the run are both in NEXUS_DEV_LOGINS. Everything else, and either variable unset:
+            # ubuntu-latest. This picks a machine; it is not a security boundary.
+            runner: ${{ (github.event_name == 'push' || github.event_name == 'merge_group' || (contains(fromJSON(vars.NEXUS_DEV_LOGINS || '[]'), github.event.pull_request.user.login) && contains(fromJSON(vars.NEXUS_DEV_LOGINS || '[]'), github.triggering_actor))) && vars.RUNNER_OPEN_L || 'ubuntu-latest' }}
           - os: macos-latest
             runner: macos-latest
           - os: windows-latest
@@ -55,13 +86,15 @@ jobs:
         run: |
           rustup toolchain install 1.97 --profile minimal --component rustfmt,clippy --no-self-update
           rustup default 1.97
+      # bubblewrap: the agent sandbox's Linux test runs commands under bwrap; it skips when the runner cannot make a user
+      # namespace.
       - name: Linux packages GPUI needs
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends build-essential clang cmake ninja-build pkg-config \
             libfontconfig-dev libfreetype-dev libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev libxcb1-dev \
-            libvulkan1 libasound2-dev libgtk-3-dev libayatana-appindicator3-dev dbus
+            libvulkan1 libasound2-dev libgtk-3-dev libayatana-appindicator3-dev dbus bubblewrap
       # CEF's distribution (about 320 MB) goes outside target/ and is fetched on each run. Before it saves, rust-cache
       # deletes every file in a target/ folder that is not a Cargo profile, so a saved target/cef had its folders and no
       # files. cef-dll-sys then found the folder without its archive.json and every later build failed.
@@ -95,6 +128,27 @@ jobs:
         run: node --test apps/desktop/packaging/install/install.test.mjs
       # The release's feed script (packaging/feed.py), the notice script (packaging/notice.py) and the Homebrew cask
       # (packaging/homebrew/render.py). The updater crate's tests read the same sample manifest and the same notice cases.
+      # The Linux package recipes (packaging/linux/test_packages.py): each one depends on bubblewrap.
       - name: Feed and notice script tests
         if: runner.os == 'Linux'
-        run: python3 -m unittest apps/desktop/packaging/test_feed.py apps/desktop/packaging/test_notice.py apps/desktop/packaging/homebrew/test_render.py
+        run: python3 -m unittest apps/desktop/packaging/test_feed.py apps/desktop/packaging/test_notice.py apps/desktop/packaging/homebrew/test_render.py apps/desktop/packaging/linux/test_packages.py
+
+  # The one desktop check the main ruleset requires. A matrix job that `if:` skips reports one check under its
+  # unexpanded name, so the three desktop (<os>) checks would never report on a change outside CI_PATHS. This job
+  # always reports: it passes when every system passed or the change skipped them, and fails otherwise.
+  desktop-all:
+    name: desktop (all systems)
+    needs: [changes, desktop]
+    if: ${{ always() }}
+    runs-on: ${{ (github.event_name == 'push' || github.event_name == 'merge_group' || (contains(fromJSON(vars.NEXUS_DEV_LOGINS || '[]'), github.event.pull_request.user.login) && contains(fromJSON(vars.NEXUS_DEV_LOGINS || '[]'), github.triggering_actor))) && vars.RUNNER_OPEN_L || 'ubuntu-latest' }}
+    timeout-minutes: 5
+    steps:
+      - name: Every system passed or was skipped
+        env:
+          CHANGES: ${{ needs.changes.result }}
+          DESKTOP: ${{ needs.desktop.result }}
+        run: |
+          echo "changes: $CHANGES, desktop: $DESKTOP"
+          if [[ "$DESKTOP" == success ]]; then exit 0; fi
+          if [[ "$DESKTOP" == skipped && "$CHANGES" == success ]]; then exit 0; fi
+          exit 1

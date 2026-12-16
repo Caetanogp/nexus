@@ -95,6 +95,17 @@ impl Cmd<'_> {
     }
 }
 
+/// Whether this invocation is the standalone, read-only usage command.
+pub fn is_usage_command(argv: &[String]) -> bool {
+    is_usage(&parse_argv(argv))
+}
+
+fn is_usage(args: &Args) -> bool {
+    args.positionals
+        .first()
+        .is_some_and(|word| word == crate::usage::COMMAND)
+}
+
 pub fn run_cli(argv: &[String], ctx: &Context) -> i32 {
     // Hidden: the shell-completion helper `nexus completion <shell>` installs the glue that calls this.
     // It walks the local command catalog only — no config, no Gateway, no sign-in — so it runs first.
@@ -128,7 +139,11 @@ pub fn run_cli(argv: &[String], ctx: &Context) -> i32 {
         (Some(_), Some(at)) => argv[..at].iter().any(|arg| arg == "--json") || launcher_wants_json(&argv[at + 1..]),
         _ => args.has("json"),
     };
-    let saved = load_config(&ctx.config_path, &ctx.env_fn());
+    let saved = if is_usage(&args) {
+        Config::with_url(DEFAULT_URL)
+    } else {
+        load_config(&ctx.config_path, &ctx.env_fn())
+    };
     let mut config = saved.clone();
     config.ui_url = Some(ui_url(
         if saved.url.is_empty() { DEFAULT_URL } else { &saved.url },
@@ -288,6 +303,10 @@ fn dispatch(args: &Args, json: bool, style: &Style, ctx: &Context, saved: &Confi
     }
     let command = command.unwrap_or_default();
 
+    if command == crate::usage::COMMAND {
+        return crate::usage::command(&rest, args, json, ctx);
+    }
+
     // Update this CLI from the Gateway it talks to; needs no sign-in.
     if command == "update" {
         let core_url = if config.url.is_empty() {
@@ -326,6 +345,14 @@ fn dispatch(args: &Args, json: bool, style: &Style, ctx: &Context, saved: &Confi
             return crate::sessions::start_cloud(words, ctx, config, args, json, style);
         }
         return crate::sessions::sessions_command(words, ctx, args, json, style);
+    }
+
+    // The Nexus app's actions (`nexus app find|do`), through the same outside access: no sign-in. Not `nexus apps`,
+    // which lists the organization's Vercel apps.
+    if command == "app" {
+        let help = ["help".to_string()];
+        let words = if args.has("help") { &help[..] } else { &rest[..] };
+        return crate::app_actions::app_command(words, ctx, json, style);
     }
 
     if command == "memory" {
@@ -657,6 +684,18 @@ fn dispatch(args: &Args, json: bool, style: &Style, ctx: &Context, saved: &Confi
         }
         return Ok(0);
     }
+    // Bots: shown when the Gateway serves them, or NEXUS_BOTS forces them on (`bots::enabled`).
+    if command == "bots" && crate::bots::enabled(ctx, config) && (rest0 == Some("help") || args.has("help")) {
+        if json {
+            return Ok(print(
+                &json!({ "usage": "nexus bots <command>", "commands": crate::bots::bot_command_names() }),
+            ));
+        }
+        for line in crate::bots::bots_help(style) {
+            out(line);
+        }
+        return Ok(0);
+    }
     if command == "slack"
         && (rest0 == Some("help") || rest.get(1).map(String::as_str) == Some("help") || args.has("help"))
     {
@@ -786,6 +825,8 @@ fn dispatch(args: &Args, json: bool, style: &Style, ctx: &Context, saved: &Confi
         "jobs" => return jobs::jobs_command(&rest, &cmd),
         // Routines (W4.1): your routines, such as a morning brief, on a schedule.
         "routines" => return routines::routines_command(&rest, &cmd),
+        // Bots: agents that stick around, Nexus first; shown when the Gateway serves them (`bots::enabled`).
+        "bots" if crate::bots::enabled(ctx, config) => return crate::bots::bots_command(&rest, &cmd),
         // Nexus Apps: a folder deployed to Vercel on Nexus's team; off unless the Gateway turns it on.
         "apps" => return apps::apps_command(&rest, &cmd),
         // Notifications: your inbox, as Nexus UI's notifications page shows it.
@@ -804,6 +845,10 @@ fn dispatch(args: &Args, json: bool, style: &Style, ctx: &Context, saved: &Confi
         "design-system" | "design-systems" => return design_systems::design_system_command(&rest, &cmd),
         // Skills: a person's own SKILL.md files, in versions that never change.
         "skills" | "skill" => return skills::skills_command(&rest, &cmd),
+        // Publish: skills and rules from any folder to the catalog, as a setup, without the desktop app.
+        "publish" => return crate::publish::publish_command(&rest, &cmd),
+        // Instructions: yours and a project's, which Nexus gives every agent session it starts for you.
+        "instructions" => return crate::instructions::instructions_command(&rest, &cmd),
         // Your organizations (Rust gateway): Personal first, then your companies; switch with a new token. And the
         // organization's settings: chat retention, subscription mode, sharing artifacts outside it.
         "org" | "orgs" => return org::org_command(&rest, &cmd),
@@ -1522,7 +1567,7 @@ fn auth_help(style: &Style) -> Vec<String> {
 
 /// Commands with a help screen of their own, for `--help` alone or with one argument; `tests/help.rs` runs `--help` on
 /// every command.
-const OWN_HELP: [&str; 31] = [
+const OWN_HELP: [&str; 32] = [
     "auth",
     "team",
     "teams",
@@ -1552,6 +1597,7 @@ const OWN_HELP: [&str; 31] = [
     "memory",
     "sessions",
     "session",
+    "app",
     "completion",
     "update",
 ];

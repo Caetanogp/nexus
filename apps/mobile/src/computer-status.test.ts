@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { computerIssue, computerState, issueText, issueWords, linkStateText, linkStateWords, onlineText, removals, REMOVE_AND_REVOKE, REMOVE_FROM_LIST, removeFromListText, STATE_DETAIL, STATE_WORDS } from "./computer-status";
+import { computerIssue, computerState, issueText, issueWords, linkStateText, linkStateWords, onlineText, removals, REMOVE_AND_REVOKE, REMOVE_FROM_LIST, removeFromListText, shortComputerName, STATE_DETAIL, STATE_WORDS } from "./computer-status";
 
 describe("what the phone says about each computer", () => {
   it("names a verified computer's state: online, offline, or Remote control off", () => {
@@ -61,5 +61,13 @@ describe("what the phone says about a computer's device link", () => {
     expect(linkStateText({ kind: "error", reason: "taken_over" }, "Studio")).toMatch(/^Another Nexus took over this computer/);
     expect(linkStateText({ kind: "error", reason: "remote_control_off" }, "Studio")).toBe("Turn on Remote control on Studio.");
     expect(linkStateText({ kind: "offline" }, "Studio")).toBe("Studio is offline. Open Nexus on it to use it from here.");
+  });
+});
+
+describe("a computer's name in a chip", () => {
+  it("drops a Mac's .local and keeps every other name as it is", () => {
+    expect(shortComputerName("Eduardos-MacBook-Pro-2.local")).toBe("Eduardos-MacBook-Pro-2");
+    expect(shortComputerName("Studio")).toBe("Studio");
+    expect(shortComputerName(".local")).toBe(".local");
   });
 });

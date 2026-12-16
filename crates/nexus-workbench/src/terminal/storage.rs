@@ -37,8 +37,17 @@ impl Store {
         // A receipt and its first event commit together, before a process can start.
         let body = serde_json::to_string(&info.for_storage()).map_err(sql)?;
         let tx = self.db.unchecked_transaction().map_err(sql)?;
-        tx.execute("insert into terminal_commands (id, scope, identity, thread_id, request_id, digest, body) values (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-            params![info.id, scope, identity, thread, key, digest, body]).map_err(sql)?;
+        // Session deletion removes receipts. A stale request can only record a receipt while its session exists.
+        let inserted = tx
+            .execute(
+                "insert into terminal_commands (id, scope, identity, thread_id, request_id, digest, body)
+             select ?1, ?2, ?3, ?4, ?5, ?6, ?7 where exists (select 1 from threads where id = ?4)",
+                params![info.id, scope, identity, thread, key, digest, body],
+            )
+            .map_err(sql)?;
+        if inserted == 0 {
+            return Err("terminal_not_found: This session is no longer available.".into());
+        }
         tx.execute(
             "insert into terminal_command_events (command_id, seq, at, kind, body) values (?1, 1, ?2, 'recorded', ?3)",
             params![info.id, crate::now_ms(), body],
@@ -117,17 +126,41 @@ impl Store {
         Ok(rows)
     }
 
-    pub(crate) fn terminal_recover(&self) -> Result<()> {
-        let bodies = self
+    /// At startup: commands that ran when Nexus closed end. A watched one ends `interrupted`, and is returned, so its
+    /// session hears that it ended with Nexus (`terminal::watch::restart`).
+    pub(crate) fn terminal_recover(&self) -> Result<Vec<crate::terminal::watch::restart::Restarted>> {
+        let rows = self
             .db
-            .prepare("select body from terminal_commands")
+            .prepare("select scope, thread_id, body from terminal_commands")
             .map_err(sql)?
-            .query_map([], |row| row.get::<_, String>(0))
+            .query_map([], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                ))
+            })
             .map_err(sql)?
             .collect::<std::result::Result<Vec<_>, _>>()
             .map_err(sql)?;
-        for body in bodies {
+        let mut restarted = Vec::new();
+        for (scope, thread, body) in rows {
             let mut info: Info = serde_json::from_str(&body).map_err(sql)?;
+            let running = matches!(
+                info.status.as_str(),
+                "running" | "starting" | "stopping" | "providerPending"
+            );
+            if info.watched && !info.interactive && (running || info.nexus_closed) {
+                info.status = "interrupted".into();
+                info.nexus_closed = false;
+                info.ended_at.get_or_insert_with(crate::now_ms);
+                info.owner = "user".into();
+                info.lease += 1;
+                info.result_shared = false;
+                self.terminal_save(&info, "recovered")?;
+                restarted.push(crate::terminal::watch::restart::Restarted { scope, thread, info });
+                continue;
+            }
             match info.status.as_str() {
                 "running" | "starting" | "stopping" | "providerPending" => info.status = "unknown".into(),
                 "awaitingUser" => info.status = "cancelled".into(),
@@ -138,6 +171,6 @@ impl Store {
             info.result_shared = false;
             self.terminal_save(&info, "recovered")?;
         }
-        Ok(())
+        Ok(restarted)
     }
 }

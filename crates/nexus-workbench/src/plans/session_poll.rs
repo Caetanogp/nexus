@@ -1,11 +1,9 @@
 //! Drive optional plan polling alongside the agent's output.
 
-use std::sync::Arc;
-
 use crate::driver::Out;
 use crate::event::SessionAgent;
 use crate::process::Spawn;
-use crate::{Host, Live};
+use crate::{Host, Live, Workbench};
 
 pub(crate) struct SessionPoll {
     #[cfg(feature = "grok")]
@@ -42,14 +40,14 @@ impl SessionPoll {
     }
 
     /// Remove billing replies from the turn stream. Return whether the line was turn activity.
-    pub(crate) fn consume(&self, host: &Arc<dyn Host>, outs: &mut Vec<Out>) -> bool {
+    pub(crate) fn consume(&self, workbench: &Workbench, outs: &mut Vec<Out>) -> bool {
         #[cfg(feature = "grok")]
         {
             let activity = !matches!(outs.as_slice(), [Out::PlanReply(_)]);
             outs.retain_mut(|out| {
                 if let Out::PlanReply(reply) = out {
                     if let (Some(grok), Some(reply)) = (&self.grok, reply.take()) {
-                        grok.answered(host, reply);
+                        grok.answered(workbench, reply);
                     }
                     false
                 } else {
@@ -60,7 +58,7 @@ impl SessionPoll {
         }
         #[cfg(not(feature = "grok"))]
         {
-            let _ = (host, outs);
+            let _ = (workbench, outs);
             true
         }
     }

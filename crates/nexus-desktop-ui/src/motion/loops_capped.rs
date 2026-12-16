@@ -1,4 +1,4 @@
-//! Guard for AGENTS.md render rule "never an uncapped `repeat()`": a looping animation without
+//! Guard for the code guide's render rule "never an uncapped `repeat()`": a looping animation without
 //! `with_max_fps` asks for a frame on every display refresh (60 to 120 a second) for as long as it is shown.
 
 use std::path::Path;

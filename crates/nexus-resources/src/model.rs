@@ -3,7 +3,7 @@
 use serde::{Deserialize, Serialize};
 
 /// What a process is to Nexus.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Role {
     /// The desktop app's own process: GPUI, its views and its threads.
@@ -21,6 +21,7 @@ pub enum Role {
     /// Any other tool that an agent or a terminal runs: a shell, git, node, an MCP server.
     Tool,
     /// Everything else on the computer.
+    #[default]
     Other,
 }
 
@@ -99,6 +100,27 @@ pub struct ProcUsage {
     pub name: String,
     pub cpu: f32,
     pub rss_mb: u32,
+}
+
+/// One process in full, with its parent and rates: what the Resources page splits a session by
+/// ([`crate::breakdown`]). Not written to the log: a snapshot keeps only the [`ProcUsage`] top list.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ProcSample {
+    pub pid: u32,
+    pub ppid: u32,
+    pub role: Role,
+    pub session: Option<String>,
+    /// A short name ([`ProcUsage::name`]).
+    pub name: String,
+    /// The arguments after the program, as far as the sampler keeps them.
+    pub args: Vec<String>,
+    /// Percent of one CPU core.
+    pub cpu: f32,
+    pub rss_mb: u32,
+    pub read_mb_s: f32,
+    pub write_mb_s: f32,
+    /// How long it has run, in seconds.
+    pub age_s: u64,
 }
 
 /// The system as a whole.

@@ -105,7 +105,8 @@ pub fn classify(result: Result<Value>, interval: f64, deadline_passed: bool) -> 
     match result {
         Ok(granted) => Poll::Granted(granted),
         Err(Error::Core(error)) if error.status == 429 && !deadline_passed => {
-            Poll::SlowDown(error.interval.unwrap_or(interval + 5.0))
+            // Its `Retry-After` slows the polls further, never less than five seconds more.
+            Poll::SlowDown(error.interval.unwrap_or(0.0).max(interval + 5.0))
         }
         Err(Error::Core(error)) if matches!(error.status, 502..=504) && !deadline_passed => Poll::Pending,
         Err(Error::Core(error)) if error.status == 400 => match error.code.as_deref() {
@@ -289,6 +290,10 @@ mod tests {
         let html = |status| Err(crate::error::failed_answer(status, "<html>bad gateway</html>").into());
         assert_eq!(classify(html(502), 5.0, false), Poll::Pending);
         assert_eq!(classify(html(429), 5.0, false), Poll::SlowDown(10.0));
+        // A 429's `Retry-After` (kept as `interval`) slows the polls further, never below the usual step.
+        let after = |seconds| Err(crate::error::failed_answer_after(429, "{}", Some(seconds)).into());
+        assert_eq!(classify(after("30"), 5.0, false), Poll::SlowDown(30.0));
+        assert_eq!(classify(after("1"), 5.0, false), Poll::SlowDown(10.0));
         assert!(matches!(classify(html(502), 5.0, true), Poll::Failed(_)));
         assert!(matches!(classify(html(500), 5.0, false), Poll::Failed(_)));
         let granted = json!({ "access_token": "nxc_1", "tenant": { "slug": "", "id": "t_1" }, "role": "owner" });

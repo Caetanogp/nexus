@@ -1,0 +1,117 @@
+# Nexus Desktop's Code sessions: the session store, the runs on this computer, SSH servers and cloud machines,
+# the agents' socket, the background service and pull request watch (`apps/desktop/ARCHITECTURE.md`, step 8).
+# Every dependency at the app's versions.
+[package]
+name = "nexus-desktop-sessions"
+description = "Nexus Desktop's Code sessions: local runs, SSH servers, cloud machines and the background service."
+version = "0.1.0"
+edition = "2024"
+rust-version.workspace = true
+publish = false
+license = "MIT"
+
+[features]
+default = ["grok"]
+grok = ["nexus-workbench/grok", "nexus-desktop-agents/grok", "nexus-desktop-setup/grok", "nexus-desktop-models/grok"]
+test-support = []
+
+[dependencies]
+nexus-credentials.workspace = true
+# `mcp`: the built-in Nexus MCP server Code sessions get (`crates/nexus-desktop-services/src/mcp.rs`).
+nexus-client = { path = "../nexus-client", features = ["mcp"] }
+# The Code sessions' store and events.
+nexus-agent-memory = { path = "../nexus-agent-memory" }
+nexus-workbench = { path = "../nexus-workbench", features = ["opencode"] }
+# The Nexus app's settings.json (read and written), its managed policy and keychain entries, the app's version and
+# crash capture (`crates/nexus-desktop-services/src/crash.rs`) and the notification rules (`src/notify.rs`).
+nexus-desktop-core = { path = "../nexus-desktop-core" }
+# Widgets, tokens, appearance and view helpers, with no app state (`crate::ui`).
+nexus-desktop-ui = { path = "../nexus-desktop-ui" }
+nexus-desktop-services = { path = "../nexus-desktop-services" }
+# State without a view (`src/models` before step 4 item 3).
+nexus-desktop-models = { path = "../nexus-desktop-models" }
+# Each session agent's own words and controls (`src/agents` before step 4 item 4).
+nexus-desktop-agents = { path = "../nexus-desktop-agents" }
+# The keep-awake worker (`src/keep_awake` before step 4).
+nexus-desktop-keep-awake = { path = "../nexus-desktop-keep-awake" }
+# Setup lines: what blocks an action and its fix (`src/setup` before step 4).
+nexus-desktop-setup = { path = "../nexus-desktop-setup" }
+# Web views in CEF, and the web host process this binary also runs (`crates/nexus-desktop-web`).
+nexus-desktop-web = { path = "../nexus-desktop-web" }
+nexus-desktop-gateway = { path = "../nexus-desktop-gateway" }
+# The MCP list's checks and the values a save keeps (`mcp::check`, `mcp::merge`).
+nexus-desktop-mcp = { path = "../nexus-desktop-mcp" }
+# The session browser's rules (`src/side/browser/`, `src/web/handlers.rs`): the addresses it opens, the popup rule and
+# the tab limit.
+nexus-browser = { path = "../nexus-browser" }
+# The pull request watch (`src/pr_watch.rs`).
+nexus-pull-requests = { path = "../nexus-pull-requests" }
+# Updates (`crates/nexus-desktop-services/src/updates.rs`): the coordinator, feed format, signature check and host download, on the app's own
+# feed. `net` adds the HTTP side.
+nexus-desktop-updates = { path = "../nexus-desktop-updates", features = ["net"] }
+# The background service's relay (`src/service.rs`, `engine`), and servers (`src/machines.rs`): install,
+# reach and update the Nexus host over SSH, its sign-in, reconnect, catch-up and the version check.
+nexus-remote = { path = "../nexus-remote" }
+# Cloud machines (`src/cloud.rs`): their list, create, wake, sleep and delete through Gateway, the relay to each one's
+# host, its setup and the Claude and GitHub sign-ins (`nexus_cloud::desktop`).
+nexus-cloud = { path = "../nexus-cloud" }
+# GPUI through GPUI Kit (Longbridge's `gpui-kit`, the maintained component library): one dependency for GPUI itself
+# (the `gpui-pre-*` snapshots of Zed's crates, pinned by gpui-kit), its platform layer, the components (text input,
+# Markdown view) and their icons. Exact pin: any snapshot may change GPUI's API.
+gpui-kit = { version = "=0.9.0", features = ["tree-sitter-languages"] }
+# The same versions as nexus-client's workspace pins, so nexus-client builds the same here.
+serde_json = { version = "=1.0.157", features = ["preserve_order"] }
+regex = "=1.13.1"
+# The web host process's protocol (`src/web/protocol.rs`), typed on both sides.
+serde = { version = "1", features = ["derive"] }
+# `process`, `io-util` and `macros`: Nexus runs the agent's sign-in and reads it (`pages/subscriptions/login.rs`).
+tokio = { version = "=1.53.3", features = ["rt-multi-thread", "sync", "time", "process", "io-util", "macros"] }
+futures = "=0.3.34"
+# Schedules' times in this computer's time zone (`src/pages/schedules.rs`), as nexus-workbench reads them.
+chrono = { version = "=0.4.45", default-features = false, features = ["clock", "std"] }
+tokio-tungstenite = { version = "0.28", default-features = false, features = ["connect", "rustls-tls-native-roots"] }
+# The viewer's Download saves in the Downloads folder (`attachments::downloads_dir`). The version the lockfile already has.
+dirs = "=6.0.0"
+# A page's frame as a GPUI image: GPUI's own versions. The codecs prepare attached images as the Nexus app's composer
+# does (`crates/nexus-desktop-services/src/attachments.rs`): read, drawn smaller, written again. PNG also draws the tray icon (`src/tray.rs`).
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
+# Attachments (`crates/nexus-desktop-services/src/attachments.rs`): their bytes in base64, a large file's SHA-256 and its upload id, as
+# nexus-workbench takes them. nexus-workbench's pins.
+base64 = "=0.22.1"
+uuid = { version = "=1.28.0", features = ["v4"] }
+# GPUI's HTTP client (`crates/nexus-desktop-services/src/http.rs`), for remote images: the same pin as nexus-client's, whose TLS setup it uses.
+reqwest = { version = "=0.13.5", default-features = false, features = ["rustls-no-provider"] }
+# The app's log lines (`crates/nexus-desktop-services/src/logging.rs`): the facade GPUI and most crates under it already log through, at the
+# lockfile's version. The small logger is the app's own, so no new crate comes with it.
+log = { version = "=0.4.35", features = ["std"] }
+# Prompt links (`services/links.rs`): `nexus://new?…` and repository URLs.
+url = "=2.5.9"
+
+# Temporary directories for updates and local editor tools.
+tempfile = "=3.27.0"
+
+# The cloud machines' tests (`src/cloud/tests.rs`): the cloud provider's API and Gateway's `/v1/cloud/machines` in memory.
+[dev-dependencies]
+# The ui crate without reads of this machine's settings, as in its own tests (`frost.rs`).
+nexus-desktop-ui = { path = "../nexus-desktop-ui", features = ["test-support"] }
+# Stand-in folders, settings and OS calls in the app's tests, as in the crate's own (`paths.rs`).
+nexus-desktop-services = { path = "../nexus-desktop-services", features = ["test-support"] }
+# The models' test-only reads, for the app's tests.
+nexus-desktop-models = { path = "../nexus-desktop-models", features = ["test-support"] }
+# `agents::grok_for_test`, for the app's tests.
+nexus-desktop-agents = { path = "../nexus-desktop-agents", features = ["test-support"] }
+# `setup::Fixer::inert`, for the app's page tests.
+nexus-desktop-setup = { path = "../nexus-desktop-setup", features = ["test-support"] }
+# The web views' stand-in pages, for the app's tests.
+nexus-desktop-web = { path = "../nexus-desktop-web", features = ["test-support"] }
+nexus-desktop-gateway = { path = "../nexus-desktop-gateway", features = ["test-support"] }
+# GPUI's test platform (`TestAppContext`): a window with no display, for the tests that click.
+gpui-pre = { version = "=0.3.11", features = ["test-support"] }
+nexus-cloud = { path = "../nexus-cloud", features = ["fake"] }
+
+# The web host process points its stdout at stderr and keeps a private copy for the protocol (`src/web/host.rs`).
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+# "Keep agents running when Nexus quits": this binary is the background service too (`nexus-desktop-gpui service`,
+# `src/service.rs`). macOS and Linux only.
+nexus-host = { path = "../nexus-host" }

@@ -4,6 +4,8 @@ use std::time::Duration;
 
 pub mod agent_link;
 pub mod agent_session;
+pub mod agent_tools;
+pub mod desktop_sign_in;
 pub mod github_setup;
 pub mod host_socket;
 pub mod loopback_grant;
@@ -21,6 +23,7 @@ pub enum Provider {
 pub enum Kind {
     MachineKey,
     AgentSession,
+    AgentTools,
     GithubSetup,
     PersonGithub,
     PlanSignIn(Provider),
@@ -28,12 +31,14 @@ pub enum Kind {
     AgentLink,
     MachineSshKey,
     LoopbackGrant,
+    DesktopSignIn,
 }
 
 impl Kind {
-    pub const ALL: [Self; 9] = [
+    pub const ALL: [Self; 11] = [
         Self::MachineKey,
         Self::AgentSession,
+        Self::AgentTools,
         Self::GithubSetup,
         Self::PersonGithub,
         Self::PlanSignIn(Provider::Anthropic),
@@ -41,6 +46,7 @@ impl Kind {
         Self::AgentLink,
         Self::MachineSshKey,
         Self::LoopbackGrant,
+        Self::DesktopSignIn,
     ];
 
     pub fn parse(value: &str) -> Option<Self> {
@@ -51,6 +57,7 @@ impl Kind {
         match self {
             Self::MachineKey => "machine-key",
             Self::AgentSession => "agent-session",
+            Self::AgentTools => "agent-tools",
             Self::GithubSetup => "github-setup",
             Self::PersonGithub => "person-github",
             Self::PlanSignIn(Provider::Anthropic) => "plan-sign-in-anthropic",
@@ -58,6 +65,7 @@ impl Kind {
             Self::AgentLink => "agent-link",
             Self::MachineSshKey => "machine-ssh-key",
             Self::LoopbackGrant => "loopback-grant",
+            Self::DesktopSignIn => "desktop-sign-in",
         }
     }
 
@@ -65,6 +73,7 @@ impl Kind {
         match self {
             Self::MachineKey => &machine_key::MachineKey,
             Self::AgentSession => &agent_session::AgentSession,
+            Self::AgentTools => &agent_tools::AgentTools,
             Self::GithubSetup => &github_setup::GithubSetup,
             Self::PersonGithub => &person_github::PersonGithub,
             Self::PlanSignIn(Provider::Anthropic) => &plan_sign_in::Anthropic,
@@ -72,6 +81,7 @@ impl Kind {
             Self::AgentLink => &agent_link::AgentLink,
             Self::MachineSshKey => &machine_ssh_key::MachineSshKey,
             Self::LoopbackGrant => &loopback_grant::LoopbackGrant,
+            Self::DesktopSignIn => &desktop_sign_in::DesktopSignIn,
         }
     }
 
@@ -111,7 +121,8 @@ pub enum LaunchToken {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ModelToken {
     Launch(LaunchToken),
-    /// Codex uses the machine key as a fallback. Nexus's own cloud agent always uses it.
+    /// Codex uses the machine key as a fallback. Nexus's own cloud agent uses it when Gateway mints no tools token
+    /// ([`agent_tools`]).
     MachineFallbackOrNexus,
 }
 

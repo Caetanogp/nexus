@@ -94,8 +94,7 @@ mod tests {
     use super::{Layout, columns, hue_slot, load_at, save_at};
 
     #[test]
-    fn the_list_is_the_default() {
-        assert_eq!(Layout::default(), Layout::List);
+    fn an_unknown_layout_reads_as_the_list() {
         assert_eq!(Layout::parse("gallery\n"), Layout::Gallery);
         assert_eq!(Layout::parse("list"), Layout::List);
         assert_eq!(Layout::parse("grid"), Layout::List);

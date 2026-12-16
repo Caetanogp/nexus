@@ -1,0 +1,381 @@
+//! Read the stored answer behind a parent's automatic result preview.
+
+use std::collections::HashSet;
+
+use super::prompt_queue::PromptQueue;
+use super::{
+    CUT_MARK, End, FILES_TAG, OrchCode, OrchError, ResultStatus, Way, Workbench, cut_preview, escape, frame_attribute,
+    read_in_with_active, refuse,
+};
+use crate::TurnPhase;
+use crate::event::{StoredEvent, WbEvent};
+use crate::linked::Halt;
+use crate::orchestra::{ResultPageAccess, tools::READ_SESSION_RESULT};
+use crate::store::ThreadRecord;
+
+/// Raw UTF-8 bytes per page. Even JSON control escapes fit under the tool output cap.
+pub const MAX_RESULT_PAGE_BYTES: usize = 4 * 1024;
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct SessionResultPage {
+    pub text: String,
+    /// Byte offset for the next page. None at the end of the stored answer.
+    pub next_offset: Option<usize>,
+}
+
+fn retrieval_marker(access: ResultPageAccess) -> String {
+    let instruction = match access {
+        ResultPageAccess::Unavailable => return CUT_MARK.to_owned(),
+        ResultPageAccess::Granted => format!("use {READ_SESSION_RESULT}"),
+        ResultPageAccess::AwaitingLaunch => format!("If {READ_SESSION_RESULT} is available, use it"),
+    };
+    format!("\n[Cut here: {instruction} with this result's session as session_id and seq as turn_end_seq.]")
+}
+
+impl Workbench {
+    pub(super) fn result_preview(
+        &self,
+        child: &ThreadRecord,
+        parent_id: Option<&str>,
+        end: &End,
+        status: ResultStatus,
+        text: String,
+    ) -> crate::Result<String> {
+        let Some(generic) = cut_preview(&text, CUT_MARK) else {
+            return Ok(text);
+        };
+        let Some(parent_id) = parent_id else {
+            return Ok(generic);
+        };
+        let Some(parent) = self.reader().thread(parent_id)? else {
+            return Ok(generic);
+        };
+        if child.scope != parent.scope
+            || !self.in_scope(&parent.scope)
+            || parent.summary.archived
+            || Halt::of(&parent).is_some()
+            || status != ResultStatus::of(end.status)
+        {
+            return Ok(generic);
+        }
+        let access = self.result_page_access(&parent.summary);
+        // A diagnostic or composed preview cannot identify a page of the original turn.
+        if matches!(access, ResultPageAccess::Unavailable)
+            || self.readable_answer(child, parent_id, end)?.as_deref() != Some(text.as_str())
+        {
+            return Ok(generic);
+        }
+        Ok(cut_preview(&text, &retrieval_marker(access)).unwrap_or(generic))
+    }
+
+    fn readable_answer(&self, child: &ThreadRecord, parent_id: &str, end: &End) -> crate::Result<Option<String>> {
+        if end.error.is_some() {
+            return Ok(None);
+        }
+        let Some(start) = self.parent_answer_start(child, parent_id, end)? else {
+            return Ok(None);
+        };
+        self.reader().last_text(&child.summary.id, start, end.seq)
+    }
+
+    /// Reads a page of the final answer at the original positive turn-end sequence.
+    ///
+    /// Start at byte offset zero and reuse the returned offset with the same child and sequence.
+    /// This works for local children. The parent must already have the preview in a wait answer or a delivered message.
+    /// A held continuation can expose its own final text once that text has a preview.
+    /// Reports and previews of synthetic diagnostics have no readable answer.
+    /// Unconfirmed person input blocks access to its turn and continuations.
+    /// It does not confirm delivery or affect a session's execution.
+    pub fn read_session_result(
+        &self,
+        parent_id: &str,
+        child_id: &str,
+        turn_end_seq: i64,
+        offset: usize,
+    ) -> Result<SessionResultPage, OrchError> {
+        let Some(parent) = self
+            .reader()
+            .thread(parent_id)?
+            .filter(|parent| self.in_scope(&parent.scope))
+        else {
+            return refuse(
+                OrchCode::OrgMismatch,
+                "That session is not in the organization Nexus is signed in to.",
+            );
+        };
+        if parent.summary.archived || !parent.summary.orchestration {
+            return refuse(OrchCode::Off, "Orchestration is unavailable in this session.");
+        }
+        if let Some(halt) = Halt::of(&parent) {
+            return refuse(OrchCode::Halted, crate::linked::halts::refusal(halt));
+        }
+        let child = self.direct_child(parent_id, child_id)?;
+        if child.scope != parent.scope {
+            return refuse(
+                OrchCode::NotYourSession,
+                "That session is not a child in this organization.",
+            );
+        }
+        let unavailable = || OrchError::new(OrchCode::BadInput, "No readable truncated result for that turn.");
+        if turn_end_seq <= 0 {
+            return Err(unavailable());
+        }
+
+        let reader = self.reader();
+        let end = self
+            .turn_end_through(child_id, turn_end_seq)?
+            .filter(|end| end.seq == turn_end_seq)
+            .ok_or_else(unavailable)?;
+        let text = self.readable_answer(&child, parent_id, &end)?.ok_or_else(unavailable)?;
+        if super::fits_result_message(&text) {
+            return Err(unavailable());
+        }
+        // Old previews and previews made before a grant are both valid delivery proofs.
+        let previews: Vec<_> = [
+            ResultPageAccess::Unavailable,
+            ResultPageAccess::Granted,
+            ResultPageAccess::AwaitingLaunch,
+        ]
+        .into_iter()
+        .filter_map(|access| cut_preview(&text, &retrieval_marker(access)))
+        .collect();
+        let status = ResultStatus::of(end.status);
+        let (answered_run, carrier) = {
+            let links = self.links();
+            let answered_run = links
+                .slots
+                .get(parent_id)
+                .filter(|slot| {
+                    !slot.open
+                        && slot.results.iter().any(|result| {
+                            result.session_id == child_id
+                                && result.seq == end.seq
+                                && result.status == status
+                                && previews.contains(&result.last_message)
+                        })
+                })
+                .map(|slot| slot.run.clone());
+            let carrier = links
+                .carried
+                .get(&(child_id.to_owned(), 0))
+                .and_then(|carried| match carried.way {
+                    Way::Message(row) if row > 0 && carried.parent == parent_id && carried.seq == end.seq => Some(row),
+                    _ => None,
+                });
+            (answered_run, carrier)
+        };
+        let live = self.live(parent_id);
+        let in_answered_wait = answered_run.is_some_and(|answered_run| {
+            live.as_ref()
+                .is_some_and(|live| std::ptr::eq(answered_run.as_ptr(), live.as_ref()))
+        });
+        if !in_answered_wait {
+            let active = carrier.filter(|row| {
+                live.as_ref().is_some_and(|live| {
+                    live.state()
+                        .turns
+                        .front()
+                        .is_some_and(|turn| turn.phase == TurnPhase::Active && turn.seq == Some(*row))
+                })
+            });
+            let events = reader.events_after(parent_id, 0)?;
+            let spans = crate::reverted_spans(&events);
+            let kept: Vec<_> = events.iter().filter(|row| !undone(row, &spans)).collect();
+            let session = escape(child_id);
+            let previews: Vec<_> = previews.iter().map(|preview| escape(preview)).collect();
+            if !read_in_with_active(&kept, active).into_iter().any(|(at, batch)| {
+                at >= child.summary.created_at && has_preview(batch, &session, end.seq, status, &previews)
+            }) {
+                return Err(unavailable());
+            }
+        }
+
+        if offset > text.len() {
+            return refuse(OrchCode::BadInput, "The byte offset is past the end of the answer.");
+        }
+        if !text.is_char_boundary(offset) {
+            return refuse(
+                OrchCode::BadInput,
+                "Use a byte offset on a UTF-8 character boundary in the answer.",
+            );
+        }
+        let end = text.floor_char_boundary(offset.saturating_add(MAX_RESULT_PAGE_BYTES).min(text.len()));
+        Ok(SessionResultPage {
+            text: text[offset..end].to_owned(),
+            next_offset: (end < text.len()).then_some(end),
+        })
+    }
+
+    /// A frame proves delivery, but first results and subscriptions can include a person's turn.
+    fn parent_answer_start(&self, record: &ThreadRecord, parent: &str, end: &End) -> crate::Result<Option<i64>> {
+        let id = &record.summary.id;
+        let reader = self.reader();
+        let events = reader.events_after(id, 0)?;
+        let spans = crate::reverted_spans(&events);
+        let Some(start) = events
+            .iter()
+            .rev()
+            .find(|row| row.seq < end.seq && matches!(row.event, WbEvent::TurnStart { .. }))
+        else {
+            return Ok(None);
+        };
+        if start.seq <= end.after
+            || !matches!(&start.event, WbEvent::TurnStart { turn_id } if *turn_id == end.turn_id)
+            || spans
+                .iter()
+                .any(|(after, until)| *after < end.seq && *until > start.seq && *after + 1 < *until)
+        {
+            return Ok(None);
+        }
+
+        let kept: Vec<_> = events.iter().filter(|row| !undone(row, &spans)).collect();
+        let (through, later) = kept.split_at(kept.partition_point(|row| row.seq <= end.seq));
+        let mut queue = PromptQueue::new(&kept);
+        let run_starts = new_run_starts(&kept);
+        let mut turn_open = false;
+        // A prompt can be queued during an earlier turn and read or steered into this one.
+        // Require positive parent provenance after the last person input, even for a held continuation.
+        let mut person_prompts = HashSet::new();
+        let mut pending_person = HashSet::new();
+        let mut queued_person = HashSet::new();
+        let mut person_after = 0;
+        let mut cut = 0;
+        let mut last_end = 0;
+        for row in through {
+            if run_starts.contains(&row.seq) || matches!(row.event, WbEvent::Session { .. }) {
+                queue.discard_previous_run(|seq| {
+                    pending_person.remove(&seq);
+                });
+            }
+            if let Some(seq) = queue.advance(row).filter(|seq| person_prompts.contains(seq)) {
+                // An autonomous turn can open while an edited prompt stays queued.
+                if !queued_person.contains(&seq) && !queue.was_steered(seq) {
+                    pending_person.remove(&seq);
+                }
+                person_after = row.seq;
+            }
+            match row.event {
+                WbEvent::User { from: None, .. } => {
+                    if turn_open || !pending_person.is_empty() || queue.is_parked(row.seq) {
+                        queued_person.insert(row.seq);
+                    }
+                    person_prompts.insert(row.seq);
+                    pending_person.insert(row.seq);
+                }
+                WbEvent::QueueNoticeHold { seq, held: false } => {
+                    queued_person.remove(&seq);
+                }
+                WbEvent::QueueEdit { seq, .. } if person_prompts.contains(&seq) => {
+                    queued_person.insert(seq);
+                }
+                WbEvent::Read { seq } if person_prompts.contains(&seq) => {
+                    pending_person.remove(&seq);
+                    person_after = row.seq;
+                }
+                WbEvent::QueueSteer { seq } if person_prompts.contains(&seq) => person_after = row.seq,
+                WbEvent::QueueCancel { seq } => {
+                    pending_person.remove(&seq);
+                }
+                WbEvent::Rewind { .. } | WbEvent::Revert { .. } => cut = row.seq,
+                WbEvent::TurnStart { .. } => turn_open = true,
+                WbEvent::TurnEnd { .. } => {
+                    if row.seq < end.seq && person_after > last_end {
+                        person_after = row.seq;
+                    }
+                    last_end = row.seq;
+                    turn_open = false;
+                }
+                _ => {}
+            }
+        }
+        if person_after <= end.after && !pending_person.is_empty() {
+            resolve_later_prompts(&mut queue, later, &run_starts, &mut pending_person);
+        }
+        Ok((pending_person.is_empty()
+            && person_after <= end.after
+            && cut < start.seq
+            && reader.has_parent_message(id, parent, cut.max(person_after), end.seq)?)
+        .then_some(start.seq))
+    }
+}
+
+/// The launch writes Session after the first TurnStart. Drop the old queue before matching that start.
+fn new_run_starts(kept: &[&StoredEvent]) -> HashSet<i64> {
+    let mut launching = false;
+    let mut starts = HashSet::new();
+    for row in kept.iter().rev() {
+        match row.event {
+            WbEvent::Session { .. } => launching = true,
+            WbEvent::TurnEnd { .. } | WbEvent::Rewind { .. } | WbEvent::Revert { .. } => launching = false,
+            WbEvent::TurnStart { .. } => {
+                if launching {
+                    starts.insert(row.seq);
+                }
+                launching = false;
+            }
+            _ => {}
+        }
+    }
+    starts
+}
+
+fn resolve_later_prompts(
+    queue: &mut PromptQueue,
+    later: &[&StoredEvent],
+    run_starts: &HashSet<i64>,
+    pending: &mut HashSet<i64>,
+) {
+    let mut later_turn = HashSet::new();
+    for row in later {
+        if pending.is_empty() || matches!(row.event, WbEvent::Rewind { .. } | WbEvent::Revert { .. }) {
+            break;
+        }
+        if run_starts.contains(&row.seq) || matches!(row.event, WbEvent::Session { .. }) {
+            queue.discard_previous_run(|seq| {
+                pending.remove(&seq);
+            });
+        }
+        if let Some(seq) = queue.advance(row).filter(|seq| pending.contains(seq)) {
+            later_turn.insert(seq);
+        }
+        match row.event {
+            WbEvent::QueueCancel { seq } if !queue.was_steered(seq) => {
+                pending.remove(&seq);
+            }
+            WbEvent::Read { seq } if pending.contains(&seq) => {
+                // Without a later start, the echo can belong to the answer being read.
+                if !later_turn.contains(&seq) || queue.was_steered(seq) {
+                    break;
+                }
+                pending.remove(&seq);
+            }
+            _ => {}
+        }
+    }
+}
+
+fn undone(row: &StoredEvent, spans: &[(i64, i64)]) -> bool {
+    spans.iter().any(|(after, end)| *after < row.seq && row.seq < *end)
+}
+
+fn has_preview(batch: &str, session: &str, seq: i64, status: ResultStatus, previews: &[String]) -> bool {
+    let files = format!("\n<{FILES_TAG}>");
+    batch
+        .split("<nexus-session-result")
+        .skip(1)
+        .filter(|frame| frame.starts_with(' '))
+        .any(|frame| {
+            let Some((tag, rest)) = frame.split_once('>') else {
+                return false;
+            };
+            let Some((body, _)) = rest.split_once("</nexus-session-result>") else {
+                return false;
+            };
+            let message = body.split_once(&files).map_or(body, |(message, _)| message);
+            frame_attribute(tag, "session") == Some(session)
+                && frame_attribute(tag, "seq").and_then(|seq| seq.parse().ok()) == Some(seq)
+                && frame_attribute(tag, "status") == Some(status.as_str())
+                && frame_attribute(tag, "report").is_none()
+                && previews.iter().any(|preview| preview == message)
+        })
+}

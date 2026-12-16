@@ -391,7 +391,7 @@ impl Workspace {
                                 self.cloud_machines
                                     .iter()
                                     .find(|machine| machine.id == id)
-                                    .map(|machine| machine.name.clone())
+                                    .map(|machine| machine.label(crate::machines::Room::Compact))
                             })
                             .unwrap_or_else(|| "Remote machine".into())
                     })

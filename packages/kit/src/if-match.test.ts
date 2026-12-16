@@ -5,8 +5,10 @@ import { Etags, needsIfMatch, readPathOf } from "./if-match";
 import type { NotificationSettingChange } from "./notifications";
 
 describe("needsIfMatch", () => {
-  it("names only the fifteen edits", () => {
+  it("names only the seventeen edits", () => {
     expect(needsIfMatch("PATCH", "/v1/chat/sessions/s1")).toBe(true);
+    expect(needsIfMatch("PUT", "/v1/agent-instructions")).toBe(true);
+    expect(needsIfMatch("PUT", "/v1/projects/prj_1/instructions")).toBe(true);
     expect(needsIfMatch("PUT", "/v1/policies/grants/robustness/review")).toBe(true);
     expect(needsIfMatch("PUT", "/v1/policies/grants/robustness")).toBe(false);
     expect(needsIfMatch("DELETE", "/v1/teams/web%2Fa")).toBe(true);

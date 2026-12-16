@@ -122,6 +122,7 @@ import type {
   GithubAppStatus,
   InvitationsRequest,
   InvitationsResponse,
+  OrgSeats,
   PendingInvitationList,
   ReceivedInvitationList,
   InvitationResent,
@@ -1049,6 +1050,8 @@ export function createCoreClient(options: CoreClientOptions) {
     deleteAccount: (options: { dryRun?: boolean; confirm?: "DELETE" } = {}) => call<AccountDeleted>("POST", "/v1/auth/account/delete", options),
     /** Invite people to the organization (owners and admins); Clerk emails them. `dryRun` sends nothing. */
     invite: (body: InvitationsRequest) => call<InvitationsResponse>("POST", "/v1/orgs/invitations", body),
+    /** The organization's seats: the limit, who holds one, the pending invitations, and whether the owner can buy more. */
+    orgSeats: () => call<OrgSeats>("GET", "/v1/orgs/seats"),
     /** Revoke a pending invitation by Clerk's id (owners and admins; the Rust gateway only). Audited. */
     revokeInvitation: (id: string) => call<{ revoked: boolean }>("DELETE", `/v1/orgs/invitations/${encodeURIComponent(id)}`),
     /** The pending invitations Core holds (`NEXUS_ORG_OWNER=core`; owners and admins). 409 `use_nexus_ui` while Clerk holds them. */

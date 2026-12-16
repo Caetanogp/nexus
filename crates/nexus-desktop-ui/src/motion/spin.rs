@@ -4,7 +4,7 @@
 //!
 //! The brand keeps the mark still at rest and turns it only while Nexus works; the welcome screen is the one exception
 //! the design asks for. The mark is its own small view, so its frames (30 a second) redraw only the mark, never the
-//! workspace (the render rules in `AGENTS.md`). Under less motion it stands still at its drawn angle and asks for no
+//! workspace (the code guide's render rules). Under less motion it stands still at its drawn angle and asks for no
 //! frames.
 //!
 //! A new arrival (a sign-out, a cold start signed out) spins it in again: the workspace bumps the shared [`Arrival`].

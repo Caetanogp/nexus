@@ -1,0 +1,164 @@
+//! Gateway's bot-mode session routes: the chat a person has with a bot, and the run cards it shows.
+//!
+//! A bot other than Nexus has exactly one session, like a direct message with a teammate; a person's Nexus has many.
+//! A message in a session wakes a run, and each run shows as a card ([`RunCard`]): the run, the message that woke it,
+//! and the sessions it started (its own, one per attempt, then its workers). Each path is named once here.
+
+use serde::Deserialize;
+use serde_json::{Value, json};
+
+use crate::bots::{BotRun, one};
+use crate::lenient::objects;
+use crate::url::segment;
+
+/// `GET`: one bot's sessions, newest first ([`BotSessionList`]). `POST`: open one. For a bot other than Nexus this
+/// answers its one session (200) or makes it (201); for Nexus it always makes a new one.
+pub fn sessions(bot_id: &str) -> String {
+    format!("{}/sessions", one(bot_id))
+}
+
+/// `GET`: one session with its run cards, newest first ([`BotSessionDetail`]).
+pub fn session(bot_id: &str, session_id: &str) -> String {
+    format!("{}/{}", sessions(bot_id), segment(session_id))
+}
+
+/// `POST` [`message_body`]: the @-mention. It queues a run and answers the run's card.
+pub fn messages(bot_id: &str, session_id: &str) -> String {
+    format!("{}/messages", session(bot_id, session_id))
+}
+
+/// The body of a message.
+pub fn message_body(text: &str) -> Value {
+    json!({ "text": text })
+}
+
+/// One bot-mode session.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct BotSession {
+    pub id: String,
+    pub bot_id: String,
+    pub title: Option<String>,
+}
+
+/// `GET /v1/bots/{id}/sessions`.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+pub struct BotSessionList {
+    #[serde(default, deserialize_with = "objects")]
+    pub sessions: Vec<BotSession>,
+}
+
+/// What a session on a card is to its run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CardRole {
+    /// The run's own session, one per attempt.
+    Run,
+    /// A worker session the run started.
+    Worker,
+    #[serde(other)]
+    Unknown,
+}
+
+/// One session a card links to.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct CardSession {
+    pub id: String,
+    pub role: CardRole,
+    #[serde(default)]
+    pub attempt: Option<u32>,
+}
+
+/// A run as a chat shows it.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RunCard {
+    #[serde(flatten)]
+    pub run: BotRun,
+    #[serde(default)]
+    pub message: Option<String>,
+    #[serde(default)]
+    pub bot_session_id: Option<String>,
+    #[serde(default, deserialize_with = "objects")]
+    pub sessions: Vec<CardSession>,
+}
+
+/// `GET /v1/bots/{id}/sessions/{sessionId}`.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+pub struct BotSessionDetail {
+    #[serde(default)]
+    pub session: BotSession,
+    #[serde(default, deserialize_with = "objects")]
+    pub runs: Vec<RunCard>,
+}
+
+/// Read one session (`POST /v1/bots/{id}/sessions` answers with it). None when it does not read.
+pub fn read_session(answer: &Value) -> Option<BotSession> {
+    crate::lenient::object::<BotSession>(answer).filter(|session| !session.id.is_empty())
+}
+
+/// Read `GET /v1/bots/{id}/sessions`: newest first. A session without an id is dropped.
+pub fn read_sessions(answer: &Value) -> Vec<BotSession> {
+    let mut sessions = crate::lenient::read::<BotSessionList>(answer).sessions;
+    sessions.retain(|session| !session.id.is_empty());
+    sessions
+}
+
+/// Read a card (`POST .../messages` answers with it). None when it does not read.
+pub fn read_card(answer: &Value) -> Option<RunCard> {
+    crate::lenient::object::<RunCard>(answer).filter(|card| !card.run.id.is_empty())
+}
+
+/// Read `GET /v1/bots/{id}/sessions/{sessionId}`.
+pub fn read_detail(answer: &Value) -> BotSessionDetail {
+    crate::lenient::read(answer)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::bots::BotRunStatus;
+
+    #[test]
+    fn each_path_is_under_its_bot() {
+        assert_eq!(sessions("bot_1"), "/v1/bots/bot_1/sessions");
+        assert_eq!(session("nexus", "bss_1"), "/v1/bots/nexus/sessions/bss_1");
+        assert_eq!(messages("bot_1", "bss_1"), "/v1/bots/bot_1/sessions/bss_1/messages");
+        assert_eq!(session("bot_1", "a/b"), "/v1/bots/bot_1/sessions/a%2Fb");
+    }
+
+    #[test]
+    fn a_card_reads_with_its_sessions_and_drops_what_it_cannot_read() {
+        let answer = json!({
+            "id": "brun_1", "botId": "bot_1", "status": "done", "queuedAt": "2026-12-10T12:00:00Z",
+            "outcomeLine": "fixed it", "message": "fix the build", "botSessionId": "bss_1",
+            "sessions": [
+                { "id": "cs_r", "role": "run", "attempt": 1 },
+                { "id": "cs_w", "role": "worker" },
+                { "id": "cs_x", "role": "later" },
+                "not an object"
+            ]
+        });
+        let card = read_card(&answer).expect("a card");
+        assert_eq!(card.run.status, BotRunStatus::Done);
+        assert_eq!(card.run.outcome_line.as_deref(), Some("fixed it"));
+        assert_eq!(card.message.as_deref(), Some("fix the build"));
+        assert_eq!(
+            card.sessions
+                .iter()
+                .map(|s| (s.id.as_str(), s.role))
+                .collect::<Vec<_>>(),
+            [
+                ("cs_r", CardRole::Run),
+                ("cs_w", CardRole::Worker),
+                ("cs_x", CardRole::Unknown)
+            ]
+        );
+        assert_eq!(read_card(&json!({ "status": "done" })), None);
+        assert_eq!(read_detail(&json!("nope")).runs, Vec::new());
+        assert_eq!(
+            read_session(&json!({ "id": "bss_1", "kind": "bot", "botId": "bot_1" })).map(|session| session.id),
+            Some("bss_1".into())
+        );
+    }
+}

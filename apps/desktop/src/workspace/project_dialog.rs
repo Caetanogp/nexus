@@ -210,7 +210,11 @@ impl Workspace {
         };
         let added: LocalBoxFuture<'static, Result<String, String>> = match machine {
             Some(machine) => {
-                let call = crate::machines::get().call(&machine, "wb_project_add", json!({ "path": target.path }));
+                let call = crate::machines::get().call(
+                    &machine,
+                    "wb_project_add",
+                    json!({ "path": target.path, "own": true }),
+                );
                 async move {
                     let project = call.await.map_err(|_| "The server's answer was lost.".to_string())??;
                     project["id"]

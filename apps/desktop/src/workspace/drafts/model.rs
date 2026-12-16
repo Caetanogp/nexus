@@ -2,31 +2,11 @@
 use super::storage::{Change, DiskStore};
 use crate::attachments::Attachment;
 use crate::i18n::tr;
-use nexus_workbench::composer_drafts::{ComposerDraft, Drafts};
+pub(in crate::workspace) use nexus_desktop_composer::parked_draft::ParkedDraft;
+use nexus_workbench::composer_drafts::Drafts;
 use std::collections::HashMap;
 use std::sync::Arc;
 
-#[derive(Clone, Default)]
-pub(in crate::workspace) struct ParkedDraft {
-    pub text: String,
-    pub images: Vec<Attachment>,
-    pub files: Vec<Attachment>,
-    pub problem: Option<String>,
-}
-impl ComposerDraft for ParkedDraft {
-    fn text(&self) -> &str {
-        &self.text
-    }
-    fn set_text(&mut self, text: String) {
-        self.text = text;
-    }
-    fn has_attachments(&self) -> bool {
-        !self.images.is_empty() || !self.files.is_empty()
-    }
-    fn snapshot(&self) -> Self {
-        self.clone()
-    }
-}
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(in crate::workspace) struct DraftOwner {
     pub scope: String,

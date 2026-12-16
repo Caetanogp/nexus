@@ -20,10 +20,24 @@ pub(super) const COLUMN: f32 = 600.;
 impl Render for ProjectPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = crate::pages::palette(cx);
+        // A Gateway project deleted from here, or gone from the list, closes its settings.
+        if let Target::Gateway { id } = &self.target {
+            let mode = self.mode.read(cx);
+            let gone = mode.left_projects().iter().any(|left| &left.project.id == id)
+                && mode
+                    .gateway_projects()
+                    .is_some_and(|listed| listed.projects.iter().all(|project| &project.id != id));
+            if gone {
+                cx.defer_in(window, |this, window, cx| this.close(window, cx));
+            }
+        }
         let body = match self.tab {
+            Tab::General => self.render_general(palette, window, cx),
             Tab::Members => self.render_members(palette, cx),
             Tab::Setup => self.render_setup(palette, window, cx),
             Tab::Secrets => self.render_secrets(palette, cx),
+            Tab::Instructions => self.render_instructions(palette, window, cx),
+            Tab::Computer => self.render_computer(palette, cx),
         };
         v_flex()
             .id("project-page")
@@ -185,9 +199,24 @@ impl ProjectPage {
             .gap(px(4.))
             .border_b_1()
             .border_color(palette.border)
+            .child(tab("project-tab-general", Lucide::Settings, "General", Tab::General))
             .child(tab("project-tab-members", Lucide::Users, "Members", Tab::Members))
             .child(tab("project-tab-setup", Lucide::Wrench, "Setup", Tab::Setup))
             .child(tab("project-tab-secrets", Lucide::KeyRound, "Secrets", Tab::Secrets))
+            .child(tab(
+                "project-tab-instructions",
+                Lucide::FileText,
+                "Instructions",
+                Tab::Instructions,
+            ))
+            // This computer is the person's own, apart from the project's tabs.
+            .child(div().flex_1())
+            .child(tab(
+                "project-tab-computer",
+                Lucide::Laptop,
+                "This computer",
+                Tab::Computer,
+            ))
     }
 }
 

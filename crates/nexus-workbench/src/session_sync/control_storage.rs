@@ -325,7 +325,7 @@ impl Store {
         let mut statement = self
             .db
             .prepare(
-                "select s.thread_id from session_sync_threads s join threads t on t.id=s.thread_id
+                "select s.thread_id from eligible_bindings s join threads t on t.id=s.thread_id
              left join code_control_poll p on p.thread_id=s.thread_id
              where s.scope=?1 and s.owner=?2 and t.scope=s.scope and s.confirmed>0
                and s.sync_id not in (select sync_id from code_control_gone)
@@ -408,7 +408,7 @@ impl Store {
         let local: Option<String> = self
             .db
             .query_row(
-                "select s.thread_id from session_sync_threads s
+                "select s.thread_id from eligible_bindings s
             join threads t on t.id=s.thread_id and t.scope=s.scope where s.scope=?1 and s.owner=?2 and s.sync_id=?3",
                 params![identity.scope, identity.user, sync_id],
                 |row| row.get(0),

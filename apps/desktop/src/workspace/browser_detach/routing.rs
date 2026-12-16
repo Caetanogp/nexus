@@ -7,6 +7,7 @@ use crate::side::browser::{
     BrowserEvent,
     agent::{Guard, LocalOrigin},
 };
+use crate::workspace::gateway_access::AccountApp;
 use gpui_kit::{App, EntityId};
 use std::sync::{Arc, atomic::Ordering};
 

@@ -40,7 +40,9 @@ impl Workspace {
     }
 
     /// A history group's head: its icon (the chevron under the pointer or while open), its name and its count.
-    /// The name keys its motion. The caller adds the click that folds it.
+    /// The name keys its motion. The caller adds the click that folds it. In select mode `check`, the group's round
+    /// check (`sidebar_select.rs`), takes the count's place at the head's end.
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn history_head(
         &self,
         sb: &Sidebar,
@@ -48,6 +50,7 @@ impl Workspace {
         icon: Lucide,
         count: Option<usize>,
         open: bool,
+        check: Option<AnyElement>,
         palette: Palette,
     ) -> Stateful<Div> {
         let reveal = if open {
@@ -88,6 +91,8 @@ impl Workspace {
                 )
             },
         );
+        // The count, or in select mode the check in its place.
+        let end = check.or_else(|| count.map(|count| hint(count.to_string(), palette).into_any_element()));
         h_flex()
             .id(SharedString::from(format!("history-{key}")))
             .on_hover(sb.on(move |sb, hovered: &bool, _, cx| {
@@ -107,6 +112,6 @@ impl Workspace {
             .hover(|style| style.bg(palette.hover).text_color(palette.foreground))
             .child(mark)
             .child(div().flex_1().min_w(px(0.)).truncate().child(key))
-            .when_some(count, |head, count| head.child(hint(count.to_string(), palette)))
+            .children(end)
     }
 }

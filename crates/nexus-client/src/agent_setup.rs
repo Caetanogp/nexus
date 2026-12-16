@@ -19,9 +19,18 @@ pub async fn codex_web_search(client: &Client, agent: Agent, route: Route) -> bo
             .is_ok_and(|settings| crate::agents::search_allowed(&settings))
 }
 
-/// Read the organization's subscription policy. A failed or invalid answer is not a policy denial.
+/// Read the organization's subscription policy. A failed or invalid answer is not a policy denial. A read still refused
+/// by Gateway's rate limit after the client's retries says the limit and when to try again.
 pub async fn subscriptions_allowed(client: &Client) -> Result<bool, String> {
     let settings = client.get(crate::team::ORG_SETTINGS).await.map_err(|error| {
+        if let Error::Core(core) = &error
+            && let Some(limited) = core.rate_limited_message()
+        {
+            return format!(
+                "Could not check subscription access with Nexus Gateway at {}: {limited}",
+                client.base()
+            );
+        }
         let status = match &error {
             Error::Core(core) => format!(" (HTTP {})", core.status),
             _ => String::new(),
@@ -309,6 +318,7 @@ mod tests {
             installed: true,
             path: Some("/bin/claude".into()),
             version: None,
+            installation: None,
             login,
             plan: None,
         }
@@ -373,6 +383,7 @@ mod tests {
             installed: true,
             path: Some("/bin/agy".into()),
             version: None,
+            installation: None,
             login: None,
             plan: None,
         };

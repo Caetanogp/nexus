@@ -16,10 +16,11 @@ use crate::workspace::Workspace;
 pub(super) type ServerShells = fn(&str) -> Option<Arc<dyn ShellHost>>;
 pub(super) type ServerSetFactory = fn(PathBuf, ServerTarget, &mut Context<TerminalSet>) -> TerminalSet;
 
-/// The app's servers: a connected host that names the feature in its hello.
+/// The app's servers: a connected host that names the feature in its hello, or a sleeping cloud machine whose host
+/// named it at its last connect (opening a shell wakes it).
 pub(super) fn machine_shells(machine: &str) -> Option<Arc<dyn ShellHost>> {
     let machines = crate::machines::get();
-    if !machines.has_feature(machine, nexus_workbench::shell_pty::FEATURE) {
+    if !machines.offers(machine, nexus_workbench::shell_pty::FEATURE) {
         return None;
     }
     Some(Arc::new(MachineShells {

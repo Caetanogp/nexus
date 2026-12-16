@@ -6,6 +6,8 @@
 
 #[path = "orchestra/model_alias.rs"]
 mod model_alias;
+#[path = "orchestra/read_session_result.rs"]
+mod read_session_result;
 #[path = "orchestra/session_choice.rs"]
 mod session_choice;
 mod support;
@@ -811,8 +813,10 @@ async fn speaks_mcp_over_json_rpc() {
         .flatten()
         .filter_map(|tool| tool["name"].as_str().map(|name| format!("mcp__nexus_app__{name}")))
         .collect();
+    // A root session also gets the app actions, after the crew's tools.
     let all: Vec<String> = nexus_workbench::orchestra::tools::NAMES
         .iter()
+        .chain(nexus_workbench::orchestra::actions::NAMES.iter())
         .map(|name| format!("mcp__nexus_app__{name}"))
         .collect();
     assert_eq!(names, all);
@@ -1072,7 +1076,11 @@ async fn each_agent_is_started_with_the_server_and_its_token_only_in_its_environ
                     "--mcp-config={{\"mcpServers\":{{\"nexus_app\":{{\"type\":\"http\",\"url\":\"{url}\",\
                      \"headers\":{{\"Authorization\":\"Bearer ${{NEXUS_APP_MCP_TOKEN}}\"}}}}}}}}"
                 );
-                let allowed = format!("--allowedTools={}", allowed_tools().join(","));
+                // A root session runs the app actions without a prompt too.
+                let allowed = format!(
+                    "--allowedTools={},mcp__nexus_app__find_app_action,mcp__nexus_app__do_app_action",
+                    allowed_tools().join(",")
+                );
                 assert_eq!(launch.args[launch.args.len() - 2..], [config, allowed]);
                 assert_eq!(launch.env("MCP_TOOL_TIMEOUT"), Some("660000"));
             }
@@ -1088,6 +1096,7 @@ async fn each_agent_is_started_with_the_server_and_its_token_only_in_its_environ
                 assert_eq!(launch.args[at_server - 1], "-c");
                 assert_eq!(launch.args.last().map(String::as_str), Some("app-server"));
             }
+            SessionAgent::Acp => unreachable!("custom sessions cannot be linked"),
             #[cfg(feature = "opencode")]
             SessionAgent::Opencode => unreachable!("not among the agents this test runs"),
             #[cfg(feature = "grok")]
@@ -1100,6 +1109,7 @@ async fn each_agent_is_started_with_the_server_and_its_token_only_in_its_environ
                 "mcp__nexus_app__start_session",
                 "mcp__nexus_app__message_session",
                 "mcp__nexus_app__wait_sessions",
+                "mcp__nexus_app__read_session_result",
                 "mcp__nexus_app__list_sessions",
                 "mcp__nexus_app__list_projects",
                 "mcp__nexus_app__stop_session",
@@ -1108,6 +1118,10 @@ async fn each_agent_is_started_with_the_server_and_its_token_only_in_its_environ
                 "mcp__nexus_app__subscribe_session",
                 "mcp__nexus_app__edit_message",
                 "mcp__nexus_app__message_status",
+                "mcp__nexus_app__inbox_send",
+                "mcp__nexus_app__inbox_status",
+                "mcp__nexus_app__inbox_edit",
+                "mcp__nexus_app__inbox_read",
                 "mcp__nexus_app__list_schedules",
             ]
         );
@@ -1206,6 +1220,7 @@ async fn end_to_end(name: &str, agent: SessionAgent) {
         SessionAgent::Claude => "Message 1 of this session.",
         SessionAgent::Codex => "Message 1 of this thread.",
         SessionAgent::Nexus => "You said:",
+        SessionAgent::Acp => unreachable!("custom sessions cannot be linked"),
         #[cfg(feature = "opencode")]
         SessionAgent::Opencode => unreachable!("not among the agents this test runs"),
         #[cfg(feature = "grok")]
@@ -1395,7 +1410,8 @@ async fn a_lead_messages_its_child_through_the_server() {
     assert_eq!(data["status"], "started");
     assert!(data["message_id"].is_i64(), "{data}");
     let events = wait_for(&lead.s.workbench, &c.id, |e| turn_ends(e).len() == 2).await;
-    assert_eq!(users(&events)[1].0, "And the tests");
+    let said = &users(&events)[1].0;
+    assert!(said.contains(">And the tests</nexus-message>"), "{said}");
     // The lead is not its own child.
     let args = json!({"session_id": lead.id, "text": "Hi"});
     let (error, data) = tool_answer(&post(&lead.at, &tool_call("message_session", &args)).await);

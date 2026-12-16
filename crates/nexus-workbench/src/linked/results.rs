@@ -5,19 +5,34 @@
 //! tool result, or a result message's `Read` or completed turn. What is on its way lives here, in memory, so a restart
 //! leaves every unread result pending. Also `message_child`, `stop_child` and `list_children`, which the app's tools
 //! call.
+//!
+//! Each batch that goes out is also a `result` note in the parent's inbox ([`notes`]): delivered when it goes, read when
+//! the parent read it, cancelled when its way is cut.
 
-use std::collections::{HashMap, HashSet, VecDeque};
-use std::sync::{Arc, MutexGuard};
+mod notes;
+#[cfg(test)]
+mod owed_tests;
+mod prompt_queue;
+mod read;
+pub(crate) mod stalls;
+mod watch_results;
+
+pub use read::{MAX_RESULT_PAGE_BYTES, SessionResultPage};
+
+use std::collections::{HashMap, HashSet};
+use std::sync::{Arc, MutexGuard, Weak};
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use tokio::sync::Notify;
 
-use super::messages::{MessageStatus, SentMessage};
+use super::messages::SentMessage;
 use super::{Halt, OrchCode, OrchError, refuse};
 use crate::branch_changes::{BranchChanges, DiffStat, tests_line};
 use crate::driver::Say;
-use crate::event::{Sender, SessionAgent, StoredEvent, ThreadStatus, ThreadSummary, TurnStatus, WbEvent};
+use crate::event::{
+    InboxRelation, Sender, SessionAgent, StoredEvent, ThreadStatus, ThreadSummary, TurnStatus, WbEvent,
+};
 use crate::store::ThreadRecord;
 use crate::{Emit, Live, Sending, StartTurn, UpdateActivity, Workbench, short_id};
 
@@ -43,7 +58,6 @@ pub(crate) const OWED_GRACE: Duration = Duration::from_secs(60);
 /// What a failed or lost start says, when Nexus closed before a linked session's agent ran.
 const CLOSED_BEFORE_START: &str = "Nexus closed before the session started.";
 const CLOSED_BEFORE_MESSAGE: &str = "Nexus closed before this message reached the agent.";
-/// How the wait tool's name ends in a session's log, whatever its server's prefix (`mcp__nexus_app__wait_sessions`).
 const WAIT_TOOL: &str = "wait_sessions";
 
 /// How a linked session's last turn ended.
@@ -55,6 +69,11 @@ pub enum ResultStatus {
     Stopped,
     /// An error, a crash, or a start that failed before the agent ran.
     Failed,
+    /// It ended a turn while a watched command held it, and no notice woke it again: it did not finish its work, and
+    /// will do nothing more by itself ([`stalls`]).
+    Stalled,
+    /// A report it sent while a watched command or a background sub-agent still holds it: more is to come.
+    Waiting,
 }
 
 impl ResultStatus {
@@ -71,8 +90,24 @@ impl ResultStatus {
             ResultStatus::Completed => "completed",
             ResultStatus::Stopped => "stopped",
             ResultStatus::Failed => "failed",
+            ResultStatus::Stalled => "stalled",
+            ResultStatus::Waiting => "waiting",
         }
     }
+}
+
+/// A failed turn reports its error before any earlier progress text.
+pub(super) fn turn_result_text(
+    status: TurnStatus,
+    error: Option<&str>,
+    last_text: impl FnOnce() -> crate::Result<Option<String>>,
+) -> crate::Result<Option<String>> {
+    if status == TurnStatus::Error
+        && let Some(error) = error
+    {
+        return Ok(Some(error.to_owned()));
+    }
+    Ok(last_text()?.or_else(|| error.map(str::to_owned)))
 }
 
 /// A linked session's result: what its last turn left. Its id, agent and status come from its row and its log, never
@@ -393,6 +428,8 @@ struct Carried {
 #[derive(Debug)]
 struct Slot {
     id: u64,
+    /// A waiter can be scheduled again after teardown clears its run's slots.
+    run: Weak<Live>,
     receipt: String,
     covered: Vec<String>,
     open: bool,
@@ -405,11 +442,47 @@ struct Slot {
 /// Results on their way and each parent's wait. In memory only: a restart starts with nothing on its way.
 #[derive(Debug, Default)]
 pub(crate) struct Links {
+    resuming: HashSet<String>,
     carried: HashMap<ResultKey, Carried>,
     slots: HashMap<String, Slot>,
     next: u64,
     /// What each parent's last answer listed as blocked: a wait returns early on a blocked set only when it changed.
     blocked: HashMap<String, Vec<(String, BlockReason)>>,
+    /// The turn a watched command held, by session ([`stalls`]).
+    held_ends: HashMap<String, stalls::HeldEnd>,
+}
+
+/// Shared by direct report delivery and sweeps. A slot lasts through the launch, and overflow stays queued.
+const MAX_CONCURRENT_RESULT_RESUMES: usize = 4;
+
+struct ResultResume {
+    workbench: Workbench,
+    id: String,
+}
+
+impl ResultResume {
+    fn try_start(workbench: &Workbench, id: &str) -> Option<Self> {
+        let mut links = workbench.links();
+        if links.resuming.len() >= MAX_CONCURRENT_RESULT_RESUMES || !links.resuming.insert(id.into()) {
+            return None;
+        }
+        Some(Self {
+            workbench: workbench.clone(),
+            id: id.into(),
+        })
+    }
+
+    async fn run(self) {
+        if let Err(error) = self.workbench.resume_results(&self.id).await {
+            eprintln!("nexus-workbench: {}: {error}", self.id);
+        }
+    }
+}
+
+impl Drop for ResultResume {
+    fn drop(&mut self) {
+        self.workbench.links().resuming.remove(&self.id);
+    }
 }
 
 impl Links {
@@ -475,6 +548,7 @@ enum Check {
 #[derive(Debug, Clone)]
 struct End {
     seq: i64,
+    turn_id: String,
     status: TurnStatus,
     error: Option<String>,
     /// The turn end before it; 0 for none.
@@ -564,10 +638,14 @@ pub(super) fn fits_result_message(text: &str) -> bool {
 
 /// `text`, cut with [`CUT_MARK`] so it takes at most [`MAX_MESSAGE`] escaped.
 pub fn cut_message(text: &str) -> String {
+    cut_preview(text, CUT_MARK).unwrap_or_else(|| text.to_owned())
+}
+
+fn cut_preview(text: &str, marker: &str) -> Option<String> {
     if fits_result_message(text) {
-        return text.to_string();
+        return None;
     }
-    let room = MAX_MESSAGE - CUT_MARK.len();
+    let room = MAX_MESSAGE - marker.len();
     let mut used = 0;
     let mut end = 0;
     for (at, ch) in text.char_indices() {
@@ -577,7 +655,7 @@ pub fn cut_message(text: &str) -> String {
         }
         end = at + ch.len_utf8();
     }
-    format!("{}{CUT_MARK}", &text[..end])
+    Some(format!("{}{marker}", &text[..end]))
 }
 
 /// The answers of the held turns, `earlier` newest first, then `last`, oldest first and one blank line apart. The
@@ -634,12 +712,6 @@ pub fn receipt_of(output: &str) -> Option<&str> {
 
 /// Each `(session, seq)` the frames in `text` report.
 pub fn framed(text: &str) -> Vec<(String, i64)> {
-    let attribute = |tag: &str, name: &str| -> Option<String> {
-        let key = format!(" {name}=\"");
-        let start = tag.find(&key)? + key.len();
-        let len = tag[start..].find('"')?;
-        Some(tag[start..start + len].to_string())
-    };
     let mut found = Vec::new();
     let mut rest = text;
     while let Some(at) = rest.find("<nexus-session-result ") {
@@ -649,14 +721,20 @@ pub fn framed(text: &str) -> Vec<(String, i64)> {
         };
         let tag = &rest[..close];
         if let (Some(session), Some(seq)) = (
-            attribute(tag, "session"),
-            attribute(tag, "seq").and_then(|seq| seq.parse().ok()),
+            frame_attribute(tag, "session"),
+            frame_attribute(tag, "seq").and_then(|seq| seq.parse().ok()),
         ) {
-            found.push((session, seq));
+            found.push((session.to_owned(), seq));
         }
         rest = &rest[close..];
     }
     found
+}
+
+fn frame_attribute<'a>(tag: &'a str, name: &str) -> Option<&'a str> {
+    let key = format!(" {name}=\"");
+    let (_, value) = tag.split_once(&key)?;
+    value.split_once('"').map(|(value, _)| value)
 }
 
 /// The texts of results a session's kept log shows its agent read, with when each was logged. Only these count:
@@ -673,53 +751,26 @@ pub fn framed(text: &str) -> Vec<(String, i64)> {
 /// when the run before ended: the agent never got it. A batch whose turn the kept log does not show ending complete
 /// was not read.
 fn read_in<'a>(kept: &[&'a StoredEvent]) -> Vec<(i64, &'a str)> {
-    let batch = |event: &WbEvent| matches!(event, WbEvent::User { text, from: Some(_), .. } if text.starts_with(RESULTS_HEADER));
-    // The person's message a batch rode with: logged right after it, before any turn starts.
-    let mut rider: HashMap<i64, i64> = HashMap::new();
-    for (at, stored) in kept.iter().enumerate() {
-        if !batch(&stored.event) {
-            continue;
-        }
-        for later in &kept[at + 1..] {
-            match &later.event {
-                WbEvent::User { from: None, .. } => {
-                    rider.insert(stored.seq, later.seq);
-                    break;
-                }
-                WbEvent::User { .. } | WbEvent::TurnStart { .. } => break,
-                _ => {}
-            }
-        }
-    }
+    read_in_with_active(kept, None)
+}
+
+/// Retrieval can use the active carrier before its receipt. Cursor recovery uses only confirmed delivery.
+fn read_in_with_active<'a>(kept: &[&'a StoredEvent], active_message: Option<i64>) -> Vec<(i64, &'a str)> {
+    let mut queue = prompt_queue::PromptQueue::new(kept);
     let mut tools: HashMap<&str, &str> = HashMap::new();
-    let mut line: VecDeque<i64> = VecDeque::new();
     let mut taking: Option<i64> = None;
-    let mut last_end = 0;
     let mut ended: HashMap<i64, TurnStatus> = HashMap::new();
     let mut seen: HashSet<i64> = HashSet::new();
     let mut taken_back: HashSet<i64> = HashSet::new();
     let mut read = Vec::new();
     for stored in kept {
+        let prompt = queue.advance(stored);
         match &stored.event {
-            // A batch that rode with the person's message is said with it, in its turn.
-            WbEvent::User { .. } if !rider.contains_key(&stored.seq) => line.push_back(stored.seq),
-            WbEvent::QueueCancel { seq } => {
-                line.retain(|message| message != seq);
+            WbEvent::QueueCancel { seq } | WbEvent::QueueEdit { seq, .. } => {
                 taken_back.insert(*seq);
             }
-            WbEvent::QueueEdit { seq, .. } => {
-                taken_back.insert(*seq);
-            }
-            WbEvent::QueueSteer { seq } => line.retain(|message| message != seq),
-            WbEvent::QueueMove { seq, before } => {
-                let mut moved: Vec<i64> = line.drain(..).collect();
-                crate::queued_delivery::move_before(&mut moved, *seq, *before, |message| *message);
-                line.extend(moved);
-            }
-            WbEvent::Session { .. } => line.retain(|message| *message > last_end),
-            WbEvent::TurnStart { .. } => taking = line.pop_front(),
+            WbEvent::TurnStart { .. } => taking = prompt,
             WbEvent::TurnEnd { status, .. } => {
-                last_end = stored.seq;
                 if let Some(message) = taking.take() {
                     ended.insert(message, *status);
                 }
@@ -735,7 +786,10 @@ fn read_in<'a>(kept: &[&'a StoredEvent]) -> Vec<(i64, &'a str)> {
                 output,
                 is_error: false,
                 ..
-            } if tools.get(id.as_str()).is_some_and(|name| name.ends_with(WAIT_TOOL))
+            } if tools
+                .get(id.as_str())
+                .and_then(|name| crate::orchestra::logged_app_tool(name))
+                == Some(WAIT_TOOL)
                 && receipt_of(output).is_some() =>
             {
                 read.push((stored.at, output.as_str()));
@@ -747,14 +801,15 @@ fn read_in<'a>(kept: &[&'a StoredEvent]) -> Vec<(i64, &'a str)> {
         let WbEvent::User { text, .. } = &stored.event else {
             continue;
         };
-        if !batch(&stored.event) {
+        if !prompt_queue::is_result_batch(&stored.event) {
             continue;
         }
-        let message = rider.get(&stored.seq).copied().unwrap_or(stored.seq);
+        let message = queue.carrier(stored.seq);
         let confirmed = !taken_back.contains(&message)
             && !taken_back.contains(&stored.seq)
             && (seen.contains(&stored.seq)
                 || seen.contains(&message)
+                || active_message == Some(message)
                 || ended.get(&message) == Some(&TurnStatus::Completed));
         if confirmed {
             read.push((stored.at, text.as_str()));
@@ -793,15 +848,20 @@ pub(crate) struct PersonBatch {
 impl PersonBatch {
     /// The person's row is logged as `row`: a `Read` of it, or its turn ending complete, confirms the batch.
     pub(crate) fn logged(&self, row: i64) {
-        let mut links = self.workbench.links();
-        for key in &self.keys {
-            if let Some(carried) = links.carried.get_mut(key)
-                && carried.parent == self.parent
-                && carried.way == Way::Message(0)
-            {
-                carried.way = Way::Message(row);
+        {
+            let mut links = self.workbench.links();
+            for key in &self.keys {
+                if let Some(carried) = links.carried.get_mut(key)
+                    && carried.parent == self.parent
+                    && carried.way == Way::Message(0)
+                {
+                    carried.way = Way::Message(row);
+                }
             }
         }
+        let Sender::Session { thread_id, title } = &self.from;
+        self.workbench
+            .note_results(&self.parent, &Way::Message(row), (thread_id, title), &self.text);
     }
 
     pub(crate) fn keep(mut self) {
@@ -812,16 +872,19 @@ impl PersonBatch {
 impl Drop for PersonBatch {
     fn drop(&mut self) {
         if !self.kept {
-            let mut links = self.workbench.links();
-            for key in &self.keys {
-                if links
-                    .carried
-                    .get(key)
-                    .is_some_and(|carried| carried.parent == self.parent && matches!(carried.way, Way::Message(_)))
-                {
-                    links.carried.remove(key);
+            {
+                let mut links = self.workbench.links();
+                for key in &self.keys {
+                    if links
+                        .carried
+                        .get(key)
+                        .is_some_and(|carried| carried.parent == self.parent && matches!(carried.way, Way::Message(_)))
+                    {
+                        links.carried.remove(key);
+                    }
                 }
             }
+            self.workbench.settle_result_notes(&self.parent);
         }
     }
 }
@@ -850,10 +913,17 @@ impl ResultTurn {
                     thread_id: first.session_id.clone(),
                     title: first.title.clone(),
                 }),
+                inbox_ids: vec![],
             },
         )?;
         self.row = row.seq;
         self.workbench.set_message_row(&self.parent, &self.taken, self.row);
+        self.workbench.note_results(
+            &self.parent,
+            &Way::Message(self.row),
+            (&first.session_id, &first.title),
+            &text,
+        );
         Ok(Say::User { text, images: vec![] })
     }
 }
@@ -869,20 +939,23 @@ impl Drop for ResultTurn {
             {
                 eprintln!("nexus-workbench: {}: {error}", self.parent);
             }
-            let mut links = self.workbench.links();
-            for result in &self.taken {
-                let key = result.key();
-                if links
-                    .carried
-                    .get(&key)
-                    .is_some_and(|carried| carried.parent == self.parent && carried.way == Way::Message(self.row))
-                {
-                    links.carried.remove(&key);
+            {
+                let mut links = self.workbench.links();
+                for result in &self.taken {
+                    let key = result.key();
+                    if links
+                        .carried
+                        .get(&key)
+                        .is_some_and(|carried| carried.parent == self.parent && carried.way == Way::Message(self.row))
+                    {
+                        links.carried.remove(&key);
+                    }
                 }
             }
+            self.workbench.settle_result_notes(&self.parent);
         }
-        if self.pauses && self.workbench.tree_paused(&self.root) {
-            self.workbench.emit_tree(&self.root);
+        if self.begun && self.pauses {
+            self.workbench.show_result_resume_pause(&self.root);
         } else if !self.taken.is_empty() {
             self.workbench.emit_summary(&self.parent);
         }
@@ -912,11 +985,14 @@ impl Workbench {
     fn turn_end_through(&self, thread_id: &str, through: i64) -> crate::Result<Option<End>> {
         let ends = self.reader().turn_ends_through(thread_id, through)?;
         let mut ends = ends.into_iter().filter_map(|stored| match stored.event {
-            WbEvent::TurnEnd { status, error, .. } => Some((stored.seq, status, error)),
+            WbEvent::TurnEnd {
+                turn_id, status, error, ..
+            } => Some((stored.seq, turn_id, status, error)),
             _ => None,
         });
-        Ok(ends.next().map(|(seq, status, error)| End {
+        Ok(ends.next().map(|(seq, turn_id, status, error)| End {
             seq,
+            turn_id,
             status,
             error,
             after: ends.next().map_or(0, |(seq, ..)| seq),
@@ -931,8 +1007,9 @@ impl Workbench {
                 let state = live.state();
                 let owed = state.owed > 0 && state.owed_since.elapsed() < OWED_GRACE;
                 Snapshot {
-                    idle: !state.done && state.turns.is_empty() && state.unsent.is_empty(),
-                    held: state.book.agents_running() || owed,
+                    // Until TurnEnd is recorded, the previous end can still be a partial answer.
+                    idle: !state.done && !state.settling_turn && state.turns.is_empty() && state.unsent.is_empty(),
+                    held: state.agents_running() || owed || state.steered_notices.holds(),
                     approval: !state.pending.is_empty(),
                 }
             })
@@ -940,8 +1017,10 @@ impl Workbench {
         let mut snap = snapshot();
         // Only an idle session with nothing else holding it can be held for a notice.
         let mut watching = None;
+        let mut held_by = None;
         if snap.as_ref().is_some_and(|snap| snap.idle && !snap.held) {
-            watching = self.watch_hold(id, record.halt.is_some());
+            held_by = self.watch_hold_command(id, record.halt.is_some());
+            watching = held_by.as_ref().map(|(_, label)| label.clone());
             if watching.is_none() {
                 // A notice that just went out has started its turn by now: look again.
                 snap = snapshot();
@@ -962,6 +1041,9 @@ impl Workbench {
             && self.pending_checkpoint(id).is_some();
         let finished = !starting && finished_live && !measuring;
         let end = self.last_end(&record.summary.id)?;
+        if let (Some((command, label)), Some(end), true) = (&held_by, &end, background) {
+            self.note_held_end(id, end.seq, command, label);
+        }
         // Owed while measuring too (`has_result`), but not offered until measured ([`Workbench::pending_of`]).
         let reply_end = if !starting && finished_live {
             self.reply_end(&record, end.as_ref())?
@@ -990,7 +1072,7 @@ impl Workbench {
             return Ok(None);
         };
         let rewound = self.reader().rewound_result(&record.summary.id)?.unwrap_or(0);
-        if self.reply_owed(record, end.seq, rewound)? {
+        if self.reply_owed(record, end, rewound)? {
             return Ok(Some(end.clone()));
         }
         // A subscription names one turn even if the child moved on before the parent read it.
@@ -1003,24 +1085,24 @@ impl Workbench {
         if rewound > record.delivered_seq {
             return self.turn_end_through(&record.summary.id, rewound);
         }
-        Ok(None)
+        self.unread_watch_end(record, end.seq, record.delivered_seq.max(rewound))
     }
 
     /// The first result is owed even for a start without a sender.
-    fn reply_owed(&self, record: &ThreadRecord, end: i64, rewound: i64) -> crate::Result<bool> {
+    fn reply_owed(&self, record: &ThreadRecord, end: &End, rewound: i64) -> crate::Result<bool> {
         let Some(parent) = &record.summary.parent_thread_id else {
             return Ok(false);
         };
-        if end <= record.delivered_seq {
+        if end.seq <= record.delivered_seq {
             return Ok(false);
         }
         let after = record.delivered_seq.max(rewound);
-        Ok(end == rewound
+        let id = &record.summary.id;
+        Ok(end.seq == rewound
             || after == 0
-            || (end > after
-                && self
-                    .reader()
-                    .has_parent_message(&record.summary.id, parent, after, end)?))
+            || (end.seq > after
+                && (self.reader().has_parent_message(id, parent, after, end.seq)?
+                    || self.watch_reply_owed(record, end)?)))
     }
 
     fn pending_of(&self, view: &View) -> crate::Result<Vec<SessionResult>> {
@@ -1031,7 +1113,7 @@ impl Workbench {
             return Ok(Vec::new());
         }
         if let Some(end) = &view.reply_end {
-            let result = self.result_of(view, end)?;
+            let result = self.result_of(view, end, summary.parent_thread_id.as_deref())?;
             pending.push((result.seq, result));
         }
         if view.report_pending {
@@ -1043,7 +1125,12 @@ impl Workbench {
                         session_id: summary.id.clone(),
                         title: summary.title.clone(),
                         agent: summary.agent,
-                        status: ResultStatus::Completed,
+                        // Sent while a watched command or a sub-agent holds it: the parent knows more is to come.
+                        status: if view.background {
+                            ResultStatus::Waiting
+                        } else {
+                            ResultStatus::Completed
+                        },
                         tests: tests_line(&report.text),
                         last_message: report.text,
                         cost_usd: summary.cost_usd,
@@ -1072,7 +1159,13 @@ impl Workbench {
             Some(id) => self.reader().has_linked_report(&result.session_id, Some(id)),
             None => {
                 let rewound = self.reader().rewound_result(&result.session_id)?.unwrap_or(0);
-                Ok(self.reply_owed(&child, result.seq, rewound)?
+                let Some(end) = self
+                    .turn_end_through(&result.session_id, result.seq)?
+                    .filter(|end| end.seq == result.seq)
+                else {
+                    return Ok(false);
+                };
+                Ok(self.reply_owed(&child, &end, rewound)?
                     || (result.seq > child.delivered_seq.max(rewound)
                         && self.reader().child_subscription_end(&result.session_id)? == Some(result.seq)))
             }
@@ -1084,19 +1177,18 @@ impl Workbench {
         view.end
             .as_ref()
             .filter(|_| view.finished)
-            .map(|end| self.result_of(&view, end))
+            .map(|end| self.result_of(&view, end, None))
             .transpose()
     }
 
     /// The result a finished child's last turn left.
-    fn result_of(&self, view: &View, end: &End) -> crate::Result<SessionResult> {
+    fn result_of(&self, view: &View, end: &End, parent_id: Option<&str>) -> crate::Result<SessionResult> {
         let summary = &view.record.summary;
         let status = ResultStatus::of(end.status);
-        let text = match self
-            .reader()
-            .last_text(&summary.id, end.after, end.seq)?
-            .or_else(|| end.error.clone())
-        {
+        let text = turn_result_text(end.status, end.error.as_deref(), || {
+            self.reader().last_text(&summary.id, end.after, end.seq)
+        })?;
+        let text = match text {
             Some(text) => text,
             // An agent that failed before it answered says why in an error line of that turn: an ACP agent with no
             // sign-in does (`acp::Driver::fail`), with no error on the turn's end.
@@ -1116,13 +1208,18 @@ impl Workbench {
         // Its final message's own Tests line, whole even when the joined text is cut.
         let tests = tests_line(&text);
         let text = self.with_held_turns(&view.record, end, text)?;
+        // A turn a watched command held, and nothing woke again: the parent is told it stalled, and why.
+        let (status, text) = match self.stall_of(view, end) {
+            Some(why) => (ResultStatus::Stalled, format!("{why}\n\nIts last message:\n{text}")),
+            None => (status, text),
+        };
         let (branch, base, changes) = worktree_fields(summary);
         Ok(SessionResult {
             session_id: summary.id.clone(),
             title: summary.title.clone(),
             agent: summary.agent,
             status,
-            last_message: cut_message(&text),
+            last_message: self.result_preview(&view.record, parent_id, end, status, text)?,
             cost_usd: summary.cost_usd,
             branch,
             base,
@@ -1132,24 +1229,23 @@ impl Workbench {
         })
     }
 
-    /// `last`, the answer of the turn that ends at `end`, after the answers of the turns held before it. A turn that no
-    /// parent message started (a watched command's notice did) belongs to the turn before it, since the parent read
-    /// neither: back to the turn its message started, and no further back than the last result it read.
+    /// Join the answers held since the last receipt, back to the turn that took the parent's message.
     fn with_held_turns(&self, record: &ThreadRecord, end: &End, last: String) -> crate::Result<String> {
         let Some(parent) = &record.summary.parent_thread_id else {
             return Ok(last);
         };
+        let reader = self.reader();
         let id = &record.summary.id;
         let mut earlier = Vec::new();
-        let (mut this, mut before) = (end.seq, end.after);
-        while before > record.delivered_seq && !self.reader().has_parent_message(id, parent, before, this)? {
-            let Some(held) = self.turn_end_through(id, before)?.filter(|held| held.seq == before) else {
+        let mut turn = end.clone();
+        while turn.after > record.delivered_seq && !reader.has_parent_message(id, parent, turn.after, turn.seq)? {
+            let Some(previous) = self.turn_end_through(id, turn.after)? else {
                 break;
             };
-            if let Some(text) = self.reader().last_text(id, held.after, held.seq)? {
+            if let Some(text) = reader.last_text(id, previous.after, previous.seq)? {
                 earlier.push(text);
             }
-            (this, before) = (held.seq, held.after);
+            turn = previous;
         }
         Ok(join_held(earlier, last))
     }
@@ -1204,7 +1300,8 @@ impl Workbench {
             (!state.done && state.stop.is_none()).then_some(live.started_mode)
         });
         summary.start_choices = self.pending_session_choices(&summary.id);
-        if !summary.start_choices.is_empty() {
+        summary.action_requests = self.app_action_requests(&summary.id);
+        if !summary.start_choices.is_empty() || !summary.action_requests.is_empty() {
             summary.status = ThreadStatus::Approval;
         }
         summary.at_depth_limit = summary.depth >= self.config().orchestration.depth();
@@ -1266,7 +1363,7 @@ impl Workbench {
 
     // The ways.
 
-    /// Offers pending child results to the parent's open wait, idle run, or a run resumed after an idle reap.
+    /// Offers pending child results to the parent's open wait, idle run, or a newly resumed run.
     /// Otherwise they stay pending for the next offer or person message.
     pub(crate) fn offer_results(&self, parent_id: &str) {
         if let Err(error) = self.offer(parent_id) {
@@ -1275,6 +1372,9 @@ impl Workbench {
     }
 
     fn offer(&self, parent_id: &str) -> crate::Result<()> {
+        if self.shutting_down() {
+            return Ok(());
+        }
         let Some(parent) = self.reader().thread(parent_id)? else {
             return Ok(());
         };
@@ -1336,7 +1436,7 @@ impl Workbench {
         self.deliver(&parent, ready)
     }
 
-    /// Sends a result batch as one automatic turn. An idle-reaped parent resumes with the batch.
+    /// Sends a result batch as one automatic turn. An armed parent resumes with the batch.
     fn deliver(&self, parent: &ThreadRecord, results: Vec<SessionResult>) -> crate::Result<()> {
         let id = &parent.summary.id;
         let live = self.live(id);
@@ -1354,23 +1454,21 @@ impl Workbench {
                     begun => begun?,
                 };
             }
-        } else if self.can_resume_results(parent)? {
-            let this = self.clone();
-            let id = id.clone();
-            tokio::spawn(async move {
-                if let Err(error) = this.resume_results(&id).await {
-                    eprintln!("nexus-workbench: {id}: {error}");
-                }
-            });
+        } else if self.can_resume_results(parent)?
+            && let Ok(runtime) = tokio::runtime::Handle::try_current()
+            && let Some(resume) = ResultResume::try_start(self, id)
+        {
+            runtime.spawn(resume.run());
         }
         Ok(())
     }
 
     pub(crate) fn can_resume_results(&self, parent: &ThreadRecord) -> crate::Result<bool> {
-        Ok(!parent.summary.archived
+        Ok(!self.shutting_down()
+            && !parent.summary.archived
             && parent.halt.is_none()
             && self.in_scope(&parent.scope)
-            && self.reader().was_idle_reaped(&parent.summary.id)?)
+            && self.reader().result_resume_armed(&parent.summary.id)?)
     }
 
     async fn resume_results(&self, id: &str) -> crate::Result<()> {
@@ -1394,11 +1492,7 @@ impl Workbench {
             {
                 *text = format!("{seed}{text}");
             }
-            let started = self.start(parent, say, batch.row, StartTurn::IdleResult, None).await;
-            if !matches!(started, Ok(true)) {
-                self.store().clear_idle_reaped(id)?;
-            }
-            batch.begun = started?;
+            batch.begun = self.start(parent, say, batch.row, StartTurn::IdleResult, None).await?;
         }
         Ok(())
     }
@@ -1440,8 +1534,17 @@ impl Workbench {
 
     /// An automatic turn reserved in the tree of `root` that no turn took.
     pub(super) fn give_back_turn(&self, root: &str) {
-        if let Some(tree) = self.trees().get_mut(root) {
-            tree.auto_turns = tree.auto_turns.saturating_sub(1);
+        let unpaused = {
+            let mut trees = self.trees();
+            let paused = self.paused_in(&trees, root);
+            if let Some(tree) = trees.get_mut(root) {
+                tree.auto_turns = tree.auto_turns.saturating_sub(1);
+            }
+            paused && !self.paused_in(&trees, root)
+        };
+        if unpaused {
+            self.arm_tree_result_resumes(root);
+            self.emit_tree(root);
         }
     }
 
@@ -1528,8 +1631,8 @@ impl Workbench {
 
     /// The cursor of each child whose result `parent_id` read by `way`: raised to that result, and the result no longer
     /// on its way. The cursor is saved first, so a crash between the two loses nothing.
-    fn confirm(&self, parent_id: &str, way: &Way) -> bool {
-        let (read, confirmed_all) = {
+    fn confirm(&self, parent_id: &str, way: &Way) {
+        let read = {
             let mut links = self.links();
             let candidates: Vec<_> = links
                 .carried
@@ -1538,9 +1641,8 @@ impl Workbench {
                 .map(|(key, carried)| (key.clone(), carried.seq))
                 .collect();
             if candidates.is_empty() {
-                return false;
+                return;
             }
-            let expected = candidates.len();
             let mut read = Vec::new();
             {
                 let store = self.store();
@@ -1571,14 +1673,15 @@ impl Workbench {
             {
                 links.slots.remove(parent_id);
             }
-            let confirmed_all = read.len() == expected;
-            (read, confirmed_all)
+            read
         };
+        if !read.is_empty() {
+            self.read_result_note(parent_id, way);
+        }
         for child in &read {
             self.emit_summary(child);
         }
         self.emit_summary(parent_id);
-        confirmed_all
     }
 
     /// Everything on its way to `parent_id` goes back to pending, and its wait ends: an interrupt, the end of its
@@ -1604,15 +1707,27 @@ impl Workbench {
             notify.notify_one();
         }
         if cut {
+            self.settle_result_notes(parent_id);
             self.emit_summary(parent_id);
         }
+    }
+
+    pub(super) fn wait_id(&self, thread_id: &str) -> Option<u64> {
+        self.links().slots.get(thread_id).map(|slot| slot.id)
     }
 
     /// The parent's wait ends, open or answered, and what it carried goes back to pending: the person interrupted it.
     /// A result message on its way stays: its `Read` may still come, and the turn's end settles it otherwise.
     pub(crate) fn cut_wait(&self, parent_id: &str) {
+        self.cut_wait_if(parent_id, |_| true);
+    }
+
+    pub(super) fn cut_wait_if(&self, parent_id: &str, matches: impl FnOnce(u64) -> bool) {
         let notify = {
             let mut links = self.links();
+            if !links.slots.get(parent_id).is_some_and(|slot| matches(slot.id)) {
+                return;
+            }
             let Some(slot) = links.slots.remove(parent_id) else {
                 return;
             };
@@ -1623,20 +1738,26 @@ impl Workbench {
             slot.notify
         };
         notify.notify_one();
+        self.settle_result_notes(parent_id);
         self.emit_summary(parent_id);
     }
 
-    /// Ends the wait `id` of `parent_id` if it is still its wait, and puts what it carried back.
+    /// Ends the wait `id` of `parent_id` if it is still its wait, and puts what it carried back. The parent's summary
+    /// goes out again: the app keeps the last `waits_on` it was sent, and would show the wait for good otherwise.
     fn close_slot(&self, parent_id: &str, id: u64) {
-        let mut links = self.links();
-        let Some(slot) = links.slots.get(parent_id).filter(|slot| slot.id == id) else {
-            return;
-        };
-        let receipt = Way::Wait(slot.receipt.clone());
-        links.slots.remove(parent_id);
-        links
-            .carried
-            .retain(|_, carried| carried.parent != parent_id || carried.way != receipt);
+        {
+            let mut links = self.links();
+            let Some(slot) = links.slots.get(parent_id).filter(|slot| slot.id == id) else {
+                return;
+            };
+            let receipt = Way::Wait(slot.receipt.clone());
+            links.slots.remove(parent_id);
+            links
+                .carried
+                .retain(|_, carried| carried.parent != parent_id || carried.way != receipt);
+        }
+        self.settle_result_notes(parent_id);
+        self.emit_summary(parent_id);
     }
 
     // Hooks: what the session's log and run tell the ways.
@@ -1664,14 +1785,14 @@ impl Workbench {
     pub(crate) fn turn_ended(&self, thread_id: &str, live: &Live, row: Option<i64>, status: TurnStatus) {
         if let Some(row) = row {
             if status == TurnStatus::Completed {
-                self.read_logged(thread_id, live, row);
+                self.read_logged(thread_id, row);
             } else if status == TurnStatus::Error && live.idle_result_seq == Some(row) {
                 self.clear_result_resume(thread_id);
             }
         }
         let settled = {
             let state = live.state();
-            state.turns.is_empty() && !state.book.agents_running()
+            state.turns.is_empty() && !state.agents_running()
         };
         if settled {
             self.cut_ways(thread_id);
@@ -1679,6 +1800,8 @@ impl Workbench {
         self.child_moved(thread_id);
         self.offer_results(thread_id);
         self.peer_turn_ended(thread_id);
+        // The person's queued message, if any, began already: the inbox goes once the run is idle.
+        self.poke_inbox(thread_id);
     }
 
     /// A background sub-agent of the session's agent ended. Claude Code owes a turn of its own to answer one that ends
@@ -1690,22 +1813,62 @@ impl Workbench {
                 state.owed += 1;
                 state.owed_since = Instant::now();
             }
-            state.turns.is_empty() && !state.book.agents_running()
+            state.turns.is_empty() && !state.agents_running()
         };
         if settled {
             self.cut_ways(thread_id);
+        }
+        let owed_since = {
+            let state = live.state();
+            (state.owed > 0 && state.turns.is_empty()).then_some(state.owed_since)
+        };
+        if let Some(since) = owed_since {
+            self.expire_owed_at_grace(thread_id, since);
         }
         // Its own summary shows it no longer runs in the background: no turn or status change would show it.
         self.emit_summary(thread_id);
         self.child_moved(thread_id);
         self.peer_turn_ended(thread_id);
+        self.poke_inbox(thread_id);
+    }
+
+    /// Gives up on the turn the session owes once [`OWED_GRACE`] has passed since `since`, unless a later sub-agent's
+    /// end renewed it or a turn paid it. The session and its parent stop showing it at work then, not at the next
+    /// minute's [`Workbench::sweep_links`].
+    fn expire_owed_at_grace(&self, thread_id: &str, since: Instant) {
+        let Ok(runtime) = tokio::runtime::Handle::try_current() else {
+            return;
+        };
+        let (this, id) = (self.clone(), thread_id.to_string());
+        runtime.spawn(async move {
+            tokio::time::sleep(OWED_GRACE).await;
+            let Some(live) = this.live(&id) else {
+                return;
+            };
+            let expired = {
+                let mut state = live.state();
+                let expired = state.owed > 0 && state.owed_since == since;
+                if expired {
+                    state.owed = 0;
+                }
+                expired
+            };
+            if expired {
+                this.owed_expired(&id);
+            }
+        });
+    }
+
+    /// The session no longer owes a turn: it no longer runs in the background. Its own summary shows it, and its
+    /// parent's (in `child_moved`).
+    fn owed_expired(&self, thread_id: &str) {
+        self.emit_summary(thread_id);
+        self.child_moved(thread_id);
     }
 
     /// The agent read the message logged as `seq`: the results it carried are confirmed.
-    pub(crate) fn read_logged(&self, thread_id: &str, live: &Live, seq: i64) {
-        if self.confirm(thread_id, &Way::Message(seq)) && live.idle_result_seq == Some(seq) {
-            self.clear_result_resume(thread_id);
-        }
+    pub(crate) fn read_logged(&self, thread_id: &str, seq: i64) {
+        self.confirm(thread_id, &Way::Message(seq));
     }
 
     /// Whether the session has an answered wait whose receipt a tool result could confirm.
@@ -1731,31 +1894,23 @@ impl Workbench {
 
     /// The session's run ended (its process exited, or its launch failed): what was on its way to it goes back, and as
     /// a child it is done.
-    pub(crate) fn run_ended(&self, thread_id: &str, live: &Arc<Live>, resend: Option<i64>, idle_reaped: bool) {
+    pub(crate) fn run_ended(&self, thread_id: &str, live: &Arc<Live>, resend: Option<i64>, offer_after_idle: bool) {
         self.cut_ways_except(thread_id, resend);
         if self.unregister(thread_id, live) {
             self.child_moved(thread_id);
-            if idle_reaped {
+            if offer_after_idle {
                 self.offer_results(thread_id);
             }
         }
     }
 
-    pub(crate) fn clear_result_resume(&self, id: &str) {
-        if let Err(error) = self.store().clear_idle_reaped(id) {
-            eprintln!("nexus-workbench: {id}: {error}");
-        }
-    }
-
     pub(crate) fn cancel_result_resume(&self, id: &str, seq: i64) {
-        self.clear_result_resume(id);
         if let Err(error) = self.append(id, WbEvent::QueueCancel { seq }) {
             eprintln!("nexus-workbench: {id}: {error}");
         }
         self.release_message(id, seq);
         if let Ok(root) = self.record(id).and_then(|record| self.root_of(&record)) {
             self.give_back_turn(&root);
-            self.emit_tree(&root);
         }
     }
 
@@ -1793,25 +1948,44 @@ impl Workbench {
         })
     }
 
-    /// Lets expired owed turns go and retries child results for live and idle-reaped parents.
+    pub(crate) fn notice_wait_released(&self, id: &str, live: &Live) {
+        self.owed_expired(id);
+        if let Err(error) = self.resume_queue(id, live, false) {
+            eprintln!("nexus-workbench: {id}: {error}");
+        }
+        if live.state().idle() {
+            self.remind_leftover_commands(id, live);
+        }
+        self.poke_inbox(id);
+        self.offer_results(id);
+    }
+
+    /// Tells sessions about silent watched commands, lets expired owed turns go, and retries child results for live
+    /// and armed parents.
     pub(crate) fn sweep_links(&self) {
+        // A watched command that never exits sends no notice: its session hears that it may be hung.
+        self.sweep_hung_watches(crate::terminal::watch::silence::WATCH_SILENCE);
         for (id, live) in self.all_live() {
-            let expired = {
+            let (owed, notice) = {
                 let mut state = live.state();
-                let expired = state.owed > 0 && state.owed_since.elapsed() >= OWED_GRACE;
-                if expired {
+                let owed = state.owed > 0 && state.owed_since.elapsed() >= OWED_GRACE;
+                if owed {
                     state.owed = 0;
                 }
-                expired
+                (owed, state.steered_notices.expire(Instant::now()))
             };
-            if expired {
-                // It no longer runs in the background: its own summary shows it, and its parent's (in `child_moved`).
-                self.emit_summary(&id);
-                self.child_moved(&id);
+            // A watch notice lost while the run was at work goes again once it is idle.
+            self.redeliver_lost_notices(&id, &live);
+            if notice {
+                self.notice_wait_released(&id, &live);
+            } else {
+                if owed {
+                    self.owed_expired(&id);
+                }
+                self.offer_results(&id);
             }
-            self.offer_results(&id);
         }
-        match self.reader().idle_reaped_parents_with_results(&self.config().scope) {
+        match self.reader().armed_parents_with_results(&self.config().scope) {
             Ok(parents) => {
                 for id in parents.into_iter().filter(|id| !self.is_live(id)) {
                     self.offer_results(&id);
@@ -2006,16 +2180,16 @@ impl Workbench {
                 covered
             }
         };
-        let working = self.live(parent_id).is_some_and(|live| {
+        let Some(run) = self.live(parent_id).filter(|live| {
             let state = live.state();
-            !state.done && state.stop.is_none() && (!state.turns.is_empty() || state.book.agents_running())
-        });
-        if !working {
+            !state.done && state.stop.is_none() && (!state.turns.is_empty() || state.agents_running())
+        }) else {
             return refuse(
                 OrchCode::Failed,
                 "This session has no turn under way, so nothing can wait.",
             );
-        }
+        };
+        let run = Arc::downgrade(&run);
         let root = self.root_of(&parent)?;
         let (id, notify) = {
             let mut links = self.links();
@@ -2033,6 +2207,7 @@ impl Workbench {
                 parent_id.into(),
                 Slot {
                     id,
+                    run,
                     receipt: format!("r_{id}"),
                     covered: covered.clone(),
                     open: true,
@@ -2043,6 +2218,8 @@ impl Workbench {
             );
             (id, notify)
         };
+        // A wait this one replaced put back what it carried.
+        self.settle_result_notes(parent_id);
         let mut guard = WaitGuard {
             workbench: self.clone(),
             parent: parent_id.into(),
@@ -2079,6 +2256,9 @@ impl Workbench {
                 .entry(parent_id.into())
                 .or_default() += 1;
             paused = !before && self.paused_in(&trees, &root);
+            if paused {
+                self.clear_tree_result_resumes(&root);
+            }
         }
         // The wait that reached the limit pauses the whole tree: every session in it shows the pause.
         if paused {
@@ -2185,20 +2365,44 @@ impl Workbench {
                 return Ok(Check::Wait);
             }
         }
-        Ok(Check::Due(
-            self.links().answer(parent_id, id, running, blocked, timed_out),
-        ))
+        let answer = self.links().answer(parent_id, id, running, blocked, timed_out);
+        if let Some(first) = answer.results.first()
+            && !answer.superseded
+        {
+            self.note_results(
+                parent_id,
+                &Way::Wait(answer.receipt.clone()),
+                (&first.session_id, &first.title),
+                &batch_text(&answer.results),
+            );
+        }
+        Ok(Check::Due(answer))
     }
 
-    /// Sends a direct child a message from its parent (`message_session`), starting its agent if idle.
-    /// Steers a running child mid-turn when its agent supports `steers_mid_turn` (Claude Code or Codex). Any other
-    /// child at work gets it after its current turn ([`MessageStatus::Queued`]). Counts as one automatic turn in every case.
+    /// Sends a direct child a message from its parent (`message_session`), through its inbox (`linked::inbox`): an
+    /// idle child starts its agent with it at once. Steers a running child mid-turn when its agent supports
+    /// `steers_mid_turn`. Any other child at work, starting or stopping gets it at its next idle
+    /// point. Counts as one automatic turn in every case.
     ///
     /// Refused: outside this organization (`org_mismatch`); not a direct child (`not_your_session`); parent
     /// orchestration off (`off`) or in Plan only (`plan_mode`); either halted (`halted`); tree paused (`paused`);
-    /// child starting or stopping (`busy`); active children at the limit when waking an idle child
-    /// (`children_limit`); archived child at work, empty or overlong text, or forged header (`bad_input`).
+    /// active children at the limit when waking an idle child (`children_limit`); archived child at work, empty or
+    /// overlong text, or forged header (`bad_input`); a full inbox (`inbox_full`).
     pub async fn message_child(&self, parent_id: &str, child_id: &str, text: &str) -> Result<SentMessage, OrchError> {
+        self.message_child_keyed(parent_id, child_id, text, None, super::MessageTiming::Normal)
+            .await
+    }
+
+    /// [`Workbench::message_child`] with the sender's optional `key` (`inbox_send`): a key already used for this
+    /// child answers with that message, sending and counting nothing ([`SentMessage::repeat`]).
+    pub(crate) async fn message_child_keyed(
+        &self,
+        parent_id: &str,
+        child_id: &str,
+        text: &str,
+        key: Option<&str>,
+        timing: super::MessageTiming,
+    ) -> Result<SentMessage, OrchError> {
         let Some(parent) = self.reader().thread(parent_id)?.filter(|p| self.in_scope(&p.scope)) else {
             return refuse(
                 OrchCode::OrgMismatch,
@@ -2206,6 +2410,10 @@ impl Workbench {
             );
         };
         let child = self.direct_child(parent_id, child_id)?;
+        // A retry is answered before the checks: the first send passed them.
+        if let Some(row) = self.inbox_repeat(parent_id, child_id, key)? {
+            return Ok(SentMessage::repeat(&row));
+        }
         if !self.in_scope(&child.scope) {
             return refuse(
                 OrchCode::OrgMismatch,
@@ -2279,6 +2487,10 @@ impl Workbench {
                 );
             }
         };
+        // A second send with the same key may have waited on this gate for the first one.
+        if let Some(row) = self.inbox_repeat(parent_id, child_id, key)? {
+            return Ok(SentMessage::repeat(&row));
+        }
         let check_children_limit = || -> Result<(), OrchError> {
             if let Some(max) = self.config().orchestration.max_live_children {
                 let children = self.store().children(parent_id)?;
@@ -2298,15 +2510,19 @@ impl Workbench {
             check_children_limit()?;
         }
         let root = self.root_of(&parent)?;
-        let (delivery, pauses) = loop {
+        let (delivery, pauses, interrupt) = loop {
             let mut trees = self.trees();
             if self.paused_in(&trees, &root) {
                 return refuse(OrchCode::Paused, super::PAUSED);
             }
+            // A child starting or stopping takes the message from its inbox once it is idle.
+            let interrupt = match timing {
+                super::MessageTiming::Normal => None,
+                super::MessageTiming::Interrupt => {
+                    self.live(child_id).and_then(super::child_interrupt::ChildTurn::capture)
+                }
+            };
             let delivery = self.child_delivery(&child)?;
-            if matches!(delivery, super::steer::ChildDelivery::Unavailable) {
-                return refuse(OrchCode::Busy, super::steer::UNAVAILABLE);
-            }
             if !matches!(delivery, super::steer::ChildDelivery::Idle) && child.summary.archived {
                 return refuse(OrchCode::BadInput, super::steer::ARCHIVED);
             }
@@ -2317,63 +2533,61 @@ impl Workbench {
                 continue;
             }
             trees.entry(root.clone()).or_default().auto_turns += 1;
-            break (delivery, self.paused_in(&trees, &root));
+            break (delivery, self.paused_in(&trees, &root), interrupt);
         };
-        let status = match delivery {
-            super::steer::ChildDelivery::Steer => {
-                match self.steer_running_child(&parent, child_id, text, &root, pauses) {
-                    Ok(seq) => {
-                        return Ok(SentMessage {
-                            message_id: Some(seq),
-                            status: MessageStatus::Steered,
-                        });
-                    }
-                    // Its turn ended or it began to stop meanwhile: the steer gave the turn back. Queue it instead.
-                    Err(error) if error.code == OrchCode::Busy => {
-                        self.trees().entry(root.clone()).or_default().auto_turns += 1;
-                        MessageStatus::Queued
-                    }
-                    Err(error) => return Err(error),
-                }
-            }
-            super::steer::ChildDelivery::Queue => MessageStatus::Queued,
-            super::steer::ChildDelivery::Idle | super::steer::ChildDelivery::Unavailable => MessageStatus::Started,
-        };
-        let from = Sender::Session {
-            thread_id: parent.summary.id.clone(),
-            title: parent.summary.title.clone(),
-        };
-        let lead = super::messages::parent_lead(&parent.summary.title);
-        let sent = self
-            .send_logged(
-                child_id,
-                text,
-                vec![],
-                Some(from),
-                false,
-                crate::SendContext {
-                    lead: Some(lead),
-                    ..Default::default()
-                },
-            )
-            .await;
-        let message_id = match sent {
-            Ok(seq) => seq,
+        // The pump only delivers to unarchived sessions. Restore the archive when the inbox refuses the message.
+        let unarchived = child.summary.archived;
+        if unarchived && let Err(error) = self.change(child_id, |record| record.summary.archived = false) {
+            self.give_back_turn(&root);
+            return Err(error.into());
+        }
+        let interrupt = interrupt.filter(|_| super::child_interrupt::next_turn(timing, &delivery));
+        let id = match self.inbox_accept(
+            &parent.summary.id,
+            &parent.summary.title,
+            child_id,
+            InboxRelation::Parent,
+            text,
+            super::inbox::Taken {
+                counted: true,
+                key,
+                next_turn_only: interrupt.is_some(),
+            },
+        ) {
+            Ok(id) => id,
             Err(error) => {
                 self.give_back_turn(&root);
-                // The person stopped or interrupted it after the check above: `start` refused it, and took its row
-                // back.
-                if super::halts::is_refusal(&error) {
-                    return refuse(OrchCode::Halted, error);
+                if unarchived && let Err(failed) = self.change(child_id, |record| record.summary.archived = true) {
+                    eprintln!("nexus-workbench: {child_id}: {failed}");
                 }
-                return Err(error.into());
+                return Err(error);
             }
         };
+        let reserved = interrupt.is_some();
+        let interrupted = interrupt.is_some_and(|turn| turn.interrupt(self, child_id));
+        if reserved
+            && !interrupted
+            && let Err(error) = self.store().inbox_release_next_turn(id.0)
+        {
+            eprintln!("nexus-workbench: {child_id}: could not release inbox reservation: {error}");
+        }
+        let delivery = if timing == super::MessageTiming::Interrupt && !interrupted {
+            self.child_delivery(&child)?
+        } else {
+            delivery
+        };
+        if !interrupted && let super::steer::ChildDelivery::Steer(turn) = delivery {
+            let started = self.start_parent_steer(&parent, child_id, text, timing, id, turn);
+            // The child may call inbox_read before its protocol confirms the steer.
+            drop(_gate);
+            return self.finish_parent_steer(child_id, root, pauses, id, started).await;
+        }
+        let accepted = self.inbox_finish_send(&parent, &child, id, interrupted).await;
         // The message that reached the limit pauses the whole tree: every session in it shows the pause.
         if pauses {
-            self.emit_tree(&root);
+            self.show_result_resume_pause(&root);
         }
-        Ok(SentMessage { message_id, status })
+        Ok(SentMessage::of(accepted))
     }
 
     /// Stops a direct child (`stop_session`) as the person's Stop does, with no halt: the child and every session
@@ -2718,6 +2932,7 @@ mod tests {
             "t_lead".into(),
             Slot {
                 id: 7,
+                run: Weak::new(),
                 receipt: "r_7".into(),
                 covered: vec!["t_a".into(), "t_b".into(), "t_c".into()],
                 open: true,
@@ -2777,6 +2992,7 @@ mod tests {
             text: text.into(),
             images: vec![],
             from,
+            inbox_ids: vec![],
         }
     }
 
@@ -2832,6 +3048,49 @@ mod tests {
         // Taken back while it waited: never read, whatever ends next.
         log.insert(4, at(41, WbEvent::QueueCancel { seq: 4 }));
         assert!(sessions(&log).is_empty());
+    }
+
+    #[test]
+    fn linked_results_replay_skips_the_steered_carrier() {
+        let sender = Some(Sender::Session {
+            thread_id: "t_parent".into(),
+            title: "Parent".into(),
+        });
+        let log = [
+            at(1, user("Original prompt", None)),
+            at(2, turn(None)),
+            at(3, user("Redirect", sender)),
+            at(4, turn(Some(TurnStatus::Completed))),
+            at(5, batch(9)),
+            at(6, turn(None)),
+            at(7, WbEvent::QueueSteer { seq: 3 }),
+            at(8, turn(Some(TurnStatus::Completed))),
+        ];
+        assert_eq!(sessions(&log), [("t_a".to_string(), 9)]);
+    }
+
+    #[test]
+    fn linked_results_replay_preserves_queue_moves_before_a_cancellation() {
+        let log = [
+            at(1, user("Original prompt", None)),
+            at(2, turn(None)),
+            at(3, user("First queued prompt", None)),
+            at(4, user("Second queued prompt", None)),
+            at(5, batch(9)),
+            at(6, user("Prompt carrying results", None)),
+            at(
+                7,
+                WbEvent::QueueMove {
+                    seq: 6,
+                    before: Some(3),
+                },
+            ),
+            at(8, WbEvent::QueueCancel { seq: 3 }),
+            at(9, turn(Some(TurnStatus::Completed))),
+            at(10, turn(None)),
+            at(11, turn(Some(TurnStatus::Completed))),
+        ];
+        assert_eq!(sessions(&log), [("t_a".to_string(), 9)]);
     }
 
     /// A result message no turn took (its row taken back) is not read by the next turn, a slash command's; one whose
@@ -2893,6 +3152,8 @@ mod tests {
             at(3, call("failed", "mcp__nexus_app__wait_sessions")),
             at(4, answer("failed", true)),
             at(5, answer("unknown", false)),
+            at(6, call("own", "mcp__custom__wait_sessions")),
+            at(7, answer("own", false)),
         ];
         assert!(sessions(&log).is_empty());
         let log = vec![

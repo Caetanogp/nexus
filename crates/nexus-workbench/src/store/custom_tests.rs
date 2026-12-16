@@ -1,0 +1,341 @@
+use super::{custom::*, tests::record, *};
+use crate::session_sync::Identity;
+use uuid::Uuid;
+
+fn history(scope: &str, installation: u128, user: u128) -> Result<HistoryScope> {
+    HistoryScope::new(scope, Uuid::from_u128(installation), Uuid::from_u128(user))
+}
+
+struct FixtureThread {
+    scope: HistoryScope,
+    profile: String,
+    id: String,
+    title: String,
+    status: ThreadStatus,
+}
+fn thread(scope: HistoryScope, profile: &str, title: &str, status: ThreadStatus) -> FixtureThread {
+    FixtureThread {
+        scope,
+        profile: profile.into(),
+        id: Uuid::now_v7().to_string(),
+        title: title.into(),
+        status,
+    }
+}
+
+fn text(value: &str) -> WbEvent {
+    WbEvent::Text {
+        id: "message".into(),
+        text: value.into(),
+        parent: None,
+    }
+}
+
+fn insert(store: &Store, row: &FixtureThread) -> Result<()> {
+    store
+        .db
+        .execute(
+            "insert into custom_threads(id,scope,installation,owner,profile,revision,native_id,project_id,title,status,run_token)
+         values(?1,?2,?3,?4,?5,'r1','same','p',?6,?7,?8)",
+            params![
+                row.id,
+                row.scope.workbench,
+                row.scope.installation.as_bytes(),
+                row.scope.user.as_bytes(),
+                row.profile,
+                row.title,
+                row.status.as_str(),
+                Uuid::nil().as_bytes()
+            ],
+        )
+        .map_err(sql)?;
+    assert_eq!(
+        store.append_custom(&row.scope, &row.id, Uuid::nil(), 1, &text(&row.title), row.status)?,
+        1
+    );
+    Ok(())
+}
+
+fn unchanged(store: &Store, row: &FixtureThread) -> Result<()> {
+    let saved = store.custom_thread(&row.scope, &row.id)?;
+    assert_eq!(saved.title, row.title);
+    assert_eq!(saved.status, CustomThreadStatus::Known(row.status));
+    let events = store.custom_events(&row.scope, &row.id)?;
+    assert_eq!(events.len(), 1);
+    assert_eq!((events[0].seq, events[0].at), (Some(1), Some(1)));
+    assert_eq!(events[0].body, CustomEventBody::Event(Box::new(text(&row.title))));
+    Ok(())
+}
+
+#[test]
+fn history_requires_a_trusted_account_and_installation() -> Result<()> {
+    assert!(history(" ", 1, 1).is_err());
+    assert!(history("org", 0, 1).is_err());
+    assert!(history("org", 1, 0).is_err());
+    let dir = std::env::temp_dir().join(Uuid::new_v4().to_string());
+    let path = dir.join("workbench.sqlite3");
+    let store = Store::open(&path)?;
+    let rows = [
+        thread(history("org", 1, 1)?, "one", "first", ThreadStatus::Running),
+        thread(history("org", 1, 2)?, "one", "second", ThreadStatus::Approval),
+        thread(
+            history("org", 2, 1)?,
+            "one",
+            "another installation",
+            ThreadStatus::Starting,
+        ),
+        thread(history("other", 1, 1)?, "one", "another org", ThreadStatus::Idle),
+        thread(history("org", 1, 1)?, "two", "another profile", ThreadStatus::Idle),
+    ];
+    insert(&store, &rows[0])?;
+    let other = &rows[1];
+    let first = &rows[0];
+    assert!(store.custom_threads(&other.scope)?.is_empty());
+    assert!(store.custom_events(&other.scope, &first.id).is_err());
+    assert!(
+        store
+            .append_custom(
+                &other.scope,
+                &first.id,
+                Uuid::nil(),
+                2,
+                &text("wrong user"),
+                ThreadStatus::Error
+            )
+            .is_err()
+    );
+    assert!(store.delete_custom(&other.scope, &first.id).is_err());
+    for row in &rows[1..] {
+        insert(&store, row)?;
+    }
+    drop(store);
+    let store = Store::open(&path)?;
+    for row in &rows {
+        unchanged(&store, row)?;
+    }
+    assert_eq!(store.custom_threads(&other.scope)?.len(), 1);
+    assert_eq!(store.custom_threads(&first.scope)?.len(), 2);
+    assert_eq!(
+        store.append_custom(
+            &first.scope,
+            &first.id,
+            Uuid::nil(),
+            2,
+            &text("first only"),
+            ThreadStatus::Idle
+        )?,
+        2
+    );
+    unchanged(&store, &rows[1])?;
+    store.end_custom_run(&first.scope, &first.id, Uuid::nil(), RunEnd::ProcessExited)?;
+    store.delete_custom(&first.scope, &first.id)?;
+    drop(store);
+    let store = Store::open(&path)?;
+    assert!(store.custom_events(&first.scope, &first.id).is_err());
+    for row in &rows[1..] {
+        unchanged(&store, row)?;
+    }
+    assert_eq!(
+        store
+            .db
+            .query_row("select count(*) from custom_events", [], |r| r.get::<_, i64>(0))
+            .map_err(sql)?,
+        4
+    );
+    drop(store);
+    std::fs::remove_dir_all(dir).map_err(sql)
+}
+
+fn legacy_ids(db: &Connection, query: &str) -> Result<Vec<String>> {
+    let mut ids = db
+        .prepare(query)
+        .map_err(sql)?
+        .query_map([], |row| row.get(0))
+        .map_err(sql)?
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .map_err(sql)?;
+    ids.sort();
+    Ok(ids)
+}
+
+#[test]
+fn old_readers_cannot_find_custom_history() -> Result<()> {
+    let dir = std::env::temp_dir().join(Uuid::new_v4().to_string());
+    let path = dir.join("workbench.sqlite3");
+    let store = Store::open(&path)?;
+    let identity = Identity {
+        scope: "s".into(),
+        user: "u".into(),
+    };
+    let mut rows = Vec::new();
+    for status in [ThreadStatus::Starting, ThreadStatus::Running, ThreadStatus::Approval] {
+        let id = status.as_str();
+        let row = thread(history("s", 1, 1)?, id, id, status);
+        insert(&store, &row)?;
+        rows.push(row);
+        let mut builtin = record(id, "s");
+        builtin.summary.status = status;
+        store.insert_thread(&builtin)?;
+        store.sync_register(id, &identity)?;
+        store.append(id, 1, &text("builtincontrol"))?;
+    }
+    let custom_id = store
+        .db
+        .query_row("select id from custom_threads limit 1", [], |row| {
+            row.get::<_, String>(0)
+        })
+        .map_err(sql)?;
+    store.sync_register(&custom_id, &identity)?;
+    assert!(store.sync_target(&custom_id)?.is_none());
+    drop(store);
+
+    // A bare connection has none of the current reader's temporary views or identity filters.
+    let old = Connection::open(&path).map_err(sql)?;
+    let expected = ["approval", "running", "starting"];
+    assert_eq!(
+        legacy_ids(&old, "select id from threads where scope='s' order by updated_at desc")?,
+        expected
+    );
+    let busy = legacy_ids(
+        &old,
+        "select id from threads where status in ('starting','running','approval')",
+    )?;
+    assert_eq!(busy, expected);
+    assert_eq!(legacy_ids(&old, "select thread_id from events")?, expected);
+    assert_eq!(
+        legacy_ids(&old, "select thread_id from session_sync_threads")?,
+        expected
+    );
+    assert!(legacy_ids(&old, "select thread_id from cli_transcripts")?.is_empty());
+    let search = "
+with best as (
+  select f.rowid as hit, t.updated_at as updated_at,
+         row_number() over (partition by f.thread_id order by f.rank) as place
+  from events_fts f join threads t on t.id = f.thread_id
+  where events_fts match ?2 and t.scope in (?1, ?4)
+)
+select f.thread_id, f.seq, snippet(events_fts, 0, char(2), char(3), '…', 48), t.updated_at
+from events_fts f join threads t on t.id = f.thread_id
+where events_fts match ?2 and f.rowid in (select hit from best where place = 1 order by updated_at desc limit ?3)
+order by t.updated_at desc
+";
+    let mut found = old
+        .prepare(search)
+        .map_err(sql)?
+        .query_map(params!["s", "builtincontrol", 10, "s"], |row| row.get::<_, String>(0))
+        .map_err(sql)?
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .map_err(sql)?;
+    found.sort();
+    assert_eq!(found, expected);
+    assert_eq!(legacy_ids(&old, "select thread_id from events_fts")?, expected);
+    for id in busy {
+        let notice = WbEvent::Notice {
+            text: "Nexus closed while this session was working.".into(),
+        };
+        old.execute(
+            "insert into events(thread_id,seq,at,body)
+            values(?1,coalesce((select max(seq) from events where thread_id=?1),0)+1,?2,?3)",
+            params![id, 2, serde_json::to_string(&notice).map_err(sql)?],
+        )
+        .map_err(sql)?;
+        assert_eq!(
+            old.execute("update threads set status='interrupted',listed_at=2 where id=?1", [id])
+                .map_err(sql)?,
+            1
+        );
+    }
+    let pending="select thread_id from (
+        select s.thread_id,s.sync_id,s.last_attempt from session_sync_threads s
+        where s.scope='s' and s.owner='u' and (exists (select 1 from events e where e.thread_id=s.thread_id and e.seq>s.confirmed)
+        or exists (select 1 from session_sync_outbox o where o.thread_id=s.thread_id))
+        union all select thread_id,sync_id,last_attempt from session_sync_deletions where scope='s' and owner='u')
+        order by last_attempt,sync_id";
+    assert_eq!(legacy_ids(&old, pending)?, expected);
+    drop(old);
+
+    let store = Store::open(&path)?;
+    assert!(store.busy_threads()?.is_empty());
+    for id in expected {
+        assert_eq!(
+            store.thread(id)?.expect("built-in").summary.status,
+            ThreadStatus::Interrupted
+        );
+        assert_eq!(store.events_after(id, 0)?.len(), 2);
+    }
+    for row in &rows {
+        unchanged(&store, row)?;
+    }
+    let priced = WbEvent::TurnEnd {
+        turn_id: "t".into(),
+        status: crate::event::TurnStatus::Completed,
+        cost_usd: Some(0.1),
+        duration_ms: 1,
+        error: None,
+        cursor: None,
+    };
+    assert!(
+        store
+            .append_custom(&rows[1].scope, &rows[1].id, Uuid::nil(), 2, &priced, ThreadStatus::Idle)
+            .is_err()
+    );
+    drop(store);
+    std::fs::remove_dir_all(dir).map_err(sql)
+}
+
+#[test]
+fn previous_custom_rows_survive_the_startup_schema_upgrade() -> Result<()> {
+    let dir = tempfile::tempdir().map_err(sql)?;
+    let path = dir.path().join("workbench.sqlite3");
+    let owner = history("org", 1, 2)?;
+    let row = thread(owner.clone(), "old-profile", "Saved", ThreadStatus::Idle);
+    let store = Store::open(&path)?;
+    store
+        .db
+        .execute_batch("drop table custom_threads; drop table custom_events;")
+        .map_err(sql)?;
+    let previous = super::custom::SCHEMA.replace("native_id text check", "native_id text not null check");
+    store.db.execute_batch(&previous).map_err(sql)?;
+    insert(&store, &row)?;
+    drop(store);
+
+    let store = Store::open(&path)?;
+    unchanged(&store, &row)?;
+    let saved = store.custom_thread(&owner, &row.id)?;
+    assert_eq!(saved.native_id.as_deref(), Some("same"));
+    assert_eq!(saved.revision, "r1");
+    let nullable = store
+        .db
+        .query_row(
+            "select not \"notnull\" from pragma_table_info('custom_threads') where name='native_id'",
+            [],
+            |r| r.get::<_, bool>(0),
+        )
+        .map_err(sql)?;
+    assert!(nullable);
+    Ok(())
+}
+
+#[test]
+fn nullable_schema_gains_run_claims_and_current_schema_opens_without_a_write_lock() -> Result<()> {
+    let dir = tempfile::tempdir().map_err(sql)?;
+    let path = dir.path().join("workbench.sqlite3");
+    let owner = history("org", 1, 2)?;
+    let row = thread(owner.clone(), "old-profile", "Saved", ThreadStatus::Idle);
+    let store = Store::open(&path)?;
+    insert(&store, &row)?;
+    store
+        .db
+        .execute_batch("alter table custom_threads drop column run_token;")
+        .map_err(sql)?;
+    drop(store);
+
+    let store = Store::open(&path)?;
+    unchanged(&store, &row)?;
+    let concurrent = Connection::open(&path).map_err(sql)?;
+    concurrent.busy_timeout(std::time::Duration::ZERO).map_err(sql)?;
+    let tx = rusqlite::Transaction::new_unchecked(&store.db, rusqlite::TransactionBehavior::Immediate).map_err(sql)?;
+    super::custom::initialize(&concurrent)?;
+    tx.rollback().map_err(sql)?;
+    Ok(())
+}

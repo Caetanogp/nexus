@@ -1,0 +1,187 @@
+use super::*;
+use crate::event::Decision;
+
+const MIN: i64 = 60 * 1000;
+/// A fixed clock: every event below happens minutes before it.
+const NOW: i64 = 1_000 * 60 * MIN;
+
+/// A session log built in order, each event `minutes_ago` before [`NOW`].
+#[derive(Default)]
+struct Log(Vec<StoredEvent>);
+
+impl Log {
+    fn at(mut self, minutes_ago: i64, event: WbEvent) -> Log {
+        let seq = self.0.len() as i64 + 1;
+        self.0.push(StoredEvent {
+            thread_id: "t".into(),
+            seq,
+            at: NOW - minutes_ago * MIN,
+            event,
+        });
+        self
+    }
+    fn person(self, minutes_ago: i64) -> Log {
+        self.at(minutes_ago, user("Fix the bug."))
+    }
+    fn work(self, minutes_ago: i64) -> Log {
+        self.at(minutes_ago, WbEvent::TurnStart { turn_id: "u".into() }).at(
+            minutes_ago,
+            WbEvent::Text {
+                id: "m".into(),
+                text: "Working.".into(),
+                parent: None,
+            },
+        )
+    }
+    fn cut(self, minutes_ago: i64, notice: &str) -> Log {
+        self.at(minutes_ago, end(TurnStatus::Interrupted))
+            .at(minutes_ago, notice_of(notice))
+    }
+    fn resumed(self, minutes_ago: i64) -> Log {
+        self.at(minutes_ago, notice_of(RESUME_NOTICE))
+            .at(minutes_ago, user(CONTINUE))
+    }
+    fn decide(&self, halted: bool) -> bool {
+        should_resume(&self.0, halted, NOW)
+    }
+}
+
+fn user(text: &str) -> WbEvent {
+    WbEvent::User {
+        text: text.into(),
+        images: Vec::new(),
+        from: None,
+        inbox_ids: vec![],
+    }
+}
+
+fn end(status: TurnStatus) -> WbEvent {
+    WbEvent::TurnEnd {
+        turn_id: "u".into(),
+        status,
+        cost_usd: None,
+        duration_ms: 0,
+        error: None,
+        cursor: None,
+    }
+}
+
+fn notice_of(text: &str) -> WbEvent {
+    WbEvent::Notice { text: text.into() }
+}
+
+#[test]
+fn resumes_a_turn_cut_by_either_kind_of_restart() {
+    // Hard death: `recover` ended the turn at startup.
+    assert!(Log::default().person(30).work(5).cut(0, CLOSED_NOTICE).decide(false));
+    // Clean stop: the host ended it as it quit.
+    assert!(Log::default().person(30).work(5).cut(4, QUIT_NOTICE).decide(false));
+    // An approval that expired with the turn does not count as the agent's work, nor as a message.
+    let expired = WbEvent::ApprovalResolved {
+        request_id: "r".into(),
+        decision: Decision::Expired,
+        message: None,
+    };
+    assert!(
+        Log::default()
+            .person(30)
+            .work(5)
+            .at(0, expired)
+            .cut(0, CLOSED_NOTICE)
+            .decide(false)
+    );
+}
+
+#[test]
+fn never_resumes_a_turn_the_person_stopped() {
+    assert!(!Log::default().person(30).work(5).cut(0, CLOSED_NOTICE).decide(true));
+    // An Interrupt with no restart: the turn ended with no restart notice.
+    assert!(
+        !Log::default()
+            .person(30)
+            .work(5)
+            .at(4, end(TurnStatus::Interrupted))
+            .decide(false)
+    );
+}
+
+#[test]
+fn resumes_only_a_turn_that_was_still_cut() {
+    // The turn finished before the restart.
+    assert!(
+        !Log::default()
+            .person(30)
+            .work(5)
+            .at(5, end(TurnStatus::Completed))
+            .at(0, notice_of(QUIT_NOTICE))
+            .decide(false)
+    );
+    // The person wrote after the cut.
+    assert!(
+        !Log::default()
+            .person(30)
+            .work(5)
+            .cut(4, QUIT_NOTICE)
+            .person(2)
+            .decide(false)
+    );
+    // No turn at all.
+    assert!(!Log::default().decide(false));
+    assert!(!Log::default().person(1).at(0, notice_of(CLOSED_NOTICE)).decide(false));
+}
+
+#[test]
+fn leaves_an_old_cut_turn_alone() {
+    assert!(Log::default().person(200).work(110).cut(0, CLOSED_NOTICE).decide(false));
+    // Stopped mid-turn and woken hours later.
+    assert!(!Log::default().person(200).work(130).cut(130, QUIT_NOTICE).decide(false));
+}
+
+#[test]
+fn does_not_loop_when_the_resumed_turn_dies_again() {
+    // It died again a minute after the resume: no second resume.
+    let quick = Log::default()
+        .person(60)
+        .work(50)
+        .cut(6, QUIT_NOTICE)
+        .resumed(6)
+        .work(5);
+    assert!(!quick.cut(0, CLOSED_NOTICE).decide(false));
+    // It worked half an hour first: one more resume.
+    let long = Log::default()
+        .person(60)
+        .work(50)
+        .cut(40, QUIT_NOTICE)
+        .resumed(40)
+        .work(8);
+    assert!(long.cut(0, CLOSED_NOTICE).decide(false));
+    // At most three between two of the person's messages.
+    let thrice = Log::default()
+        .person(100)
+        .work(90)
+        .cut(80, QUIT_NOTICE)
+        .resumed(80)
+        .work(60)
+        .cut(55, QUIT_NOTICE)
+        .resumed(55)
+        .work(40)
+        .cut(30, QUIT_NOTICE)
+        .resumed(30)
+        .work(10);
+    assert!(!thrice.cut(0, CLOSED_NOTICE).decide(false));
+    // The person's own message starts the count again.
+    let thrice = Log::default()
+        .person(100)
+        .work(90)
+        .cut(80, QUIT_NOTICE)
+        .resumed(80)
+        .work(60)
+        .cut(55, QUIT_NOTICE)
+        .resumed(55)
+        .work(40)
+        .cut(30, QUIT_NOTICE)
+        .resumed(30)
+        .person(20)
+        .work(10);
+    assert!(thrice.cut(0, CLOSED_NOTICE).decide(false));
+}

@@ -1,0 +1,39 @@
+# The desktop app's side of Nexus Gateway: the calls, the events they send back and the `Backend` the views hold
+# (`apps/desktop/ARCHITECTURE.md`, step 8). Uses the base crates and the voice, keep-awake, web and setup crates.
+# Every dependency at the app's versions.
+[package]
+name = "nexus-desktop-gateway"
+description = "Nexus Desktop's Gateway calls and the events they send back to the views."
+version = "0.1.0"
+edition = "2024"
+rust-version.workspace = true
+publish = false
+license = "MIT"
+
+[features]
+# The app's view-test constructors (`Gateway::for_view_test`, ...). `cfg(test)` is set only for this crate's own tests.
+test-support = []
+
+[dependencies]
+nexus-client = { path = "../nexus-client", features = ["mcp"] }
+nexus-remote = { path = "../nexus-remote" }
+nexus-desktop-core = { path = "../nexus-desktop-core" }
+nexus-desktop-services = { path = "../nexus-desktop-services" }
+nexus-desktop-models = { path = "../nexus-desktop-models" }
+nexus-desktop-voice = { path = "../nexus-desktop-voice" }
+nexus-desktop-keep-awake = { path = "../nexus-desktop-keep-awake" }
+nexus-desktop-web = { path = "../nexus-desktop-web" }
+nexus-desktop-setup = { path = "../nexus-desktop-setup" }
+serde_json = { version = "=1.0.157", features = ["preserve_order"] }
+serde = { version = "1", features = ["derive"] }
+tokio = { version = "=1.53.3", features = ["rt-multi-thread", "sync", "time", "process", "io-util", "macros"] }
+futures = "=0.3.34"
+# The body of an agent API call (`crate::agent`), as `nexus-client` takes it.
+bytes = "=1.12.1"
+uuid = { version = "=1.28.0", features = ["v4"] }
+url = "=2.5.9"
+log = { version = "=0.4.35", features = ["std"] }
+
+[dev-dependencies]
+nexus-desktop-services = { path = "../nexus-desktop-services", features = ["test-support"] }
+nexus-desktop-models = { path = "../nexus-desktop-models", features = ["test-support"] }

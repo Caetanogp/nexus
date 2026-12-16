@@ -60,6 +60,7 @@ async fn a_lead_on_the_host_starts_a_child_through_its_server_and_reads_its_resu
             "project-files",
             "file-previews",
             "file-preview-pieces",
+            "file-write",
             "inline-media",
             "project-pin-archive",
             "side-chats",

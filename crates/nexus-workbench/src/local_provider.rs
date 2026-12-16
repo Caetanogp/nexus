@@ -190,6 +190,7 @@ pub async fn prepare(
             cwd: request.cwd.clone(),
         },
         nexus_session: None,
+        subscription_usage: None,
         local_run: Some(format!("local_{}", uuid::Uuid::new_v4())),
         model,
         local_provider: Some(run),
@@ -542,6 +543,8 @@ mod tests {
         use std::cell::RefCell;
         let servers: Vec<McpServer> = serde_json::from_value(serde_json::json!([{
             "name": "db", "command": "start-db", "secrets": ["DB_TOKEN"]
+        }, {
+            "name":"nexus", "command":"nexus", "args":["mcp"], "secrets":["DB_TOKEN"]
         }]))
         .expect("MCP settings");
         let values = Values::from([(
@@ -558,6 +561,7 @@ mod tests {
                 env: HashMap::from([("NEXUS_API_KEY".into(), "credential".into())]),
             },
             nexus_session: None,
+            subscription_usage: None,
             local_run: Some("local-test".into()),
             model: None,
             local_provider: Some(Run {
@@ -584,6 +588,7 @@ mod tests {
         assert!(!configured.contains("DB_TOKEN"));
         assert!(!launch.spawn.env.contains_key("DB_TOKEN"));
         let launchables = grant.into_inner().expect("launcher grant");
+        assert!(!launchables.contains_key("nexus"));
         let server = &launchables["db"];
         assert_eq!(
             server.env,

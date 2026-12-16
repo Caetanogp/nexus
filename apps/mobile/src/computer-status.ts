@@ -39,6 +39,11 @@ export const STATE_DETAIL = {
   off: "Remote control is off on this computer.",
 } as const;
 
+/** A computer's name as a chip shows it: without the `.local` a Mac's host name carries. */
+export function shortComputerName(name: string): string {
+  return name.trim().replace(/\.local$/i, "") || name;
+}
+
 /** A computer's device link in a few words, for a list row or a header (`computer-links.ts` `LinkState`). */
 export function linkStateWords(state: LinkState): string {
   switch (state.kind) {

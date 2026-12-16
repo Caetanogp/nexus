@@ -79,10 +79,21 @@ fn last_ask(backend: &BackendProbe) -> String {
         .iter()
         .rev()
         .find_map(|(call, _)| match call {
-            Call::Ask { body } => Some(body.clone()),
+            Call::Ask { body } => Some(plain_ask(body.clone())),
             _ => None,
         })
         .expect("an ask")
+}
+
+/// The ask's body without the fields the Mac's thread adds to its asks for its text cards (`pages/agent/text_card.rs`).
+/// They are never there off the Mac.
+fn plain_ask(body: String) -> String {
+    const MAC: &str = r#","surface":"desktop","texts":true"#;
+    assert!(
+        !body.contains(MAC) || nexus_desktop_core::agent_texts::TEXTS,
+        "text cards on the Mac only: {body}"
+    );
+    body.replace(MAC, "")
 }
 
 fn open(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> Entity<AgentPage> {

@@ -66,7 +66,11 @@ impl Workbench {
                     spent_usd: tree.spend,
                 });
             }
-            (new_trip.is_some(), tree.trip.is_some() && new_trip.is_none() && !person)
+            let again = tree.trip.is_some() && new_trip.is_none() && !person;
+            if new_trip.is_some() {
+                self.clear_tree_result_resumes(&root);
+            }
+            (new_trip.is_some(), again)
         };
         if trip {
             for id in std::iter::once(root.clone()).chain(self.descendants(&root)?.into_iter().map(|r| r.summary.id)) {

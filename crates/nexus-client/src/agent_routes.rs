@@ -16,6 +16,11 @@ pub fn conversation_children(conversation: &str) -> String {
     format!("/v1/agents/conversations/{}/children", enc(conversation))
 }
 
+/// The OTLP logs endpoint for one subscription session.
+pub fn session_usage(session: &str) -> String {
+    format!("{SESSIONS}/{}/usage", enc(session))
+}
+
 /// `POST`: the coding agent's own key for one agent session, in place of the person's sign-in. Gateway answers
 /// `{ "token", "expiresAt", "chatCompletions"? }`. The key reaches only that session's model calls and usage report,
 /// and Gateway's OpenAI-compatible chat route too when `chatCompletions` is `true` ([`CHAT_COMPLETIONS`]).
@@ -120,10 +125,12 @@ pub enum Mint {
     NotReached,
     /// 403 [`MACHINE_TOKEN_SCOPE`]: a cloud machine's key may not mint one. The launch's own key (the machine's).
     MachineScope,
-    /// Any other 4xx: Gateway refused this key. The launch's own key.
+    /// Any other 4xx but 429: Gateway refused this key. The launch's own key.
     Refused { status: u16, code: Option<String> },
-    /// A 5xx, a transport failure (unreachable, timeout, a body that is not JSON), or an answer without an `nxa_`
-    /// key: the launch stops, so the agent never starts on the launch's own key in place of a session key.
+    /// A 429 (Gateway's rate limit, still refused after the client's retries), a 5xx, a transport failure
+    /// (unreachable, timeout, a body that is not JSON), or an answer without an `nxa_` key: the launch stops, so the
+    /// agent never starts on the launch's own key in place of a session key. A 429 would put its model calls on the
+    /// very key that is over the limit.
     Failed(String),
 }
 
@@ -159,6 +166,13 @@ pub fn mint_result(answer: Result<serde_json::Value, crate::Error>) -> (Mint, Ag
         Err(Error::Core(error)) if error.status == 403 && error.code.as_deref() == Some(MACHINE_TOKEN_SCOPE) => {
             (Mint::MachineScope, AgentKey::SignIn)
         }
+        Err(Error::Core(error)) if error.status == 429 => (
+            Mint::Failed(format!(
+                "Nexus Gateway did not issue the agent's session key: {}",
+                error.rate_limited_message().unwrap_or_default()
+            )),
+            AgentKey::None,
+        ),
         Err(Error::Core(error)) if (400..500).contains(&error.status) => (
             Mint::Refused {
                 status: error.status,
@@ -170,6 +184,180 @@ pub fn mint_result(answer: Result<serde_json::Value, crate::Error>) -> (Mint, Ag
             Mint::Failed(format!("Nexus Gateway did not issue the agent's session key: {error}")),
             AgentKey::None,
         ),
+    }
+}
+
+/// Applies the mint result on a cloud machine. A refused mint stops the launch.
+pub fn mint_result_on_cloud_machine(
+    agent: crate::agent_entries::Agent,
+    answer: Result<serde_json::Value, crate::Error>,
+) -> (Mint, AgentKey) {
+    // Gateway uses the same not_found code for a disabled route and a missing agent session.
+    let resource_missing = matches!(
+        &answer,
+        Err(crate::Error::Core(error))
+            if error.status == 404
+                && !matches!(error.message.as_str(), "no such endpoint" | "HTTP 404")
+                && !error.message.eq_ignore_ascii_case("not found")
+    );
+    let result = mint_result_for(agent, answer);
+    let status = match result.0 {
+        Mint::MachineScope => 403,
+        Mint::Refused { status, .. } => status,
+        Mint::NotOffered if resource_missing => 404,
+        _ => return result,
+    };
+    (
+        Mint::Failed(format!(
+            "Nexus Gateway refused the session key for this cloud machine (HTTP {status}). Start a local session or ask your administrator to check session token access."
+        )),
+        AgentKey::None,
+    )
+}
+
+/// How long a session's agent link lives at most, should its server end without unlinking it.
+pub const SESSION_LINK_HOURS: u64 = nexus_credentials::agent_link::MAX_HOURS;
+
+/// `POST /v1/agent-links`'s body for a session's agent link labelled `label`: `connectors.use` only, since whether it
+/// may write is its person's setting and the organization's allowlist, never the link's grant. A session link
+/// is deleted when it ends, and lives at most [`SESSION_LINK_HOURS`].
+pub fn session_link_body(label: &str) -> serde_json::Value {
+    let expires = std::time::SystemTime::now() + std::time::Duration::from_secs(SESSION_LINK_HOURS * 3600);
+    serde_json::json!({
+        "agent": "nexus-mcp",
+        "label": label,
+        "grant": ["connectors.use"],
+        "expiresAt": crate::local_sessions::iso(expires),
+        "session": true,
+    })
+}
+
+/// The id and token in `POST /v1/agent-links`'s answer.
+pub fn session_link_of(answer: &serde_json::Value) -> Option<(String, String)> {
+    Some((
+        answer["id"].as_str()?.to_string(),
+        answer["token"].as_str()?.to_string(),
+    ))
+}
+
+/// `POST`: the agent's tools key: what Nexus's own agent, the built-in `nexus` MCP server and a cloud machine's `nexus`
+/// CLI run on, in place of the launch's own key. Gateway answers `{ "token", "expiresAt", "tools": true, "routes" }`.
+/// The key names the cloud session the request names ([`tools_token_body`]), or no session. It reaches only the tool
+/// routes Gateway lists: pages, design systems, connector reads, who it is, the organization's settings, and model
+/// calls on no session. A connector change goes as the session's
+/// agent link, which the key makes itself: Gateway lets it make only that link (`connectors.use`, a session link) and
+/// end only the links it made.
+pub const AGENT_TOOLS_TOKEN_PATH: &str = "/v1/agents/tools-token";
+
+/// The key in an [`AGENT_TOOLS_TOKEN_PATH`] answer, when Gateway says it carries the tools grant (`tools: true`). `None`
+/// for any other answer.
+pub fn agent_tools_key(answer: Option<&serde_json::Value>) -> Option<String> {
+    let answer = answer.filter(|answer| answer.get("tools") == Some(&serde_json::Value::Bool(true)))?;
+    agent_session_key(Some(answer))
+}
+
+/// The body of an [`AGENT_TOOLS_TOKEN_PATH`] request. `session` is the cloud session (`cs_...`) the agent runs in: the
+/// key then names it. `None` (or an id that is not a cloud session's) asks for a key that names no session.
+pub fn tools_token_body(session: Option<&str>) -> serde_json::Value {
+    match session.filter(|session| crate::sessions::valid_id(session)) {
+        Some(session) => serde_json::json!({ "session": session }),
+        None => serde_json::json!({}),
+    }
+}
+
+/// The cloud session an [`AGENT_TOOLS_TOKEN_PATH`] answer says its key names. `None` when the answer names none: the
+/// request named none, or an older Gateway ignored it.
+pub fn tools_key_session(answer: &serde_json::Value) -> Option<String> {
+    answer
+        .get("session")
+        .and_then(serde_json::Value::as_str)
+        .filter(|session| !session.is_empty())
+        .map(String::from)
+}
+
+/// [`tools_mint_result`] for a request that named `session`. When the request named a session, an answer that names
+/// another session stops the launch. A request that named none reads the answer as [`tools_mint_result`] does.
+pub fn tools_mint_result_for(
+    session: Option<&str>,
+    answer: Result<serde_json::Value, crate::Error>,
+) -> (Mint, Option<String>) {
+    let named = answer.as_ref().ok().and_then(tools_key_session);
+    if let (Some(session), Some(named)) = (session, named.as_deref())
+        && session != named
+    {
+        return (
+            Mint::Failed("Nexus Gateway answered with a tools key for another session.".into()),
+            None,
+        );
+    }
+    tools_mint_result(answer)
+}
+
+/// [`tools_mint_result_for`] on a cloud machine. A refused key stops the launch, as a refused session key does
+/// ([`mint_result_on_cloud_machine`]). A route that is not offered (Gateway's `NEXUS_AGENT_TOOLS_TOKENS` off, its
+/// default) keeps the launch's own key, as [`mint_result_on_cloud_machine`] keeps it for a session key: otherwise
+/// Nexus's agent stops on every cloud machine of a Gateway that has not turned the route on.
+pub fn tools_mint_result_on_cloud_machine(
+    session: Option<&str>,
+    answer: Result<serde_json::Value, crate::Error>,
+) -> (Mint, Option<String>) {
+    let result = tools_mint_result_for(session, answer);
+    let why = match &result.0 {
+        Mint::MachineScope => "HTTP 403".to_string(),
+        Mint::Refused { status, .. } => format!("HTTP {status}"),
+        Mint::Minted | Mint::NotOffered | Mint::NotReached | Mint::Failed(_) => return result,
+    };
+    (
+        Mint::Failed(format!(
+            "Nexus Gateway did not issue the agent's tools key for this cloud machine ({why}). Start a local session or ask your administrator to check tools token access."
+        )),
+        None,
+    )
+}
+
+/// Gateway's answer to [`AGENT_TOOLS_TOKEN_PATH`] read, as [`mint_result`] reads a session key's: the tools key, `None`
+/// when the launch keeps its own key (the route is not offered, or Gateway refused this key with a 4xx), and
+/// [`Mint::Failed`] when the launch stops (a 5xx, a transport failure, or an answer without a tools key).
+pub fn tools_mint_result(answer: Result<serde_json::Value, crate::Error>) -> (Mint, Option<String>) {
+    use crate::Error;
+    match answer {
+        Ok(answer) => match agent_tools_key(Some(&answer)) {
+            Some(key) => (Mint::Minted, Some(key)),
+            None => (
+                Mint::Failed("Nexus Gateway answered without the agent's tools key.".into()),
+                None,
+            ),
+        },
+        Err(error) if error.is_not_offered() => (Mint::NotOffered, None),
+        Err(Error::Core(error)) if error.status == 403 && error.code.as_deref() == Some(MACHINE_TOKEN_SCOPE) => {
+            (Mint::MachineScope, None)
+        }
+        Err(Error::Core(error)) if (400..500).contains(&error.status) => (
+            Mint::Refused {
+                status: error.status,
+                code: error.code,
+            },
+            None,
+        ),
+        Err(error) => (
+            Mint::Failed(format!("Nexus Gateway did not issue the agent's tools key: {error}")),
+            None,
+        ),
+    }
+}
+
+/// The warning a launch that keeps its own key for the tools logs ([`tools_mint_result`]); `None` when there is
+/// nothing to say.
+pub fn tools_warning(mint: &Mint) -> Option<String> {
+    match mint {
+        Mint::Minted | Mint::NotOffered | Mint::NotReached | Mint::Failed(_) => None,
+        Mint::MachineScope => Some(format!(
+            "a cloud machine may not mint the agent's tools key (403 {MACHINE_TOKEN_SCOPE}); the tools run on the machine's own sign-in"
+        )),
+        Mint::Refused { status, code } => Some(format!(
+            "Nexus Gateway refused the agent's tools key (HTTP {status}{}); the tools run on the launch's own sign-in",
+            code.as_deref().map(|code| format!(" {code}")).unwrap_or_default()
+        )),
     }
 }
 

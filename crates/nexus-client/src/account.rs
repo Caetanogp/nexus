@@ -11,6 +11,11 @@ use crate::url::{enc, segment};
 pub const TENANT: &str = "/v1/tenants/me";
 /// `GET`: the organizations this person belongs to.
 pub const ORGS: &str = "/v1/orgs";
+/// `GET`, no credential: where old handle `handle` went (`{ "handle" }`, the organization's current one), for 90 days
+/// after a rename. 404 otherwise.
+pub fn handle_redirect(handle: &str) -> String {
+    format!("/v1/handles/{}", segment(handle))
+}
 /// `POST`: switch the signed-in organization (`org`).
 pub const SWITCH_ORG: &str = "/v1/orgs/switch";
 /// `POST`: sign out and revoke this device's token.

@@ -2,13 +2,14 @@
 //! request tools and `request_secret` on the service, which passes each call to the app that is connected. The
 //! app answers such a call here as a call on its own socket, and tells the service the answer.
 //!
-//! - [`read`]: what a push from the service is: a call to answer, or a run that ended (its card and files go).
+//! - [`read`]: what a push from the service is: a call to answer, an agent's window command, or a run that ended (its
+//!   card and files go).
 //! - [`reply`]: the arguments of `host_app_reply` for a call. A call whose organization is not the app's now is
 //!   refused, as the app's own socket refuses it.
 
 use serde_json::{Value, json};
 
-use crate::app_socket::{CALL_EVENT, Grant, RUN_ENDED_EVENT, Relayed};
+use crate::app_socket::{CALL_EVENT, Grant, RUN_ENDED_EVENT, Relayed, WINDOW_EVENT, WindowRelayed};
 
 /// The reply's refusal, as the app's own socket says it.
 const INVALID: &str = "This credential for Nexus's tools is invalid or expired.";
@@ -20,6 +21,9 @@ pub enum Pushed {
     Call(Relayed),
     /// A run of the service ended: its open card closes and its files go.
     RunEnded(String),
+    /// An agent's window command, which the service already checked: a window runs it, and the app replies with
+    /// [`WindowRelayed::reply`].
+    Window(WindowRelayed),
 }
 
 /// What the push `event` with `payload` is for the app's tools; None for any other push.
@@ -27,6 +31,7 @@ pub fn read(event: &str, payload: &Value) -> Option<Pushed> {
     match event {
         CALL_EVENT => Relayed::from_payload(payload).map(Pushed::Call),
         RUN_ENDED_EVENT => payload["run"].as_str().map(|run| Pushed::RunEnded(run.to_string())),
+        WINDOW_EVENT => WindowRelayed::from_payload(payload).map(Pushed::Window),
         _ => None,
     }
 }
@@ -67,6 +72,9 @@ mod tests {
             Some(Pushed::RunEnded("ns_1".into()))
         );
         assert_eq!(read("wb:event", &json!({})), None);
+        let window = json!({"id": 3, "scope": "gw|acme", "call": {"caller": "t1", "command": "read"}});
+        assert!(matches!(read(WINDOW_EVENT, &window), Some(Pushed::Window(w)) if w.call.caller == "t1"));
+        assert_eq!(read(WINDOW_EVENT, &json!({"id": 3})), None);
     }
 
     #[test]

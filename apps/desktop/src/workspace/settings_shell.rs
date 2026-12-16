@@ -25,7 +25,7 @@ use gpui_kit::*;
 
 use super::overlay::OverlaySlot;
 use super::settings_registry::{Dest, NavItem, Part, Visibility, layout, nav_items};
-use super::settings_results::{NARROW_WIDTH, page_title, settings_gutter};
+use super::settings_results::{NARROW_WIDTH, SETTINGS_TOP, page_title, settings_gutter};
 use super::settings_search::{Hit, search};
 use super::settings_view::SettingsSection;
 use super::{Place, View, Workspace, glyph, settings_registry};
@@ -741,7 +741,9 @@ impl Workspace {
     ) -> AnyElement {
         self.schedule_navigation_scroll(window, cx);
         if self.settings.shell.searching && !self.settings.shell.query.read(cx).value().trim().is_empty() {
-            return self.render_settings_results(palette, window, cx).into_any_element();
+            return self
+                .render_settings_results(section.content_width(), palette, window, cx)
+                .into_any_element();
         }
         // An Assistant view has its own frame: it fills the pane under its breadcrumb.
         if let SettingsSection::AssistantView(part) = section {
@@ -780,8 +782,8 @@ impl Workspace {
             (true, false) => row.title(),
             (false, _) => section.label(),
         };
-        // Header and page share one column, as wide as the open section, at the pane's left gutter: next to the nav,
-        // as in Amp and Claude desktop.
+        // Header and page share one column, as wide as the open section, centred in the pane as a session's
+        // conversation is. A narrow pane leaves only the gutters.
         let width_cap = px(section.content_width());
         let locked = self.settings_account_status(section).is_some();
         let account_loading = !locked && section.needs_account() && shell.account_ctx.is_none();
@@ -951,11 +953,14 @@ impl Workspace {
                         cx.notify();
                     }))
                     .px(settings_gutter(narrow))
+                    .pt(px(SETTINGS_TOP))
                     .pb(px(64.))
                     .child(
                         v_flex()
                             .w_full()
                             .max_w(width_cap)
+                            .mx_auto()
+                            .debug_selector(|| "settings-column".into())
                             .child(header)
                             .when(page.is_none() && account_loading, |body| {
                                 body.child(ui::skeleton(3, palette).pt(px(24.)))
@@ -969,6 +974,10 @@ impl Workspace {
     /// Computer's banner while the Nexus app owns the shared store: its local settings are read-only here. Take over
     /// waits for the Nexus app to quit and never takes the lock from it (`services/owner.rs`). Gateway settings stay usable.
     fn render_ownership_banner(&self, palette: Palette, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
+        // This build's own store still opens: no other app owns it, and nobody needs to quit anything.
+        if self.owner.is_opening() {
+            return None;
+        }
         let note = self.owner.note()?;
         let taking_over = self.owner.polling();
         let action: Option<AnyElement> = if self.owner.can_take_over() {
@@ -1094,7 +1103,7 @@ impl Workspace {
                         nav_row(
                             SharedString::from(format!("settings-nav-{}", dest.slug())),
                             dest_icon(dest),
-                            dest.title(),
+                            dest.row_title(),
                             open.row() == dest && !unfolded,
                             cursor,
                             palette,
@@ -1357,8 +1366,9 @@ impl Workspace {
                     .into();
                 let initials = super::initials(&name);
                 // Nexus's own organization wears the app's icon, never a redrawn mark. It is
-                // matched by the tenant slug: a customer organization may be named "Nexus" too.
-                let is_nexus = account.is_some_and(|account| account.org == "nexus-xyz");
+                // matched by the tenant slug: a customer organization may be named "Nexus" too. The slug is
+                // `nexus`, or `nexus-xyz` before the rename; both are reserved, so no one else holds them.
+                let is_nexus = account.is_some_and(|account| matches!(account.org.as_str(), "nexus" | "nexus-xyz"));
                 let lead = match account.and_then(|account| account.org_logo.clone()) {
                     // On a white tile, like the account row: a logo made for a white ground stays visible. The
                     // initials show while it loads and when it fails to load.
@@ -1441,6 +1451,8 @@ fn dest_icon(dest: Dest) -> Lucide {
         Dest::Assistant => Lucide::BotMessageSquare,
         Dest::Preferences => Lucide::SlidersHorizontal,
         Dest::Computer => Lucide::Laptop,
+        Dest::CloudMachines | Dest::CloudPolicy => Lucide::Cloud,
+        Dest::Installed => Lucide::Blocks,
         Dest::KeepAwake => Lucide::Clock,
         Dest::Privacy => Lucide::Lock,
         Dest::Subscriptions => Lucide::Bot,

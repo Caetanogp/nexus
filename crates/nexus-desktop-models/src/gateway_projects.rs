@@ -75,6 +75,8 @@ pub struct ProjectStore {
     pub(super) ops: super::project_writes::Writes,
     /// The project page's members, secrets and setup, and each project's setup status (`project_parts.rs`).
     pub(super) parts: super::project_parts::Parts,
+    /// Deletes asked here, and the projects that left the list (`gateway_project_delete.rs`).
+    pub(super) gone: super::gateway_project_delete::Gone,
 }
 
 impl ProjectStore {
@@ -87,6 +89,14 @@ impl ProjectStore {
     fn take(&mut self, value: &Value, at: i64) -> bool {
         match parse_list(value) {
             Ok(projects) => {
+                // A project the list held and this read doesn't is gone: deleted, or the person left it.
+                if let Some(old) = &self.list {
+                    for project in &old.projects {
+                        if !projects.iter().any(|kept| kept.id == project.id) {
+                            self.gone.left(project.clone(), false);
+                        }
+                    }
+                }
                 self.list = Some(Listed {
                     projects,
                     read_at_ms: at,
@@ -110,6 +120,25 @@ impl ProjectStore {
             Some(known) => *known = project,
             None => listed.projects.insert(0, project),
         }
+    }
+
+    /// Take project `id` out of the list, as the Gateway just deleted it. Answers it, if it was listed.
+    pub(super) fn remove_listed(&mut self, id: &str) -> Option<ProjectSummary> {
+        let listed = self.list.as_mut()?;
+        let at = listed.projects.iter().position(|project| project.id == id)?;
+        self.renames.remove(id);
+        self.errors.remove(id);
+        Some(listed.projects.remove(at))
+    }
+
+    /// A listed project by id.
+    pub(super) fn listed_project(&self, id: &str) -> Option<&ProjectSummary> {
+        self.list.as_ref()?.projects.iter().find(|project| project.id == id)
+    }
+
+    /// A listed project by id, to change it after a write (`project_repo_edit.rs`).
+    pub(super) fn listed_project_mut(&mut self, id: &str) -> Option<&mut ProjectSummary> {
+        self.list.as_mut()?.projects.iter_mut().find(|project| project.id == id)
     }
 
     /// The name a project shows: the one being saved, else the Gateway's.

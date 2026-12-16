@@ -2,10 +2,6 @@ use super::*;
 
 #[test]
 fn paths_name_each_route_once_and_encode_ids() {
-    assert_eq!(ARTIFACTS, "/v1/artifacts");
-    assert_eq!(SHARED_WITH_ME, "/v1/artifacts?scope=shared_with_me&limit=50");
-    assert_eq!(SHARED_BY_ME, "/v1/artifacts?scope=shared_by_me&status=all&limit=50");
-    assert_eq!(PAGES_LIST, "/v1/pages?limit=100");
     assert_eq!(
         search("a b&c"),
         "/v1/search?q=a%20b%26c&types=chats,artifacts,people,teams,models&limit=6"

@@ -16,6 +16,8 @@ use crate::url::enc;
 pub const CATALOG: &str = "/v1/connectors";
 /// `GET`: the person's connected accounts and the organization's ([`Connections`]).
 pub const CONNECTIONS: &str = "/v1/connections";
+/// `GET`: the repositories the person's own `github` connection reaches ([`GithubRepositories`]).
+pub const GITHUB_REPOSITORIES: &str = "/v1/connections/github/repositories";
 /// `GET`: who may use each connector ([`Availabilities`]). Owners and admins only.
 pub const AVAILABILITY: &str = "/v1/policies/connectors";
 /// `GET` and `PUT`: chat's master switch for connector writes ([`ChatWrites`]). Owners and admins only.
@@ -45,6 +47,12 @@ pub fn availability(connector: &str) -> String {
 /// `POST`: start connecting an account through the connector's own sign-in page (`scope`).
 pub fn oauth(connector: &str) -> String {
     format!("{CONNECTIONS}/{}/oauth", enc(connector))
+}
+
+/// One page of [`GITHUB_REPOSITORIES`]: `cursor` is the previous page's `nextCursor`.
+pub fn github_repositories(cursor: Option<&str>) -> String {
+    let search = crate::url::search(&[("cursor", cursor.map(str::to_string))]);
+    format!("{GITHUB_REPOSITORIES}{search}")
 }
 
 /// `POST`: read Linear issues through the connector (`assignee`).
@@ -169,6 +177,33 @@ pub struct Connection {
     pub last4: Option<String>,
     #[serde(default, deserialize_with = "lenient")]
     pub created_at: Option<String>,
+}
+
+/// `GET /v1/connections/github/repositories`: the repositories the person's own `github` connection reaches.
+/// `next_cursor` names the next page, None at the last one.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GithubRepositories {
+    #[serde(default, deserialize_with = "objects")]
+    pub repositories: Vec<GithubRepository>,
+    #[serde(default, deserialize_with = "lenient")]
+    pub next_cursor: Option<String>,
+}
+
+/// One repository of [`GithubRepositories`].
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GithubRepository {
+    /// `owner/name`.
+    #[serde(default, deserialize_with = "lenient")]
+    pub full_name: Option<String>,
+    #[serde(default, deserialize_with = "lenient")]
+    pub url: Option<String>,
+    #[serde(default, deserialize_with = "lenient")]
+    pub private: Option<bool>,
+    /// RFC 3339, None for a repository nobody pushed to.
+    #[serde(default, deserialize_with = "lenient")]
+    pub pushed_at: Option<String>,
 }
 
 /// `DELETE /v1/connections/{connector}/{account}`.

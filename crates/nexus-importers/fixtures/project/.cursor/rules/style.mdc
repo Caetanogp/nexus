@@ -1,0 +1,6 @@
+---
+description: House style
+alwaysApply: true
+---
+
+Use tabs in Go files.

@@ -57,7 +57,8 @@ fn https_ssh_case_and_dot_git_remotes_give_one_key() {
 }
 
 #[test]
-fn a_folder_links_to_the_one_project_that_lists_its_repository() {
+fn a_folder_here_joins_no_project_by_its_remote_alone() {
+    // A new project that lists acme/web must not take the sessions of every folder that has acme/web.
     let projects = seeded();
     let local = [
         folder("l-web", Some("git@github.com:acme/web.git")),
@@ -65,24 +66,29 @@ fn a_folder_links_to_the_one_project_that_lists_its_repository() {
         folder("l-notes", Some("https://github.com/me/notes")),
         folder("l-plain", None),
     ];
-    let links = auto_links(&projects, &local, &no_picks);
+    assert!(auto_links(&projects, &local, &no_picks).is_empty());
+    for folder in &local {
+        assert!(folder_owner(&projects, folder, &no_picks).is_none(), "{}", folder.id);
+    }
+    let picked = |local: &str| (local == "l-web").then(|| "web".to_string());
     assert_eq!(
-        links,
-        [
-            AutoLink {
-                gateway_project_id: "web".into(),
-                repo_key: "github.com/acme/web".into(),
-                local_project_id: "l-web".into(),
-                manual: false,
-            },
-            AutoLink {
-                gateway_project_id: "pay".into(),
-                repo_key: "github.com/acme/payments".into(),
-                local_project_id: "l-pay".into(),
-                manual: false,
-            },
-        ]
+        auto_links(&projects, &local, &picked),
+        [AutoLink {
+            gateway_project_id: "web".into(),
+            repo_key: "github.com/acme/web".into(),
+            local_project_id: "l-web".into(),
+            manual: true,
+        }]
     );
+}
+
+#[test]
+fn a_copy_on_another_machine_goes_by_its_repository() {
+    let mut server = folder("server", Some("https://github.com/acme/web"));
+    server.machine = Some("m1".into());
+    let projects = seeded();
+    let (owner, manual) = folder_owner(&projects, &server, &no_picks).unwrap();
+    assert_eq!((owner.id.as_str(), manual), ("web", false));
 }
 
 fn no_picks(_: &str) -> Option<String> {
@@ -118,7 +124,7 @@ fn a_folder_the_person_put_in_a_project_links_there_while_it_is_listed() {
     assert_eq!(links.len(), 1);
     assert_eq!(links[0].gateway_project_id, "b");
     assert!(links[0].manual);
-    // A pick of a project no longer listed falls back to the remote's rule: here, neither.
+    // A pick of a project no longer listed links nowhere.
     let gone = |_: &str| Some("gone".to_string());
     assert!(auto_links(&projects, &local, &gone).is_empty());
 }

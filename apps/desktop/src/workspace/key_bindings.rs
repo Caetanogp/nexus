@@ -1086,6 +1086,33 @@ mod tests {
         );
     }
 
+    /// The catalog names its shortcuts by their ids here, which `settings.json` keeps: each is a shortcut a person can
+    /// change, and the ids stay as they were, so saved keys need no migration.
+    #[test]
+    fn the_catalogs_shortcuts_are_rebindable_by_their_saved_ids() {
+        let linked: Vec<(&str, &str)> = REBINDABLE
+            .iter()
+            .filter_map(|shortcut| {
+                nexus_workbench::app_actions::by_shortcut(shortcut.id).map(|action| (shortcut.id, action.id))
+            })
+            .collect();
+        assert_eq!(
+            linked,
+            [
+                ("toggle-side-pane", "side_pane.toggle"),
+                ("archive-session", "session.archive"),
+                ("snooze-session", "session.snooze"),
+                ("rename-session", "session.rename"),
+                ("delete-session", "session.delete"),
+            ]
+        );
+        for action in nexus_workbench::app_actions::CATALOG {
+            if let Some(shortcut) = action.ui.and_then(|ui| ui.shortcut) {
+                assert!(rebindable(shortcut).is_some(), "{}: no shortcut {shortcut}", action.id);
+            }
+        }
+    }
+
     #[test]
     fn a_pressed_key_is_matched_against_the_persons_key() {
         assert!(pressed("delete-session", &stroke(&format!("{MOD}-backspace"))));

@@ -1,0 +1,12 @@
+model = "gpt-5"
+
+[mcp_servers.docs]
+command = "docs-mcp"
+args = ["serve"]
+env = { DOCS_KEY = "fixture-not-a-real-value" }
+
+[mcp_servers.tracker]
+url = "https://tracker.example/mcp"
+bearer_token_env_var = "TRACKER_TOKEN"
+http_headers = { "X-Team" = "fixture-not-a-real-value" }
+env_http_headers = { "X-Client" = "TRACKER_CLIENT" }

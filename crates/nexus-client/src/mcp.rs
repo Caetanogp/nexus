@@ -29,8 +29,8 @@ use serde_json::{Map, Value, json};
 use crate::url::enc;
 use crate::{Error, Result};
 
-// The embedded Gateway OpenAPI contract lets the crate build on its own.
-const CONTRACT: &str = include_str!("../contract/openapi.json");
+// Embed the Gateway operations that the MCP server exposes.
+const CONTRACT: &str = include_str!("../contract/mcp-contract.json");
 /// Newest first; an agent asking for another gets the newest (the protocol's negotiation).
 const PROTOCOL_VERSIONS: [&str; 5] = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05", "2024-10-07"];
 const METHODS: [&str; 5] = ["get", "post", "put", "patch", "delete"];
@@ -90,7 +90,7 @@ fn inline(contract: &Value, schema: &Value, seen: &[&str]) -> Value {
 
 /// The tools, from the contract; a name that is not an operation of it panics, and a test runs this.
 pub fn tools() -> Vec<Tool> {
-    let contract: Value = serde_json::from_str(CONTRACT).expect("openapi.json");
+    let contract: Value = serde_json::from_str(CONTRACT).expect("mcp-contract.json");
     let paths = contract["paths"].as_object().expect("paths");
     crate::mcp_catalog::tool_names()
         .iter()
@@ -104,7 +104,7 @@ pub fn tools() -> Vec<Tool> {
                         .find(|m| item[**m]["operationId"] == name.as_str())
                         .map(|m| (*m, path, &item[*m]))
                 })
-                .unwrap_or_else(|| panic!("mcp-tools.json: {name} is not an operation of openapi.json"));
+                .unwrap_or_else(|| panic!("mcp-tools.json: {name} is not an operation of mcp-contract.json"));
             // A `$ref` parameter (`#/components/parameters/…`) is the one it points at. `Idempotency-Key` is left out
             // because the caller's client sends a fresh one with every write while `ClientOptions::idempotency` is
             // on, the default: `Client::call` (desktop) in `client.rs`, `blocking::Client::call` (CLI) in `blocking.rs`.
@@ -372,8 +372,8 @@ fn listed_description(tool: &Tool, services: Option<&[(String, Option<bool>)]>) 
     }
 }
 
-/// How long a session's agent link lives at most, should its server end without unlinking it.
-pub const SESSION_LINK_HOURS: u64 = nexus_credentials::agent_link::MAX_HOURS;
+/// A session's agent link: `agent_routes`' (always built).
+pub use crate::agent_routes::{SESSION_LINK_HOURS, session_link_body, session_link_of};
 
 /// Whether a call goes as the session's agent link rather than as the person: a connector change,
 /// `POST /v1/connectors/{name}/{operation}`. Its read twin (`…/read`) has one more segment, and the tool's path
@@ -382,28 +382,6 @@ pub const SESSION_LINK_HOURS: u64 = nexus_credentials::agent_link::MAX_HOURS;
 /// server's `runsAsAgent` is the same.
 pub fn runs_as_agent(method: &Method, path: &str) -> bool {
     crate::fence::is_connector_write(method, path)
-}
-
-/// `POST /v1/agent-links`'s body for a session's agent link labelled `label`: `connectors.use` only, since whether it
-/// may write is its person's setting and the organization's allowlist, never the link's grant. A session link
-/// is deleted when it ends, and lives at most [`SESSION_LINK_HOURS`].
-pub fn session_link_body(label: &str) -> Value {
-    let expires = std::time::SystemTime::now() + std::time::Duration::from_secs(SESSION_LINK_HOURS * 3600);
-    json!({
-        "agent": "nexus-mcp",
-        "label": label,
-        "grant": ["connectors.use"],
-        "expiresAt": crate::local_sessions::iso(expires),
-        "session": true,
-    })
-}
-
-/// The id and token in `POST /v1/agent-links`'s answer.
-pub fn session_link_of(answer: &Value) -> Option<(String, String)> {
-    Some((
-        answer["id"].as_str()?.to_string(),
-        answer["token"].as_str()?.to_string(),
-    ))
 }
 
 /// A call to Gateway: method, path and JSON body, with this key.
@@ -417,6 +395,9 @@ pub type Send<'a> = dyn Fn(Option<String>, Method, &str, Option<Value>) -> crate
 ///
 /// On a cloud machine the link is made, and deleted, with the machine's own Nexus token instead
 /// ([`SessionLink::made_with`]), so Gateway ties its connector writes to the native session's runner lease.
+///
+/// On the agent's tools key, the key makes the link itself, as a machine's token does: Gateway lets a tools key make
+/// only this link and end only the links it made.
 pub struct SessionLink {
     key: Option<String>,
     /// The key that makes and deletes the link, when not `key`: a cloud machine's own token.
@@ -466,8 +447,12 @@ impl SessionLink {
         if let Some((_, token)) = made.as_ref() {
             return Ok(Some(token.clone()));
         }
-        let body = session_link_body(&self.label);
-        let answer = send(self.maker(), Method::POST, "/v1/agent-links", Some(body))?;
+        let answer = send(
+            self.maker(),
+            Method::POST,
+            "/v1/agent-links",
+            Some(session_link_body(&self.label)),
+        )?;
         let (id, token) = session_link_of(&answer).ok_or_else(|| {
             crate::Error::from(crate::Transport::Other(
                 "Gateway made no agent link for this session".into(),
@@ -2119,6 +2104,70 @@ mod session_tests {
             .call(&mine_link, &send, Method::POST, CHANGE, None)
             .expect("write");
         assert_eq!(mine.borrow()[0].0.as_deref(), Some("nx_person"));
+    }
+
+    /// The tools key makes the session's link itself, and deletes it at the end.
+    #[test]
+    fn on_the_tools_key_the_server_makes_its_own_link() {
+        let linked = Seen::default();
+        let link = gateway(&linked, |_, method, _| match *method {
+            Method::POST => Ok(json!({ "id": "agl_own", "token": "nxo_own" })),
+            _ => Ok(json!({})),
+        });
+        let seen = Seen::default();
+        let send = gateway(&seen, |_, _, _| Ok(json!({})));
+        let session = SessionLink::new(Some("nxa_tools".into()), "Nexus for desktop session".into());
+        session.call(&link, &send, Method::POST, CHANGE, None).expect("write");
+        session.call(&link, &send, Method::POST, CHANGE, None).expect("write");
+        session.end(&link);
+        assert_eq!(
+            *linked.borrow(),
+            [
+                (
+                    Some("nxa_tools".to_string()),
+                    Method::POST,
+                    "/v1/agent-links".to_string()
+                ),
+                (
+                    Some("nxa_tools".to_string()),
+                    Method::DELETE,
+                    "/v1/agent-links/agl_own".to_string()
+                ),
+            ]
+        );
+        let keys: Vec<Option<String>> = seen.borrow().iter().map(|(key, _, _)| key.clone()).collect();
+        assert_eq!(keys, [Some("nxo_own".to_string()), Some("nxo_own".to_string())]);
+    }
+
+    /// A Gateway that refuses the tools key the link (403): the change fails with that answer, nothing else makes the
+    /// link, and the next change asks Gateway again.
+    #[test]
+    fn on_the_tools_key_a_refused_link_is_the_changes_answer() {
+        let linked = Seen::default();
+        let link = gateway(&linked, |_, _, _| {
+            Err(crate::CoreError {
+                status: 403,
+                message: "refused".into(),
+                code: Some("agent_session_token".into()),
+                interval: None,
+                details: None,
+            }
+            .into())
+        });
+        let seen = Seen::default();
+        let send = gateway(&seen, |_, _, _| Ok(json!({})));
+        let session = SessionLink::new(Some("nxa_tools".into()), "Nexus for desktop session".into());
+        let refused = session
+            .call(&link, &send, Method::POST, CHANGE, None)
+            .expect_err("refused");
+        assert!(
+            matches!(refused, crate::Error::Core(ref error) if error.status == 403),
+            "{refused:?}"
+        );
+        assert!(session.call(&link, &send, Method::POST, CHANGE, None).is_err());
+        session.end(&link);
+        assert_eq!(linked.borrow().len(), 2, "each change asks Gateway; nothing is deleted");
+        assert!(seen.borrow().is_empty(), "no change went out");
     }
 
     #[test]

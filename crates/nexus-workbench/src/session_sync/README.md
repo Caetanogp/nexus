@@ -3,7 +3,7 @@
 Use this guide to connect the desktop or a headless host to encrypted session storage.
 The runner engine lives in `../session_sync.rs`.
 The default `Host::session_sync` returns `None`, so a host that does not opt in syncs nothing.
-The desktop opts in by default (`apps/desktop/src/code_run.rs`).
+The desktop opts in by default (`crates/nexus-desktop-sessions/src/code_run.rs`).
 The managed `AllowLocalCache` policy, the sign-in, the device key and device trust still gate it.
 
 ## Adapter boundary
@@ -263,6 +263,11 @@ Remote deletion must remove the locked keys as well as the thread.
 Deletion does not require a successful content-policy lookup.
 Deletion can wait for the current thread's bounded requests.
 Integrating hosts must show progress while deletion awaits its lock.
+
+Antigravity, OpenCode and Grok use the same event log and sealing as Claude Code, Codex and Nexus.
+When the organization's policy is `NeverLeaves`, sync sends metadata without sealed content.
+An older Gateway can refuse an ACP agent id.
+The client keeps the binding and local events, and tries the upload again after restart.
 
 ## Limits and validation
 

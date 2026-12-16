@@ -40,13 +40,17 @@ async fn peers_exchange_messages_and_spend_both_automatic_turn_budgets() {
             .await
             .expect("send a peer message");
         let events = wait_for(&s.workbench, &target.id, |events| turn_ends(events).len() == 2).await;
-        assert!(users(&events).contains(&(
-            "Review the summary.".into(),
-            Some(Sender::Session {
-                thread_id: sender.id.clone(),
-                title: sender.title.clone()
-            })
-        )));
+        let from = Some(Sender::Session {
+            thread_id: sender.id.clone(),
+            title: sender.title.clone(),
+        });
+        assert!(
+            users(&events)
+                .iter()
+                .any(|(text, by)| *by == from && text.contains("relation=\"peer\">Review the summary.<")),
+            "{:?}",
+            users(&events)
+        );
     }
     assert_eq!(
         s.workbench
@@ -60,7 +64,8 @@ async fn peers_exchange_messages_and_spend_both_automatic_turn_budgets() {
     let _ = std::fs::remove_dir_all(s.root);
 }
 
-/// A peer at work takes the message after its current turn: never `busy`, and it runs as a turn of its own.
+/// A peer at work gets the message in its inbox: never `busy`, never on the person's queue, and it runs as a framed
+/// turn of its own once the current one ends.
 #[tokio::test]
 async fn a_busy_peer_gets_the_message_after_its_current_turn() {
     let s = setup("peer-queued", Limits::default());
@@ -84,9 +89,9 @@ async fn a_busy_peer_gets_the_message_after_its_current_turn() {
         .workbench
         .message_session(&a.id, &b.id, "Review the summary.")
         .await
-        .expect("a busy peer queues the message");
+        .expect("a busy peer's inbox takes the message");
     assert_eq!(sent.status, MessageStatus::Queued);
-    let message = sent.message_id.expect("the message is logged");
+    let message = sent.message_id.expect("an inbox id");
     let events = wait_for(&s.workbench, &b.id, |events| turn_ends(events).len() == 3).await;
     let slow_end = events
         .iter()
@@ -94,11 +99,22 @@ async fn a_busy_peer_gets_the_message_after_its_current_turn() {
         .nth(1)
         .map(|e| e.seq)
         .expect("the slow turn ended");
-    assert!(message < slow_end, "logged while the slow turn ran");
+    let accepted = events
+        .iter()
+        .find(|e| matches!(e.event, WbEvent::InboxSent { inbox_id, .. } if inbox_id == message))
+        .map(|e| e.seq)
+        .expect("the inbox logged it");
+    assert!(accepted < slow_end, "taken while the slow turn ran");
+    let carried = events
+        .iter()
+        .find(|e| matches!(&e.event, WbEvent::User { inbox_ids, .. } if inbox_ids == &[message]))
+        .map(|e| e.seq)
+        .expect("one row carried it");
+    assert!(carried > slow_end, "delivered only after the slow turn");
     assert!(
         events
             .iter()
-            .any(|e| e.seq > slow_end && matches!(e.event, WbEvent::TurnStart { .. })),
+            .any(|e| e.seq > carried && matches!(e.event, WbEvent::TurnStart { .. })),
         "the message runs as the next turn"
     );
     s.workbench.shutdown().await;

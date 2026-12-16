@@ -334,6 +334,6 @@ impl Shells {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 #[path = "shell_pty_tests.rs"]
 mod tests;

@@ -1,10 +1,18 @@
-use super::{Environment, environment_lines, live_services, payer};
+use super::{Environment, Field, environment_rows, live_services, payer, pull_request_label};
 use nexus_workbench::crew_fold::{Activity, AgentStatus, Crew, fold_crew};
 use nexus_workbench::event::{SessionAgent, StoredEvent, Via, WbEvent};
 use serde_json::json;
 
 fn owned(items: &[&str]) -> Vec<String> {
     items.iter().map(|item| item.to_string()).collect()
+}
+
+/// The rows as the grid reads them: "Label · value".
+fn environment_lines(env: &Environment) -> Vec<String> {
+    environment_rows(env)
+        .into_iter()
+        .map(|(field, value)| format!("{} · {value}", field.label()))
+        .collect()
 }
 
 fn lines(branch: Option<&str>, services: &[&str], ports: &[&str], payer: &str) -> Vec<String> {
@@ -102,8 +110,34 @@ fn a_removed_worktree_says_so_before_the_payer() {
         ports: &[],
         payer: "Nexus Gateway · API",
     });
-    assert_eq!(shown[3], "Worktree removed");
+    assert_eq!(shown[3], "Worktree · Removed");
     assert_eq!(shown.last().map(String::as_str), Some("Who pays · Nexus Gateway · API"));
+}
+
+#[test]
+fn only_paths_and_branches_copy() {
+    let copyable: Vec<_> = [
+        Field::Computer,
+        Field::Folder,
+        Field::Branch,
+        Field::Worktree,
+        Field::Services,
+        Field::Ports,
+        Field::WhoPays,
+    ]
+    .into_iter()
+    .filter(|field| field.copyable())
+    .collect();
+    assert_eq!(copyable, [Field::Folder, Field::Branch]);
+}
+
+#[test]
+fn a_pull_request_is_named_by_its_repository_and_number() {
+    assert_eq!(
+        pull_request_label("https://github.com/nexus-xyz/nexus/pull/1012"),
+        "nexus-xyz/nexus#1012"
+    );
+    assert_eq!(pull_request_label("not a link"), "Pull request");
 }
 
 #[test]

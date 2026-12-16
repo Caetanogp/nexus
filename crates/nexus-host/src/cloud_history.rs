@@ -22,7 +22,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use futures::future::BoxFuture;
-use nexus_client::{Client, Error};
+use nexus_client::Error;
 use nexus_workbench::store::{EventText, LoggedThread, Reader};
 use serde_json::{Value, json};
 
@@ -76,11 +76,11 @@ pub(crate) async fn begin(
         }
         tokio::time::sleep(LOOK).await;
     };
-    let Some(credentials) = Credentials::load(&credentials) else {
+    let Some(saved) = Credentials::load(&credentials) else {
         eprintln!("{NO_KEY}");
         return;
     };
-    secrets.remember([credentials.token.as_str()]);
+    secrets.remember([saved.token.as_str()]);
     secrets.remember_process_env();
     secrets
         .remember_gh_token(crate::provision::github_token_command(&home))
@@ -88,11 +88,11 @@ pub(crate) async fn begin(
     let gateway = file
         .gateway_url
         .filter(|url| !url.trim().is_empty())
-        .unwrap_or_else(|| credentials.gateway.clone());
-    let client = Client::new(crate::gateway::client_options(
-        &gateway,
-        Some(credentials.token.clone()),
-    ));
+        .unwrap_or_else(|| saved.gateway.clone());
+    // A wake rewrites the credentials file with a fresh token: each call reads it, so history follows the wake.
+    let client = crate::gateway::TokenClient::new(&gateway, Some(saved.token))
+        .following(credentials)
+        .remembering(secrets.clone());
     run(
         log,
         Gateway {
@@ -116,6 +116,14 @@ pub trait Remote: Send + Sync {
         events: Vec<Value>,
     ) -> BoxFuture<'a, std::result::Result<Option<i64>, Error>>;
     fn delete<'a>(&'a self, thread_id: &'a str) -> BoxFuture<'a, std::result::Result<(), Error>>;
+    /// Reads the credentials file again, so a fresh token joins the redaction set before this round's batch is
+    /// built ([`crate::gateway::TokenClient`]). A remote that follows no file does nothing.
+    fn refresh(&self) {}
+    /// Whether the credentials file holds another token than the one this remote last used. A remote that follows no
+    /// file answers false, so a refusal waits the whole recheck.
+    fn token_changed(&self) -> bool {
+        false
+    }
 }
 
 /// The machine's log, as the task reads it.
@@ -134,18 +142,18 @@ impl Log for Reader {
     }
 }
 
-/// Gateway, with the machine's own token.
-pub struct Gateway {
-    pub client: Client,
-    pub machine_id: String,
+/// Gateway, with the machine's own token, read again for each call ([`crate::gateway::TokenClient`]).
+pub(crate) struct Gateway {
+    pub(crate) client: crate::gateway::TokenClient,
+    pub(crate) machine_id: String,
 }
 
 impl Remote for Gateway {
     fn marks(&self) -> BoxFuture<'_, std::result::Result<Option<HashMap<String, i64>>, Error>> {
         Box::pin(async move {
+            let client = self.client.client();
             // Inline, so scripts/api-requirement.mjs reads the operation.
-            let list = self
-                .client
+            let list = client
                 .get(&format!("/v1/cloud/machines/{}/history", self.machine_id))
                 .await?;
             Ok(marks_of(&list))
@@ -158,8 +166,8 @@ impl Remote for Gateway {
         events: Vec<Value>,
     ) -> BoxFuture<'a, std::result::Result<Option<i64>, Error>> {
         Box::pin(async move {
-            let answer = self
-                .client
+            let client = self.client.client();
+            let answer = client
                 .post(
                     &format!("/v1/cloud/machines/{}/history/{}/events", self.machine_id, thread_id),
                     json!({ "events": events }),
@@ -171,11 +179,20 @@ impl Remote for Gateway {
 
     fn delete<'a>(&'a self, thread_id: &'a str) -> BoxFuture<'a, std::result::Result<(), Error>> {
         Box::pin(async move {
-            self.client
+            let client = self.client.client();
+            client
                 .delete(&format!("/v1/cloud/machines/{}/history/{}", self.machine_id, thread_id))
                 .await?;
             Ok(())
         })
+    }
+
+    fn refresh(&self) {
+        self.client.client();
+    }
+
+    fn token_changed(&self) -> bool {
+        self.client.token_changed()
     }
 }
 
@@ -291,6 +308,8 @@ impl<L: Log, R: Remote> Pusher<L, R> {
 
     /// Sends what Gateway lacks, and deletes what the machine no longer keeps.
     pub async fn round(&mut self) -> Outcome {
+        // A wake's fresh token joins the redaction set before this round's events are written.
+        self.remote.refresh();
         if self.marks.is_none() {
             match self.remote.marks().await {
                 Ok(Some(marks)) => self.marks = Some(marks),
@@ -486,7 +505,12 @@ async fn run<L: Log, R: Remote>(log: L, remote: R, files: Arc<AgentFiles>, secre
         } else {
             wait(outcome, &mut backoff)
         };
-        tokio::time::sleep(pause).await;
+        if outcome == Outcome::Refused {
+            // A wake writes a fresh token and revokes the old: the long recheck ends at once, with a fresh token.
+            crate::gateway::refused_wait(pause, || pusher.remote.token_changed()).await;
+        } else {
+            tokio::time::sleep(pause).await;
+        }
     }
 }
 
@@ -663,7 +687,7 @@ mod tests {
         });
         log.threads.lock().expect("threads")[0].1[0] = body.to_string();
         let gateway = Gateway {
-            client: Client::new(crate::gateway::client_options(&url, Some("fake-machine-key".into()))),
+            client: crate::gateway::TokenClient::new(&url, Some("fake-machine-key".into())),
             machine_id: "machine".into(),
         };
         let mut pusher = Pusher::with_secrets(log, gateway, secrets);
@@ -845,6 +869,143 @@ mod tests {
         assert_eq!(sent.len(), 3);
         assert!(sent.iter().map(|value| value.to_string().len()).sum::<usize>() <= BATCH_BYTES);
         assert_eq!(batch(&events[..1], &redactor).len(), 1);
+    }
+
+    /// A cloud wake rewrites the credentials file with a fresh token, and the upload task lives on: each call reads
+    /// the file, so the next one carries the fresh token, and that token joins the redaction set.
+    #[tokio::test]
+    async fn a_history_call_follows_the_token_the_credentials_file_holds() {
+        const OLD: &str = "nx_old_machine_token";
+        const FRESH: &str = "nx_fresh_machine_token";
+        let folder = tempfile::tempdir().expect("host folder");
+        let path = folder.path().join(nexus_credentials::machine_key::CREDENTIALS_FILE);
+        let secrets = HistorySecrets::default();
+        let (url, heads) = crate::test_http::gateway_heads(2, |_, _| json!({ "enabled": true, "threads": [] })).await;
+        let saved = |token: &str| Credentials {
+            gateway: "https://gateway.invalid".into(),
+            token: token.into(),
+            org: Some("acme".into()),
+            label: "box".into(),
+        };
+        saved(OLD).save(&path).expect("credentials");
+        let gateway = Gateway {
+            client: crate::gateway::TokenClient::new(&url, Some(OLD.into()))
+                .following(path.clone())
+                .remembering(secrets.clone()),
+            machine_id: "machine".into(),
+        };
+        gateway.marks().await.expect("marks with the first token");
+        saved(FRESH).save(&path).expect("credentials");
+        gateway.marks().await.expect("marks with the fresh token");
+
+        let auths: Vec<String> = heads
+            .await
+            .expect("Gateway received the requests")
+            .into_iter()
+            .map(|(head, _)| crate::test_http::authorization(&head))
+            .collect();
+        assert_eq!(auths, [format!("Bearer {OLD}"), format!("Bearer {FRESH}")]);
+        assert!(secrets.hides(FRESH), "the fresh token is redacted");
+    }
+
+    /// A round reads the credentials file before it builds the batch: a wake's fresh token joins the redaction set
+    /// first, so the batch that carries it is redacted with it.
+    #[tokio::test]
+    async fn a_round_reads_the_credentials_file_before_it_builds_a_batch() {
+        const OLD: &str = "nx_old_machine_token";
+        const FRESH: &str = "nx_fresh_machine_token";
+        let folder = tempfile::tempdir().expect("host folder");
+        let path = folder.path().join(nexus_credentials::machine_key::CREDENTIALS_FILE);
+        let secrets = HistorySecrets::default();
+        let saved = |token: &str| Credentials {
+            gateway: "https://gateway.invalid".into(),
+            token: token.into(),
+            org: Some("acme".into()),
+            label: "box".into(),
+        };
+        saved(OLD).save(&path).expect("credentials");
+        let log = Memory::with(&[("a", 1, false)]);
+        log.threads.lock().expect("threads")[0].1[0] = json!({ "token": FRESH }).to_string();
+        let (url, heads) = crate::test_http::gateway_heads(1, |_, _| json!({ "enabled": true, "lastSeq": 1 })).await;
+        let gateway = Gateway {
+            client: crate::gateway::TokenClient::new(&url, Some(OLD.into()))
+                .following(path.clone())
+                .remembering(secrets.clone()),
+            machine_id: "machine".into(),
+        };
+        let mut pusher = Pusher::with_secrets(log, gateway, secrets);
+        pusher.marks = Some(HashMap::new());
+        saved(FRESH).save(&path).expect("credentials");
+
+        assert_eq!(pusher.round().await, Outcome::Done);
+
+        let [(head, body)] = heads
+            .await
+            .expect("Gateway received the request")
+            .try_into()
+            .expect("one request");
+        assert_eq!(crate::test_http::authorization(&head), format!("Bearer {FRESH}"));
+        let sent = String::from_utf8(body).expect("JSON text");
+        assert!(
+            !sent.contains(FRESH),
+            "the batch is redacted with the fresh token: {sent}"
+        );
+    }
+
+    /// A refusal waits the long recheck only while the token stays the same: a wake writes a fresh one, and the next
+    /// call carries it at once.
+    #[tokio::test]
+    async fn a_refusal_waits_only_until_a_fresh_token_is_written() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        const OLD: &str = "nx_old_machine_token";
+        const FRESH: &str = "nx_fresh_machine_token";
+        let folder = tempfile::tempdir().expect("host folder");
+        let path = folder.path().join(nexus_credentials::machine_key::CREDENTIALS_FILE);
+        let saved = crate::files::Credentials {
+            gateway: "https://gateway.invalid".into(),
+            token: OLD.into(),
+            org: Some("acme".into()),
+            label: "box".into(),
+        };
+        saved.save(&path).expect("credentials");
+        let calls = Arc::new(AtomicUsize::new(0));
+        let answered = calls.clone();
+        let rewrite = path.clone();
+        let (url, heads) = crate::test_http::gateway_replies_heads(2, move |_, _| {
+            if answered.fetch_add(1, Ordering::SeqCst) == 0 {
+                let fresh = crate::files::Credentials {
+                    token: FRESH.into(),
+                    ..saved.clone()
+                };
+                fresh.save(&rewrite).expect("fresh credentials");
+                (
+                    403,
+                    json!({ "error": { "message": "refused", "code": "unauthorized" } }),
+                )
+            } else {
+                (200, json!({ "enabled": true, "threads": [] }))
+            }
+        })
+        .await;
+        let gateway = Gateway {
+            client: crate::gateway::TokenClient::new(&url, Some(OLD.into()))
+                .following(path)
+                .remembering(HistorySecrets::default()),
+            machine_id: "machine".into(),
+        };
+        let files = Arc::new(AgentFiles::new(folder.path().to_path_buf()));
+        let task = tokio::spawn(run(Memory::with(&[]), gateway, files, HistorySecrets::default()));
+        let seen = tokio::time::timeout(Duration::from_secs(2), heads)
+            .await
+            .expect("a second call within 2 s, not the 10 minute recheck")
+            .expect("Gateway received the requests");
+        task.abort();
+        let auths: Vec<String> = seen
+            .into_iter()
+            .map(|(head, _)| crate::test_http::authorization(&head))
+            .collect();
+        assert_eq!(auths, [format!("Bearer {OLD}"), format!("Bearer {FRESH}")]);
     }
 
     #[test]

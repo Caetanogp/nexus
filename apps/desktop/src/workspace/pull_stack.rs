@@ -1,7 +1,8 @@
 //! A session's pull requests, drawn the same way wherever more than one shows: each stack is one column with a rail
 //! through its pull requests (top first) that ends at the branch they merge into, and each pull request that stands
-//! alone has a row of its own. The top bar's card and the Workbench's section let the person pick one; the sidebar's
-//! card only lists them. The chip's strip ([`pull_strip`]) is the same picture in one line of dots, bottom first.
+//! alone has a row of its own. A stack's rows sit indented under its "Stack of N". The top bar's card and the
+//! Workbench's section let the person pick one, and the chip's hover list opens one; the sidebar's card only lists
+//! them.
 //!
 //! The grouping is `nexus_pull_requests::stack`'s. Nothing here moves: a person scans these lists many times a day.
 
@@ -19,13 +20,13 @@ use nexus_pull_requests::stack::{self, Group};
 use crate::palette::Palette;
 use crate::workspace::code_dock::menu_item_hover;
 use crate::workspace::glyph;
-use crate::workspace::session_menu::pull_color;
+use crate::workspace::session_menu::{pull_color, pull_icon};
 
 /// What a row does when the person clicks it: show that pull request.
 pub(super) type Pick = Rc<dyn Fn(String, &mut Window, &mut App)>;
 
-/// How many dots the chip's strip draws before it says "+N" instead.
-const STRIP_MAX: usize = 6;
+/// How far a stack's rows sit in from its "Stack of N", so a stack reads as one group.
+const STACK_INDENT: f32 = 12.;
 
 /// The list's size: rows in a card, or the smaller rows of the sidebar's card.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -59,9 +60,11 @@ pub(super) fn word_color(tone: Tone, palette: Palette) -> Hsla {
     }
 }
 
-/// The rail's column: a dot in the state's hue, with the line to the row above and below when it joins them.
-fn rail(color: Hsla, above: bool, below: bool, height: f32, palette: Palette) -> Div {
+/// The rail's column: a dot in the state's hue, or the state's `icon` in it, with the line to the row above and below
+/// when it joins them.
+fn rail(color: Hsla, icon: Option<Lucide>, above: bool, below: bool, height: f32, palette: Palette) -> Div {
     let half = height / 2.;
+    let clear = if icon.is_some() { 7. } else { 0. };
     let line = |top: f32, h: f32| {
         div()
             .absolute()
@@ -79,9 +82,19 @@ fn rail(color: Hsla, above: bool, below: bool, height: f32, palette: Palette) ->
         .flex()
         .items_center()
         .justify_center()
-        .when(above, |rail| rail.child(line(0., half)))
-        .when(below, |rail| rail.child(line(half, half)))
-        .child(div().size(px(8.)).rounded_full().bg(color))
+        // Around an icon the line stops short of it: a line through the icon would cross its strokes.
+        .when(above, |rail| rail.child(line(0., half - clear)))
+        .when(below, |rail| rail.child(line(half + clear, half - clear)))
+        .child(match icon {
+            Some(icon) => div()
+                .size(px(14.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(glyph(icon, color).size(px(12.)))
+                .into_any_element(),
+            None => div().size(px(8.)).rounded_full().bg(color).into_any_element(),
+        })
 }
 
 /// The session's pull requests: each stack under a quiet "Stack of N", top first and ending at its trunk; the ones
@@ -96,7 +109,12 @@ pub(super) fn pull_list(
     let height = density.row();
     let mut list = v_flex().gap(px(6.));
     let mut ix = 0usize;
-    for group in stack::groups(pulls) {
+    let mut groups = stack::groups(pulls);
+    // The sidebar's card lists them all to read at a glance: what is left to do on top.
+    if density == Density::Compact {
+        nexus_pull_requests::aggregate::open_first(&mut groups);
+    }
+    for group in groups {
         let mut column = v_flex();
         if group.stacked() {
             column = column.child(group_head(&group, density, palette));
@@ -110,15 +128,25 @@ pub(super) fn pull_list(
             let above = group.stacked() && at > 0;
             let below = group.stacked() && (at < last || trunk);
             let picked = chosen == Some(pull.url.as_str());
+            let selector = format!("pull-list-row-{}", pull.number);
             let mut line = h_flex()
                 .id(("pull-list-row", ix))
+                .debug_selector(move || selector)
                 .h(px(height))
                 .px(px(6.))
                 .gap(px(8.))
                 .rounded(px(6.))
                 .text_size(px(density.text()))
                 .when(picked, |line| line.bg(palette.menu_hover))
-                .child(rail(pull_color(badge, palette), above, below, height, palette))
+                .child(rail(
+                    pull_color(badge, palette),
+                    // The sidebar's card has no other word for the state's kind: its icon stands in the dot's place.
+                    (density == Density::Compact).then(|| pull_icon(badge)),
+                    above,
+                    below,
+                    height,
+                    palette,
+                ))
                 .child(
                     div()
                         .flex_none()
@@ -156,15 +184,36 @@ pub(super) fn pull_list(
                         pick(url.clone(), window, cx);
                     });
             }
-            column = column.child(line);
+            column = column.child(line.when(group.stacked(), |line| line.ml(px(STACK_INDENT))));
             ix += 1;
         }
         if trunk {
-            column = column.child(trunk_row(group.trunk, density, palette));
+            column = column.child(trunk_row(group.trunk, density, palette).ml(px(STACK_INDENT)));
         }
         list = list.child(column);
     }
     list
+}
+
+/// The list as the chip's hover and the sidebar's card show it: a line that counts them ("3 pull requests · stack of
+/// 2"), then [`pull_list`].
+pub(super) fn counted_pull_list(
+    pulls: &[PullRequestStatus],
+    chosen: Option<&str>,
+    density: Density,
+    palette: Palette,
+    pick: Option<Pick>,
+) -> Div {
+    v_flex()
+        .gap(px(4.))
+        .children(stack::count_line(pulls).map(|line| {
+            div()
+                .px(px(6.))
+                .text_size(px(11.5))
+                .text_color(palette.faint)
+                .child(line)
+        }))
+        .child(pull_list(pulls, chosen, density, palette, pick))
 }
 
 /// "Stack of 3" over a stack, in the list's quiet voice.
@@ -218,67 +267,6 @@ fn trunk_row(trunk: &str, density: Density, palette: Palette) -> Div {
         .child(div().font_family("monospace").child(trunk.to_string()))
 }
 
-/// The chip's picture of the session's pull requests: a dot for each in its state's hue, the dots of a stack joined
-/// bottom first, the oldest group on the left. The shown one has a ring. None for one, and past [`STRIP_MAX`].
-pub(super) fn pull_strip(pulls: &[PullRequestStatus], shown: &str, palette: Palette) -> Option<Div> {
-    if pulls.len() < 2 || pulls.len() > STRIP_MAX {
-        return None;
-    }
-    let mut strip = h_flex().gap(px(5.));
-    for group in stack::groups(pulls).iter().rev() {
-        let mut run = h_flex();
-        for (at, row) in group.rows.iter().rev().enumerate() {
-            if at > 0 {
-                run = run.child(div().w(px(3.)).h(px(1.)).bg(palette.faint));
-            }
-            let color = pull_color(Badge::of(row.pull), palette);
-            let dot = div().size(px(10.)).flex().items_center().justify_center().flex_none();
-            run = run.child(if row.pull.url == shown {
-                dot.child(ringed_dot(color))
-            } else {
-                dot.child(div().size(px(6.)).rounded_full().bg(color))
-            });
-        }
-        strip = strip.child(run);
-    }
-    Some(strip)
-}
-
-/// The shown pull request's mark in the strip: a 1 px ring with a dot inside it, both in the state's hue.
-///
-/// GPUI snaps each box's edges to device pixels on its own, so a 4 px child centred by flex in a 10 px ring lands a
-/// device pixel off centre at a fractional scale (125 %, 150 %). This paints both from the ring's snapped bounds, with
-/// the dot's inset a whole number of device pixels on every side.
-fn ringed_dot(color: Hsla) -> impl IntoElement {
-    canvas(
-        |_, _, _| {},
-        move |bounds: Bounds<Pixels>, _, window, _| {
-            let scale = window.scale_factor();
-            let outer = f32::from(bounds.size.width) * scale;
-            let (inset, inner) = centered_inset(outer, 4. * scale);
-            window.paint_quad(
-                outline(bounds, color, BorderStyle::default()).corner_radii(Corners::all(bounds.size.width / 2.)),
-            );
-            let origin = bounds.origin + point(px(inset / scale), px(inset / scale));
-            let side = px(inner / scale);
-            window.paint_quad(fill(Bounds::new(origin, size(side, side)), color).corner_radii(Corners::all(side / 2.)));
-        },
-    )
-    .size(px(10.))
-    .flex_none()
-}
-
-/// The inset and side, in device pixels, of a dot of about `inner` centred in a square of `outer`: the side is
-/// rounded, then grown by one when needed so the space left over splits evenly on both sides.
-fn centered_inset(outer: f32, inner: f32) -> (f32, f32) {
-    let outer = outer.round();
-    let mut inner = inner.round().clamp(1., outer);
-    if (outer - inner) % 2. != 0. {
-        inner += 1.;
-    }
-    ((outer - inner) / 2., inner)
-}
-
 /// What must merge first under a stacked pull request (`stack::stack_note`), on an amber fill: the person acts on it,
 /// but nothing failed.
 pub(super) fn stack_callout(note: String, palette: Palette) -> Div {
@@ -293,27 +281,4 @@ pub(super) fn stack_callout(note: String, palette: Palette) -> Div {
         .text_color(palette.foreground)
         .child(glyph(Lucide::Layers, warn).size(px(13.)).mt(px(1.)))
         .child(div().flex_1().min_w(px(0.)).child(note))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::centered_inset;
-
-    #[test]
-    fn the_ringed_dot_sits_in_the_middle_at_every_scale() {
-        for scale in [1., 1.25, 1.5, 1.75, 2., 2.25, 3.] {
-            let outer = (10. * scale as f32).round();
-            let (inset, inner) = centered_inset(10. * scale, 4. * scale);
-            assert_eq!(inset.fract(), 0., "scale {scale}: the inset is whole device pixels");
-            assert_eq!(
-                inset * 2. + inner,
-                outer,
-                "scale {scale}: both sides leave the same space"
-            );
-            assert!(
-                (inner - 4. * scale).abs() <= 1.5,
-                "scale {scale}: the dot keeps about its size"
-            );
-        }
-    }
 }

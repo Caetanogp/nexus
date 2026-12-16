@@ -20,6 +20,7 @@ pub(crate) mod antigravity;
 pub(crate) mod claude;
 pub(crate) mod codex;
 pub(crate) mod grok;
+mod local_acp;
 pub(crate) mod nexus;
 pub(crate) mod opencode;
 mod opencode_launch;
@@ -88,6 +89,8 @@ pub enum PlanDepth {
     Limits,
     /// Use the agent's cached reading if it normally starts an on-demand check.
     CachedOnly,
+    /// Read limits for a standalone report, with no tier update.
+    Report,
     /// The plan tier, as the CLI sends it on a session open.
     TierOnly,
 }
@@ -168,20 +171,17 @@ impl McpStatus {
     }
 }
 
-/// The names an agent uses to call the MCP tools described in its prompt.
-#[derive(Clone, Copy, Debug)]
-pub enum ToolNames {
-    Bare,
-    /// Use the `<server>__<tool>` form.
-    ServerQualified,
-}
+pub use nexus_agent_memory::tools::ToolNames;
 
+#[derive(Clone, Copy)]
 pub enum Instructions {
     All {
         file: bool,
     },
-    /// Only the guidance for the tools a session-protocol agent gets ([`crate::driver::session_tool_instructions`]).
+    /// Tool guidance passed in the ACP session metadata.
     SessionTools(ToolNames),
+    /// Tool guidance passed in an instruction file.
+    SessionFile(ToolNames),
     /// The agent builds its prompt itself.
     OwnPrompt,
 }
@@ -193,6 +193,7 @@ impl Instructions {
         match self {
             Self::All { .. } => crate::driver::instructions(),
             Self::SessionTools(names) => crate::driver::session_tool_instructions_with(names),
+            Self::SessionFile(_) => crate::driver::session_tool_instructions(),
             Self::OwnPrompt => String::new(),
         }
     }
@@ -235,8 +236,8 @@ pub struct SessionFeatures {
     /// The agent's answer to an ask carries no text (ACP): a denial's reason goes to it as the person's own queued
     /// message ([`crate::Workbench::answer`]).
     pub deny_reason_as_message: bool,
-    /// The driver takes a message mid-turn (Claude Code at its next step, Codex as a steer). Only these agents get
-    /// `terminal_run`'s `watch` option, since its exit notice must reach the turn under way.
+    /// The driver can take a message mid-turn. Only these agents get `terminal_run`'s `watch` option,
+    /// since its exit notice must reach the turn under way.
     pub steers_mid_turn: bool,
 }
 
@@ -396,6 +397,7 @@ pub fn harness(agent: SessionAgent) -> &'static dyn Harness {
         #[cfg(feature = "grok")]
         SessionAgent::Grok => &nexus_agents::Grok,
         SessionAgent::Nexus => &Nexus,
+        SessionAgent::Acp => &crate::local_acp::Acp,
     }
 }
 
@@ -467,6 +469,7 @@ mod tests {
                 "claude-fable-5-1",
             ),
             SessionAgent::Codex => ("Codex", "Codex", "openai/gpt-6.1-terra", "gpt-6.1-terra"),
+            SessionAgent::Acp => ("Custom ACP", "Custom ACP session", "configured", "configured"),
             SessionAgent::Nexus => (
                 "Nexus",
                 "Nexus agent",
@@ -479,7 +482,7 @@ mod tests {
             #[cfg(feature = "opencode")]
             SessionAgent::Opencode => ("OpenCode", "OpenCode", "fake/model", "fake/model"),
         };
-        for agent in SessionAgent::ALL {
+        for agent in SessionAgent::ALL.into_iter().chain([SessionAgent::Acp]) {
             let (label, title, policy_id, native) = expected(agent);
             let harness = harness(agent);
             assert_eq!(harness.label(), label, "{agent:?}");
@@ -502,7 +505,7 @@ mod tests {
                 SessionAgent::Claude => &[Low, Medium, High, Xhigh, Max],
                 SessionAgent::Codex => &[Low, Medium, High, Xhigh, Max, Ultra],
                 SessionAgent::Antigravity => &[Low, Medium, High],
-                SessionAgent::Nexus => &[],
+                SessionAgent::Nexus | SessionAgent::Acp => &[],
                 #[cfg(feature = "grok")]
                 SessionAgent::Grok => &[Low, Medium, High],
                 #[cfg(feature = "opencode")]
@@ -518,7 +521,7 @@ mod tests {
             let (limits, tier, fork) = match agent {
                 SessionAgent::Claude | SessionAgent::Codex => (true, true, true),
                 SessionAgent::Antigravity => (true, false, true),
-                SessionAgent::Nexus => (false, false, false),
+                SessionAgent::Nexus | SessionAgent::Acp => (false, false, false),
                 #[cfg(feature = "grok")]
                 SessionAgent::Grok => (true, false, false),
                 #[cfg(feature = "opencode")]
@@ -573,7 +576,14 @@ mod tests {
     #[test]
     fn only_mid_turn_steering_agents_enable_steers_mid_turn() {
         for agent in SessionAgent::ALL {
-            let expected = matches!(agent, SessionAgent::Claude | SessionAgent::Codex);
+            let expected = match agent {
+                SessionAgent::Claude | SessionAgent::Codex => true,
+                #[cfg(feature = "opencode")]
+                SessionAgent::Opencode => true,
+                #[cfg(feature = "grok")]
+                SessionAgent::Grok => false,
+                SessionAgent::Antigravity | SessionAgent::Nexus | SessionAgent::Acp => false,
+            };
             assert_eq!(harness(agent).session_features().steers_mid_turn, expected, "{agent:?}");
         }
     }

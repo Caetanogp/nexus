@@ -1,4 +1,5 @@
 use super::*;
+use crate::agent_launch::SessionKeyPolicy;
 use crate::agent_launch::{Catalog, model_key, plan_of};
 use nexus_client::auto_route;
 use nexus_local_agents::Login;
@@ -422,7 +423,10 @@ mod launch {
             request,
             LaunchRoute::Gateway(GatewayLaunch {
                 client,
-                session: SessionFacts { usage_data: true },
+                session: SessionFacts {
+                    usage_data: true,
+                    session_key_policy: SessionKeyPolicy::Local,
+                },
                 auto: None,
             }),
             env,
@@ -520,7 +524,7 @@ mod launch {
             for via in [Via::Nexus, Via::Subscription] {
                 let mut launch = request(via);
                 launch.agent = session_agent;
-                let key = crate::agent_launch::agent_session_key(&client, &launch, "sess_1")
+                let key = crate::agent_launch::agent_session_key(&client, &launch, "sess_1", SessionKeyPolicy::Local)
                     .await
                     .expect("a session key");
                 assert_eq!(key, AgentKey::Session("nxa_session.mac".into()));
@@ -550,7 +554,7 @@ mod launch {
         let mut launch = request(Via::Nexus);
         launch.agent = SessionAgent::Opencode;
         let (client, server) = minting((200, json!({ "token": "nxa_session.mac", "chatCompletions": true }))).await;
-        let key = crate::agent_launch::agent_session_key(&client, &launch, "sess_1")
+        let key = crate::agent_launch::agent_session_key(&client, &launch, "sess_1", SessionKeyPolicy::Local)
             .await
             .expect("a session key");
         assert_eq!(key, AgentKey::Session("nxa_session.mac".into()));
@@ -591,23 +595,22 @@ mod launch {
             json!({ "token": "nxa_session.mac" }),
         ] {
             let (client, server) = minting((200, answer.clone())).await;
-            let key = crate::agent_launch::agent_session_key(&client, &launch, "sess_1").await;
+            let key = crate::agent_launch::agent_session_key(&client, &launch, "sess_1", SessionKeyPolicy::Local).await;
             assert_eq!(key, Ok(AgentKey::SignIn), "{answer}");
             server.abort();
         }
         // A Gateway with session keys off (404) keeps the sign-in's key; a 5xx stops the launch, as for the others.
         let (client, server) = minting((404, json!({}))).await;
-        let key = crate::agent_launch::agent_session_key(&client, &launch, "sess_1").await;
+        let key = crate::agent_launch::agent_session_key(&client, &launch, "sess_1", SessionKeyPolicy::Local).await;
         assert_eq!(key, Ok(AgentKey::SignIn));
         server.abort();
         let (client, server) = minting((500, json!({}))).await;
-        let key = crate::agent_launch::agent_session_key(&client, &launch, "sess_1").await;
+        let key = crate::agent_launch::agent_session_key(&client, &launch, "sess_1", SessionKeyPolicy::Local).await;
         assert!(key.is_err());
         server.abort();
     }
 
-    /// Gateway refuses the key the launch runs on: a cloud machine's key gets 403 `machine_token_scope`, whatever
-    /// the session key setting. The launch keeps that key, as before, and the agent starts.
+    /// A local launch keeps its sign-in key when Gateway refuses to mint a session key.
     #[tokio::test]
     async fn a_key_gateway_refuses_to_mint_for_keeps_its_launch() {
         nexus_client::install_tls();
@@ -660,9 +663,14 @@ mod launch {
             (405, json!({})),
         ] {
             let (client, server) = minting(answer).await;
-            let key = crate::agent_launch::agent_session_key(&client, &request(Via::Nexus), "sess_1")
-                .await
-                .expect("the sign-in's key");
+            let key = crate::agent_launch::agent_session_key(
+                &client,
+                &request(Via::Nexus),
+                "sess_1",
+                SessionKeyPolicy::Local,
+            )
+            .await
+            .expect("the sign-in's key");
             server.abort();
             assert_eq!(key, AgentKey::SignIn);
             for env in launch_envs(nexus_agents::Agent::Claude, key.key("nx_test")) {
@@ -716,7 +724,9 @@ mod launch {
         options.api_key = Some("nx_test".into());
         options.retry = false;
         let client = Client::new(options);
-        let launch = crate::agent_launch::agent_session_key(&client, &request(Via::Nexus), "sess_1").await;
+        let launch =
+            crate::agent_launch::agent_session_key(&client, &request(Via::Nexus), "sess_1", SessionKeyPolicy::Local)
+                .await;
         assert!(launch.is_err(), "the launch went on");
     }
 
@@ -731,12 +741,12 @@ mod launch {
         {
             let mut launch = request(Via::Subscription);
             launch.agent = SessionAgent::Opencode;
-            let key = crate::agent_launch::agent_session_key(&client, &launch, "sess_1").await;
+            let key = crate::agent_launch::agent_session_key(&client, &launch, "sess_1", SessionKeyPolicy::Local).await;
             assert_eq!(key, Ok(AgentKey::None));
         }
         let mut launch = request(Via::Subscription);
         launch.agent = SessionAgent::Antigravity;
-        let key = crate::agent_launch::agent_session_key(&client, &launch, "sess_1").await;
+        let key = crate::agent_launch::agent_session_key(&client, &launch, "sess_1", SessionKeyPolicy::Local).await;
         assert_eq!(key, Ok(AgentKey::None));
         assert_eq!(AgentKey::None.key("nx_test"), "");
         server.abort();

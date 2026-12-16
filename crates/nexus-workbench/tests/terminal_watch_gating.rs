@@ -75,7 +75,7 @@ async fn unwatched_exit_and_terminal_open_send_no_notice() {
     let _ = std::fs::remove_dir_all(&s.root);
 }
 
-/// Agents without `steers_mid_turn` (Nexus and ACP agents) do not see `watch` in `tools/list` and are refused when
+/// Agents without `steers_mid_turn` (Nexus and Antigravity) do not see `watch` in `tools/list` and are refused when
 /// passing `watch: true`, with a message naming the supported agents.
 #[tokio::test]
 async fn unsupported_agents_omit_watch_and_refuse_watch_calls() {
@@ -104,7 +104,11 @@ async fn unsupported_agents_omit_watch_and_refuse_watch_calls() {
     assert!(failed, "watch must be refused for Nexus: {refused}");
     assert_eq!(refused["code"], "terminal_watch_unsupported");
     let message = refused["message"].as_str().expect("error message");
-    assert!(message.contains("Claude Code and Codex"), "{message}");
+    assert!(
+        message.contains("Claude Code") && message.contains("Codex"),
+        "{message}"
+    );
+    assert!(!message.contains("Antigravity"), "{message}");
     assert!(message.contains("terminal_read"), "{message}");
 
     // Unwatched `terminal_run` still works for Nexus.
@@ -117,7 +121,7 @@ async fn unsupported_agents_omit_watch_and_refuse_watch_calls() {
     .await;
     assert!(!failed, "{ok}");
 
-    // An ACP agent thread also refuses `watch: true`.
+    // An Antigravity thread also refuses `watch: true`.
     let mut agy = new_root(&s.project, "hello");
     agy.agent = SessionAgent::Antigravity;
     agy.orchestration = false;
@@ -134,8 +138,71 @@ async fn unsupported_agents_omit_watch_and_refuse_watch_calls() {
         .await
         .expect_err("Antigravity must refuse watch");
     assert!(err.starts_with("terminal_watch_unsupported:"), "{err}");
-    assert!(err.contains("Claude Code and Codex"), "{err}");
+    assert!(err.contains("Claude Code") && err.contains("Codex"), "{err}");
 
     s.workbench.shutdown().await;
     let _ = std::fs::remove_dir_all(&s.root);
+}
+
+#[cfg(feature = "opencode")]
+#[tokio::test]
+async fn opencode_watch_requires_the_live_steering_advertisement() {
+    for supported in [true, false] {
+        let s = setup_terminal(&format!("watch-opencode-{supported}"));
+        {
+            let mut env = s.host.extra.lock().expect("fixture environment");
+            env.insert("FAKE_AGY_RECORD_APP_ENDPOINT".into(), "1".into());
+            if !supported {
+                env.insert("FAKE_OPENCODE_NO_STEERING".into(), "1".into());
+            }
+        }
+        let thread = session_of(&s, SessionAgent::Opencode).await;
+        support::wait_for(&s.workbench, &thread.id, |events| {
+            !support::turn_ends(events).is_empty()
+        })
+        .await;
+        let raw = std::fs::read_to_string(s.host.memory.join("app-endpoint")).expect("ACP MCP endpoint");
+        let server: serde_json::Value = serde_json::from_str(&raw).expect("endpoint JSON");
+        let url = server["url"]
+            .as_str()
+            .expect("MCP URL")
+            .strip_prefix("http://127.0.0.1:")
+            .expect("loopback MCP URL");
+        let (port, path) = url.split_once('/').expect("MCP endpoint path");
+        let token = server["headers"]
+            .as_array()
+            .expect("MCP headers")
+            .iter()
+            .find(|header| header["name"] == "Authorization")
+            .and_then(|header| header["value"].as_str()?.strip_prefix("Bearer "))
+            .expect("MCP token");
+        let at = Endpoint {
+            port: port.parse().expect("MCP port"),
+            path: format!("/{path}"),
+            token: token.into(),
+        };
+        let list = post_rpc(&at, &json!({"jsonrpc":"2.0","id":1,"method":"tools/list"})).await;
+        let run = list["result"]["tools"]
+            .as_array()
+            .expect("tools list")
+            .iter()
+            .find(|tool| tool["name"] == "terminal_run")
+            .expect("terminal_run");
+        assert_eq!(run["inputSchema"]["properties"].get("watch").is_some(), supported);
+        let (answer, failed) = mcp_call(
+            &at,
+            2,
+            "terminal_run",
+            json!({"command":"printf watch", "request_id":"opencode-watch", "watch":true}),
+        )
+        .await;
+        assert_eq!(failed, !supported, "{answer}");
+        if supported {
+            wait_command_ended(&s.workbench, &thread.id, answer["id"].as_str().expect("command id")).await;
+        } else {
+            assert_eq!(answer["code"], "terminal_watch_unsupported");
+        }
+        s.workbench.shutdown().await;
+        let _ = std::fs::remove_dir_all(s.root);
+    }
 }

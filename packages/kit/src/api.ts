@@ -1738,6 +1738,47 @@ export interface InvitationsRequest {
   dryRun?: boolean;
   /** Required to send more than one: the number of invitations you confirmed (409 `count_changed` if it differs). */
   expect?: number;
+  /**
+   * Buy the seats the invitations need first (owners and billing managers; 403 `seats_need_billing` for anyone else).
+   * Without it, a send that needs seats is refused with 409 `no_free_seat` and nothing is sent.
+   */
+  addSeats?: boolean;
+}
+
+/**
+ * The seats invitations need, in an organization whose seats have a limit: the dry run's `seats`, and `error.nexus` of
+ * a 409 `no_free_seat` (which has no prices). A pending invitation holds a seat.
+ */
+export interface InviteSeats {
+  limit?: number;
+  free: number;
+  /** Live invitations and pending team memberships. */
+  pending: number;
+  /** `free` less `pending`. */
+  available: number;
+  /** The seats to buy before the invitations can go. */
+  needed: number;
+  /** The seats come from a Stripe plan that is not ending, and no contract sets them. */
+  canBuy: boolean;
+  /** A seat's price for one `interval`, as a decimal string. */
+  perSeatUsd?: string;
+  /** What `needed` seats cost today, prorated, as a decimal string. */
+  amountDueUsd?: string;
+  interval?: "month" | "year";
+}
+
+/** `GET /v1/orgs/seats`: the organization's seats. `limit: null`: every member holds a seat. */
+export interface OrgSeats {
+  limit: number | null;
+  /** `stripe` (bought with the plan) or `grant` (set by Nexus). */
+  source?: "stripe" | "grant";
+  assigned: number;
+  free?: number;
+  pending?: number;
+  /** The most seats the owner can buy now; null when they cannot buy. */
+  max?: number | null;
+  canBuy?: boolean;
+  members: { userId: string; email: string; name: string; holdsSeat: boolean }[];
 }
 
 /** `not_signed_in`: in the Clerk organization with no Gateway user yet; they need to sign in once, not an invitation. */
@@ -1761,6 +1802,10 @@ export interface InvitationsResponse {
   toSend: number;
   results: InvitationResult[];
   counts: Record<InvitationStatus, number>;
+  /** Only where seats have a limit: whether the invitations need more seats than are free. */
+  seats?: InviteSeats;
+  /** The seats a real send bought (`addSeats`); 0 when none. */
+  seatsAdded?: number;
 }
 
 /** How people with a verified email on a domain join. `enterprise_sso` is set in Clerk, never through the API. */

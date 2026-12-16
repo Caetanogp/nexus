@@ -1,7 +1,7 @@
-//! A session's queued messages to another session: `edit_message` rewrites or takes one back while it waits, and
-//! `message_status` says how far it got.
+//! A session's messages waiting in another session's inbox: `edit_message` rewrites or takes one back while it waits,
+//! and `message_status` says how far it got.
 mod support;
-use nexus_workbench::event::WbEvent;
+use nexus_workbench::event::{InboxStatus, WbEvent};
 use nexus_workbench::{Limits, MessageEdit, MessageProgress, MessageStatus, OrchCode};
 use support::*;
 
@@ -71,21 +71,35 @@ async fn a_sender_edits_cancels_and_tracks_its_queued_messages() {
         MessageProgress::Cancelled
     );
 
-    // The rewrite runs as the next turn; the cancelled one never does.
+    // The rewrite runs as the next turn, framed; the cancelled one never does. Both changes are the inbox's, logged
+    // as inbox events, never as the person's queue edits.
     let events = wait_for(&s.workbench, &b.id, |events| turn_ends(events).len() == 3).await;
     assert!(events.iter().any(|e| matches!(
         &e.event,
-        WbEvent::QueueEdit { seq, text } if *seq == first && text == "Review the new summary."
+        WbEvent::InboxEdited { inbox_id, text } if *inbox_id == first && text == "Review the new summary."
+    )));
+    assert!(events.iter().any(|e| matches!(
+        &e.event,
+        WbEvent::InboxState { inbox_id, state: InboxStatus::Cancelled, reason: Some(reason), .. }
+            if *inbox_id == second && reason == "sender"
     )));
     assert!(
-        events
+        !events
             .iter()
-            .any(|e| matches!(e.event, WbEvent::QueueCancel { seq } if seq == second))
+            .any(|e| matches!(e.event, WbEvent::QueueEdit { .. } | WbEvent::QueueCancel { .. }))
     );
-    assert_ne!(
+    let carried: Vec<&Vec<i64>> = events
+        .iter()
+        .filter_map(|e| match &e.event {
+            WbEvent::User { inbox_ids, .. } if !inbox_ids.is_empty() => Some(inbox_ids),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(carried, [&vec![first]]);
+    assert!(matches!(
         s.workbench.message_status(&a.id, &b.id, first).expect("status"),
-        MessageProgress::Queued
-    );
+        MessageProgress::Delivered | MessageProgress::Read
+    ));
     // Once its agent has it, it can't change.
     let late = s
         .workbench

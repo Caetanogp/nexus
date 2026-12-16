@@ -381,6 +381,13 @@ fn an_answer_that_ends_reads_the_children_and_stop_reaches_the_session(cx: &mut 
     let from = backend.sent.lock().expect("sent").len();
     page.update(cx, |page, cx| page.stop_child(id, cx));
     cx.run_until_parked();
+    // Gateway still lists it as needing the person: the card says "Stopping…", and a second press sends nothing.
+    assert_eq!(
+        page.read_with(cx, |page, _| page.child_state_line(id)).as_deref(),
+        Some("Stopping…")
+    );
+    page.update(cx, |page, cx| page.stop_child(id, cx));
+    cx.run_until_parked();
     let writes: Vec<_> = backend.sent.lock().expect("sent")[from..]
         .iter()
         .filter(|(verb, _, _)| *verb != Verb::Get)

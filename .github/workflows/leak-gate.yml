@@ -1,8 +1,10 @@
 # The leak gate: scans every tracked file for secrets (gitleaks, the semgrep rules, trufflehog's verified findings)
 # and internal references (the blocklist), and a pull request's commits (lines, messages, authors) and its title and
-# description with gitleaks and the blocklist. Any finding fails, except an email address in commit metadata or text,
-# which warns. The same job fails on a permissive default (permissive.yml) and a crate RustSec flags, and
-# reports npm audit findings. Read .github/oss-leak-gate/README.md. No secrets.
+# description with gitleaks and the blocklist. In a merge group it scans the queue's commits, the squash commits of the
+# queued pull requests on top of main; their titles and descriptions were scanned on the pull request, which needs a
+# passing leak-gate to join the queue. Any finding fails, except an email address in commit metadata or text, which
+# warns. The same job fails on a permissive default (permissive.yml) and a crate RustSec flags, and reports npm audit
+# findings. Read .github/oss-leak-gate/README.md. No secrets.
 # Each tool is pinned, and each download is checked against its release's checksums file.
 name: leak-gate
 
@@ -10,6 +12,8 @@ on:
   pull_request:
     # edited: a new title or description is scanned again.
     types: [opened, synchronize, reopened, edited]
+  merge_group:
+    types: [checks_requested]
   push:
     branches: [main]
 
@@ -87,11 +91,12 @@ jobs:
       - name: Scan the tree
         run: python3 .github/scripts/leak_gate.py tree --summary "$GITHUB_STEP_SUMMARY"
       # The tree scan sees only the last commit: a secret one commit adds and a later one removes stays in the history.
+      # A merge group's commits are the queued pull requests' squash commits on top of main.
       - name: Scan the pull request's commits
-        if: github.event_name == 'pull_request'
+        if: github.event_name == 'pull_request' || github.event_name == 'merge_group'
         env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha }}
         run: python3 .github/scripts/leak_gate.py commits "$BASE_SHA" "$HEAD_SHA" --summary "$GITHUB_STEP_SUMMARY"
       # The title and description are public too. They reach the script only through env, never through ${{ }}.
       - name: Scan the pull request's title and description

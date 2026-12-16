@@ -406,6 +406,7 @@ impl Workspace {
                 node.steps,
                 crew_fold::elapsed(elapsed.max(0)),
                 node.cost_usd
+                    .filter(|_| self.shows_usd())
                     .map(|cost| format!("${cost:.2}"))
                     .unwrap_or_else(|| "—".into()),
                 self.crew_project_note(node)

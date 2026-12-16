@@ -242,6 +242,7 @@ impl Reader for Claude {
                         text,
                         images: vec![],
                         from: None,
+                        inbox_ids: vec![],
                     },
                 ));
                 let id = uuid.unwrap_or_else(|| format!("turn-{at}"));
@@ -413,6 +414,7 @@ impl Reader for Codex {
                         text,
                         images: vec![],
                         from: None,
+                        inbox_ids: vec![],
                     },
                 ));
                 let id = self.next_id("turn");

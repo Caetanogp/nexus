@@ -9,10 +9,34 @@ pub(crate) struct LinkedReport {
     pub text: String,
 }
 
-pub(super) const IDLE_REAPED_PARENTS_WITH_RESULTS: &str = "select p.id from threads p
+macro_rules! watch_turn {
+    ($body:literal) => {
+        concat!(
+            "case when json_valid(",
+            $body,
+            ") then json_extract(",
+            $body,
+            ", '$.kind') = 'watchTurn' end"
+        )
+    };
+}
+
+// `threads.idle_reaped`, the durable permission to resume a non-live parent for child results:
+// 0, unset: a parent of one is armed at startup;
+// 1, armed: the sweep resumes it once a child's result is unread;
+// 2, held: the person stopped, halted or archived it, its crew paused, or a launch or resume for results failed. Only
+//    its next run arms it again.
+
+pub(super) const WATCH_TURNS_INDEX: &str = concat!(
+    "create index if not exists events_watch_turns on events (thread_id, seq, body) where ",
+    watch_turn!("body"),
+);
+
+pub(super) const ARMED_PARENTS_WITH_RESULTS: &str = concat!(
+    "select p.id from known_threads p
 where p.scope = ?1 and p.idle_reaped = 1 and p.archived = 0 and p.halt is null
   and exists (
-    select 1 from threads c where c.parent_thread_id = p.id and (
+    select 1 from known_threads c where c.parent_thread_id = p.id and (
       exists (select 1 from linked_reports r where r.thread_id = c.id)
       or (
         (c.delivered_seq = 0
@@ -24,6 +48,12 @@ where p.scope = ?1 and p.idle_reaped = 1 and p.archived = 0 and p.halt is null
               and case when json_valid(m.body) then
                   json_extract(m.body, '$.kind') = 'user' and json_extract(m.body, '$.from.kind') = 'session'
               end
+          )
+          or exists (
+            select 1 from events n
+            where n.thread_id = c.id and n.seq > c.delivered_seq and ",
+    watch_turn!("n.body"),
+    "
           ))
         and exists (
           select 1 from events e where e.thread_id = c.id and e.seq > c.delivered_seq
@@ -31,7 +61,46 @@ where p.scope = ?1 and p.idle_reaped = 1 and p.archived = 0 and p.halt is null
         )
       )
     )
-  )";
+  )"
+);
+
+pub(super) const WATCH_CHAIN_AFTER: &str = concat!(
+    "select json_extract(n.body, '$.chainAfter')
+        from events n join events e on e.thread_id = n.thread_id and e.seq = ?3
+        where n.thread_id = ?1 and n.seq > ?2 and n.seq < ?3
+          and ",
+    watch_turn!("n.body"),
+    "
+          and case when json_valid(n.body) and json_valid(e.body) then
+              json_extract(n.body, '$.turnId') = json_extract(e.body, '$.turnId')
+          end
+          and not exists (
+              select 1 from events r where r.thread_id = n.thread_id and r.seq > ?2 and r.seq < ?3
+                and case when json_valid(r.body) then json_extract(r.body, '$.kind') end in ('revert', 'rewind')
+          )
+          and not exists (
+              select 1 from events r where r.thread_id = n.thread_id and r.seq > ?3
+                and case (case when json_valid(r.body) then json_extract(r.body, '$.kind') end)
+                    when 'revert' then json_extract(r.body, '$.turn') < ?3
+                    when 'rewind' then json_extract(r.body, '$.before') <= ?3
+                end
+          )
+        order by n.seq desc limit 1",
+);
+
+pub(super) const UNREAD_WATCH_ENDS: &str = concat!(
+    "select (
+        select case when json_valid(e.body) and json_valid(n.body) then
+            case when json_extract(e.body, '$.turnId') = json_extract(n.body, '$.turnId') then e.seq end
+        end
+        from events e where e.thread_id = n.thread_id and e.seq > n.seq and e.seq < ?3
+          and case when json_valid(e.body) then json_extract(e.body, '$.kind') = 'turnEnd' end
+        order by e.seq limit 1
+    )
+    from events n where n.thread_id = ?1 and n.seq > ?2 and n.seq < ?3 and ",
+    watch_turn!("n.body"),
+    " order by n.seq desc",
+);
 
 pub(super) const HAS_PARENT_MESSAGE: &str = "with recursive parents(id, until) as (
     values (?2, 9223372036854775807)
@@ -61,9 +130,10 @@ select exists (
 )";
 
 impl Reader {
-    pub(crate) fn was_idle_reaped(&self, id: &str) -> Result<bool> {
+    /// Whether a non-live parent may be resumed for pending child results.
+    pub(crate) fn result_resume_armed(&self, id: &str) -> Result<bool> {
         self.with(|db| {
-            db.prepare_cached("select idle_reaped from threads where id = ?1")
+            db.prepare_cached("select idle_reaped = 1 from threads where id = ?1")
                 .map_err(sql)?
                 .query_row([id], |row| row.get(0))
                 .optional()
@@ -72,11 +142,11 @@ impl Reader {
         })
     }
 
-    /// Idle-reaped parents with a queued report or a possible owed turn.
+    /// Armed parents with a queued report or a possible owed turn.
     /// The result view checks the sender, rewinds and background holds.
-    pub(crate) fn idle_reaped_parents_with_results(&self, scope: &str) -> Result<Vec<String>> {
+    pub(crate) fn armed_parents_with_results(&self, scope: &str) -> Result<Vec<String>> {
         self.with(|db| {
-            let mut query = db.prepare_cached(IDLE_REAPED_PARENTS_WITH_RESULTS).map_err(sql)?;
+            let mut query = db.prepare_cached(ARMED_PARENTS_WITH_RESULTS).map_err(sql)?;
             let rows = query.query_map([scope], |row| row.get(0)).map_err(sql)?;
             rows.collect::<rusqlite::Result<_>>().map_err(sql)
         })
@@ -89,6 +159,32 @@ impl Reader {
                 .map_err(sql)?
                 .query_row(params![child, parent, after, end], |row| row.get(0))
                 .map_err(sql)
+        })
+    }
+
+    pub(crate) fn watch_chain_after(&self, child: &str, after: i64, end: i64) -> Result<Option<i64>> {
+        self.with(|db| {
+            db.prepare_cached(WATCH_CHAIN_AFTER)
+                .map_err(sql)?
+                .query_row(params![child, after, end], |row| row.get::<_, Option<i64>>(0))
+                .optional()
+                .map(Option::flatten)
+                .map_err(sql)
+        })
+    }
+
+    pub(crate) fn unread_watch_ends(&self, child: &str, after: i64, before: i64) -> Result<Vec<i64>> {
+        self.with(|db| {
+            let mut query = db.prepare_cached(UNREAD_WATCH_ENDS).map_err(sql)?;
+            let rows = query
+                .query_map(params![child, after, before], |row| row.get::<_, Option<i64>>(0))
+                .map_err(sql)?;
+            Ok(rows
+                .collect::<rusqlite::Result<Vec<_>>>()
+                .map_err(sql)?
+                .into_iter()
+                .flatten()
+                .collect())
         })
     }
 
@@ -139,7 +235,7 @@ impl Reader {
             let mut query = db
                 .prepare_cached(
                     "select distinct t.parent_thread_id from linked_reports r
-                 join threads t on t.id = r.thread_id where t.parent_thread_id is not null",
+                 join known_threads t on t.id = r.thread_id join known_threads p on p.id=t.parent_thread_id",
                 )
                 .map_err(sql)?;
             let rows = query.query_map([], |row| row.get(0)).map_err(sql)?;
@@ -162,7 +258,8 @@ impl Reader {
 }
 
 impl Store {
-    pub(crate) fn mark_idle_reaped(&self, id: &str) -> Result<bool> {
+    /// Enables automatic result resume for an unhalted, unarchived session with children.
+    pub(crate) fn arm_result_resume(&self, id: &str) -> Result<bool> {
         self.db
             .execute(
                 "update threads set idle_reaped = 1 where id = ?1 and halt is null and archived = 0
@@ -173,13 +270,49 @@ impl Store {
             .map_err(sql)
     }
 
-    pub(crate) fn clear_idle_reaped(&self, id: &str) -> Result<()> {
+    /// Leaves pending results for the next person message or successful run: the session is held (2), so no restart
+    /// arms it again.
+    pub(crate) fn disarm_result_resume(&self, id: &str) -> Result<()> {
+        self.db
+            .execute("update threads set idle_reaped = 2 where id = ?1", [id])
+            .map(|_| ())
+            .map_err(sql)
+    }
+
+    /// Holds a session that was never armed. An armed one stays armed: its next resume decides.
+    pub(crate) fn hold_unarmed_result_resume(&self, id: &str) -> Result<()> {
         self.db
             .execute(
-                "update threads set idle_reaped = 0 where id = ?1 and idle_reaped = 1",
+                "update threads set idle_reaped = 2 where id = ?1 and idle_reaped = 0",
                 [id],
             )
             .map(|_| ())
+            .map_err(sql)
+    }
+
+    /// Revokes result resume throughout a paused tree in one write.
+    pub(crate) fn disarm_tree_result_resumes(&self, root: &str) -> Result<()> {
+        self.db
+            .execute(
+                "with recursive crew(id) as (values (?1)
+                 union select t.id from threads t join crew c on t.parent_thread_id = c.id)
+                 update threads set idle_reaped = 2 where idle_reaped != 2 and id in (select id from crew)",
+                [root],
+            )
+            .map(|_| ())
+            .map_err(sql)
+    }
+
+    /// At startup: arms each parent that nothing held and that still has a subsession, so the sweep resumes it once a
+    /// child's result is unread. Its agent ended when Nexus quit, crashed or restarted.
+    pub(crate) fn arm_parents_left_with_crew(&self) -> Result<usize> {
+        self.db
+            .execute(
+                "update threads set idle_reaped = 1
+                 where idle_reaped = 0 and archived = 0 and halt is null and known_identity(agent, via)
+                   and exists (select 1 from threads c where c.parent_thread_id = threads.id and c.archived = 0)",
+                [],
+            )
             .map_err(sql)
     }
 
@@ -239,6 +372,7 @@ mod tests {
                 thread_id: "parent".into(),
                 title: "Lead".into(),
             }),
+            inbox_ids: vec![],
         };
         for (child, exclusion) in [
             ("cancel", WbEvent::QueueCancel { seq: 1 }),
