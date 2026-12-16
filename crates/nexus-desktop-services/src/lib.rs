@@ -49,6 +49,7 @@ pub mod debug_driver;
 pub mod library;
 pub mod links;
 pub mod live_fields;
+pub mod local_acp;
 pub mod local_providers_opt_in;
 pub mod local_store;
 pub mod logging;

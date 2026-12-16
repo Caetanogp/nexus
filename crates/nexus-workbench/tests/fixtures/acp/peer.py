@@ -9,6 +9,7 @@ The child records orphaned if the peer dies without stopping its process group.
 from contextlib import ExitStack
 import json
 import os
+from pathlib import Path
 import signal
 import subprocess
 import sys
@@ -107,6 +108,20 @@ def run(load):
         sys.exit(2)
     keys = ("ACP_SAMPLE", "NEXUS_SESSION_ID", "OPENAI_API_KEY", "ANTHROPIC_API_KEY")
     trace(env={key: key in os.environ for key in keys})
+    if private := os.getenv("ACP_PRIVATE_FILE"):
+        try:
+            Path(private).read_bytes()
+        except (FileNotFoundError, PermissionError):
+            pass
+        else:
+            raise AssertionError("Desktop vault was visible")
+    if empty := os.getenv("ACP_EMPTY_FILE"):
+        try:
+            assert Path(empty).read_bytes() == b"", "CLI credential file was visible"
+        except PermissionError:
+            pass
+    if public := os.getenv("ACP_PUBLIC_FILE"):
+        assert Path(public).read_text() == "project fixture", "Project file was hidden"
     signal.signal(signal.SIGALRM, signal.SIG_DFL)
     with ExitStack() as stack:
         serve(load, stack)
