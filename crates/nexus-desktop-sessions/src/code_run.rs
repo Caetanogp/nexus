@@ -1513,7 +1513,7 @@ impl CodeRunner {
     }
 
     /// The built-in server's socket, while it listens.
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     fn app_socket(&self) -> Option<&AppSocket> {
         self.app_socket.as_deref()
     }
@@ -3101,6 +3101,7 @@ fn serve_server_tools(
 
 /// Whether a browser call the background service passed on still holds, as a credential on this build's socket does:
 /// this build is signed in to the run's organization (`scope`) as the run's person (`sign_in`), and the run goes on.
+#[cfg_attr(not(unix), allow(dead_code))]
 fn relayed_call_holds(
     grant: &nexus_desktop_mcp::app_socket::Grant,
     scope: &str,
@@ -3110,6 +3111,7 @@ fn relayed_call_holds(
     grant.scope == scope && sign_in == Some(grant.sign_in.as_str()) && !ended.contains(&grant.run)
 }
 
+#[cfg_attr(not(unix), allow(dead_code))]
 impl ServiceSink {
     /// A call of the built-in server's or the browser's tools that the service passes on
     /// (`nexus_desktop_mcp::service_relay`): answered on a thread of its own, as on this build's socket
@@ -3193,6 +3195,7 @@ impl ServiceSink {
     }
 }
 
+#[cfg_attr(not(unix), allow(dead_code))]
 impl ServiceSink {
     fn notify_changed(&self) {
         if let Err(error) = self.host.events().unbounded_send(CodeEvent::Changed) {
@@ -3202,6 +3205,7 @@ impl ServiceSink {
 }
 
 /// Keep the visible refusal while the service silently retries. A retry countdown is not shown in the app.
+#[cfg_attr(not(unix), allow(dead_code))]
 fn update_presented_service_status(
     shown: &mut nexus_remote::machine::Status,
     incoming: &nexus_remote::machine::Status,

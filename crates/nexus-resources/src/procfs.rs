@@ -51,7 +51,9 @@ pub struct RawSystem {
 }
 
 /// The arguments kept per process: enough to tell a role, and no more.
+#[cfg(target_os = "linux")]
 const KEPT_ARGS: usize = 4;
+#[cfg(target_os = "linux")]
 const KEPT_ARG_LEN: usize = 160;
 
 /// Every process's `stat`. `with_io` picks the processes whose `io` is read too: it sees each `stat` first.
@@ -186,6 +188,7 @@ fn pressure() -> Option<Pressure> {
 }
 
 /// The `avg10` of one line of a `/proc/pressure/*` file.
+#[cfg(any(target_os = "linux", test))]
 pub fn psi_avg10(text: &str, kind: &str) -> f32 {
     text.lines()
         .find(|line| line.starts_with(kind))
@@ -196,6 +199,7 @@ pub fn psi_avg10(text: &str, kind: &str) -> f32 {
 
 /// `/proc/<pid>/stat`. The name sits in parentheses and may hold spaces or parentheses itself, so the fields after
 /// it count from the last `)`.
+#[cfg(any(target_os = "linux", test))]
 pub fn parse_stat(pid: u32, stat: &str) -> Option<RawProc> {
     let open = stat.find('(')?;
     let close = stat.rfind(')')?;
@@ -217,6 +221,7 @@ pub fn parse_stat(pid: u32, stat: &str) -> Option<RawProc> {
 }
 
 /// `/proc/<pid>/io`: the bytes that reached storage, not the reads served from the page cache.
+#[cfg(any(target_os = "linux", test))]
 pub fn parse_io(io: &str) -> Option<(u64, u64)> {
     let value = |key: &str| {
         io.lines()
@@ -228,12 +233,14 @@ pub fn parse_io(io: &str) -> Option<(u64, u64)> {
 
 /// The file name of a command line's first argument. Some programs (Electron, Chromium) rewrite their command line
 /// as one string with spaces, so the name ends at the first space.
+#[cfg(any(target_os = "linux", test))]
 pub fn program_name(first: &str) -> String {
     let path = first.split_whitespace().next().unwrap_or(first);
     path.rsplit('/').next().unwrap_or(path).chars().take(40).collect()
 }
 
 /// The `NEXUS_SESSION_ID` in a raw `/proc/<pid>/environ`.
+#[cfg(any(target_os = "linux", test))]
 pub fn session_in(environ: &[u8]) -> Option<String> {
     environ
         .split(|byte| *byte == 0)

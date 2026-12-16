@@ -64,6 +64,7 @@ pub struct View {
 /// The runner's outside access: the endpoint's state, and the socket while it listens.
 pub struct OutsideAccess {
     core: Arc<Outside>,
+    #[cfg_attr(not(unix), allow(dead_code))]
     host: Arc<dyn Host>,
     socket: Option<PathBuf>,
     /// The switch, as saved in the Nexus app's settings.

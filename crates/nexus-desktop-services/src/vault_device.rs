@@ -40,7 +40,7 @@ pub struct Device {
     pub native: bool,
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(all(target_os = "macos", not(any(test, feature = "test-support"))))]
 fn computer_name() -> String {
     std::process::Command::new("scutil")
         .args(["--get", "ComputerName"])

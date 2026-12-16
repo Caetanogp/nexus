@@ -1,3 +1,6 @@
+// The service tests (`first_connection_service_tests.rs`), on Linux only, run most of these checks.
+#![cfg_attr(not(target_os = "linux"), allow(dead_code))]
+
 use std::{path::Path, rc::Rc, sync::Arc};
 
 use gpui_kit::{Entity, Focusable, Keystroke, Modifiers, Task, TestAppContext, VisualTestContext};

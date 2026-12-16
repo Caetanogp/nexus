@@ -25,6 +25,7 @@ const AGAIN: Duration = Duration::from_secs(5);
 /// After handing the host over, a run only attaches for this long, so the process that wanted the lock gets it.
 const HANDED_OVER: Duration = Duration::from_secs(30);
 /// How long a process that answers requests keeps trying for the lock after it asked a run to hand it over.
+#[cfg(unix)]
 const TAKE_OVER: Duration = Duration::from_secs(5);
 /// The capabilities a computer that answers requests offers, as its signed presence names them.
 const CAPABILITIES: [&str; 4] = ["changes", "projects", "settings", "start"];

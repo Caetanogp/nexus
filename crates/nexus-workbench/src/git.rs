@@ -1796,6 +1796,7 @@ pub(crate) fn output_ending_all(command: std::process::Command, limit: Duration)
 }
 
 /// [`output_ending_all`], with `input` written to the command's input when there is one.
+#[cfg(target_os = "linux")]
 pub(crate) fn output_ending_all_with_input(
     command: std::process::Command,
     input: Option<Vec<u8>>,

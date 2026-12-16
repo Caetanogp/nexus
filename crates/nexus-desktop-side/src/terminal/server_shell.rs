@@ -93,7 +93,7 @@ impl ServerShell {
         ServerShell { ops, stopped }
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub(super) fn input(&self, bytes: Vec<u8>) {
         let _ = self.ops.send(Op::Input(bytes));
     }
