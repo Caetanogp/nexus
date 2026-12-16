@@ -1,7 +1,6 @@
 //! OpenCode's rows in the model panel. On its own providers OpenCode lists their models, as its model discovery reads
 //! them. On Gateway it runs only Gateway's models (its injected `nexus` provider), so its rows are Gateway's catalog
-//! then: the chat models the organization may use. A new session lists both sets, each under its own group, so the
-//! organization's models are one pick away.
+//! then: the chat models the organization may use. A new session lists both sets unless Cloud refuses its own providers.
 
 use nexus_workbench::agent_models::Model;
 use nexus_workbench::event::{SessionAgent, Via};
@@ -35,6 +34,8 @@ pub(super) enum RowSets {
     Route,
     /// Both sets, each under its own group: its own providers under Your plans, Gateway's catalog under Gateway.
     Both,
+    /// A new Cloud session can only run Gateway's models. The saved route can still be a plan.
+    Gateway,
 }
 
 /// Which of OpenCode's row sets a session lists: both for a new session when Gateway's catalog is read, the person is
@@ -68,17 +69,25 @@ pub(super) fn split_rows(mut own: Vec<Model>, mut gateway: Vec<Model>, route: Vi
 }
 
 /// Who pays after a pick of one of OpenCode's rows: a Gateway row runs it on the organization's budget, a row of its
-/// own providers on its plan. `None` when who pays stays as it is: another agent, or a session that lists one set.
+/// own providers on its plan. Leave the route unchanged for other agents and sessions tied to their route.
 pub(super) fn pick_via(agent: SessionAgent, sets: RowSets, source: Source) -> Option<Via> {
-    (agent == SessionAgent::Opencode && sets == RowSets::Both).then_some(match source {
-        Source::Gateway => Via::Nexus,
-        Source::Plans => Via::Subscription,
-    })
+    match (agent, sets, source) {
+        (SessionAgent::Opencode, RowSets::Both | RowSets::Gateway, Source::Gateway) => Some(Via::Nexus),
+        (SessionAgent::Opencode, RowSets::Both, Source::Plans) => Some(Via::Subscription),
+        _ => None,
+    }
 }
 
 impl Workspace {
     /// Which of OpenCode's row sets this session lists (`row_sets`).
     pub(super) fn opencode_sets(&self) -> RowSets {
+        if matches!(self.view, View::NewCode)
+            && self.cloud_ui.on
+            && matches!(self.auth, Auth::SignedIn)
+            && crate::cloud::words::plan_refused(SessionAgent::Opencode, Via::Subscription)
+        {
+            return RowSets::Gateway;
+        }
         row_sets(
             matches!(self.view, View::NewCode),
             super::harness::offers_agent_on(
@@ -89,6 +98,20 @@ impl Workspace {
             !self.models.is_empty(),
             self.code_form.plans_allowed(),
         )
+    }
+
+    /// Never substitute the computer's providers while the Cloud catalog loads or the account has no key.
+    pub(super) fn cloud_opencode_models(&self) -> Vec<Model> {
+        use crate::code_run::Payer;
+        if !self.code_form.access.as_ref().is_some_and(|access| {
+            matches!(
+                access.payer(SessionAgent::Opencode, Via::Nexus, "").0,
+                Payer::Key | Payer::Credits
+            )
+        }) {
+            return Vec::new();
+        }
+        gateway_models(&self.models)
     }
 
     /// The route OpenCode runs on: the open session's, or for a new session the route its Who pays pick resolves to.
@@ -120,8 +143,18 @@ impl Workspace {
         }
     }
 
-    /// The new session's model as it launches: OpenCode's after `opencode_model`, every other agent's as picked. The
-    /// chip and the panel's check show this, so they never name a model the launch drops.
+    /// A saved plan can name the same model as a Gateway row. Only check the row after the route matches.
+    pub(super) fn form_picker_model(&self) -> Option<String> {
+        if self.code_form.agent == SessionAgent::Opencode
+            && self.opencode_sets() == RowSets::Gateway
+            && !self.opencode_on_gateway(SessionAgent::Opencode)
+        {
+            return None;
+        }
+        self.form_launch_model()
+    }
+
+    /// The new session's model as it launches. Keep validation independent of the picker's access check.
     pub(super) fn form_launch_model(&self) -> Option<String> {
         self.opencode_model(self.code_form.agent, self.code_form.model.clone())
     }

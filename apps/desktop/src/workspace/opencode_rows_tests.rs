@@ -238,6 +238,177 @@ fn a_gateway_model_is_an_opencode_row_and_its_pick_makes_the_budget_pay(cx: &mut
     });
 }
 
+fn cloud_form(workspace: &mut Workspace) {
+    workspace.auth = Auth::SignedIn;
+    workspace.view = View::NewCode;
+    workspace.cloud_ui.on = true;
+    workspace.code_form = CodeForm::default();
+    workspace.code_form.access = Some(crate::code_run::AgentAccess {
+        subscriptions: true,
+        answer: Some(serde_json::json!({"agents":[{"agent":"opencode","routes":[
+            {"route":"gateway","access":"byok","available":true}
+        ]}]})),
+    });
+    workspace.code_form.agent = SessionAgent::Opencode;
+    workspace.code_form.model = Some(OWN.into());
+    workspace.code_form.set_via(Some(Via::Subscription));
+    workspace.code_agents = vec![agent(SessionAgent::Opencode, &[OWN, GLM, "blocked"])];
+    let mut blocked = choice("blocked", false);
+    blocked.off = true;
+    workspace.models = vec![choice(GLM, true), choice(DEEPSEEK, true), blocked];
+}
+
+fn row(id: &str) -> LaunchRow {
+    LaunchRow {
+        agent: SessionAgent::Opencode,
+        model: Some(id.into()),
+    }
+}
+
+#[gpui_kit::test]
+fn cloud_opencode_lists_only_gateway_models_without_changing_the_saved_pick(cx: &mut TestAppContext) {
+    let _agents = crate::code_run::fixture_agents(Vec::new());
+    let (workspace, cx) = fixture(cx);
+    workspace.update_in(cx, |workspace, window, cx| {
+        cloud_form(workspace);
+        workspace.open_overlay(Overlay::LaunchMenu(LaunchMenu::Model));
+        workspace.prepare_model_search(window, cx);
+        workspace.browse_all_models(cx);
+        let models = workspace.agent_catalog(SessionAgent::Opencode);
+        assert_eq!(ids(&models), [GLM, DEEPSEEK]);
+        workspace
+            .composer
+            .edit(cx, |composer, _| composer.picker.query = OWN.into());
+        assert!(workspace.launch_rows(cx).is_empty());
+        workspace.pick_launch_row(row(OWN), window, cx);
+        workspace.pick_launch_row(row("blocked"), window, cx);
+        assert_eq!(workspace.code_form.model.as_deref(), Some(OWN));
+        assert_eq!(workspace.code_form.effective_via(), Via::Subscription);
+        workspace
+            .composer
+            .edit(cx, |composer, _| composer.picker.query = GLM.into());
+        let panel = workspace.launch_panel(cx);
+        assert_eq!(panel.groups, [(Source::Gateway, 0)]);
+        assert_eq!(panel.rows, [row(GLM)]);
+        workspace.pick_model_row(row(GLM), window, cx);
+        assert_eq!(workspace.code_form.effective_via(), Via::Nexus);
+        assert_eq!(workspace.form_launch_model().as_deref(), Some(GLM));
+    });
+}
+
+#[gpui_kit::test]
+fn cloud_opencode_shortcuts_skip_local_and_blocked_favorites(cx: &mut TestAppContext) {
+    let _agents = crate::code_run::fixture_agents(Vec::new());
+    let (workspace, cx) = fixture(cx);
+    workspace.update_in(cx, |workspace, window, cx| {
+        cloud_form(workspace);
+        let default = LaunchRow {
+            agent: SessionAgent::Opencode,
+            model: None,
+        };
+        workspace.code_form.toggle_favorite(&default);
+        workspace.pick_launch_row(default, window, cx);
+        assert_eq!(workspace.code_form.model.as_deref(), Some(OWN));
+        for id in [OWN, "blocked", DEEPSEEK] {
+            workspace.code_form.toggle_favorite(&row(id));
+        }
+        // The form reads only favorites supported on this platform.
+        if !SessionAgent::Opencode.supported_on_current_platform() {
+            assert!(!workspace.pick_favorite(0, window, cx));
+            return;
+        }
+        assert_eq!(workspace.launch_panel(cx).starred, 1);
+        assert!(workspace.pick_favorite(0, window, cx));
+        assert_eq!(workspace.code_form.effective_via(), Via::Nexus);
+        assert_eq!(workspace.form_launch_model().as_deref(), Some(DEEPSEEK));
+        workspace.models.clear();
+        assert!(!workspace.pick_favorite(0, window, cx));
+        assert!(workspace.agent_catalog(SessionAgent::Opencode).is_empty());
+        assert_eq!(workspace.code_form.favorites().len(), 4);
+    });
+}
+
+#[gpui_kit::test]
+fn cloud_opencode_keeps_locked_models_visible_but_not_pickable(cx: &mut TestAppContext) {
+    let _agents = crate::code_run::fixture_agents(Vec::new());
+    let (workspace, cx) = fixture(cx);
+    workspace.update_in(cx, |workspace, window, cx| {
+        cloud_form(workspace);
+        workspace.models.retain(|model| model.off);
+        workspace.open_overlay(Overlay::LaunchMenu(LaunchMenu::Model));
+        workspace.prepare_model_search(window, cx);
+        workspace.browse_all_models(cx);
+        assert_eq!(workspace.launch_list(cx).blocked.len(), 1);
+        assert!(
+            !workspace
+                .launch_rows(cx)
+                .iter()
+                .any(|row| row.agent == SessionAgent::Opencode)
+        );
+        workspace.models.push(choice(GLM, true));
+        workspace.code_form.access.as_mut().unwrap().answer = Some(serde_json::json!({"agents":[{
+            "agent":"opencode","routes":[{"route":"gateway","available":false}]
+        }]}));
+        workspace.pick_launch_row(row(GLM), window, cx);
+        assert_eq!(workspace.code_form.effective_via(), Via::Subscription);
+        assert_eq!(workspace.code_form.model.as_deref(), Some(OWN));
+    });
+}
+
+#[gpui_kit::test]
+fn cloud_opencode_does_not_check_a_plan_model_as_a_gateway_pick(cx: &mut TestAppContext) {
+    let _agents = crate::code_run::fixture_agents(Vec::new());
+    let (workspace, cx) = fixture(cx);
+    workspace.update_in(cx, |workspace, window, cx| {
+        cloud_form(workspace);
+        workspace.code_form.model = Some(GLM.into());
+        workspace.open_overlay(Overlay::LaunchMenu(LaunchMenu::Model));
+        workspace.prepare_model_search(window, cx);
+        workspace.browse_all_models(cx);
+        let picked = |workspace: &Workspace, cx: &gpui_kit::App| {
+            workspace.launch_list(cx).picked[&SessionAgent::Opencode].clone()
+        };
+        assert_eq!(picked(workspace, cx), None);
+        assert_eq!(workspace.code_form.model.as_deref(), Some(GLM));
+        workspace.pick_model_row(row(GLM), window, cx);
+        assert_eq!(picked(workspace, cx).as_deref(), Some(GLM));
+        assert_eq!(workspace.code_form.effective_via(), Via::Nexus);
+    });
+}
+
+#[gpui_kit::test]
+fn cloud_opencode_validates_the_launch_while_access_loads(cx: &mut TestAppContext) {
+    let _agents = crate::code_run::fixture_agents(Vec::new());
+    let (workspace, cx) = fixture(cx);
+    workspace.update(cx, |workspace, _| {
+        cloud_form(workspace);
+        workspace.code_form.set_via(Some(Via::Nexus));
+        workspace.code_form.access = None;
+        workspace.code_form.model = Some("blocked".into());
+        assert_eq!(workspace.form_launch_model(), None);
+        assert_eq!(workspace.code_form.model.as_deref(), Some("blocked"));
+        assert!(workspace.agent_catalog(SessionAgent::Opencode).is_empty());
+    });
+}
+
+#[gpui_kit::test]
+fn cloud_opencode_cycle_does_not_select_a_refused_plan_model(cx: &mut TestAppContext) {
+    let _agents = crate::code_run::fixture_agents(Vec::new());
+    let (workspace, cx) = fixture(cx);
+    workspace.update_in(cx, |workspace, window, cx| {
+        cloud_form(workspace);
+        workspace.on_cycle_model(&crate::workspace::session_keys::CycleModel, window, cx);
+        assert_eq!(workspace.code_form.model.as_deref(), Some(OWN));
+        assert_eq!(workspace.code_form.effective_via(), Via::Subscription);
+        workspace.code_form.set_via(Some(Via::Nexus));
+        workspace.code_form.model = Some(GLM.into());
+        for _ in 0..4 {
+            workspace.on_cycle_model(&crate::workspace::session_keys::CycleModel, window, cx);
+            assert!(matches!(workspace.code_form.model.as_deref(), Some(GLM | DEEPSEEK)));
+        }
+    });
+}
+
 #[gpui_kit::test]
 fn an_open_session_lists_only_the_route_it_runs(cx: &mut TestAppContext) {
     let _agents = crate::code_run::fixture_agents(Vec::new());

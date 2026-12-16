@@ -1719,6 +1719,17 @@ impl Workspace {
         }
         if agent == SessionAgent::Opencode {
             match self.opencode_sets() {
+                super::opencode_rows::RowSets::Gateway => {
+                    let models = self.cloud_opencode_models();
+                    if models.is_empty() {
+                        return Vec::new();
+                    }
+                    return vec![PickerGroup {
+                        source: Source::Gateway,
+                        default: None,
+                        models,
+                    }];
+                }
                 super::opencode_rows::RowSets::Both => {
                     // The Default row names the model OpenCode's own default runs, which a shared id does not move.
                     let own = self.reported_models(agent);
@@ -1876,7 +1887,22 @@ impl Workspace {
             .collect()
     }
 
+    // A pinned default names the computer's configured model, not a Gateway catalog id.
+    fn launch_favorites(&self) -> Vec<LaunchRow> {
+        let mut favorites = self.code_form.favorites();
+        if self.opencode_sets() == super::opencode_rows::RowSets::Gateway {
+            favorites.retain(|row| row.agent != SessionAgent::Opencode || row.model.is_some());
+        }
+        favorites
+    }
+
     fn can_pick_launch_row(&self, row: &LaunchRow) -> bool {
+        if row.agent == SessionAgent::Opencode
+            && row.model.is_none()
+            && self.opencode_sets() == super::opencode_rows::RowSets::Gateway
+        {
+            return false;
+        }
         super::code_picker::can_pick(
             &self.launch_picker_catalog(),
             self.launch_picker_ready(),
@@ -1899,7 +1925,7 @@ impl Workspace {
             &self.launch_picker_catalog(),
             self.launch_picker_ready(),
             self.nexus_session_agent(),
-            &self.code_form.favorites(),
+            &self.launch_favorites(),
             &self.composer.state(cx).picker.query,
             self.composer.state(cx).picker.browse,
         )
@@ -1924,6 +1950,9 @@ impl Workspace {
         // Gateway's models the organization blocks stay listed, locked, wherever the panel lists Gateway's catalog.
         let blocked_harness = if plain {
             None
+        } else if self.opencode_sets() == super::opencode_rows::RowSets::Gateway {
+            // An entirely locked catalog has no selectable rows.
+            Some(SessionAgent::Opencode)
         } else {
             self.launch_picker_catalog()
                 .into_iter()
@@ -1956,7 +1985,7 @@ impl Workspace {
                 catalogs.push((row.agent, self.agent_catalog(row.agent)));
             }
         }
-        let launch_model = self.form_launch_model();
+        let launch_model = self.form_picker_model();
         let picked = catalogs
             .iter()
             .map(|(agent, catalog)| {
@@ -2039,7 +2068,8 @@ impl Workspace {
         }
         // A row of OpenCode's Gateway set runs on the organization's budget, one of its own providers on its plan: the
         // pick sets who pays with the model (`opencode_rows::pick_via`).
-        let via = super::opencode_rows::pick_via(row.agent, self.opencode_sets(), self.launch_row_source(&row));
+        let via = super::opencode_rows::pick_via(row.agent, self.opencode_sets(), self.launch_row_source(&row))
+            .filter(|_| self.code_form.plans_allowed());
         self.code_form.auto_any = false;
         if self.code_form.agent != row.agent {
             self.code_form.take_agent(row.agent);
@@ -2147,7 +2177,7 @@ impl Workspace {
         let listed = super::code_picker::listed_favorites(
             &self.launch_picker_catalog(),
             self.launch_picker_ready(),
-            &self.code_form.favorites(),
+            &self.launch_favorites(),
         );
         match listed.get(place) {
             Some(row) => {
@@ -2366,7 +2396,7 @@ impl Workspace {
 
     /// Whether a row is the model the session runs, or the one the new session will.
     fn launch_row_picked(&self, row: &LaunchRow, session: Option<&(SessionAgent, Option<String>)>) -> bool {
-        let launch_model = self.form_launch_model();
+        let launch_model = self.form_picker_model();
         let model = match session {
             Some((agent, model)) if *agent == row.agent => model.as_deref(),
             Some(_) => None,
