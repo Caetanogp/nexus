@@ -81,6 +81,65 @@ async fn approved_tool_groups_control_discovery_and_reads() {
 }
 
 #[tokio::test]
+async fn session_current_binds_the_project_without_an_ungranted_memory_identity() {
+    for groups in [&["app"][..], &["app", "memory"][..]] {
+        let fixture = fixture(true);
+        fixture.approve_profile(false, request(true, groups));
+        let git = fixture.dir.path().join(".git");
+        std::fs::create_dir(&git).expect("create Git metadata");
+        std::fs::write(
+            git.join("config"),
+            "[remote \"origin\"]\nurl = https://example.invalid/one\nurl = https://example.invalid/two\n",
+        )
+        .expect("write ambiguous origins");
+        let (wb, project) = desktop(&fixture);
+        if groups.contains(&"memory") {
+            wb.set_memory_sharing(&project, Sharing::Off)
+                .expect("turn off project memory");
+        }
+        let mut peer = launch(&fixture, &wb, &project);
+        ready(&mut peer).await;
+        let current = memory_result(&call(&fixture, &mut peer, tool(DO, json!({"id": CURRENT}))).await);
+        assert_eq!(
+            current["result"],
+            json!({"id": peer.id(), "title": "Offline", "projectId": project}),
+        );
+        let denied = call(&fixture, &mut peer, tool("recall", json!({}))).await;
+        assert_eq!(denied["body"]["error"]["code"], -32602);
+        peer.stop().await.expect("stop the app grant");
+
+        if groups.contains(&"memory") {
+            wb.set_memory_sharing(&project, Sharing::Shared)
+                .expect("enable project memory");
+            let refused = fixture
+                .fresh_for_project(&wb, &project)
+                .err()
+                .expect("refuse ambiguous origins");
+            assert!(refused.contains("one direct origin"), "{refused}");
+
+            wb.inner.config.lock().expect("fixture config").memory = None;
+            let refused = fixture
+                .fresh_for_project(&wb, &project)
+                .err()
+                .expect("refuse unavailable memory");
+            assert!(refused.contains("memory policy is unavailable"), "{refused}");
+
+            let db = rusqlite::Connection::open(fixture.store_path()).expect("open fixture history");
+            db.execute(
+                "update project_memory_sharing set sharing = 'unknown' where project_id = ?1",
+                [&project],
+            )
+            .expect("set a policy this build cannot read");
+            let refused = fixture
+                .fresh_for_project(&wb, &project)
+                .err()
+                .expect("refuse unknown policy");
+            assert!(refused.contains("memory policy is unknown"), "{refused}");
+        }
+    }
+}
+
+#[tokio::test]
 async fn local_callers_cannot_target_other_sessions_or_exchange_grants() {
     let app = fixture(true);
     app.approve_profile(false, request(true, &["app"]));
@@ -159,14 +218,29 @@ async fn local_callers_cannot_target_other_sessions_or_exchange_grants() {
 
 #[tokio::test]
 async fn app_results_require_the_live_claim_and_project_at_delivery() {
-    for release_claim in [false, true] {
-        revoke_before_delivery(release_claim);
+    for withdrawal in [Withdrawal::Project, Withdrawal::Claim] {
+        revoke_before_delivery(withdrawal);
     }
 }
 
-fn revoke_before_delivery(release_claim: bool) {
+#[tokio::test]
+async fn combined_grant_withholds_session_current_when_memory_changes_during_delivery() {
+    revoke_before_delivery(Withdrawal::Memory);
+}
+
+enum Withdrawal {
+    Project,
+    Claim,
+    Memory,
+}
+
+fn revoke_before_delivery(withdrawal: Withdrawal) {
     let fixture = fixture(true);
-    fixture.approve_profile(false, request(true, &["app"]));
+    let groups = match withdrawal {
+        Withdrawal::Project | Withdrawal::Claim => &["app"][..],
+        Withdrawal::Memory => &["app", "memory"][..],
+    };
+    fixture.approve_profile(false, request(true, groups));
     let (wb, project) = desktop(&fixture);
     let history = wb.custom_acp_history();
     let mut profiles = fixture.registry();
@@ -196,18 +270,34 @@ fn revoke_before_delivery(release_claim: bool) {
     let answer = capability.authorized(|| {
         let result = capability.test_rpc(request.clone());
         assert!(matches!(&result, tool_grant::Answer::Rpc(body) if body["result"]["isError"] == false));
-        if release_claim {
-            history.finish(&run).expect("release the claim before delivery");
-        } else {
-            wb.store()
-                .remove_project(&project)
-                .expect("unregister the project before delivery");
+        match withdrawal {
+            Withdrawal::Claim => history.finish(&run).expect("release the claim before delivery"),
+            Withdrawal::Project => {
+                wb.store()
+                    .remove_project(&project)
+                    .expect("unregister the project before delivery");
+            }
+            Withdrawal::Memory => {
+                let memory = wb.config().memory.expect("fixture memory");
+                capability.test_stall_project_check(1, move || {
+                    memory.set_enabled(false).expect("disable memory during delivery");
+                    memory.set_enabled(true).expect("enable a new memory interval");
+                });
+            }
         }
         result
     });
     assert!(matches!(answer, tool_grant::Answer::Withheld));
+    assert!(!capability.active(), "withdrawal revokes the endpoint");
     assert!(matches!(
         capability.answer(request.clone()),
+        tool_grant::Answer::Revoked
+    ));
+    let recall = json!({"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {
+        "name": "recall", "arguments": {}
+    }});
+    assert!(matches!(
+        capability.answer(recall.as_object().expect("recall request").clone()),
         tool_grant::Answer::Revoked
     ));
 }

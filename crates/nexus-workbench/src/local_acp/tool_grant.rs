@@ -200,7 +200,7 @@ impl Pending {
             (store.custom_project_paths()?, policy)
         };
         let memory = policy.map(|(sharing, _)| Self::memory_store(wb, sharing)).transpose()?;
-        let scope = if toolsets.app || matches!(memory, Some(Ok(_))) {
+        let scope = if matches!(memory, Some(Ok(_))) {
             BindingScope::Repository
         } else {
             BindingScope::Folder
