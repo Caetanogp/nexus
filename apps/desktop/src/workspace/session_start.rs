@@ -2,18 +2,64 @@
 use std::rc::Rc;
 
 use gpui_kit::assets::IconName as Lucide;
-use gpui_kit::component::{h_flex, v_flex};
+use gpui_kit::component::{Icon, h_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
-use nexus_workbench::session_choice::{Preference, StartChoice};
+use nexus_desktop_code_view::start_card::{RunsOn, StartAnswer};
+use nexus_desktop_new_session::chips::where_chip;
+use nexus_workbench::session_choice::{Preference, StartChoice, StartPlace};
 
 use super::action_card::ActionTarget;
-use super::code_dock::{agent_name, answer_button, card, card_head};
+use super::code_dock::{agent_name, answer_button, card, card_head, menu_layer};
+use super::new_code::cloud_closed;
 use super::{View, Workspace};
 use crate::agents::modes::MODES;
+use crate::code::THIS_COMPUTER;
+use crate::machines::CLOUD;
+use crate::motion;
 use crate::palette::Palette;
+use crate::ui::menu::{MenuTrigger as _, UNAVAILABLE, menu_box, menu_row_marked, menu_row_still_marked};
 
 pub(super) use nexus_desktop_code_view::start_card::StartCard;
+
+/// The hints of the card's "Runs on" rows (board P2 of the design).
+const HERE_HINT: &str = "A worktree next to this session";
+const CLOUD_HINT: &str = "A new machine of its own. It keeps going when this computer sleeps.";
+
+/// The card's two menus, one open at a time.
+#[derive(Clone, Copy)]
+enum StartMenu {
+    RunsOn,
+    Options,
+}
+
+fn card_state(workspace: &Workspace) -> Option<&StartCard> {
+    match &workspace.view {
+        View::Code(view) => Some(&view.start_card),
+        _ => None,
+    }
+}
+
+fn toggle_menu(workspace: &mut Workspace, menu: StartMenu, cx: &mut Context<Workspace>) {
+    if let View::Code(view) = &mut workspace.view {
+        let card = &mut view.start_card;
+        let (open, other) = match menu {
+            StartMenu::RunsOn => (&mut card.runs_on_menu, &mut card.options),
+            StartMenu::Options => (&mut card.options, &mut card.runs_on_menu),
+        };
+        *open = !*open;
+        *other = false;
+        cx.notify();
+    }
+}
+
+fn close_menus(workspace: &mut Workspace, cx: &mut Context<Workspace>) {
+    if let View::Code(view) = &mut workspace.view {
+        view.start_card.options = false;
+        view.start_card.runs_on_menu = false;
+        cx.notify();
+    }
+}
 impl Workspace {
     pub(super) fn prepare_cards(&mut self) {
         let (start, action) = self
@@ -32,9 +78,7 @@ impl Workspace {
         let View::Code(view) = &mut self.view else { return };
         let card = &mut view.start_card;
         if card.answer.target.as_deref() != start.as_ref() {
-            card.problem = None;
-            card.details = false;
-            card.options = false;
+            card.reset();
         }
         card.answer.prepare(start);
         view.action_card.prepare(action);
@@ -106,13 +150,7 @@ impl Workspace {
         .detach();
     }
 
-    fn answer_session_start(
-        &mut self,
-        target: &Rc<ActionTarget>,
-        choice: &'static str,
-        remember: bool,
-        cx: &mut Context<Self>,
-    ) {
+    fn answer_session_start(&mut self, target: &Rc<ActionTarget>, answer: StartAnswer, cx: &mut Context<Self>) {
         let Some(session) = self.code_session() else { return };
         let Some(request) = session.start_choices.first() else {
             return;
@@ -120,11 +158,20 @@ impl Workspace {
         if session.id != target.session || request.id != target.request {
             return;
         }
-        if remember && (!request.can_remember || (choice == "here" && request.cross_project)) {
+        if answer.remember() && (!request.can_remember || (answer == StartAnswer::AlwaysHere && request.cross_project))
+        {
+            return;
+        }
+        let closed = cloud_closed(self.cloud_ui.account.as_ref());
+        let View::Code(view) = &self.view else { return };
+        let runs_on = view.start_card.runs_on(request, closed);
+        if answer == StartAnswer::AlwaysNew(Some(StartPlace::Cloud))
+            && runs_on.as_ref().is_some_and(|r| r.closed.is_some())
+        {
             return;
         }
         let id = session.id.clone();
-        let request = request.id.clone();
+        let args = answer.args(&id, &request.id, runs_on.as_ref());
         let Some(runs) = self.runs(&id) else { return };
         let View::Code(view) = &mut self.view else { return };
         if !view.start_card.answer.send(target) {
@@ -132,12 +179,9 @@ impl Workspace {
         }
         let target = target.clone();
         view.start_card.problem = None;
-        let read = runs.call(
-            "wb_session_start_answer",
-            serde_json::json!({
-                "threadId": id, "requestId": request, "choice": choice, "remember": remember
-            }),
-        );
+        view.start_card.options = false;
+        view.start_card.runs_on_menu = false;
+        let read = runs.call("wb_session_start_answer", args);
         cx.notify();
         cx.spawn(async move |this, cx| {
             let result = read
@@ -173,17 +217,187 @@ impl Workspace {
         let Some(target) = state.answer.render_target(&choice.id) else {
             return div().into_any_element();
         };
-        let answer = |button, choice, remember| {
+        let runs_on = state.runs_on(choice, cloud_closed(self.cloud_ui.account.as_ref()));
+        let runs_on_phase = motion::presence("start-runs-on-menu", state.runs_on_menu && runs_on.is_some(), cx);
+        let options_phase = motion::presence("start-options-menu", state.options, cx);
+        let answer = |button, answer: StartAnswer| {
             let target = target.clone();
             state.answer.bind(
                 button,
                 cx.listener(move |this, _, _, cx| {
                     if !sending {
-                        this.answer_session_start(&target, choice, remember, cx);
+                        this.answer_session_start(&target, answer, cx);
                     }
                 }),
             )
         };
+        let mark = |icon: Lucide| {
+            Icon::new(icon)
+                .size(px(14.))
+                .text_color(palette.muted)
+                .into_any_element()
+        };
+
+        // Runs on: the chip, its menu, and the line beside it (boards P1 to P3 of the design).
+        let runs_on_row = runs_on.as_ref().map(|shown| {
+            let open = state.runs_on_menu;
+            let (icon, label) = match shown.picked {
+                RunsOn::Here => (Lucide::Laptop, THIS_COMPUTER),
+                RunsOn::Cloud => (Lucide::Cloud, CLOUD),
+            };
+            let chip = where_chip("start-runs-on", icon, label.into(), Some(open), false, false, palette).map(|chip| {
+                if sending {
+                    return chip;
+                }
+                chip.menu_trigger(
+                    open,
+                    cx,
+                    |this| card_state(this).is_some_and(|card| card.runs_on_menu),
+                    |this, _, cx| toggle_menu(this, StartMenu::RunsOn, cx),
+                )
+            });
+            let pick = |place: RunsOn| {
+                cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    if let View::Code(view) = &mut this.view {
+                        view.start_card.picked = Some(place);
+                    }
+                    close_menus(this, cx);
+                })
+            };
+            let cloud_row = match shown.closed {
+                // Cloud can't start: the row stays, greyed and inert, with Gateway's reason as its hint.
+                Some(reason) => menu_row_still_marked(
+                    "start-runs-on-cloud-off",
+                    CLOUD.into(),
+                    Some(reason.into()),
+                    mark(Lucide::Cloud),
+                    palette,
+                )
+                .debug_selector(|| "start-runs-on-cloud-off".into())
+                .opacity(UNAVAILABLE)
+                .cursor_default()
+                .on_click(|_, _, cx| cx.stop_propagation()),
+                None => menu_row_marked(
+                    "start-runs-on-cloud",
+                    CLOUD.into(),
+                    Some(CLOUD_HINT.into()),
+                    shown.picked == RunsOn::Cloud,
+                    Some(mark(Lucide::Cloud)),
+                    palette,
+                )
+                .debug_selector(|| "start-runs-on-cloud".into())
+                .on_click(pick(RunsOn::Cloud)),
+            };
+            h_flex()
+                .gap(px(8.))
+                .min_w_0()
+                .text_color(palette.muted)
+                .child(
+                    div()
+                        .relative()
+                        .flex_none()
+                        .child(chip)
+                        .when_some(runs_on_phase, |frame, phase| {
+                            let menu = menu_box("start-runs-on-menu", 300., palette)
+                                .on_mouse_down_out(cx.listener(|this, _: &MouseDownEvent, _, cx| close_menus(this, cx)))
+                                .child(
+                                    menu_row_marked(
+                                        "start-runs-on-here",
+                                        THIS_COMPUTER.into(),
+                                        Some(HERE_HINT.into()),
+                                        shown.picked == RunsOn::Here,
+                                        Some(mark(Lucide::Laptop)),
+                                        palette,
+                                    )
+                                    .debug_selector(|| "start-runs-on-here".into())
+                                    .on_click(pick(RunsOn::Here)),
+                                )
+                                .child(cloud_row);
+                            frame.child(menu_layer(
+                                phase.menu("start-runs-on-menu", 4., menu),
+                                Anchor::BottomLeft,
+                            ))
+                        }),
+                )
+                .child(
+                    div()
+                        .debug_selector(|| "start-runs-on-line".into())
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .child(shown.line.clone()),
+                )
+                .into_any_element()
+        });
+
+        // Don't ask again: whether and where in one pick (board D1). Each pick answers this card too.
+        let can_save = !sending && choice.can_remember;
+        let always =
+            |id: &'static str, icon: Lucide, label: &'static str, hint: Option<&'static str>, pick: StartAnswer| {
+                let row = menu_row_marked(id, label.into(), hint.map(Into::into), false, Some(mark(icon)), palette)
+                    .debug_selector(move || id.into());
+                if can_save {
+                    answer(row, pick).into_any_element()
+                } else {
+                    row.opacity(UNAVAILABLE).cursor_default().into_any_element()
+                }
+            };
+        let mut always_rows = Vec::new();
+        match &runs_on {
+            Some(shown) => {
+                always_rows.push(always(
+                    "start-always-agent",
+                    Lucide::GitBranch,
+                    "Always start it, where the agent asks",
+                    Some("This computer, or the cloud when the agent asks for it"),
+                    StartAnswer::AlwaysNew(Some(StartPlace::Agent)),
+                ));
+                always_rows.push(always(
+                    "start-always-local",
+                    Lucide::Laptop,
+                    "Always start it on this computer",
+                    None,
+                    StartAnswer::AlwaysNew(Some(StartPlace::Local)),
+                ));
+                always_rows.push(match shown.closed {
+                    Some(reason) => menu_row_still_marked(
+                        "start-always-cloud-off",
+                        "Always start it in the cloud".into(),
+                        Some(reason.into()),
+                        mark(Lucide::Cloud),
+                        palette,
+                    )
+                    .debug_selector(|| "start-always-cloud-off".into())
+                    .opacity(UNAVAILABLE)
+                    .cursor_default()
+                    .into_any_element(),
+                    None => always(
+                        "start-always-cloud",
+                        Lucide::Cloud,
+                        "Always start it in the cloud",
+                        None,
+                        StartAnswer::AlwaysNew(Some(StartPlace::Cloud)),
+                    ),
+                });
+            }
+            // A card with no place to pick saves only whether.
+            None => always_rows.push(always(
+                "start-always-new",
+                Lucide::GitBranch,
+                "Always start a new session",
+                None,
+                StartAnswer::AlwaysNew(None),
+            )),
+        }
+        if !choice.cross_project {
+            always_rows.push(always(
+                "start-always-here",
+                Lucide::CornerDownRight,
+                "Always do it here",
+                None,
+                StartAnswer::AlwaysHere,
+            ));
+        }
         let key = target.clone();
         let mode = MODES
             .iter()
@@ -200,7 +414,17 @@ impl Workspace {
                 if let Some(choice) = this.code_state.card_input.answer(event, cx)
                     && !sending
                 {
-                    this.answer_session_start(&key, if choice == Preference::New { "new" } else { "here" }, false, cx);
+                    // Esc and Ctrl/⌘↵ answer the card while its menus are closed; with one open, they close it.
+                    if card_state(this).is_some_and(|card| card.options || card.runs_on_menu) {
+                        close_menus(this, cx);
+                        return;
+                    }
+                    let answer = if choice == Preference::New {
+                        StartAnswer::New
+                    } else {
+                        StartAnswer::Here
+                    };
+                    this.answer_session_start(&key, answer, cx);
                 }
             }))
             .child(
@@ -214,8 +438,7 @@ impl Workspace {
                     .when(count > 1, |row| row.child(format!("{count} requests")))
                     .child(answer(
                         answer_button("start-dismiss", "×", false, !sending, palette),
-                        "here",
-                        false,
+                        StartAnswer::Here,
                     )),
             )
             .child(div().font_weight(FontWeight::MEDIUM).child(choice.title.clone()))
@@ -225,7 +448,10 @@ impl Workspace {
                 choice.payer().map(|payer| format!(" on {payer}")).unwrap_or_default(),
                 choice.model.as_deref().unwrap_or("Default model")
             )))
-            .child(div().text_color(palette.muted).child(choice.place()))
+            .child(match runs_on_row {
+                Some(row) => row,
+                None => div().text_color(palette.muted).child(choice.place()).into_any_element(),
+            })
             .child(
                 answer_button("start-details", "Task details", false, !sending, palette).on_click(cx.listener(
                     |this, _, _, cx| {
@@ -246,64 +472,59 @@ impl Workspace {
                 )
             })
             .child(
-                answer_button("start-options", "Don’t ask again ▾", false, !sending, palette).on_click(cx.listener(
-                    |this, _, _, cx| {
-                        if let View::Code(view) = &mut this.view {
-                            view.start_card.options = !view.start_card.options;
-                            cx.notify();
-                        }
-                    },
-                )),
-            )
-            .when(state.options, |element| {
-                element.child(
-                    v_flex()
-                        .gap(px(4.))
-                        .child(answer(
-                            answer_button(
-                                "start-always-new",
-                                "Always start a new session",
-                                false,
-                                !sending && choice.can_remember,
-                                palette,
-                            ),
-                            "new",
-                            true,
-                        ))
-                        .when(!choice.cross_project, |element| {
-                            element.child(answer(
-                                answer_button(
-                                    "start-always-here",
-                                    "Always do it here",
+                div()
+                    .relative()
+                    .child(
+                        answer_button("start-options", "Don’t ask again ▾", false, !sending, palette)
+                            .debug_selector(|| "start-options".into())
+                            .map(|button| {
+                                if sending {
+                                    return button;
+                                }
+                                button.menu_trigger(
+                                    state.options,
+                                    cx,
+                                    |this| card_state(this).is_some_and(|card| card.options),
+                                    |this, _, cx| toggle_menu(this, StartMenu::Options, cx),
+                                )
+                            }),
+                    )
+                    .when_some(options_phase, |frame, phase| {
+                        let menu = menu_box("start-options-menu", 360., palette)
+                            .on_mouse_down_out(cx.listener(|this, _: &MouseDownEvent, _, cx| close_menus(this, cx)))
+                            .children(always_rows)
+                            .child(
+                                menu_row_marked(
+                                    "start-settings",
+                                    "Settings".into(),
+                                    None,
                                     false,
-                                    !sending && choice.can_remember,
+                                    Some(div().w(px(14.)).into_any_element()),
                                     palette,
-                                ),
-                                "here",
-                                true,
-                            ))
-                        })
-                        .child(
-                            answer_button("start-settings", "Settings", false, !sending, palette).on_click(
-                                cx.listener(|this, _, window, cx| {
+                                )
+                                .debug_selector(|| "start-settings".into())
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    close_menus(this, cx);
                                     this.open_settings(
                                         super::SettingsSection::Page(crate::pages::PageId::Subsessions),
                                         window,
                                         cx,
                                     )
-                                }),
-                            ),
-                        ),
-                )
-            })
+                                })),
+                            );
+                        frame.child(menu_layer(
+                            phase.menu("start-options-menu", 4., menu),
+                            Anchor::BottomLeft,
+                        ))
+                    }),
+            )
             .child(
                 h_flex()
                     .gap(px(8.))
                     .justify_end()
                     .child(answer(
                         answer_button("start-here", "Do it here  Esc", false, !sending, palette),
-                        "here",
-                        false,
+                        StartAnswer::Here,
                     ))
                     .child(answer(
                         answer_button(
@@ -316,9 +537,9 @@ impl Workspace {
                             true,
                             !sending,
                             palette,
-                        ),
-                        "new",
-                        false,
+                        )
+                        .debug_selector(|| "start-new".into()),
+                        StartAnswer::New,
                     )),
             )
             .when_some(state.problem.clone(), |element, problem| {
