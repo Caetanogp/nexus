@@ -51,7 +51,7 @@ impl Workspace {
                             .py(px(2.))
                             .rounded(px(6.))
                             .bg(palette.foreground)
-                            .text_color(palette.background)
+                            .text_color(palette.primary_foreground)
                             .cursor_pointer()
                             .child("Open")
                             .on_click(cx.listener(move |this, _, window, cx| this.open_code(&open, window, cx))),
