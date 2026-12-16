@@ -1,8 +1,8 @@
 //! Linked sessions (subsessions): a Code session whose agent starts other sessions, of any agent this build drives,
 //! each in a worktree of its own. This is the core without HTTP: the limits, the typed refusals the tools
 //! answer with, [`Workbench::start_child`], and what a linked session inherits at every launch; results,
-//! waits, messages to a child and the tree's pause ([`results`]); halts and the cascades ([`halts`]) and the
-//! spend cap ([`spend`]). The tests in tests/linked.rs,
+//! waits, messages to a child and the tree's pause ([`results`]); halts and the cascades ([`halts`]). The tests in
+//! tests/linked.rs,
 //! tests/linked_results.rs and tests/linked_halts.rs cover each scenario.
 
 mod caller_trust;
@@ -23,7 +23,6 @@ pub mod outbox;
 mod reports;
 mod result_resume;
 pub mod results;
-pub mod spend;
 pub(crate) mod steer;
 
 use std::collections::{HashMap, HashSet};
@@ -103,44 +102,29 @@ pub(crate) const NO_WORKTREE: &str =
     "This subsession has no worktree of its own, so it can't run. Start a new one from its parent.";
 
 /// Why a paused tree refuses: the tools' `paused` message.
-pub(crate) const PAUSED: &str = "The person's session and its subsessions reached the person's limit on automatic \
-                                 turns, empty waits or spend. They go on after the person's next message.";
+pub(crate) const PAUSED: &str = "The person's session and its subsessions paused: a session kept waiting with no new \
+                                 result. They go on after the person's next message.";
 
 /// The most a prompt, a title and a retry key may hold, in characters.
 const MAX_PROMPT: usize = 32_000;
 const MAX_TITLE: usize = 80;
 pub(crate) const MAX_KEY: usize = 64;
 
-/// How far up a chain of parents is followed ([`Workbench::ancestors`]). It is also the deepest a subsession may be,
-/// whatever the limits say: below it the walk would miss an ancestor, and with it that ancestor's mode, effort and
-/// halt.
+/// How far up a chain of parents is followed ([`Workbench::ancestors`]). It is also the deepest a subsession may be:
+/// below it the walk would miss an ancestor, and with it that ancestor's mode, effort and halt.
 const MAX_CHAIN: usize = 16;
 
-/// The deepest level a subsession may be at when no depth limit is set ([`MAX_CHAIN`]).
+/// The deepest level a subsession may be at (the root is 0). The deepest level gets no tools. A structural bound, not a
+/// setting ([`MAX_CHAIN`]).
 pub const MAX_DEPTH: u32 = MAX_CHAIN as u32;
 
-/// The limits on subsessions. Each one is optional: `None` is no limit, and `Some(n)` refuses or pauses at `n`, with
-/// no ceiling. [`Limits::default`] sets none, so Nexus enforces nothing until the person turns limits on in Settings
-/// and sets one. The counters behind them count either way. Depth keeps one bound of its own: [`MAX_DEPTH`].
-#[derive(Debug, Clone, Copy, PartialEq, Default)]
+/// The limits on subsessions: the loop guard only (#1516). Nothing caps spend, starts, turns, children or worktrees.
+/// [`Limits::default`] sets no guard; [`Limits::loop_guard`] is what Nexus runs with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Limits {
-    /// The deepest level a subsession may be at (the root is 0), at most [`MAX_DEPTH`]. The deepest level gets no
-    /// tools.
-    pub max_depth: Option<u32>,
-    /// Active children per parent: starting, in a turn, waiting on the person, or with a background sub-agent.
-    pub max_live_children: Option<u32>,
-    /// Active subsessions in the whole app or host, in every organization.
-    pub max_live_linked: Option<u32>,
-    /// Child worktrees per parent that are still on the disk.
-    pub max_child_worktrees: Option<u32>,
-    /// Children started in a tree since the person last wrote to its root.
-    pub max_starts: Option<u32>,
-    /// Automatic turns in a tree (result messages and `message_session`) since the person last wrote to its root.
-    pub max_auto_turns: Option<u32>,
-    /// Waits that brought no new result, per parent process, since the person last wrote to its root.
+    /// Waits that brought no new result, per parent process, since the person last wrote to its root. `None` is no
+    /// guard.
     pub max_idle_waits: Option<u32>,
-    /// What a tree may spend at list price, on both routes, since the person last wrote to its root, in US dollars.
-    pub crew_spend_usd: Option<f64>,
 }
 
 /// How many waits in a row may bring a parent no new result before its tree pauses ([`Limits::loop_guard`]). A wait
@@ -149,32 +133,11 @@ pub const LOOP_GUARD_IDLE_WAITS: u32 = 30;
 
 impl Limits {
     /// The one limit Nexus applies to subsessions (#1516): a tree whose parent keeps waiting with no new result is in
-    /// a loop, and pauses until the person writes. Nothing else is capped: not spend, starts, turns, children or
-    /// worktrees. Depth keeps its structural bound, [`MAX_DEPTH`].
+    /// a loop, and pauses until the person writes.
     pub const fn loop_guard() -> Limits {
         Limits {
-            max_depth: None,
-            max_live_children: None,
-            max_live_linked: None,
-            max_child_worktrees: None,
-            max_starts: None,
-            max_auto_turns: None,
             max_idle_waits: Some(LOOP_GUARD_IDLE_WAITS),
-            crew_spend_usd: None,
         }
-    }
-
-    /// The same limits with a spend cap that is a number: one that is not is no cap, and one below zero is zero.
-    pub fn sanitized(self) -> Limits {
-        Limits {
-            crew_spend_usd: self.crew_spend_usd.filter(|cap| !cap.is_nan()).map(|cap| cap.max(0.0)),
-            ..self
-        }
-    }
-
-    /// The deepest level a subsession may be at: the depth limit, else [`MAX_DEPTH`], and never past it.
-    pub fn depth(&self) -> u32 {
-        self.max_depth.map_or(MAX_DEPTH, |depth| depth.min(MAX_DEPTH))
     }
 }
 
@@ -265,17 +228,14 @@ pub enum OrchCode {
     PlanMode,
     Sandboxed,
     RestartRequired,
+    /// Past [`MAX_DEPTH`].
     DepthLimit,
-    /// Too many active children of this parent, or active linked sessions in all.
+    /// A bot has too many open workers, or a worker tried to start one (`orchestra::bots`).
     ChildrenLimit,
-    StartsLimit,
-    WorktreesLimit,
-    /// The tree reached its turn, wait or spend limit; a person message to its root goes on.
+    /// The loop guard paused the tree; a person message to its root goes on.
     Paused,
     /// The session is not in the organization the app is signed in to.
     OrgMismatch,
-    /// The host has no list prices at all, so the tree's spend can't be counted.
-    UnpricedModel,
     UnknownModel,
     /// The person turned off "Enable cross-agent subsessions", so a subsession runs only its parent's agent, or turned
     /// the agent off for subsessions ([`SubsessionAgents`]).
@@ -393,20 +353,11 @@ pub struct Link {
     pub group_id: Option<String>,
 }
 
-/// A tree's counters since the person last wrote to its root. In memory: they start again with the app.
+/// A tree's loop-guard counts since the person last wrote to its root. In memory: they start again with the app.
 #[derive(Debug, Default)]
 pub(crate) struct Tree {
-    starts: u32,
-    /// Result messages and `message_session` turns.
-    auto_turns: u32,
-    /// Waits that brought no new result, by the parent that waited.
+    /// Waits in a row that brought no new result, by the parent that waited.
     idle_waits: HashMap<String, u32>,
-    /// What the tree spent at list price ([`spend`]).
-    spend: f64,
-    /// The spend reached the cap: the tree is paused, and its automatic turns are interrupted.
-    trip: Option<crate::event::SpendTrip>,
-    /// The turns and background sub-agents the trip already asked to stop.
-    asked: HashSet<String>,
 }
 
 /// A keyed child's id: the same parent and key always name the same session. Every name starts with the parent's id
@@ -529,13 +480,12 @@ impl Workbench {
         }
     }
 
-    /// Applies this computer's subsession limits at once, to the trees at work too. A spend trip ends when the cap is
-    /// gone or above what the tree spent. A tree the new limits no longer pause goes on: its sessions show it, and
-    /// its pending results are offered (on the async runtime, when this runs on one). A tree they pause shows it.
+    /// Applies this computer's subsession limits at once, to the trees at work too. A tree the new limits no longer
+    /// pause goes on: its sessions show it, and its pending results are offered (on the async runtime, when this runs
+    /// on one). A tree they pause shows it.
     pub fn set_orchestration_limits(&self, limits: Limits) {
-        let limits = limits.sanitized();
         let changed: Vec<(String, bool)> = {
-            let mut trees = self.trees();
+            let trees = self.trees();
             let before: HashSet<String> = trees
                 .keys()
                 .filter(|root| self.paused_in(&trees, root))
@@ -546,15 +496,6 @@ impl Workbench {
                 .lock()
                 .unwrap_or_else(|p| p.into_inner())
                 .orchestration = limits;
-            let mut released = HashSet::new();
-            for (root, tree) in trees.iter_mut() {
-                if tree.trip.is_some() && limits.crew_spend_usd.is_none_or(|cap| tree.spend < cap) {
-                    tree.trip = None;
-                    tree.asked.clear();
-                    released.insert(root.clone());
-                }
-            }
-            // A released trip shows too when another limit still pauses the tree: its chip no longer names the cap.
             trees
                 .keys()
                 .filter_map(|root| {
@@ -564,8 +505,7 @@ impl Workbench {
                     if !was && paused {
                         self.clear_tree_result_resumes(root);
                     }
-                    let shown = unpaused || released.contains(root) || (!was && paused);
-                    shown.then(|| (root.clone(), unpaused))
+                    (was != paused).then(|| (root.clone(), unpaused))
                 })
                 .collect()
         };
@@ -581,15 +521,18 @@ impl Workbench {
         }
     }
 
-    /// Offers the pending results of every session in the tree of `root` ([`Workbench::offer_results`]).
+    /// Offers the pending results and inbox messages of every session in the tree of `root`
+    /// ([`Workbench::offer_results`], [`inbox`]).
     fn offer_tree(&self, root: &str) {
         let below = self.descendants(root).unwrap_or_else(|error| {
             eprintln!("nexus-workbench: {root}: {error}");
             vec![]
         });
         self.offer_results(root);
+        self.poke_inbox(root);
         for record in below {
             self.offer_results(&record.summary.id);
+            self.poke_inbox(&record.summary.id);
         }
     }
 
@@ -601,12 +544,9 @@ impl Workbench {
     fn paused_in(&self, trees: &HashMap<String, Tree>, root: &str) -> bool {
         let limits = self.config().orchestration;
         trees.get(root).is_some_and(|tree| {
-            tree.trip.is_some()
-                || reached(limits.max_auto_turns, tree.auto_turns as usize)
-                || tree
-                    .idle_waits
-                    .values()
-                    .any(|n| reached(limits.max_idle_waits, *n as usize))
+            tree.idle_waits
+                .values()
+                .any(|n| reached(limits.max_idle_waits, *n as usize))
         })
     }
 
@@ -621,19 +561,18 @@ impl Workbench {
     ///
     /// Refused: a parent not in this workbench's organization (`org_mismatch`), with orchestration off
     /// (`off`), blocked by [`Self::caller_trusted`] (`project_not_open` or `project_untrusted`), or in Plan only (`plan_mode`);
-    /// a bad prompt, title or key (`bad_input`); past the depth (`depth_limit`), the parent's active children or every
-    /// active linked session (`children_limit`), the parent's worktrees (`worktrees_limit`); a paused tree (`paused`)
-    /// or past the tree's starts (`starts_limit`); another agent than the parent's with cross-agent subsessions off,
+    /// a bad prompt, title or key (`bad_input`); past [`MAX_DEPTH`] (`depth_limit`); a tree the loop guard paused
+    /// (`paused`); another agent than the parent's with cross-agent subsessions off,
     /// or an agent the person turned off for subsessions (`agent_not_allowed`); a `project` other than the parent's own with cross-project subsessions off
     /// (`cross_project_off`), one that is not open or is archived (`project_not_open`) or one not trusted
     /// (`project_untrusted`), at every hop, and the same three for a child in its parent's own project when that is
-    /// not the root's; a mode the agent does not offer (`bad_input`); no list prices at all (`unpriced_model`); no worktrees here
+    /// not the root's; a mode the agent does not offer (`bad_input`); no worktrees here
     /// (`worktrees_unavailable`). A halt on the parent or on any session above it is refused too (`halted`), after its
     /// organization, and checked again just before the row is saved.
     /// The `start_session` tool also refuses an unknown or ambiguous explicit model (`unknown_model`).
     ///
     /// A child in another project ([`cross_project`]) runs in its worktree, with its setup script, and in a mode no
-    /// higher than that project's default mode. It may start subsessions of its own, up to the depth limit, which
+    /// higher than that project's default mode. It may start subsessions of its own, down to [`MAX_DEPTH`], which
     /// counts from the tree's root across projects.
     ///
     /// The child keeps the parent's organization. Its route follows [`child_via`].
@@ -726,7 +665,6 @@ impl Workbench {
         if let Err(reason) = crate::local_acp::require_builtin(child.agent) {
             return refuse(OrchCode::BadInput, reason);
         }
-        let limits = self.config().orchestration;
         let Some(parent) = self.reader().thread(parent_id)?.filter(|p| self.in_scope(&p.scope)) else {
             return refuse(
                 OrchCode::OrgMismatch,
@@ -744,9 +682,6 @@ impl Workbench {
             Some(key) => Some(keyed_id(parent_id, key)),
             None => None,
         };
-        if self.missing_spend_prices() {
-            self.inner.host.ensure_prices().await;
-        }
         // One child per key, a retry after a lost answer too.
         let gate = id.as_deref().map(|id| self.creation_gate(id));
         let _guard = match &gate {
@@ -777,7 +712,7 @@ impl Workbench {
         let (record, checkout, from) = match starter {
             Starter::Agent => {
                 let group_id = self.turn_under_way(parent_id);
-                let (record, checkout) = self.admit_child(&parent, child, id, group_id, &limits, admission)?;
+                let (record, checkout) = self.admit_child(&parent, child, id, group_id, admission)?;
                 let from = Sender::Session {
                     thread_id: parent.summary.id.clone(),
                     title: parent.summary.title.clone(),
@@ -791,8 +726,7 @@ impl Workbench {
                     spawned_by: SPAWNED_BY_PERSON.into(),
                     group_id: None,
                 };
-                let (record, checkout) =
-                    self.admit_in(&mut self.trees(), &parent, child, id, &limits, link, admission)?;
+                let (record, checkout) = self.admit_in(&mut self.trees(), &parent, child, id, link, admission)?;
                 (record, checkout, None)
             }
         };
@@ -832,17 +766,15 @@ impl Workbench {
         state.turns.front().map(|turn| turn.id.clone())
     }
 
-    /// `start_child`'s checks and its row, under the trees' lock: two starts at once count each other, and a Stop or a
-    /// Delete above the parent, which writes its halts under that lock ([`halts`]), either finds the child below or
+    /// `start_child`'s checks and its row, under the trees' lock: a Stop or a Delete above the parent, which writes its halts under that lock ([`halts`]), either finds the child below or
     /// halted it first. `group_id` is the parent's turn under way ([`Workbench::turn_under_way`]).
-    /// A preview saves no row and counts no start.
+    /// A preview saves no row.
     pub(crate) fn admit_child(
         &self,
         parent: &ThreadRecord,
         child: StartChild,
         id: Option<String>,
         group_id: Option<String>,
-        limits: &Limits,
         admission: ChildAdmission<'_>,
     ) -> Result<(ThreadRecord, ChildCheckout), OrchError> {
         let mut trees = self.trees();
@@ -851,7 +783,7 @@ impl Workbench {
             spawned_by: SPAWNED_BY_AGENT.into(),
             group_id,
         };
-        self.admit_in(&mut trees, parent, child, id, limits, link, admission)
+        self.admit_in(&mut trees, parent, child, id, link, admission)
     }
 
     /// [`Workbench::admit_child`] under a lock of the trees already held, for a child `link` names: its parent's
@@ -863,7 +795,6 @@ impl Workbench {
         parent: &ThreadRecord,
         child: StartChild,
         id: Option<String>,
-        limits: &Limits,
         link: Link,
         admission: ChildAdmission<'_>,
     ) -> Result<(ThreadRecord, ChildCheckout), OrchError> {
@@ -901,65 +832,17 @@ impl Workbench {
             );
         }
         let depth = p.depth + 1;
-        if depth > limits.depth() {
+        if depth > MAX_DEPTH {
             return refuse(
                 OrchCode::DepthLimit,
-                format!("Subsessions go {} levels deep at most.", limits.depth()),
+                format!("Subsessions go {MAX_DEPTH} levels deep at most."),
             );
-        }
-        // Each count is read only for a limit the person set.
-        if let Some(max) = limits.max_live_children {
-            let children = self.store().children(&p.id)?;
-            if reached(Some(max), children.iter().filter(|c| self.active(c)).count()) {
-                return refuse(
-                    OrchCode::ChildrenLimit,
-                    format!("{max} of this session's subsessions are already at work. Wait for one to finish."),
-                );
-            }
-        }
-        if let Some(max) = limits.max_live_linked {
-            let linked = self.store().linked_threads()?;
-            if reached(Some(max), linked.iter().filter(|c| self.active(c)).count()) {
-                return refuse(
-                    OrchCode::ChildrenLimit,
-                    format!("{max} subsessions are already at work on this computer. Wait for one to finish."),
-                );
-            }
-        }
-        if let Some(max) = limits.max_child_worktrees {
-            // A child still starting gets its worktree soon.
-            let worktrees = self
-                .store()
-                .children(&p.id)?
-                .iter()
-                .filter(|c| match &c.summary.worktree {
-                    Some(worktree) => !worktree.removed,
-                    None => c.summary.status.busy(),
-                })
-                .count();
-            if reached(Some(max), worktrees) {
-                return refuse(
-                    OrchCode::WorktreesLimit,
-                    format!("This session's subsessions have {worktrees} worktrees. Remove some before starting more."),
-                );
-            }
         }
         let root = chain
             .last()
             .map_or_else(|| p.id.clone(), |root| root.summary.id.clone());
         if self.paused_in(trees, &root) {
             return refuse(OrchCode::Paused, PAUSED);
-        }
-        if let Some(max) = limits.max_starts
-            && reached(Some(max), trees.get(&root).map_or(0, |tree| tree.starts) as usize)
-        {
-            return refuse(
-                OrchCode::StartsLimit,
-                format!(
-                    "The person's session and its subsessions started {max} subsessions since the person last \
-                     wrote. They go on after the person's next message."
-                ),
-            );
         }
         // Any agent, on either route, unless the person turned cross-agent subsessions off. A child of another agent runs
         // on that agent's account chosen in Settings ([`child_via`], `account` below).
@@ -1011,16 +894,6 @@ impl Workbench {
                     .clone()
                     .filter(|_| child.agent == p.agent && link.spawned_by == SPAWNED_BY_AGENT)
             });
-        // A model with no list price starts. Refusing it would block Codex's default model, which Gateway picks at launch
-        // and the host can't name here; instead the spend cap counts its calls at the catalog's highest price
-        // ([`spend`]). With no catalog at all, the cap could count nothing.
-        if self.missing_spend_prices() {
-            return refuse(
-                OrchCode::UnpricedModel,
-                "Nexus has no list prices yet, so it can't count the subsessions' spend. Try again once it is \
-                 signed in.",
-            );
-        }
         let config = self.config();
         if worktree.review.is_some() {
             if config.reviews.is_none() {
@@ -1091,8 +964,7 @@ impl Workbench {
                 group_id: link.group_id,
                 depth,
                 cross_project: place.cross,
-                // Depth gates the tools at each launch (`arm`, `Limits::depth`), so a change to the limits reaches
-                // this child too.
+                // Depth gates the tools at each launch (`arm`, [`MAX_DEPTH`]).
                 orchestration: true,
                 waits_on: vec![],
                 pending_results: 0,
@@ -1100,8 +972,6 @@ impl Workbench {
                 action_requests: vec![],
                 halt: None,
                 crew_paused: false,
-                crew_tripped: false,
-                crew_spend_trip: None,
                 in_background: false,
                 background: vec![],
                 background_total: 0,
@@ -1135,7 +1005,6 @@ impl Workbench {
                 eprintln!("nexus-workbench: {}: {error}", parent.summary.id);
             }
             self.register_session_sync(&record.summary.id, self.inherited_sync_identity(parent).as_ref());
-            trees.entry(root).or_default().starts += 1;
         }
         Ok((record, ChildCheckout { project, worktree }))
     }
@@ -1264,7 +1133,7 @@ impl Workbench {
             self.end_ended_child(id);
             return Ok(());
         }
-        // Never the person's turn, even when it is their words: a halt or the crew's spend cap holds it ([`crew`]).
+        // Never the person's turn, even when it is their words: a halt holds it ([`halts`]).
         self.send_with(id, prompt, images, from, false, crate::SendContext::default())
             .await
     }
@@ -1427,9 +1296,8 @@ impl Workbench {
     }
 
     /// A person message to `record`'s session: its halt and its descendants' cascade halts are cleared, and on a tree's
-    /// root, the tree's counters and spend start again and its pause ends. One to a linked session does not reset them,
-    /// so every answer the person gives a child doesn't buy the crew a new budget. When its parents can't be read, the
-    /// counters stay.
+    /// root, the loop guard's counts start again and its pause ends. One to a linked session does not reset them. When
+    /// its parents can't be read, the counts stay.
     pub(crate) fn person_wrote(&self, record: &ThreadRecord) {
         // Its halt goes, and the cascade's below it ([`halts`]).
         let cleared = self.store().clear_halts(&record.summary.id).unwrap_or_else(|error| {
@@ -1465,6 +1333,8 @@ impl Workbench {
             if let Ok(below) = self.descendants(&record.summary.id) {
                 for below in below {
                     self.emit_summary(&below.summary.id);
+                    // The messages the pause held go out now ([`inbox`]).
+                    self.poke_inbox(&below.summary.id);
                 }
             }
         } else {
@@ -1550,15 +1420,14 @@ impl Workbench {
         Ok(())
     }
 
-    /// Refuses turning orchestration on for a session at the deepest level ([`Limits::depth`]): its agent would get
-    /// no tools (`arm`), and a restart for them would only end its work.
+    /// Refuses turning orchestration on for a session at the deepest level ([`MAX_DEPTH`]): its agent would get no
+    /// tools (`arm`), and a restart for them would only end its work.
     pub(crate) fn check_orchestration(&self, thread_id: &str) -> crate::Result<()> {
         let record = self.record(thread_id)?;
-        let deepest = self.config().orchestration.depth();
-        if record.summary.depth >= deepest {
+        if record.summary.depth >= MAX_DEPTH {
             return Err(format!(
-                "This session is at the deepest level subsessions go ({deepest}), so its agent can't start sessions \
-                 of its own."
+                "This session is at the deepest level subsessions go ({MAX_DEPTH}), so its agent can't start \
+                 sessions of its own."
             ));
         }
         Ok(())
@@ -1684,71 +1553,18 @@ impl Workbench {
 mod tests {
     use super::*;
 
-    /// The default sets no limit, a set value keeps its size, and depth stops only where the ancestor walk stops.
-    #[test]
-    fn a_limit_is_optional_and_has_no_ceiling() {
-        let none = Limits::default();
-        assert_eq!(
-            none,
-            Limits {
-                max_depth: None,
-                max_live_children: None,
-                max_live_linked: None,
-                max_child_worktrees: None,
-                max_starts: None,
-                max_auto_turns: None,
-                max_idle_waits: None,
-                crew_spend_usd: None,
-            }
-        );
-        assert_eq!(none.depth(), MAX_DEPTH);
-        for count in [0, 1, 1_000_000] {
-            assert!(!reached(none.max_starts, count), "no limit is never reached");
-        }
-        let wild = Limits {
-            max_depth: Some(9),
-            max_live_children: Some(99),
-            max_live_linked: Some(500),
-            max_child_worktrees: Some(1_000),
-            max_starts: Some(10_000),
-            max_auto_turns: Some(u32::MAX),
-            max_idle_waits: Some(99),
-            crew_spend_usd: Some(1e9),
-        };
-        assert_eq!(wild.sanitized(), wild, "no value is cut to a ceiling");
-        assert_eq!(wild.depth(), 9);
-        assert!(!reached(wild.max_starts, 9_999) && reached(wild.max_starts, 10_000));
-        let deep = Limits {
-            max_depth: Some(40),
-            ..Limits::default()
-        };
-        assert_eq!(deep.depth(), MAX_DEPTH, "the ancestor walk bounds depth");
-        let odd = Limits {
-            crew_spend_usd: Some(f64::NAN),
-            ..Limits::default()
-        };
-        assert_eq!(odd.sanitized().crew_spend_usd, None);
-        let negative = Limits {
-            crew_spend_usd: Some(-5.0),
-            ..Limits::default()
-        };
-        assert_eq!(negative.sanitized().crew_spend_usd, Some(0.0));
-    }
-
     #[test]
     fn codes_are_snake_case_on_the_wire() {
-        let error = OrchError::new(OrchCode::UnpricedModel, "no price");
+        let error = OrchError::new(OrchCode::Paused, "paused");
         assert_eq!(
             serde_json::to_value(&error).ok(),
-            Some(serde_json::json!({"code": "unpriced_model", "message": "no price"}))
+            Some(serde_json::json!({"code": "paused", "message": "paused"}))
         );
         for (code, wire) in [
             (OrchCode::Off, "off"),
             (OrchCode::PlanMode, "plan_mode"),
             (OrchCode::DepthLimit, "depth_limit"),
             (OrchCode::ChildrenLimit, "children_limit"),
-            (OrchCode::StartsLimit, "starts_limit"),
-            (OrchCode::WorktreesLimit, "worktrees_limit"),
             (OrchCode::Paused, "paused"),
             (OrchCode::OrgMismatch, "org_mismatch"),
             (OrchCode::AgentNotAllowed, "agent_not_allowed"),

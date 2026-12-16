@@ -1,6 +1,6 @@
 //! Cross-project subsessions: `start_session` with `project` starts a linked subsession in another project open on this
 //! computer. The child keeps its parent (`parent_thread_id`), so results, waits, messages, stops, the halt cascade, the
-//! spend cap and the depth limit work as for any child. It may start subsessions of its own; depth keeps counting from
+//! loop guard and the depth bound work as for any child. It may start subsessions of its own; depth keeps counting from
 //! the tree's root. It can't hand off yet.
 //!
 //! The target project must be trusted (`claude_trust`), and the person can turn cross-project starts off in Settings.

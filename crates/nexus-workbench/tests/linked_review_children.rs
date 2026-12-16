@@ -14,10 +14,7 @@ use support::*;
 const REVIEW_PROJECT: &str = "A review session can only start subsessions in its own project.";
 
 fn depth(levels: u32) -> Limits {
-    Limits {
-        max_depth: Some(levels),
-        ..Limits::default()
-    }
+    Limits::default()
 }
 
 fn head(dir: &str) -> String {

@@ -183,12 +183,6 @@ async fn result_message(name: &str, agent: SessionAgent) {
     until("the message is read", || !has_result(&s.workbench, &lead.id, &a.id)).await;
     assert!(reads(&s.workbench.events(&lead.id, 0).unwrap_or_default()).contains(&row.seq));
     assert_eq!(launches_of(&s, &lead.id).len(), 1, "the result uses the existing run");
-    let children = s.workbench.list_children(&lead.id).unwrap_or_else(|e| panic!("{e}"));
-    assert_eq!(
-        children.limits.turns_left,
-        bounded().max_auto_turns.map(|max| max - 1),
-        "an automatic turn"
-    );
     s.workbench.shutdown().await;
     let _ = std::fs::remove_dir_all(&s.root);
 }
@@ -472,10 +466,7 @@ async fn f7_failed_start_ends_the_wait() {
 
 #[tokio::test]
 async fn linked_results_do_not_repeat_after_a_steered_parent_restarts() {
-    let limits = Limits {
-        max_depth: Some(2),
-        ..bounded()
-    };
+    let limits = bounded();
     let s = setup("steered-parent-results-restart", limits);
     s.host
         .extra
@@ -572,10 +563,7 @@ async fn crash_keeps_the_result() {
 #[tokio::test]
 async fn limits_auto_turns_pause() {
     for agent in [SessionAgent::Claude, SessionAgent::Codex] {
-        let limits = Limits {
-            max_auto_turns: Some(2),
-            ..bounded()
-        };
+        let limits = bounded();
         let s = setup(&format!("auto-turns-{agent:?}"), limits);
         let lead = root_at_work(
             &s,
@@ -638,10 +626,7 @@ async fn limits_auto_turns_pause() {
 /// still at work as blocked.
 #[tokio::test]
 async fn empty_waits_pause_the_tree() {
-    let limits = Limits {
-        max_idle_waits: Some(2),
-        ..bounded()
-    };
+    let limits = Limits { max_idle_waits: Some(2) };
     let s = setup("idle-waits", limits);
     let lead = root_at_work(&s, new_root(&s.project, "relay Plan the release")).await;
     let c = start(&s, &lead.id, SessionAgent::Claude, "Holder", "slow Hold on").await;
@@ -665,6 +650,29 @@ async fn empty_waits_pause_the_tree() {
     assert_eq!(got.blocked.len(), 1);
     assert_eq!(got.blocked[0].reason, BlockReason::Paused);
     s.workbench.interrupt(&c.id).unwrap_or_else(|e| panic!("{e}"));
+    end_relay(&s, &lead.id).await;
+    s.workbench.shutdown().await;
+    let _ = std::fs::remove_dir_all(&s.root);
+}
+
+/// Only empty waits in a row pause the tree: a wait that brings a result starts the parent's count again.
+#[tokio::test]
+async fn a_wait_with_a_result_starts_the_loop_guard_count_again() {
+    let s = setup("idle-waits-reset", Limits { max_idle_waits: Some(2) });
+    let lead = root_at_work(&s, new_root(&s.project, "relay Plan the release")).await;
+    let holder = start(&s, &lead.id, SessionAgent::Claude, "Holder", "slow Hold on").await;
+    wait_for(&s.workbench, &holder.id, started).await;
+    let empty = answer(&s, &lead.id, wait(&[&holder.id], WaitMode::All, Duration::from_secs(1))).await;
+    assert!(empty.timed_out && empty.results.is_empty(), "{empty:?}");
+    let builder = start(&s, &lead.id, SessionAgent::Claude, "Builder", "Build it").await;
+    let got = answer(&s, &lead.id, wait(&[&builder.id], WaitMode::All, Duration::from_secs(60))).await;
+    assert_eq!(got.results.len(), 1, "{got:?}");
+    relay(&s, &lead.id, &got.text()).await;
+    until("the answer is read", || !has_result(&s.workbench, &lead.id, &builder.id)).await;
+    let empty = answer(&s, &lead.id, wait(&[&holder.id], WaitMode::All, Duration::from_secs(1))).await;
+    assert!(empty.timed_out && empty.results.is_empty(), "{empty:?}");
+    assert!(!thread(&s.workbench, &lead.id).crew_paused, "one empty wait since the result");
+    s.workbench.interrupt(&holder.id).unwrap_or_else(|e| panic!("{e}"));
     end_relay(&s, &lead.id).await;
     s.workbench.shutdown().await;
     let _ = std::fs::remove_dir_all(&s.root);
@@ -1245,44 +1253,10 @@ async fn recover_ends_a_child_that_never_started_or_never_read_its_message() {
     let _ = std::fs::remove_dir_all(&s.root);
 }
 
-/// The message that reaches the automatic-turn limit pauses the whole tree, and every session in it shows the pause at
-/// once: the root, where only the person's message ends it, and a child with nothing else to show.
-#[tokio::test]
-async fn a_pause_by_automatic_turns_shows_on_the_whole_tree() {
-    let limits = Limits {
-        max_auto_turns: Some(1),
-        ..bounded()
-    };
-    let s = setup("auto-turns-shown", limits);
-    let lead = root_at_work(&s, new_root(&s.project, "relay Plan the release")).await;
-    let a = start(&s, &lead.id, SessionAgent::Claude, "Builder", "Build it").await;
-    let b = start(&s, &lead.id, SessionAgent::Claude, "Docs", "Write it").await;
-    wait_for(&s.workbench, &a.id, |e| turn_ends(e).len() == 1).await;
-    wait_for(&s.workbench, &b.id, |e| turn_ends(e).len() == 1).await;
-    assert!(!shown(&s, &lead.id).is_some_and(|t| t.crew_paused));
-    s.workbench
-        .message_child(&lead.id, &a.id, "Again")
-        .await
-        .unwrap_or_else(|e| panic!("{e}"));
-    for id in [&lead.id, &a.id, &b.id] {
-        assert!(
-            shown(&s, id).is_some_and(|t| t.crew_paused && !t.crew_tripped),
-            "{id}: the chip shows the pause"
-        );
-    }
-    wait_for(&s.workbench, &a.id, |e| turn_ends(e).len() == 2).await;
-    end_relay(&s, &lead.id).await;
-    s.workbench.shutdown().await;
-    let _ = std::fs::remove_dir_all(&s.root);
-}
-
 /// The wait that reaches the empty-wait limit pauses the whole tree: the child still at work shows the pause too.
 #[tokio::test]
 async fn a_pause_by_empty_waits_shows_on_the_whole_tree() {
-    let limits = Limits {
-        max_idle_waits: Some(1),
-        ..bounded()
-    };
+    let limits = Limits { max_idle_waits: Some(1) };
     let s = setup("idle-waits-shown", limits);
     let lead = root_at_work(&s, new_root(&s.project, "relay Plan the release")).await;
     let c = start(&s, &lead.id, SessionAgent::Claude, "Holder", "slow Hold on").await;

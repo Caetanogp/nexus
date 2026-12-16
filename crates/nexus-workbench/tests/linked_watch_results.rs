@@ -451,10 +451,7 @@ async fn a_kept_running_watched_command_does_not_hold_the_child() {
 async fn a_parent_message_gives_a_child_its_wake_ups_again() {
     let s = setup_with(
         "wake-parent-reset",
-        nexus_workbench::Limits {
-            max_auto_turns: Some(40),
-            ..bounded()
-        },
+        bounded(),
         true,
         |config| Config {
             terminal: true,

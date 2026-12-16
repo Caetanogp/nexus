@@ -99,10 +99,7 @@ async fn grok_auto_starts_and_picks_up_mode_changes_after_stop() {
 async fn grok_auto_child_restarts_without_halting_when_its_parent_lowers_the_ceiling() {
     let s = setup(
         "grok-auto-child",
-        nexus_workbench::Limits {
-            max_depth: Some(2),
-            ..bounded()
-        },
+        bounded(),
     );
     let lead = root(
         &s,

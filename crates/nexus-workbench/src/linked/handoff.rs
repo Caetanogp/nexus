@@ -44,8 +44,8 @@ impl Workbench {
     /// Refused: not in this organization (`org_mismatch`); halted, or under a halted session (`halted`); orchestration
     /// off (`off`); a trust or review restriction (`project_untrusted`); a subsession in another project than its
     /// parent's (`cross_project`); Plan only (`plan_mode`); already archived, an empty or overlong prompt or title (`bad_input`); an agent the person turned off for
-    /// subsessions (`agent_not_allowed`); a paused tree (`paused`); past the tree's starts (`starts_limit`); an
-    /// unknown or ambiguous model (`unknown_model`).
+    /// subsessions (`agent_not_allowed`); a tree the loop guard paused (`paused`); an unknown or ambiguous model
+    /// (`unknown_model`).
     pub async fn hand_off(&self, caller_id: &str, mut hand_off: HandOff) -> Result<ThreadSummary, OrchError> {
         if hand_off.model.as_deref().is_some_and(|model| !model.trim().is_empty()) {
             self.check_handoff(caller_id, &hand_off, &self.trees())?;
@@ -59,9 +59,6 @@ impl Workbench {
             .await?
         {
             hand_off.model = Some(model);
-        }
-        if self.missing_spend_prices() {
-            self.inner.host.ensure_prices().await;
         }
         let (record, caller, children) = self.admit_handoff(caller_id, &hand_off)?;
         let id = record.summary.id.clone();
@@ -166,17 +163,6 @@ impl Workbench {
         if self.paused_in(trees, &root) {
             return refuse(OrchCode::Paused, super::PAUSED);
         }
-        if let Some(max) = self.config().orchestration.max_starts
-            && super::reached(Some(max), trees.get(&root).map_or(0, |tree| tree.starts) as usize)
-        {
-            return refuse(
-                OrchCode::StartsLimit,
-                format!(
-                    "The person's session and its subsessions reached their limit of {max} starts. They go on after \
-                     the person's next message."
-                ),
-            );
-        }
         Ok(HandoffAdmission {
             caller,
             chain,
@@ -199,13 +185,6 @@ impl Workbench {
             mode,
             root,
         } = self.check_handoff(caller_id, hand_off, &trees)?;
-        if self.missing_spend_prices() {
-            return refuse(
-                OrchCode::UnpricedModel,
-                "Nexus has no list prices yet, so it can't count the subsessions' spend. Try again once it is \
-                 signed in.",
-            );
-        }
         let c = &caller.summary;
         let title = hand_off
             .title
@@ -252,7 +231,6 @@ impl Workbench {
                 action_requests: vec![],
                 halt: None,
                 crew_paused: false,
-                crew_tripped: false,
                 in_background: false,
                 background: vec![],
                 background_total: 0,
@@ -281,14 +259,12 @@ impl Workbench {
         let id = record.summary.id.clone();
         let identity = self.inherited_sync_identity(&caller);
         let children = self.store().replace_for_handoff(&caller, &record, identity.as_ref())?;
-        let key = if root == caller_id {
-            let counters = trees.remove(&root).unwrap_or_default();
-            trees.insert(id.clone(), counters);
-            id
-        } else {
-            root
-        };
-        trees.entry(key).or_default().starts += 1;
+        // The new session is the tree's root now: the loop guard's counts move to it.
+        if root == caller_id
+            && let Some(counts) = trees.remove(&root)
+        {
+            trees.insert(id, counts);
+        }
         Ok((record, caller, children))
     }
 

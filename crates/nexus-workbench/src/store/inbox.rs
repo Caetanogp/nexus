@@ -56,7 +56,7 @@ pub(crate) struct InboxRow {
     pub created_at: i64,
     pub expires_at: i64,
     pub delivered_seq: Option<i64>,
-    /// It holds an automatic turn, given back when it is cancelled or expires.
+    /// A session's message, not a notice. Older builds counted it as an automatic turn; nothing reads it for that now.
     pub counted: bool,
     /// What a note keeps beside its body (`inbox_notes.rs`), or a message reserved for the inbox pump.
     pub detail: Option<String>,
@@ -342,17 +342,6 @@ impl Store {
             .map_err(sql)?;
         Ok(changed > 0)
     }
-
-    /// Message `id` holds no automatic turn any more. Whether it held one.
-    pub(crate) fn inbox_uncount(&self, id: i64) -> Result<bool> {
-        let changed = self
-            .db
-            .prepare_cached("update inbox set counted = 0 where id = ?1 and counted = 1")
-            .map_err(sql)?
-            .execute([id])
-            .map_err(sql)?;
-        Ok(changed > 0)
-    }
 }
 
 #[cfg(test)]
@@ -470,8 +459,6 @@ mod tests {
             (InboxStatus::Delivered, Some(7), "Hello")
         );
         assert!(store.inbox_pending("t_b", 10).expect("pending").is_empty());
-        assert!(store.inbox_uncount(id).expect("uncount"));
-        assert!(!store.inbox_uncount(id).expect("uncount"));
     }
 
     #[test]

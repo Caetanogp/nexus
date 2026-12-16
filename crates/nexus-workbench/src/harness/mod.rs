@@ -274,8 +274,6 @@ const LEGACY_COMPACTION_INSTRUCTIONS_REFUSAL: &str = "Codex compaction accepts n
 pub struct LinkedPolicy {
     /// The lead can start a turn when a background task ends between turns.
     pub owes_turn_after_task: bool,
-    /// Wait for the native child to be ready before counting it for spend-cap cleanup.
-    pub children_ready_to_count: bool,
 }
 
 /// The trait every session agent implements, in `src/harness/<agent>.rs`. No method has a default body: a new agent
@@ -294,7 +292,7 @@ pub trait Harness: Sync {
     fn session_features(&self) -> SessionFeatures;
     /// What the controls say when a task operation is unavailable.
     fn task_control_hints(&self) -> TaskControlHints;
-    /// How native tasks affect linked-session progress and spend control.
+    /// How native tasks affect linked-session progress.
     fn linked_policy(&self) -> LinkedPolicy;
     /// Clamp the requested effort using this agent's supported levels.
     fn child_effort(&self, effort: Option<Effort>, ceiling: Option<Effort>) -> Option<Effort>;

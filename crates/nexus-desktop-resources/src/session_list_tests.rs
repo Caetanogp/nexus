@@ -47,7 +47,7 @@ fn a_loaded_row_says_why_it_stays() {
         watched: false,
         stops_in_ms: 1,
     };
-    assert_eq!(loaded(crew), "Loaded · keeps its crew");
+    assert_eq!(loaded(crew), "Loaded · keeps its subsessions");
     assert_eq!(
         loaded(Hold::Idle {
             stops_in_ms: 18 * 60_000 - 5

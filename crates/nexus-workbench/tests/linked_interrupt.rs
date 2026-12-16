@@ -1,25 +1,21 @@
-//! A halt or spend trip must interrupt a spontaneous turn before its first streamed message finishes.
+//! A halt must interrupt a spontaneous turn before its first streamed message finishes.
 mod support;
 
 use nexus_workbench::event::{SessionAgent, TurnStatus, WbEvent};
 use nexus_workbench::store::Store;
-use nexus_workbench::{Limits, NewThread, StartChild};
+use nexus_workbench::NewThread;
 use support::*;
 
 #[derive(Clone, Copy, Debug)]
 enum Case {
     Halt,
-    Spend,
     Free,
 }
 
 async fn spontaneous(agent: SessionAgent, case: Case) {
     let s = setup(
         &format!("early-interrupt-{agent:?}-{case:?}"),
-        Limits {
-            crew_spend_usd: Some(0.03),
-            ..bounded()
-        },
+        bounded(),
     );
     let input = s.root.join("provider-input");
     s.host
@@ -39,23 +35,6 @@ async fn spontaneous(agent: SessionAgent, case: Case) {
     let worker = finished_child(&s, &lead.id, child(agent, "autoturn Survey")).await;
     match case {
         Case::Halt => s.workbench.interrupt(&worker.id).unwrap_or_else(|e| panic!("{e}")),
-        Case::Spend => {
-            finished_child(
-                &s,
-                &lead.id,
-                StartChild {
-                    model: Some(UNPRICED.into()),
-                    ..child(agent, "Trip the cap")
-                },
-            )
-            .await;
-            until("the spend cap trips", || {
-                s.workbench
-                    .list_children(&lead.id)
-                    .is_ok_and(|children| children.limits.spend_left_usd == Some(0.0))
-            })
-            .await;
-        }
         Case::Free => {}
     }
     let native = Store::open(&s.root.join("workbench.sqlite3"))
@@ -82,7 +61,7 @@ async fn spontaneous(agent: SessionAgent, case: Case) {
             trigger(&s, &format!("finish-automatic-{native}"));
             TurnStatus::Completed
         }
-        Case::Halt | Case::Spend => {
+        Case::Halt => {
             until("the fake receives its interrupt", || interrupted.exists()).await;
             TurnStatus::Interrupted
         }
@@ -90,20 +69,6 @@ async fn spontaneous(agent: SessionAgent, case: Case) {
     let events = wait_for(&s.workbench, &worker.id, |e| turn_ends(e).len() == 2).await;
     assert_eq!(turn_ends(&events), [TurnStatus::Completed, expected]);
     assert!(s.workbench.is_live(&worker.id), "the interrupt keeps its process");
-    if matches!(case, Case::Spend) {
-        assert!(
-            s.workbench.halt(&worker.id).unwrap_or_else(|e| panic!("{e}")).is_none(),
-            "a spend trip creates no halt"
-        );
-    }
-    let notices = events
-        .iter()
-        .filter(|row| matches!(&row.event, WbEvent::Notice { text } if text.contains("crew spend cap")))
-        .count();
-    assert_eq!(notices, usize::from(matches!(case, Case::Spend)));
-    if matches!((agent, case), (SessionAgent::Codex, Case::Spend)) {
-        s.workbench.restart(&worker.id).expect("restart before continuing");
-    }
     s.workbench
         .send(&worker.id, "Continue the interrupted work")
         .await
@@ -111,20 +76,6 @@ async fn spontaneous(agent: SessionAgent, case: Case) {
     wait_for(&s.workbench, &worker.id, |events| turn_ends(events).len() == 3).await;
     let prompt = std::fs::read_to_string(&input).expect("provider input");
     assert!(prompt.contains("Continue the interrupted work"), "{prompt}");
-    assert_eq!(
-        prompt.contains("crew spend cap"),
-        matches!(case, Case::Spend),
-        "{prompt}"
-    );
-    if matches!(case, Case::Spend) {
-        s.workbench.restart(&worker.id).expect("restart after receipt");
-        s.workbench
-            .send(&worker.id, "Another message")
-            .await
-            .expect("send again");
-        wait_for(&s.workbench, &worker.id, |events| turn_ends(events).len() == 4).await;
-        assert_eq!(std::fs::read_to_string(&input).expect("next input"), "Another message");
-    }
     s.workbench.shutdown().await;
     let _ = std::fs::remove_dir_all(s.root);
 }
@@ -136,14 +87,6 @@ async fn claude_halt_interrupts_before_the_message_finishes() {
 #[tokio::test]
 async fn codex_halt_interrupts_the_turn_it_started_itself() {
     spontaneous(SessionAgent::Codex, Case::Halt).await;
-}
-#[tokio::test]
-async fn claude_spend_trip_interrupts_before_the_message_finishes() {
-    spontaneous(SessionAgent::Claude, Case::Spend).await;
-}
-#[tokio::test]
-async fn codex_spend_trip_interrupts_the_turn_it_started_itself() {
-    spontaneous(SessionAgent::Codex, Case::Spend).await;
 }
 #[tokio::test]
 async fn claude_permitted_continuations_complete() {

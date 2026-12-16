@@ -26,23 +26,14 @@ impl Workbench {
         })
     }
 
-    /// Takes back waiting message `row` for its sender, and gives back its automatic turn. False when it no longer
-    /// waits.
+    /// Takes back waiting message `row` for its sender. False when it no longer waits.
     pub(crate) fn inbox_cancel(&self, row: &InboxRow) -> crate::Result<bool> {
-        let cancelled = self.inbox_end(row, InboxStatus::Cancelled, "sender")?;
-        if cancelled {
-            self.inbox_refund(row);
-        }
-        Ok(cancelled)
+        self.inbox_end(row, InboxStatus::Cancelled, "sender")
     }
 
-    /// Takes back waiting message `row` whose send was refused: its sender was told, and its turn was already given
-    /// back.
+    /// Takes back waiting message `row` whose send was refused: its sender was told.
     pub(crate) fn inbox_withdraw(&self, row: &InboxRow) {
-        let withdrawn = self
-            .inbox_end(row, InboxStatus::Cancelled, "refused")
-            .and_then(|_| self.store().inbox_uncount(row.id));
-        if let Err(error) = withdrawn {
+        if let Err(error) = self.inbox_end(row, InboxStatus::Cancelled, "refused") {
             eprintln!("nexus-workbench: {}: {error}", row.thread_id);
         }
     }
@@ -64,8 +55,7 @@ impl Workbench {
         }
     }
 
-    /// Message `row` expires: its turn goes back, and its sender gets a notice, unless it was a notice itself or its
-    /// sender is gone.
+    /// Message `row` expires: its sender gets a notice, unless it was a notice itself or its sender is gone.
     fn inbox_expire(&self, row: &InboxRow, expiry: Expiry) {
         let expired = match self.inbox_end(row, InboxStatus::Expired, expiry.reason()) {
             Ok(expired) => expired,
@@ -77,7 +67,6 @@ impl Workbench {
         if !expired {
             return;
         }
-        self.inbox_refund(row);
         if row.relation == InboxRelation::Notice || !matches!(self.reader().thread(&row.sender_id), Ok(Some(_))) {
             return;
         }

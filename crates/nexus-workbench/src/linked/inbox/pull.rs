@@ -2,7 +2,7 @@
 //!
 //! The messages leave the inbox as `delivered` in one transaction that logs each one's `InboxState` (reason
 //! [`PULLED`], no carrying row). So the pump, which takes only `pending` ones, never sends them again. A pulled
-//! message starts no turn: each gives back the automatic turn it counted.
+//! message starts no turn.
 
 use serde::Serialize;
 
@@ -53,9 +53,6 @@ impl Workbench {
             }
             Ok((taken, events))
         })?;
-        for row in &taken {
-            self.inbox_refund(row);
-        }
         Ok(Pulled {
             message_ids: taken.iter().map(|row| row.id).collect(),
             text: (!taken.is_empty()).then(|| self.frame_of(&taken)),

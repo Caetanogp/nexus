@@ -134,10 +134,7 @@ async fn a_preview_logged_before_resume_only_offers_the_tool_conditionally() {
 
 #[tokio::test]
 async fn an_unsupported_caller_keeps_its_crew_tools_and_its_parent_can_read_its_answer() {
-    let limits = Limits {
-        max_depth: Some(2),
-        ..bounded()
-    };
+    let limits = bounded();
     let setup = setup_with("read-agy-child", limits, true, |config| Config {
         orchestra_timing: timing(),
         ..config

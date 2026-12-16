@@ -24,40 +24,6 @@ async fn cleanup(s: Setup) {
     s.workbench.shutdown().await;
     let _ = std::fs::remove_dir_all(s.root);
 }
-async fn usage(s: &Setup, root: &str) {
-    let before = s
-        .workbench
-        .events(root, 0)
-        .expect("test operation succeeds")
-        .iter()
-        .filter(|e| matches!(e.event, WbEvent::Usage { .. }))
-        .count();
-    trigger_with(s, "relay", "USAGE");
-    wait_for(&s.workbench, root, |events| {
-        events
-            .iter()
-            .filter(|e| matches!(e.event, WbEvent::Usage { .. }))
-            .count()
-            > before
-    })
-    .await;
-}
-async fn trip(s: &Setup, root: &str) {
-    for _ in 0..20 {
-        if s.workbench
-            .list_children(root)
-            .expect("test operation succeeds")
-            .limits
-            .spend_left_usd
-            == Some(0.0)
-        {
-            return;
-        }
-        usage(s, root).await;
-    }
-    panic!("spend never tripped");
-}
-
 #[tokio::test]
 async fn f3_stop_survives() {
     for agent in [SessionAgent::Claude, SessionAgent::Codex] {
@@ -166,10 +132,7 @@ async fn delete_frees_the_children() {
     for agent in [SessionAgent::Claude, SessionAgent::Codex] {
         let s = setup(
             &format!("delete-tree-{agent:?}"),
-            Limits {
-                max_depth: Some(2),
-                ..bounded()
-            },
+            bounded(),
         );
         let lead = root(&s, root_for(&s.project, agent, "Lead")).await;
         let c = finished_child(&s, &lead.id, child(agent, "Child")).await;
@@ -262,85 +225,11 @@ async fn u7_background_calls_follow_the_halt() {
 }
 
 #[tokio::test]
-async fn limits_spend_interrupts() {
-    for agent in [SessionAgent::Claude, SessionAgent::Codex] {
-        let s = setup(
-            &format!("spend-{agent:?}"),
-            Limits {
-                crew_spend_usd: Some(0.02),
-                ..bounded()
-            },
-        );
-        let lead = root_at_work(&s, root_for(&s.project, agent, "relay Lead")).await;
-        let c = start(&s, &lead.id, agent, "Child", "slow Hold").await;
-        wait_for(&s.workbench, &c.id, |_| s.workbench.is_live(&c.id)).await;
-        trip(&s, &lead.id).await;
-        wait_for(&s.workbench, &c.id, |e| turn_ends(e).contains(&TurnStatus::Interrupted)).await;
-        assert!(
-            turn_ends(&s.workbench.events(&lead.id, 0).expect("test operation succeeds")).is_empty(),
-            "the root's person turn continues"
-        );
-        assert!(halted(&s, &c.id).is_none());
-        assert_eq!(
-            code(s.workbench.start_child(&lead.id, child(agent, "More")).await),
-            OrchCode::Paused
-        );
-        s.workbench
-            .send(&c.id, "A person continues")
-            .await
-            .expect("test operation succeeds");
-        assert_eq!(
-            s.workbench
-                .list_children(&lead.id)
-                .expect("test operation succeeds")
-                .limits
-                .spend_left_usd,
-            Some(0.0)
-        );
-        cleanup(s).await;
-    }
-}
-
-#[cfg(unix)]
-#[tokio::test]
-async fn u5_paused_tree_starts_no_child() {
-    for agent in [SessionAgent::Claude, SessionAgent::Codex] {
-        let s = setup(
-            &format!("u5-{agent:?}"),
-            Limits {
-                crew_spend_usd: Some(0.02),
-                ..bounded()
-            },
-        );
-        let lead = root_at_work(&s, root_for(&s.project, agent, "relay Lead")).await;
-        hold_fetch(&s).await;
-        let c = start(&s, &lead.id, agent, "Preparing", "Never launch").await;
-        until("fetch entered", || s.root.join("fetch-entered").exists()).await;
-        trip(&s, &lead.id).await;
-        std::fs::write(s.root.join("fetch-release"), "").expect("release fetch");
-        wait_for(&s.workbench, &c.id, |events| {
-            turn_ends(events) == [TurnStatus::Interrupted]
-        })
-        .await;
-        until("setup finishes", || thread(&s.workbench, &c.id).worktree.is_some()).await;
-        assert!(launches_of(&s, &c.id).is_empty());
-        assert_eq!(
-            code(s.workbench.start_child(&lead.id, child(agent, "No start")).await),
-            OrchCode::Paused
-        );
-        cleanup(s).await;
-    }
-}
-
-#[tokio::test]
 async fn cascade_halts_survive_crash() {
     for agent in [SessionAgent::Claude, SessionAgent::Codex] {
         let s = setup(
             &format!("cascade-crash-{agent:?}"),
-            Limits {
-                max_depth: Some(2),
-                ..bounded()
-            },
+            bounded(),
         );
         let lead = root(&s, root_for(&s.project, agent, "Lead")).await;
         let c = finished_child(&s, &lead.id, child(agent, "Child")).await;
@@ -441,169 +330,6 @@ async fn org_switch_refuses_the_child() {
 }
 
 #[tokio::test]
-async fn completion_at_spend_trip_keeps_result_pending() {
-    for agent in [SessionAgent::Claude, SessionAgent::Codex] {
-        for finishes_first in [true, false] {
-            let s = setup(
-                &format!("completion-trip-{agent:?}-{finishes_first}"),
-                Limits {
-                    crew_spend_usd: Some(0.02),
-                    ..bounded()
-                },
-            );
-            let lead = root_at_work(&s, root_for(&s.project, agent, "relay Lead")).await;
-            let c = start(
-                &s,
-                &lead.id,
-                agent,
-                "Child",
-                if finishes_first { "Complete" } else { "slow Hold" },
-            )
-            .await;
-            if finishes_first {
-                wait_for(&s.workbench, &c.id, |e| turn_ends(e) == [TurnStatus::Completed]).await;
-            } else {
-                wait_for(&s.workbench, &c.id, |_| s.workbench.is_live(&c.id)).await;
-            }
-            trip(&s, &lead.id).await;
-            wait_for(&s.workbench, &c.id, |e| !turn_ends(e).is_empty()).await;
-            end_relay(&s, &lead.id).await;
-            assert!(has_result(&s.workbench, &lead.id, &c.id));
-            let db = Store::open(&s.root.join("workbench.sqlite3")).expect("store");
-            assert_eq!(db.thread(&c.id).expect("row").expect("child").delivered_seq, 0);
-            assert_eq!(turn_ends(&s.workbench.events(&lead.id, 0).expect("log")).len(), 1);
-            s.workbench
-                .send(&lead.id, "A person receives the result")
-                .await
-                .expect("resume");
-            until("result confirmed", || !has_result(&s.workbench, &lead.id, &c.id)).await;
-            cleanup(s).await;
-        }
-    }
-}
-
-#[tokio::test]
-async fn unpriced_call_trips_at_top_price() {
-    for agent in [SessionAgent::Claude, SessionAgent::Codex] {
-        let s = setup(
-            &format!("unpriced-trip-{agent:?}"),
-            Limits {
-                crew_spend_usd: Some(0.04),
-                ..bounded()
-            },
-        );
-        let lead = root_at_work(&s, root_for(&s.project, agent, "relay Lead")).await;
-        let c = s
-            .workbench
-            .start_child(
-                &lead.id,
-                nexus_workbench::StartChild {
-                    model: Some(UNPRICED.into()),
-                    ..child(agent, "Complete")
-                },
-            )
-            .await
-            .expect("start unpriced child");
-        wait_for(&s.workbench, &c.id, |events| {
-            events
-                .iter()
-                .any(|e| matches!(&e.event, WbEvent::Usage { model, .. } if model == UNPRICED))
-        })
-        .await;
-        assert_eq!(
-            s.workbench
-                .list_children(&lead.id)
-                .expect("children")
-                .limits
-                .spend_left_usd,
-            Some(0.0)
-        );
-        cleanup(s).await;
-    }
-}
-
-#[tokio::test]
-async fn spend_trip_stops_background_agents() {
-    for agent in [SessionAgent::Claude, SessionAgent::Codex] {
-        let s = setup(
-            &format!("background-cap-{agent:?}"),
-            Limits {
-                crew_spend_usd: Some(0.02),
-                ..bounded()
-            },
-        );
-        s.host
-            .extra
-            .lock()
-            .expect("environment")
-            .insert("FAKE_CODEX_CHILD_MS".into(), "30000".into());
-        let lead = root_at_work(&s, root_for(&s.project, agent, "relay Lead")).await;
-        let c = start(
-            &s,
-            &lead.id,
-            agent,
-            "Background",
-            if agent == SessionAgent::Claude {
-                "team"
-            } else {
-                "sleeper"
-            },
-        )
-        .await;
-        wait_for(&s.workbench, &c.id, |e| e.iter().any(|e| matches!(&e.event, WbEvent::Task {task_type: Some(kind), status: nexus_workbench::event::TaskStatus::Running, ..} if kind == "local_agent"))).await;
-        trip(&s, &lead.id).await;
-        wait_for(&s.workbench, &c.id, |events| {
-            let mut tasks = std::collections::HashMap::new();
-            for e in events {
-                if let WbEvent::Task {
-                    task_id,
-                    task_type,
-                    status,
-                    ..
-                } = &e.event
-                    && (task_type.as_deref() == Some("local_agent") || tasks.contains_key(task_id))
-                {
-                    tasks.insert(task_id.clone(), *status);
-                }
-            }
-            !tasks.is_empty()
-                && tasks
-                    .values()
-                    .all(|status| *status != nexus_workbench::event::TaskStatus::Running)
-        })
-        .await;
-        let after = s.workbench.events(&c.id, 0).expect("log").last().expect("event").seq;
-        s.workbench
-            .send(
-                &c.id,
-                if agent == SessionAgent::Claude {
-                    "bgagent"
-                } else {
-                    "sleeper"
-                },
-            )
-            .await
-            .expect("person turn after cap");
-        wait_for(&s.workbench, &c.id, |events| {
-            events.iter().any(|row| {
-                row.seq > after
-                    && matches!(
-                        &row.event,
-                        WbEvent::Task {
-                            status: nexus_workbench::event::TaskStatus::Stopped,
-                            ..
-                        }
-                    )
-            })
-        })
-        .await;
-        assert!(s.workbench.is_live(&lead.id));
-        assert!(turn_ends(&s.workbench.events(&lead.id, 0).expect("log")).is_empty());
-        cleanup(s).await;
-    }
-}
-
-#[tokio::test]
 async fn f6_background_holds_the_codex_result() {
     let s = setup("f6-codex", bounded());
     s.host
@@ -631,72 +357,6 @@ async fn f6_background_holds_the_codex_result() {
         .expect("sub-agent");
     s.workbench.task_stop(&c.id, &task).await.expect("stop sub-agent");
     until("background result", || has_result(&s.workbench, &lead.id, &c.id)).await;
-    cleanup(s).await;
-}
-
-#[tokio::test]
-async fn root_person_spend_counts() {
-    for agent in [SessionAgent::Claude, SessionAgent::Codex] {
-        let s = setup(
-            &format!("root-spend-{agent:?}"),
-            Limits {
-                crew_spend_usd: Some(0.02),
-                ..bounded()
-            },
-        );
-        let lead = root_at_work(&s, root_for(&s.project, agent, "relay Lead")).await;
-        // A root counts once it has a child: its child's own calls are free here, so the root's turn trips it.
-        *s.host.call_price.lock().expect("fixture call price") = Some(0.0);
-        finished_child(&s, &lead.id, child(agent, "Build it")).await;
-        *s.host.call_price.lock().expect("fixture call price") = None;
-        trip(&s, &lead.id).await;
-        assert!(s.workbench.is_live(&lead.id));
-        assert!(turn_ends(&s.workbench.events(&lead.id, 0).expect("log")).is_empty());
-        end_relay(&s, &lead.id).await;
-        s.workbench
-            .send(&lead.id, "A new person turn")
-            .await
-            .expect("resume root");
-        until("new spend budget", || {
-            s.workbench
-                .list_children(&lead.id)
-                .expect("limits")
-                .limits
-                .spend_left_usd
-                .is_some_and(|left| left > 0.0)
-        })
-        .await;
-        cleanup(s).await;
-    }
-}
-
-/// New sessions get subsessions by default: one that starts none is a session on its own, and a cap on a tree's spend
-/// never pauses it or stops its background sub-agents.
-#[tokio::test]
-async fn a_root_with_no_child_spends_outside_the_cap() {
-    let s = setup(
-        "root-alone-spend",
-        Limits {
-            crew_spend_usd: Some(0.02),
-            ..bounded()
-        },
-    );
-    let lead = root_at_work(&s, root_for(&s.project, SessionAgent::Claude, "relay Lead")).await;
-    assert!(thread(&s.workbench, &lead.id).orchestration);
-    for _ in 0..20 {
-        usage(&s, &lead.id).await;
-    }
-    let summary = thread(&s.workbench, &lead.id);
-    assert!(!summary.crew_tripped && !summary.crew_paused, "{summary:?}");
-    assert_eq!(
-        s.workbench
-            .list_children(&lead.id)
-            .expect("limits")
-            .limits
-            .spend_left_usd,
-        Some(0.02),
-        "nothing counted"
-    );
     cleanup(s).await;
 }
 
@@ -752,7 +412,7 @@ async fn sim_safety() {
                 .expect("read")
                 .expect("row");
             assert_eq!(saved.summary.parent_thread_id.as_deref(), Some(lead.id.as_str()));
-            assert!(saved.summary.depth <= bounded().depth());
+            assert!(saved.summary.depth <= nexus_workbench::linked::MAX_DEPTH);
             if saved.halt.is_some() {
                 assert!(!s.workbench.is_live(&c.id));
             }

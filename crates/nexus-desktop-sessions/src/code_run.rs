@@ -780,7 +780,7 @@ impl CodeRunner {
             terminal: true,
             local_bot_runs: true,
             memory: nexus_agent_memory::Store::local().ok(),
-            orchestration: settings.linked_limits(),
+            orchestration: nexus_workbench::Limits::loop_guard(),
             watch_notice_limit: settings.watch_notice_limit,
             subsessions: settings.subsessions_on(),
             subsessions_first_start: settings.subsessions().first_start,
@@ -2563,18 +2563,6 @@ impl Host for GpuiHost {
         })
     }
 
-    fn ensure_prices(&self) -> BoxFuture<'static, ()> {
-        let (client, known) = (self.client(), self.prices.clone());
-        Box::pin(async move {
-            let Some(client) = client else { return };
-            let catalog = load_catalog(&client).await;
-            if !catalog.is_empty()
-                && let Ok(mut held) = known.write()
-            {
-                *held = catalog;
-            }
-        })
-    }
 
     fn launch(&self, request: LaunchRequest) -> BoxFuture<'static, Result<Launch, String>> {
         if let Err(reason) = nexus_workbench::local_acp::require_builtin(request.agent) {
@@ -2958,14 +2946,6 @@ impl Host for GpuiHost {
         Some(list_price(input, output, usage))
     }
 
-    fn top_price(&self, usage: &Usage) -> Option<f64> {
-        let catalog = self.prices.read().ok()?;
-        let prices = &catalog.prices;
-        // The highest input and the highest output price, each of any model: never below what the call cost.
-        let input = prices.values().map(|(input, _)| *input).reduce(f64::max)?;
-        let output = prices.values().map(|(_, output)| *output).reduce(f64::max)?;
-        Some(list_price(input, output, usage))
-    }
 
     fn emit(&self, emit: Emit) {
         self.notify(&emit);

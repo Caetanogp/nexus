@@ -235,8 +235,8 @@ pub(crate) fn list(on: SubsessionAgents) -> Vec<Value> {
             "name": LIST,
             "title": "List subsessions",
             "description": "Lists the subsessions this session started, with their status, branch, base, diff stats, \
-                            cost and whether a result waits, and the limits left: subsessions at work, starts, automatic turns and spend. A \
-                            limit that is null has no cap. Set all to discover peers available for messages.",
+                            cost and whether a result waits, and how many are at work. Set all to discover peers \
+                            available for messages.",
             "inputSchema": {"type":"object", "properties":{"all":{"type":"boolean","default":false}}, "additionalProperties":false},
             "annotations": {"readOnlyHint": true, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false}
         }),

@@ -59,7 +59,7 @@ pub fn hold_words(hold: Hold) -> Option<String> {
         Hold::Working => None,
         Hold::Waking => Some("waits for a wake-up".into()),
         Hold::Keeps { commands, .. } if commands > 0 => Some(format!("keeps {}", count(commands, "command"))),
-        Hold::Keeps { crew: true, .. } => Some("keeps its crew".into()),
+        Hold::Keeps { crew: true, .. } => Some("keeps its subsessions".into()),
         Hold::Keeps { watched: true, .. } => Some("keeps a watched command".into()),
         Hold::Keeps { stops_in_ms, .. } | Hold::Idle { stops_in_ms } => Some(stops_in(stops_in_ms)),
     }

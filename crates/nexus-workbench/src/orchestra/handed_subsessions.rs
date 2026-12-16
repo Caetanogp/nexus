@@ -1,7 +1,7 @@
-//! Settings' subsession settings as the app hands them to a server or a cloud machine ([`SUBSESSIONS_CALL`]): the
-//! limits, the watch-notice cap and the switches. The app sends them when the machine connects and after each save.
-//! The host applies them under its own ceiling ([`capped`]): a limit the app leaves off, or sets higher, stays at the
-//! host's.
+//! Settings' subsession settings as the app hands them to a server or a cloud machine ([`SUBSESSIONS_CALL`]): the loop
+//! guard, the watch-notice cap and the switches. The app sends them when the machine connects and after each save.
+//! The host applies them under its own ceiling ([`capped`]): a loop guard the app leaves off, or sets higher, stays at
+//! the host's.
 
 use serde::{Deserialize, Serialize};
 
@@ -43,31 +43,18 @@ fn loop_guard() -> HandedLimits {
     Limits::loop_guard().into()
 }
 
-/// [`Limits`] on the wire: each `None` is no limit.
+/// [`Limits`] on the wire: the loop guard only. An older app also sends `maxDepth`, `maxLiveChildren`,
+/// `maxLiveLinked`, `maxChildWorktrees`, `maxStarts`, `maxAutoTurns` and `crewSpendUsd`; they are ignored (#1516).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct HandedLimits {
-    pub max_depth: Option<u32>,
-    pub max_live_children: Option<u32>,
-    pub max_live_linked: Option<u32>,
-    pub max_child_worktrees: Option<u32>,
-    pub max_starts: Option<u32>,
-    pub max_auto_turns: Option<u32>,
     pub max_idle_waits: Option<u32>,
-    pub crew_spend_usd: Option<f64>,
 }
 
 impl From<Limits> for HandedLimits {
     fn from(limits: Limits) -> HandedLimits {
         HandedLimits {
-            max_depth: limits.max_depth,
-            max_live_children: limits.max_live_children,
-            max_live_linked: limits.max_live_linked,
-            max_child_worktrees: limits.max_child_worktrees,
-            max_starts: limits.max_starts,
-            max_auto_turns: limits.max_auto_turns,
             max_idle_waits: limits.max_idle_waits,
-            crew_spend_usd: limits.crew_spend_usd,
         }
     }
 }
@@ -75,16 +62,8 @@ impl From<Limits> for HandedLimits {
 impl From<HandedLimits> for Limits {
     fn from(limits: HandedLimits) -> Limits {
         Limits {
-            max_depth: limits.max_depth,
-            max_live_children: limits.max_live_children,
-            max_live_linked: limits.max_live_linked,
-            max_child_worktrees: limits.max_child_worktrees,
-            max_starts: limits.max_starts,
-            max_auto_turns: limits.max_auto_turns,
             max_idle_waits: limits.max_idle_waits,
-            crew_spend_usd: limits.crew_spend_usd,
         }
-        .sanitized()
     }
 }
 
@@ -127,27 +106,11 @@ impl HandedSubsessions {
     }
 }
 
-/// The lower of two limits, where `None` is no limit.
-fn lower<T: PartialOrd + Copy>(app: Option<T>, ceiling: Option<T>) -> Option<T> {
-    match (app, ceiling) {
-        (Some(app), Some(ceiling)) => Some(if app < ceiling { app } else { ceiling }),
-        (app, None) => app,
-        (None, ceiling) => ceiling,
-    }
-}
-
-/// `settings` with each limit at most the host's `ceiling`: the app can tighten a host's limits, never loosen them.
+/// `settings` with the loop guard at most the host's `ceiling`: an app can tighten it, and can't turn it off.
 pub fn capped(mut settings: Subsessions, ceiling: &Limits) -> Subsessions {
-    let app = settings.limits;
-    settings.limits = Limits {
-        max_depth: lower(app.max_depth, ceiling.max_depth),
-        max_live_children: lower(app.max_live_children, ceiling.max_live_children),
-        max_live_linked: lower(app.max_live_linked, ceiling.max_live_linked),
-        max_child_worktrees: lower(app.max_child_worktrees, ceiling.max_child_worktrees),
-        max_starts: lower(app.max_starts, ceiling.max_starts),
-        max_auto_turns: lower(app.max_auto_turns, ceiling.max_auto_turns),
-        max_idle_waits: lower(app.max_idle_waits, ceiling.max_idle_waits),
-        crew_spend_usd: lower(app.crew_spend_usd, ceiling.crew_spend_usd),
+    settings.limits.max_idle_waits = match (settings.limits.max_idle_waits, ceiling.max_idle_waits) {
+        (Some(app), Some(ceiling)) => Some(app.min(ceiling)),
+        (app, ceiling) => app.or(ceiling),
     };
     settings
 }
@@ -158,26 +121,13 @@ mod tests {
 
     use super::*;
 
-    const CEILING: Limits = Limits {
-        max_depth: Some(1),
-        max_live_children: Some(4),
-        max_live_linked: Some(8),
-        max_child_worktrees: Some(16),
-        max_starts: Some(8),
-        max_auto_turns: Some(12),
-        max_idle_waits: Some(30),
-        crew_spend_usd: Some(20.0),
-    };
-
     #[test]
     fn settings_cross_the_wire_unchanged() {
         let settings = Subsessions {
             on: false,
             first_start: Preference::New,
             limits: Limits {
-                max_starts: Some(3),
-                crew_spend_usd: Some(5.0),
-                ..Limits::default()
+                max_idle_waits: Some(3),
             },
             watch_notice_limit: WatchNoticeLimit::UNLIMITED,
             cross_agent_off: true,
@@ -190,6 +140,16 @@ mod tests {
         assert_eq!(read.settings(), Ok(settings));
     }
 
+    /// An older app still sends the limits #1516 removed: the hand-over reads, and only the loop guard applies.
+    #[test]
+    fn an_older_apps_removed_limits_are_ignored() {
+        let old = json!({"on": true, "limits": {"maxDepth": 1, "maxLiveChildren": 4, "maxLiveLinked": 8,
+            "maxChildWorktrees": 16, "maxStarts": 8, "maxAutoTurns": 12, "maxIdleWaits": 5, "crewSpendUsd": 20.0}});
+        let read: HandedSubsessions = serde_json::from_value(old).expect("decodes");
+        let settings = read.settings().expect("settings");
+        assert_eq!(settings.limits, Limits { max_idle_waits: Some(5) });
+    }
+
     #[test]
     fn an_unknown_agent_refuses_the_hand_over() {
         let read: HandedSubsessions =
@@ -200,28 +160,16 @@ mod tests {
         assert_eq!(bare.settings(), Ok(Subsessions::default()));
     }
 
+    /// The app can lower the loop guard on a host, and can't turn it off.
     #[test]
-    fn the_app_tightens_a_hosts_limits_and_never_loosens_them() {
-        let app = Subsessions {
-            limits: Limits {
-                max_depth: Some(3),
-                max_starts: Some(2),
-                crew_spend_usd: Some(5.0),
-                ..Limits::default()
-            },
-            watch_notice_limit: WatchNoticeLimit::UNLIMITED,
+    fn the_app_tightens_the_loop_guard_and_never_turns_it_off() {
+        let ceiling = Limits::loop_guard();
+        let with = |max_idle_waits| Subsessions {
+            limits: Limits { max_idle_waits },
             ..Subsessions::default()
         };
-        let run = capped(app, &CEILING);
-        assert_eq!(run.limits.max_depth, Some(1), "higher than the ceiling");
-        assert_eq!(run.limits.max_starts, Some(2), "lower than the ceiling");
-        assert_eq!(run.limits.crew_spend_usd, Some(5.0));
-        assert_eq!(run.limits.max_auto_turns, Some(12), "off in the app");
-        assert_eq!(
-            run.watch_notice_limit,
-            WatchNoticeLimit::UNLIMITED,
-            "no ceiling of its own"
-        );
-        assert_eq!(capped(app, &Limits::default()).limits, app.limits);
+        assert_eq!(capped(with(Some(3)), &ceiling).limits.max_idle_waits, Some(3));
+        assert_eq!(capped(with(Some(500)), &ceiling).limits, ceiling);
+        assert_eq!(capped(with(None), &ceiling).limits, ceiling);
     }
 }

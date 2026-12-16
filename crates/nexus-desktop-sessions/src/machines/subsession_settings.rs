@@ -1,4 +1,4 @@
-//! Settings' subsession settings for servers and cloud machines: the limits, the watch-notice cap and the switches.
+//! Settings' subsession settings for servers and cloud machines: the loop guard, the watch-notice cap and the switches.
 //! Each machine whose host takes them (`SUBSESSIONS_FEATURE`) gets them when it connects and after each save. The
 //! host applies them under its own ceiling (nexus-workbench `orchestra::handed_subsessions`). A host that is older
 //! keeps its fixed limits.
@@ -57,19 +57,18 @@ mod tests {
     use super::*;
     use crate::machines::tests::{Fake, machines, settings, until};
 
-    fn took(fake: &Fake, max_starts: u32) -> bool {
+    fn took(fake: &Fake, max_idle_waits: u32) -> bool {
         fake.host.lock().is_ok_and(|host| {
             host.handed
                 .iter()
-                .any(|(call, args)| call == SUBSESSIONS_CALL && args["limits"]["maxStarts"] == max_starts)
+                .any(|(call, args)| call == SUBSESSIONS_CALL && args["limits"]["maxIdleWaits"] == max_idle_waits)
         })
     }
 
-    fn with_starts(max_starts: u32) -> nexus_workbench::Subsessions {
+    fn with_guard(max_idle_waits: u32) -> nexus_workbench::Subsessions {
         nexus_workbench::Subsessions {
             limits: nexus_workbench::Limits {
-                max_starts: Some(max_starts),
-                ..Default::default()
+                max_idle_waits: Some(max_idle_waits),
             },
             ..Default::default()
         }
@@ -80,26 +79,26 @@ mod tests {
     async fn subsession_settings_reach_each_host_that_takes_them() {
         let fake = Fake::with_features(PROTOCOL, &[SUBSESSIONS_FEATURE]);
         let machines = machines(&fake);
-        machines.hand_subsessions(with_starts(3));
+        machines.hand_subsessions(with_guard(3));
         machines.sync(&settings(&[("m1", "me@box")]));
         until("the hand-off at connect", || took(&fake, 3)).await;
-        machines.hand_subsessions(with_starts(2));
+        machines.hand_subsessions(with_guard(2));
         until("the change", || took(&fake, 2)).await;
         machines.shutdown();
     }
 
-    /// An older host keeps its own limits: nothing is sent to it.
+    /// An older host keeps its own settings: nothing is sent to it.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn an_older_host_gets_no_subsession_settings() {
         let fake = Fake::new(PROTOCOL);
         let machines = machines(&fake);
-        machines.hand_subsessions(with_starts(3));
+        machines.hand_subsessions(with_guard(3));
         machines.sync(&settings(&[("m1", "me@box")]));
         until("connected", || {
             machines.has_feature("m1", nexus_workbench::clone::FEATURE)
         })
         .await;
-        machines.hand_subsessions(with_starts(2));
+        machines.hand_subsessions(with_guard(2));
         tokio::time::sleep(std::time::Duration::from_millis(100)).await;
         assert!(!took(&fake, 3) && !took(&fake, 2));
         machines.shutdown();

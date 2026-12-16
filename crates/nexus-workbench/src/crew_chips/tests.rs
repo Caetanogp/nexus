@@ -65,20 +65,6 @@ fn tells_the_root_to_send_a_message_and_a_session_below_it_to_write_to_the_root(
         chips_of(&paused, "b"),
         ["Paused: no new results for a while · write to the session you started, «lead title», to continue"]
     );
-    let spent = crew(|id, facts| {
-        if id == "lead" || id == "b" {
-            facts.crew_paused = true;
-            facts.crew_tripped = true;
-        }
-    });
-    assert_eq!(
-        chips_of(&spent, "lead"),
-        ["Spend cap reached · send a message to continue"]
-    );
-    assert_eq!(
-        chips_of(&spent, "b"),
-        ["Spend cap reached · write to the session you started, «lead title», to continue"]
-    );
 }
 
 #[test]

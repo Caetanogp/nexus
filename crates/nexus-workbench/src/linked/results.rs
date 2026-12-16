@@ -277,7 +277,7 @@ pub struct Running {
 pub enum BlockReason {
     /// The person stopped or interrupted it, or one of its ancestors.
     Halted,
-    /// Its tree reached its limit on automatic turns, empty waits or spend: a person message to the root goes on.
+    /// The loop guard paused its tree: a person message to the root goes on.
     Paused,
     /// It waits for the person to answer an approval.
     Approval,
@@ -389,16 +389,12 @@ pub struct ChildInfo {
     pub group_id: Option<String>,
 }
 
-/// What a parent may still do before its tree pauses or a limit refuses. `None` (`null` on the wire): no limit.
+/// `list_sessions`' `limits`: its children at work now. An older host also sends `max_live`, `starts_left`,
+/// `turns_left` and `spend_left_usd`; they are ignored.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct LimitsLeft {
     /// Its children at work now.
     pub live: u32,
-    pub max_live: Option<u32>,
-    pub starts_left: Option<u32>,
-    pub turns_left: Option<u32>,
-    /// What the tree may still spend at list price before it pauses.
-    pub spend_left_usd: Option<f64>,
 }
 
 /// `list_sessions`' answer.
@@ -889,12 +885,10 @@ impl Drop for PersonBatch {
     }
 }
 
-/// An automatic turn and its carried batch. A refused launch returns both reservations.
+/// An automatic turn and its carried batch. A refused launch returns the batch.
 struct ResultTurn {
     workbench: Workbench,
     parent: String,
-    root: String,
-    pauses: bool,
     taken: Vec<SessionResult>,
     row: i64,
     begun: bool,
@@ -931,7 +925,6 @@ impl ResultTurn {
 impl Drop for ResultTurn {
     fn drop(&mut self) {
         if !self.begun {
-            self.workbench.give_back_turn(&self.root);
             if self.row != 0
                 && let Err(error) = self
                     .workbench
@@ -954,9 +947,7 @@ impl Drop for ResultTurn {
             }
             self.workbench.settle_result_notes(&self.parent);
         }
-        if self.begun && self.pauses {
-            self.workbench.show_result_resume_pause(&self.root);
-        } else if !self.taken.is_empty() {
+        if !self.taken.is_empty() {
             self.workbench.emit_summary(&self.parent);
         }
     }
@@ -1258,8 +1249,8 @@ impl Workbench {
             .map_or_else(|| record.summary.id.clone(), |root| root.summary.id.clone()))
     }
 
-    /// The tree reached its limit on automatic turns, on empty waits or on spend: results wait, and nothing new starts,
-    /// until the person writes to its root.
+    /// The loop guard paused the tree: results and messages wait, and nothing new starts, until the person writes to
+    /// its root.
     pub(crate) fn tree_paused(&self, root: &str) -> bool {
         self.paused_in(&self.trees(), root)
     }
@@ -1304,10 +1295,9 @@ impl Workbench {
         if !summary.start_choices.is_empty() || !summary.action_requests.is_empty() {
             summary.status = ThreadStatus::Approval;
         }
-        summary.at_depth_limit = summary.depth >= self.config().orchestration.depth();
+        summary.at_depth_limit = summary.depth >= super::MAX_DEPTH;
         summary.opencode_mcp_reads = self.live_opencode_mcp_reads(&summary.id);
-        (summary.crew_paused, summary.crew_spend_trip) = self.crew_pause(summary);
-        summary.crew_tripped = summary.crew_spend_trip.is_some();
+        summary.crew_paused = self.crew_pause(summary);
         let running = self.running_work(&summary.id);
         summary.in_background = running.agent_holds;
         summary.background_total = u32::try_from(running.total).unwrap_or(u32::MAX);
@@ -1329,11 +1319,11 @@ impl Workbench {
         };
     }
 
-    /// Whether the session's tree is paused, and whether by the spend cap. With no counters held (no tree has a crew
-    /// since the app started) nothing is read.
-    fn crew_pause(&self, summary: &ThreadSummary) -> (bool, Option<crate::event::SpendTrip>) {
+    /// Whether the session's tree is paused. With no counts held (no tree has waited since the app started) nothing is
+    /// read.
+    fn crew_pause(&self, summary: &ThreadSummary) -> bool {
         if self.trees().is_empty() {
-            return (false, None);
+            return false;
         }
         let root = match summary.parent_thread_id {
             None => summary.id.clone(),
@@ -1342,11 +1332,7 @@ impl Workbench {
                 _ => summary.id.clone(),
             },
         };
-        let trees = self.trees();
-        (
-            self.paused_in(&trees, &root),
-            trees.get(&root).and_then(|tree| tree.trip),
-        )
+        self.paused_in(&self.trees(), &root)
     }
 
     /// The session's children with results it has not read, including those on their way.
@@ -1503,21 +1489,13 @@ impl Workbench {
         results: Vec<SessionResult>,
     ) -> crate::Result<Option<ResultTurn>> {
         let id = &parent.summary.id;
-        let root = self.root_of(parent)?;
-        // Reserve against the tree limit before taking a batch. A refused turn gives its reservation back.
-        let pauses = {
-            let mut trees = self.trees();
-            if self.paused_in(&trees, &root) {
-                return Ok(None);
-            }
-            trees.entry(root.clone()).or_default().auto_turns += 1;
-            self.paused_in(&trees, &root)
-        };
+        // A paused tree starts no automatic turn: the results wait for the person's next message.
+        if self.tree_paused(&self.root_of(parent)?) {
+            return Ok(None);
+        }
         let mut turn = ResultTurn {
             workbench: self.clone(),
             parent: id.clone(),
-            root,
-            pauses,
             taken: Vec::new(),
             row: 0,
             begun: false,
@@ -1530,22 +1508,6 @@ impl Workbench {
             self.reserve_batch(&mut links, id, results)?
         };
         Ok((!turn.taken.is_empty()).then_some(turn))
-    }
-
-    /// An automatic turn reserved in the tree of `root` that no turn took.
-    pub(super) fn give_back_turn(&self, root: &str) {
-        let unpaused = {
-            let mut trees = self.trees();
-            let paused = self.paused_in(&trees, root);
-            if let Some(tree) = trees.get_mut(root) {
-                tree.auto_turns = tree.auto_turns.saturating_sub(1);
-            }
-            paused && !self.paused_in(&trees, root)
-        };
-        if unpaused {
-            self.arm_tree_result_resumes(root);
-            self.emit_tree(root);
-        }
     }
 
     /// A run that has started, is not ending, and has no turn, queued message or open approval.
@@ -1909,9 +1871,6 @@ impl Workbench {
             eprintln!("nexus-workbench: {id}: {error}");
         }
         self.release_message(id, seq);
-        if let Ok(root) = self.record(id).and_then(|record| self.root_of(&record)) {
-            self.give_back_turn(&root);
-        }
     }
 
     /// The queued message logged as `seq` was taken back or rewritten: the results said in front of it go back.
@@ -2259,6 +2218,14 @@ impl Workbench {
             if paused {
                 self.clear_tree_result_resumes(&root);
             }
+        } else if !answer.results.is_empty() {
+            // A wait that brings a result starts the loop guard's count again: only empty waits in a row pause.
+            let mut trees = self.trees();
+            if !self.paused_in(&trees, &root)
+                && let Some(tree) = trees.get_mut(&root)
+            {
+                tree.idle_waits.remove(parent_id);
+            }
         }
         // The wait that reached the limit pauses the whole tree: every session in it shows the pause.
         if paused {
@@ -2382,12 +2349,11 @@ impl Workbench {
     /// Sends a direct child a message from its parent (`message_session`), through its inbox (`linked::inbox`): an
     /// idle child starts its agent with it at once. Steers a running child mid-turn when its agent supports
     /// `steers_mid_turn`. Any other child at work, starting or stopping gets it at its next idle
-    /// point. Counts as one automatic turn in every case.
+    /// point.
     ///
     /// Refused: outside this organization (`org_mismatch`); not a direct child (`not_your_session`); parent
     /// orchestration off (`off`) or in Plan only (`plan_mode`); either halted (`halted`); tree paused (`paused`);
-    /// active children at the limit when waking an idle child (`children_limit`); archived child at work, empty or
-    /// overlong text, or forged header (`bad_input`); a full inbox (`inbox_full`).
+    /// archived child at work, empty or overlong text, or forged header (`bad_input`); a full inbox (`inbox_full`).
     pub async fn message_child(&self, parent_id: &str, child_id: &str, text: &str) -> Result<SentMessage, OrchError> {
         self.message_child_keyed(parent_id, child_id, text, None, super::MessageTiming::Normal)
             .await
@@ -2491,54 +2457,21 @@ impl Workbench {
         if let Some(row) = self.inbox_repeat(parent_id, child_id, key)? {
             return Ok(SentMessage::repeat(&row));
         }
-        let check_children_limit = || -> Result<(), OrchError> {
-            if let Some(max) = self.config().orchestration.max_live_children {
-                let children = self.store().children(parent_id)?;
-                if super::reached(Some(max), children.iter().filter(|c| self.active(c)).count()) {
-                    return refuse(
-                        OrchCode::ChildrenLimit,
-                        format!("{max} of this session's subsessions are already at work. Wait for one to finish."),
-                    );
-                }
-            }
-            Ok(())
-        };
-        // A message wakes a finished child and counts against active children (L9); skip it when the child is at work
-        // already (steered mid-turn, or queued behind its turn).
-        let mut limit_checked = matches!(self.child_delivery(&child)?, super::steer::ChildDelivery::Idle);
-        if limit_checked {
-            check_children_limit()?;
+        if self.tree_paused(&self.root_of(&parent)?) {
+            return refuse(OrchCode::Paused, super::PAUSED);
         }
-        let root = self.root_of(&parent)?;
-        let (delivery, pauses, interrupt) = loop {
-            let mut trees = self.trees();
-            if self.paused_in(&trees, &root) {
-                return refuse(OrchCode::Paused, super::PAUSED);
-            }
-            // A child starting or stopping takes the message from its inbox once it is idle.
-            let interrupt = match timing {
-                super::MessageTiming::Normal => None,
-                super::MessageTiming::Interrupt => {
-                    self.live(child_id).and_then(super::child_interrupt::ChildTurn::capture)
-                }
-            };
-            let delivery = self.child_delivery(&child)?;
-            if !matches!(delivery, super::steer::ChildDelivery::Idle) && child.summary.archived {
-                return refuse(OrchCode::BadInput, super::steer::ARCHIVED);
-            }
-            if !limit_checked && matches!(delivery, super::steer::ChildDelivery::Idle) {
-                drop(trees);
-                check_children_limit()?;
-                limit_checked = true;
-                continue;
-            }
-            trees.entry(root.clone()).or_default().auto_turns += 1;
-            break (delivery, self.paused_in(&trees, &root), interrupt);
+        // A child starting or stopping takes the message from its inbox once it is idle.
+        let interrupt = match timing {
+            super::MessageTiming::Normal => None,
+            super::MessageTiming::Interrupt => self.live(child_id).and_then(super::child_interrupt::ChildTurn::capture),
         };
+        let delivery = self.child_delivery(&child)?;
+        if !matches!(delivery, super::steer::ChildDelivery::Idle) && child.summary.archived {
+            return refuse(OrchCode::BadInput, super::steer::ARCHIVED);
+        }
         // The pump only delivers to unarchived sessions. Restore the archive when the inbox refuses the message.
         let unarchived = child.summary.archived;
         if unarchived && let Err(error) = self.change(child_id, |record| record.summary.archived = false) {
-            self.give_back_turn(&root);
             return Err(error.into());
         }
         let interrupt = interrupt.filter(|_| super::child_interrupt::next_turn(timing, &delivery));
@@ -2556,7 +2489,6 @@ impl Workbench {
         ) {
             Ok(id) => id,
             Err(error) => {
-                self.give_back_turn(&root);
                 if unarchived && let Err(failed) = self.change(child_id, |record| record.summary.archived = true) {
                     eprintln!("nexus-workbench: {child_id}: {failed}");
                 }
@@ -2580,13 +2512,9 @@ impl Workbench {
             let started = self.start_parent_steer(&parent, child_id, text, timing, id, turn);
             // The child may call inbox_read before its protocol confirms the steer.
             drop(_gate);
-            return self.finish_parent_steer(child_id, root, pauses, id, started).await;
+            return self.finish_parent_steer(child_id, id, started).await;
         }
         let accepted = self.inbox_finish_send(&parent, &child, id, interrupted).await;
-        // The message that reached the limit pauses the whole tree: every session in it shows the pause.
-        if pauses {
-            self.show_result_resume_pause(&root);
-        }
         Ok(SentMessage::of(accepted))
     }
 
@@ -2610,12 +2538,11 @@ impl Workbench {
         Ok(running)
     }
 
-    /// The parent's direct children and the limits it has left (`list_sessions`).
+    /// The parent's direct children and how many are at work (`list_sessions`).
     ///
     /// Refused: not in this organization (`org_mismatch`); the parent's orchestration is off (`off`).
     pub fn list_children(&self, parent_id: &str) -> Result<Children, OrchError> {
-        let parent = self.orchestrating_parent(parent_id)?;
-        let limits = self.config().orchestration;
+        self.orchestrating_parent(parent_id)?;
         let mut sessions = Vec::new();
         let mut live = 0;
         for child in self.reader().children(parent_id)? {
@@ -2644,20 +2571,9 @@ impl Workbench {
                 group_id: summary.group_id.clone(),
             });
         }
-        let root = self.root_of(&parent)?;
-        let (starts, turns) = self
-            .trees()
-            .get(&root)
-            .map_or((0, 0), |tree| (tree.starts, tree.auto_turns));
         Ok(Children {
             sessions,
-            limits: LimitsLeft {
-                live,
-                max_live: limits.max_live_children,
-                starts_left: limits.max_starts.map(|max| max.saturating_sub(starts)),
-                turns_left: limits.max_auto_turns.map(|max| max.saturating_sub(turns)),
-                spend_left_usd: self.spend_left(&root),
-            },
+            limits: LimitsLeft { live },
         })
     }
 

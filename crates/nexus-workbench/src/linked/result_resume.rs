@@ -61,18 +61,6 @@ impl Workbench {
         }
     }
 
-    /// Persists a pause after a counted turn was accepted, and shows it on the tree's sessions.
-    pub(super) fn show_result_resume_pause(&self, root: &str) {
-        {
-            let trees = self.trees();
-            if !self.paused_in(&trees, root) {
-                return;
-            }
-            self.clear_tree_result_resumes(root);
-        }
-        self.emit_tree(root);
-    }
-
     pub(crate) fn clear_result_resume(&self, id: &str) {
         if let Err(error) = self.store().disarm_result_resume(id) {
             eprintln!("nexus-workbench: {id}: {error}");

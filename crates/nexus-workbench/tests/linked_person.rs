@@ -69,39 +69,9 @@ async fn a_persons_subsession_nests_under_its_parent_on_the_parents_choices_and_
 }
 
 #[tokio::test]
-async fn a_persons_subsession_meets_the_same_limits_as_an_agents() {
-    let s = setup(
-        "person-limits",
-        Limits {
-            max_starts: Some(1),
-            ..bounded()
-        },
-    );
+async fn a_persons_subsession_refuses_a_bad_prompt() {
+    let s = setup("person-limits", bounded());
     let lead = root(&s, new_root(&s.project, "Plan the release")).await;
-    let first = s
-        .workbench
-        .start_person_child(&lead.id, "Build the changelog")
-        .await
-        .unwrap_or_else(|e| panic!("{e}"));
-    wait_for(&s.workbench, &first.id, |e| turn_ends(e).len() == 1).await;
-    // The tree's starts count both starters.
-    assert_eq!(
-        code(s.workbench.start_person_child(&lead.id, "Again").await),
-        OrchCode::StartsLimit
-    );
-    assert_eq!(
-        code(
-            s.workbench
-                .start_child(&lead.id, child(SessionAgent::Claude, "Again"))
-                .await
-        ),
-        OrchCode::StartsLimit
-    );
-    // At the depth limit (1 here), the child can't have one.
-    assert_eq!(
-        code(s.workbench.start_person_child(&first.id, "Deeper").await),
-        OrchCode::DepthLimit
-    );
     // A bad prompt is refused before any row.
     assert_eq!(
         code(s.workbench.start_person_child(&lead.id, "  ").await),

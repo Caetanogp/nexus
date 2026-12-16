@@ -1747,8 +1747,6 @@ impl Store {
                     .get::<_, Option<String>>(30)?
                     .map(|halt| crate::linked::Halt::parse(&halt).as_str().to_string()),
                 crew_paused: false,
-                crew_tripped: false,
-                crew_spend_trip: None,
                 in_background: false,
                 background: vec![],
                 background_total: 0,
@@ -2504,8 +2502,6 @@ mod tests {
                 action_requests: vec![],
                 halt: None,
                 crew_paused: false,
-                crew_tripped: false,
-                crew_spend_trip: None,
                 in_background: false,
                 background: vec![],
                 background_total: 0,

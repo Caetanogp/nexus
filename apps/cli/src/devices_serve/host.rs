@@ -198,17 +198,6 @@ impl Host for ServeHost {
         true
     }
 
-    fn ensure_prices(&self) -> BoxFuture<'static, ()> {
-        let (client, known) = (self.client.clone(), self.prices.clone());
-        Box::pin(async move {
-            let catalog = load_catalog(&client).await;
-            if !catalog.is_empty()
-                && let Ok(mut held) = known.write()
-            {
-                *held = catalog;
-            }
-        })
-    }
 
     fn launch(&self, request: LaunchRequest) -> BoxFuture<'static, Result<Launch, String>> {
         if let Err(reason) = nexus_workbench::local_acp::require_builtin(request.agent) {
@@ -364,13 +353,6 @@ impl Host for ServeHost {
         Some(list_price(input, output, usage))
     }
 
-    fn top_price(&self, usage: &Usage) -> Option<f64> {
-        let catalog = self.prices.read().ok()?;
-        let prices = &catalog.prices;
-        let input = prices.values().map(|(input, _)| *input).reduce(f64::max)?;
-        let output = prices.values().map(|(_, output)| *output).reduce(f64::max)?;
-        Some(list_price(input, output, usage))
-    }
 
     fn emit(&self, _: Emit) {}
 }

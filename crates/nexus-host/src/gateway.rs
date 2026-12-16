@@ -816,18 +816,6 @@ impl Host for HeadlessHost {
         }
     }
 
-    fn ensure_prices(&self) -> BoxFuture<'static, ()> {
-        let (client, known) = (self.client(), self.prices.clone());
-        Box::pin(async move {
-            let Some(client) = client else { return };
-            let catalog = load_catalog(&client).await;
-            if !catalog.is_empty()
-                && let Ok(mut held) = known.write()
-            {
-                *held = catalog;
-            }
-        })
-    }
 
     fn agent_context(&self, _agent: SessionAgent) -> BoxFuture<'static, Option<String>> {
         // On a cloud machine, the person's instructions and skills from their account (`crate::agent_context`); a
@@ -1337,14 +1325,6 @@ impl Host for HeadlessHost {
         Some(list_price(input, output, usage))
     }
 
-    fn top_price(&self, usage: &Usage) -> Option<f64> {
-        let catalog = self.prices.read().ok()?;
-        let prices = &catalog.prices;
-        // The highest input and the highest output price, each of any model: never below what the call cost.
-        let input = prices.values().map(|(input, _)| *input).reduce(f64::max)?;
-        let output = prices.values().map(|(_, output)| *output).reduce(f64::max)?;
-        Some(list_price(input, output, usage))
-    }
 
     fn emit(&self, emit: Emit) {
         self.hub.publish(&emit);
@@ -1688,33 +1668,6 @@ mod tests {
             ..Usage::default()
         };
         assert_eq!(host.price("claude-haiku-4-5-20251001", &usage), Some(6.0));
-        assert_eq!(host.price("gpt-5", &usage), None);
-    }
-
-    /// A call no list price covers counts at the catalog's highest input and output prices; with no catalog, at none.
-    #[test]
-    fn the_top_price_is_the_catalogs_highest() {
-        let host = HeadlessHost::new(
-            None,
-            std::env::temp_dir(),
-            Hub::new(),
-            Shell::sh(),
-            true,
-            LocalProvidersOptIn::Disabled,
-        );
-        let usage = Usage {
-            input_tokens: 1_000_000,
-            output_tokens: 1_000_000,
-            ..Usage::default()
-        };
-        assert_eq!(host.top_price(&usage), None);
-        if let Ok(mut catalog) = host.prices.write() {
-            let prices = &mut catalog.prices;
-            prices.insert(model_key("anthropic/claude-haiku-4.5"), (1.0, 5.0));
-            prices.insert(model_key("anthropic/claude-opus-4.5"), (5.0, 25.0));
-            prices.insert(model_key("openai/odd"), (6.0, 2.0));
-        }
-        assert_eq!(host.top_price(&usage), Some(31.0));
         assert_eq!(host.price("gpt-5", &usage), None);
     }
 

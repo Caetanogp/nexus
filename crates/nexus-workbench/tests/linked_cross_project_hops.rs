@@ -137,31 +137,6 @@ async fn a_second_hop_is_refused_off_or_archived() {
     done(s).await;
 }
 
-/// A cross-project grandchild counts toward the tree's starts, whichever project it runs in.
-#[tokio::test]
-async fn a_cross_project_grandchild_counts_toward_the_trees_starts() {
-    let s = setup(
-        "cross-starts",
-        Limits {
-            max_starts: Some(2),
-            ..Limits::default()
-        },
-    );
-    let b = trusted_repo(&s, "brepo");
-    let c = trusted_repo(&s, "crepo");
-    let lead = root(&s, new_root(&s.project, "Plan the release")).await;
-    let in_b = finished_child(&s, &lead.id, into(&b.id, "Lead in b")).await;
-    finished_child(&s, &in_b.id, into(&c.id, "Build in c")).await;
-    for (parent, start) in [
-        (&lead.id, child(SessionAgent::Claude, "Third")),
-        (&in_b.id, child(SessionAgent::Claude, "Third in b")),
-    ] {
-        let (code, message) = refused(&s, parent, start).await;
-        assert_eq!(code, OrchCode::StartsLimit, "{message}");
-    }
-    done(s).await;
-}
-
 /// A child in project B starts in B (no project, or B named): an ordinary child of its parent. Named project C, it
 /// starts there, checked against C; an untrusted project D is refused.
 #[tokio::test]
@@ -187,30 +162,6 @@ async fn a_cross_project_child_starts_in_its_own_project_or_a_third_one() {
 
     let (code, message) = refused(&s, &in_b.id, into(&d.id, "Build in d")).await;
     assert_eq!(code, OrchCode::ProjectUntrusted, "{message}");
-    done(s).await;
-}
-
-/// Depth counts from the root across projects: at the limit, a cross-project grandchild is refused a child.
-#[tokio::test]
-async fn depth_counts_across_projects() {
-    let s = setup(
-        "cross-depth",
-        Limits {
-            max_depth: Some(2),
-            ..Limits::default()
-        },
-    );
-    let b = trusted_repo(&s, "brepo");
-    let c = trusted_repo(&s, "crepo");
-    let lead = root(&s, new_root(&s.project, "Plan the release")).await;
-    let in_b = finished_child(&s, &lead.id, into(&b.id, "Lead in b")).await;
-    let in_c = finished_child(&s, &in_b.id, into(&c.id, "Build in c")).await;
-    assert_eq!((in_b.depth, in_c.depth), (1, 2));
-    assert!(in_c.at_depth_limit);
-    for start in [child(SessionAgent::Claude, "Deeper"), into(&b.id, "Deeper in b")] {
-        let (code, message) = refused(&s, &in_c.id, start).await;
-        assert_eq!(code, OrchCode::DepthLimit, "{message}");
-    }
     done(s).await;
 }
 

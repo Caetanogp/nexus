@@ -358,232 +358,8 @@ async fn refuses_with_worktrees_unavailable_where_no_worktrees_are_made() {
 }
 
 #[tokio::test]
-async fn a_message_that_would_wake_a_child_past_the_limit_is_refused() {
-    let limits = Limits {
-        max_live_children: Some(1),
-        ..bounded()
-    };
-    let s = setup("children-message", limits);
-    let lead = root(&s, new_root(&s.project, "Plan the release")).await;
-    let done = finished_child(&s, &lead.id, child(SessionAgent::Claude, "Build it")).await;
-    let busy = s
-        .workbench
-        .start_child(&lead.id, child(SessionAgent::Claude, "slow work"))
-        .await
-        .unwrap_or_else(|e| panic!("{e}"));
-    // Waking the finished child would make two at work.
-    let refused = s.workbench.message_child(&lead.id, &done.id, "And the tests").await;
-    assert_eq!(refused.err().map(|e| e.code), Some(OrchCode::ChildrenLimit));
-    // Once the busy child's turn ends, the message goes.
-    s.workbench.interrupt(&busy.id).unwrap_or_else(|e| panic!("{e}"));
-    wait_for(&s.workbench, &busy.id, |e| turn_ends(e).len() == 1).await;
-    s.workbench
-        .message_child(&lead.id, &done.id, "And the tests")
-        .await
-        .unwrap_or_else(|e| panic!("{e}"));
-    wait_for(&s.workbench, &done.id, |e| turn_ends(e).len() == 2).await;
-    s.workbench.shutdown().await;
-    let _ = std::fs::remove_dir_all(&s.root);
-}
-
-#[tokio::test]
-async fn refuses_past_the_active_children_of_a_parent_and_of_the_whole_app() {
-    let limits = Limits {
-        max_live_children: Some(1),
-        max_live_linked: Some(2),
-        ..bounded()
-    };
-    let s = setup("children", limits);
-    let lead = root(&s, new_root(&s.project, "Plan the release")).await;
-    let busy = s
-        .workbench
-        .start_child(&lead.id, child(SessionAgent::Claude, "slow work"))
-        .await
-        .unwrap_or_else(|e| panic!("{e}"));
-    // Starting counts as active, and so does its turn.
-    assert_eq!(
-        code(
-            s.workbench
-                .start_child(&lead.id, child(SessionAgent::Claude, "more"))
-                .await
-        ),
-        OrchCode::ChildrenLimit
-    );
-    wait_for(&s.workbench, &busy.id, |e| {
-        e.iter().any(|e| matches!(e.event, WbEvent::TurnStart { .. }))
-    })
-    .await;
-    assert_eq!(
-        code(
-            s.workbench
-                .start_child(&lead.id, child(SessionAgent::Claude, "more"))
-                .await
-        ),
-        OrchCode::ChildrenLimit
-    );
-    // Another lead's child counts toward the app's limit.
-    let other = root(&s, new_root(&s.project, "Another release")).await;
-    let second = s
-        .workbench
-        .start_child(&other.id, child(SessionAgent::Claude, "slow work too"))
-        .await
-        .unwrap_or_else(|e| panic!("{e}"));
-    let third = root(&s, new_root(&s.project, "A third release")).await;
-    let refused = s
-        .workbench
-        .start_child(&third.id, child(SessionAgent::Claude, "more"))
-        .await;
-    assert_eq!(
-        refused
-            .as_ref()
-            .err()
-            .map(|e| (e.code, e.message.contains("on this computer"))),
-        Some((OrchCode::ChildrenLimit, true))
-    );
-    // Once the busy child's turn ends, its parent may start another.
-    s.workbench.interrupt(&busy.id).unwrap_or_else(|e| panic!("{e}"));
-    wait_for(&s.workbench, &busy.id, |e| turn_ends(e).len() == 1).await;
-    wait_for(&s.workbench, &second.id, |e| {
-        e.iter().any(|e| matches!(e.event, WbEvent::TurnStart { .. }))
-    })
-    .await;
-    s.workbench.interrupt(&second.id).unwrap_or_else(|e| panic!("{e}"));
-    wait_for(&s.workbench, &second.id, |e| turn_ends(e).len() == 1).await;
-    finished_child(&s, &lead.id, child(SessionAgent::Claude, "more")).await;
-    s.workbench.shutdown().await;
-    let _ = std::fs::remove_dir_all(&s.root);
-}
-
-#[tokio::test]
-async fn refuses_past_the_parents_child_worktrees() {
-    let limits = Limits {
-        max_child_worktrees: Some(1),
-        ..bounded()
-    };
-    let s = setup("worktrees", limits);
-    let lead = root(&s, new_root(&s.project, "Plan the release")).await;
-    finished_child(&s, &lead.id, child(SessionAgent::Claude, "Build it")).await;
-    assert_eq!(
-        code(
-            s.workbench
-                .start_child(&lead.id, child(SessionAgent::Claude, "Again"))
-                .await
-        ),
-        OrchCode::WorktreesLimit
-    );
-    s.workbench.shutdown().await;
-    let _ = std::fs::remove_dir_all(&s.root);
-}
-
-/// A child at the depth limit cannot start children; the starts count up per tree.
-#[tokio::test]
-async fn limits_depth_and_starts() {
-    for agent in [SessionAgent::Claude, SessionAgent::Codex] {
-        let limits = Limits {
-            max_depth: Some(2),
-            max_starts: Some(2),
-            ..bounded()
-        };
-        let s = setup(&format!("depth-{agent:?}"), limits);
-        let lead = root(
-            &s,
-            NewThread {
-                name: None,
-                agent,
-                ..new_root(&s.project, "Plan the release")
-            },
-        )
-        .await;
-        let middle = finished_child(&s, &lead.id, child(agent, "Lead the builders")).await;
-        assert_eq!((middle.depth, middle.orchestration), (1, true));
-        let leaf = finished_child(&s, &middle.id, child(agent, "Build it")).await;
-        assert_eq!((leaf.depth, leaf.orchestration), (2, true));
-        assert_eq!(
-            code(s.workbench.start_child(&leaf.id, child(agent, "Deeper")).await),
-            OrchCode::DepthLimit
-        );
-        // At the deepest level its agent cannot start children or turn orchestration on.
-        assert_eq!((middle.at_depth_limit, leaf.at_depth_limit), (false, true));
-        let on = ThreadPatch {
-            orchestration: Some(true),
-            ..ThreadPatch::default()
-        };
-        let refused = s.workbench.update(&leaf.id, on.clone()).err().unwrap_or_default();
-        assert!(refused.contains("deepest level"), "{refused}");
-        // Two starts in the tree, the grandchild's included.
-        assert_eq!(
-            code(s.workbench.start_child(&lead.id, child(agent, "Third")).await),
-            OrchCode::StartsLimit
-        );
-        // With no depth limit, the same leaf is no longer at the deepest level: its next launch gets the tools.
-        s.workbench.set_orchestration_limits(Limits {
-            max_depth: None,
-            ..limits
-        });
-        assert!(!thread(&s.workbench, &leaf.id).at_depth_limit);
-        s.workbench.shutdown().await;
-        // With the limit lowered since, a session saved with orchestration on is past the depth.
-        let lowered = reopen(&s, bounded());
-        assert!(thread(&lowered, &middle.id).at_depth_limit);
-        assert_eq!(
-            code(lowered.start_child(&middle.id, child(agent, "Deeper")).await),
-            OrchCode::DepthLimit
-        );
-        assert!(lowered.update(&middle.id, on).is_err());
-        lowered.shutdown().await;
-        let _ = std::fs::remove_dir_all(&s.root);
-    }
-}
-
-#[tokio::test]
-async fn a_person_message_to_the_root_resets_the_start_counter_and_one_to_a_child_does_not() {
-    let limits = Limits {
-        max_starts: Some(1),
-        ..bounded()
-    };
-    let s = setup("starts", limits);
-    let lead = root(&s, new_root(&s.project, "Plan the release")).await;
-    let first = finished_child(&s, &lead.id, child(SessionAgent::Claude, "Build it")).await;
-    assert_eq!(
-        code(
-            s.workbench
-                .start_child(&lead.id, child(SessionAgent::Claude, "Again"))
-                .await
-        ),
-        OrchCode::StartsLimit
-    );
-    // The person answers the child: no new budget for the crew.
-    s.workbench
-        .send(&first.id, "Use the old format")
-        .await
-        .unwrap_or_else(|e| panic!("{e}"));
-    let events = wait_for(&s.workbench, &first.id, |e| turn_ends(e).len() == 2).await;
-    assert_eq!(users(&events)[1], ("Use the old format".to_string(), None));
-    assert_eq!(
-        code(
-            s.workbench
-                .start_child(&lead.id, child(SessionAgent::Claude, "Again"))
-                .await
-        ),
-        OrchCode::StartsLimit
-    );
-    s.workbench
-        .send(&lead.id, "Go on")
-        .await
-        .unwrap_or_else(|e| panic!("{e}"));
-    // The lead may also run turns of its own on its child's results: wait for the person's.
-    answered(&s.workbench, &lead.id, "Go on").await;
-    finished_child(&s, &lead.id, child(SessionAgent::Claude, "Again")).await;
-    s.workbench.shutdown().await;
-    let _ = std::fs::remove_dir_all(&s.root);
-}
-
-#[tokio::test]
 async fn a_key_makes_a_retry_return_the_same_child() {
-    let limits = Limits {
-        max_starts: Some(2),
-        ..bounded()
-    };
+    let limits = bounded();
     let s = setup("key", limits);
     let lead = root(&s, new_root(&s.project, "Plan the release")).await;
     let keyed = || StartChild {
@@ -600,7 +376,7 @@ async fn a_key_makes_a_retry_return_the_same_child() {
     );
     assert_eq!(first.id, again.id);
     wait_for(&s.workbench, &first.id, |e| turn_ends(e).len() == 1).await;
-    // Later too, and the retry counted no start.
+    // Later too.
     let later = s
         .workbench
         .start_child(&lead.id, keyed())
@@ -616,16 +392,6 @@ async fn a_key_makes_a_retry_return_the_same_child() {
         .collect();
     assert_eq!(children.len(), 1);
     assert_eq!(launches_of(&s, &first.id).len(), 1);
-    // The retries counted one start of two: another key starts, a third finds the limit.
-    let other = |key: &str| StartChild {
-        key: Some(key.into()),
-        ..child(SessionAgent::Claude, "Build more")
-    };
-    finished_child(&s, &lead.id, other("builder-b")).await;
-    assert_eq!(
-        code(s.workbench.start_child(&lead.id, other("builder-c")).await),
-        OrchCode::StartsLimit
-    );
     s.workbench.shutdown().await;
     let _ = std::fs::remove_dir_all(&s.root);
 }
@@ -804,10 +570,7 @@ async fn e6_mode_clamp_on_resume() {
 #[tokio::test]
 async fn u4_mode_clamp_reaches_grandchildren() {
     for agent in [SessionAgent::Claude, SessionAgent::Codex] {
-        let limits = Limits {
-            max_depth: Some(2),
-            ..bounded()
-        };
+        let limits = bounded();
         let s = setup(&format!("u4-{agent:?}"), limits);
         let lead = root(
             &s,
@@ -959,10 +722,7 @@ async fn raising_a_childs_effort_above_its_parent_is_refused() {
 /// once.
 #[tokio::test]
 async fn lowering_a_parents_effort_lowers_its_descendants() {
-    let limits = Limits {
-        max_depth: Some(2),
-        ..bounded()
-    };
+    let limits = bounded();
     let s = setup("lower-effort", limits);
     let lead = root(
         &s,

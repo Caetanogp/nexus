@@ -29,7 +29,6 @@ pub const UNPRICED: &str = "unpriced-model";
 
 /// A priced call's cost, per output token, and the catalog's highest price, per output token.
 pub const PRICE: f64 = 0.0001;
-pub const TOP_PRICE: f64 = 0.001;
 
 #[derive(Default)]
 pub struct TestHost {
@@ -46,8 +45,6 @@ pub struct TestHost {
     /// The host has no catalog: no model has a price, and there is no highest one.
     pub no_prices: AtomicBool,
     pub call_price: Mutex<Option<f64>>,
-    /// The catalog loads when the workbench asks for it (`ensure_prices`), as the app's does at sign-in.
-    pub prices_on_ensure: AtomicBool,
     /// The summaries the workbench sent (`wb:thread`), in order.
     pub summaries: Mutex<Vec<ThreadSummary>>,
     pub turn_end_events: Mutex<Vec<StoredEvent>>,
@@ -211,16 +208,7 @@ impl Host for TestHost {
         })
     }
 
-    fn top_price(&self, usage: &Usage) -> Option<f64> {
-        (!self.no_prices.load(Ordering::SeqCst)).then_some(usage.output_tokens as f64 * TOP_PRICE)
-    }
 
-    fn ensure_prices(&self) -> BoxFuture<'static, ()> {
-        if self.prices_on_ensure.load(Ordering::SeqCst) {
-            self.no_prices.store(false, Ordering::SeqCst);
-        }
-        Box::pin(async {})
-    }
 
     fn antigravity_sandbox(&self) -> bool {
         self.antigravity_sandbox.load(Ordering::SeqCst)
@@ -265,19 +253,9 @@ pub fn git(dir: &Path, args: &[&str]) {
     assert!(ok, "git {args:?}");
 }
 
-/// A number on each limit, so a test of one limit runs with all of them on, as a person who turns limits on and sets
-/// each might. No spend cap. [`Limits::default`] sets no limit at all.
+/// The limits Nexus runs with: the loop guard only (#1516).
 pub fn bounded() -> Limits {
-    Limits {
-        max_depth: Some(1),
-        max_live_children: Some(4),
-        max_live_linked: Some(8),
-        max_child_worktrees: Some(16),
-        max_starts: Some(8),
-        max_auto_turns: Some(12),
-        max_idle_waits: Some(30),
-        crew_spend_usd: None,
-    }
+    Limits::loop_guard()
 }
 
 /// A workbench over a git repository with one commit on `main`, making worktrees, with these limits.

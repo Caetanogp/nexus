@@ -447,9 +447,6 @@ impl Host for TestHost {
     fn price(&self, _: &str, _: &crate::event::Usage) -> Option<f64> {
         None
     }
-    fn top_price(&self, _: &crate::event::Usage) -> Option<f64> {
-        Some(0.001)
-    }
     fn emit(&self, _: Emit) {}
 }
 struct Fixture {
@@ -722,8 +719,6 @@ pub(super) fn record(id: &str, scope: &str) -> ThreadRecord {
             action_requests: vec![],
             halt: None,
             crew_paused: false,
-            crew_tripped: false,
-            crew_spend_trip: None,
             in_background: false,
             background: vec![],
             background_total: 0,

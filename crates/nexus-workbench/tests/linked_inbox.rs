@@ -60,9 +60,6 @@ fn queue(events: &[StoredEvent]) -> Queue {
     Queue::of(&rows)
 }
 
-fn turns_left(s: &Setup, id: &str) -> Option<u32> {
-    s.workbench.list_children(id).expect("list").limits.turns_left
-}
 
 /// Invariant 1: No chip: whatever the person queues, edits, moves or cancels around another session's messages, no agent
 /// message is ever a queued row, and none gets a delivery note.
@@ -348,23 +345,19 @@ async fn a_halted_session_takes_its_inbox_only_after_the_person_resumes_it() {
     let _ = std::fs::remove_dir_all(s.root);
 }
 
-/// Invariant 9: Archiving the recipient, or passing the time to live, expires a waiting message: its sender gets one notice,
-/// and the automatic turn comes back.
+/// Invariant 9: Archiving the recipient, or passing the time to live, expires a waiting message: its sender gets one
+/// notice.
 #[tokio::test]
-async fn an_expired_message_bounces_and_gives_back_its_turn() {
+async fn an_expired_message_bounces() {
     let s = setup(
         "inbox-bounce",
-        Limits {
-            max_auto_turns: Some(6),
-            ..bounded()
-        },
+        bounded(),
     );
     let a = root(&s, new_root(&s.project, "Lead")).await;
     let b = root(&s, new_root(&s.project, "Worker")).await;
     let c = root(&s, new_root(&s.project, "Reviewer")).await;
     busy(&s, &b.id).await;
     busy(&s, &c.id).await;
-    let before = turns_left(&s, &a.id);
     let archived = s
         .workbench
         .message_session(&a.id, &b.id, "Check this.")
@@ -379,7 +372,6 @@ async fn an_expired_message_bounces_and_gives_back_its_turn() {
         .expect("sent")
         .message_id
         .expect("id");
-    assert_eq!(turns_left(&s, &a.id), before.map(|n| n - 2));
 
     // The recipient is archived.
     s.workbench.interrupt(&b.id).expect("stop");
@@ -414,7 +406,7 @@ async fn an_expired_message_bounces_and_gives_back_its_turn() {
     assert_eq!(states(&events, timed), [(InboxStatus::Expired, Some("ttl".into()))]);
     assert!(carriers(&events, timed).is_empty());
 
-    // One notice each, in the sender's own inbox, and both turns back.
+    // One notice each, in the sender's own inbox.
     let notices = wait_for(&s.workbench, &a.id, |events| {
         events
             .iter()
@@ -451,13 +443,11 @@ async fn an_expired_message_bounces_and_gives_back_its_turn() {
             .iter()
             .any(|text| text.starts_with(&format!("Your message i_{timed} ")) && text.ends_with("within 24 hours."))
     );
-    assert_eq!(turns_left(&s, &a.id), before);
     s.workbench.shutdown().await;
     let _ = std::fs::remove_dir_all(s.root);
 }
 
-/// Invariant 11: Backpressure: the 21st waiting message from one session to another is refused with `inbox_full`, and spends
-/// no turn.
+/// Invariant 11: Backpressure: the 21st waiting message from one session to another is refused with `inbox_full`.
 #[tokio::test]
 async fn the_twenty_first_waiting_message_is_refused() {
     let s = setup("inbox-full", Limits::default());

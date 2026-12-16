@@ -104,7 +104,6 @@ async fn check_inbox_fallback(agent: SessionAgent, setting: &str, response: &str
         .expect("send message");
     let id = sent.message_id.expect("inbox id");
     assert_eq!(sent.status, MessageStatus::Queued);
-    assert_eq!(turns_left(&s, &lead.id), Some(11));
     assert_eq!(
         wb.message_status(&lead.id, &child.id, id).expect("status"),
         nexus_workbench::MessageProgress::Queued

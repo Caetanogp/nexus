@@ -9,10 +9,7 @@ use support::*;
 fn setup_interrupt(name: &str) -> Setup {
     let s = setup(
         name,
-        Limits {
-            max_auto_turns: Some(6),
-            ..bounded()
-        },
+        bounded(),
     );
     record_launches(&s);
     s
@@ -110,14 +107,6 @@ async fn interrupt_child(name: &str, agent: SessionAgent, prompt: &str, tool: &s
     assert!(delivery.seq > first_end.seq);
     assert_eq!(users(&events).len(), 2, "there is no mid-turn steer");
     assert_eq!(launches_of(&s, &worker.id).len(), 1, "the child kept its process");
-    assert_eq!(
-        s.workbench
-            .list_children(&parent.id)
-            .expect("children")
-            .limits
-            .turns_left,
-        Some(5)
-    );
     if let Some(ask) = ask {
         assert!(events.iter().any(|row| matches!(
             &row.event,

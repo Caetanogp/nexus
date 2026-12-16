@@ -8,10 +8,7 @@ use support::*;
 async fn peers_exchange_messages_and_spend_both_automatic_turn_budgets() {
     let s = setup(
         "peer-messages",
-        Limits {
-            max_auto_turns: Some(2),
-            ..bounded()
-        },
+        bounded(),
     );
     let a = root(&s, new_root(&s.project, "Lead")).await;
     let b = root(

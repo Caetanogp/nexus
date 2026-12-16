@@ -125,9 +125,6 @@ impl Host for LoadHost {
     fn price(&self, _: &str, _: &crate::event::Usage) -> Option<f64> {
         None
     }
-    fn top_price(&self, _: &crate::event::Usage) -> Option<f64> {
-        None
-    }
     fn emit(&self, _: Emit) {}
 }
 

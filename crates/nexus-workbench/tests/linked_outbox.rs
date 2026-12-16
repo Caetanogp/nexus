@@ -9,10 +9,7 @@ use support::*;
 async fn a_sender_edits_cancels_and_tracks_its_queued_messages() {
     let s = setup(
         "peer-outbox",
-        Limits {
-            max_auto_turns: Some(5),
-            ..bounded()
-        },
+        bounded(),
     );
     s.host
         .extra

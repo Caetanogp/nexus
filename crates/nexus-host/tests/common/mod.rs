@@ -82,9 +82,6 @@ impl Host for TestHost {
     }
 
     /// A catalog with nothing to pay: a linked session's spend can be counted, and never trips its cap.
-    fn top_price(&self, _usage: &Usage) -> Option<f64> {
-        Some(0.0)
-    }
 
     fn emit(&self, emit: Emit) {
         self.hub.publish(&emit);

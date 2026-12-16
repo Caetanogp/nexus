@@ -48,7 +48,7 @@ pub enum MessageEdit {
 
 impl Workbench {
     /// Rewrites, or takes back, message `message_id` that `caller_id` sent session `target_id`, while it still waits
-    /// in that session's inbox. A cancelled message gives back the automatic turn it counted.
+    /// in that session's inbox.
     ///
     /// Refused: the caller's own checks (`org_mismatch`, `off`); not a message this session sent (`not_your_session`);
     /// one the agent already has, or bad text (`bad_input`).

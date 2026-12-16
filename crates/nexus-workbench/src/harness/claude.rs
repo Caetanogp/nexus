@@ -203,7 +203,6 @@ impl Harness for Claude {
     fn linked_policy(&self) -> LinkedPolicy {
         LinkedPolicy {
             owes_turn_after_task: true,
-            children_ready_to_count: false,
         }
     }
 

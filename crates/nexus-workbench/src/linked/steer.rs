@@ -261,8 +261,6 @@ impl Workbench {
     pub(super) async fn finish_parent_steer(
         &self,
         child_id: &str,
-        root: String,
-        pauses: bool,
         id: InboxId,
         started: crate::Result<Option<oneshot::Receiver<bool>>>,
     ) -> Result<SentMessage, OrchError> {
@@ -275,14 +273,10 @@ impl Workbench {
                     if let Ok(Some(row)) = this.reader().inbox_row(id.0) {
                         this.inbox_withdraw(&row);
                     }
-                    this.give_back_turn(&root);
                     return refuse(OrchCode::Halted, error);
                 }
                 Ok(None) | Err(_) => false,
             };
-            if pauses {
-                this.show_result_resume_pause(&root);
-            }
             if taken {
                 return Ok(SentMessage {
                     message_id: Some(id.0),

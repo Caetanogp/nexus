@@ -16,8 +16,6 @@ mod tests;
 pub struct Facts {
     pub status: Option<ThreadStatus>,
     pub crew_paused: bool,
-    pub crew_tripped: bool,
-    pub crew_spend_trip: Option<crate::event::SpendTrip>,
     /// `person`, `parent` or `fault`; None: no halt.
     pub halt: Option<String>,
     pub pending_results: u32,
@@ -29,8 +27,6 @@ impl Facts {
         Facts {
             status: Some(thread.status),
             crew_paused: thread.crew_paused,
-            crew_tripped: thread.crew_tripped,
-            crew_spend_trip: thread.crew_spend_trip,
             halt: thread.halt.clone(),
             pending_results: thread.pending_results,
             in_background: thread.in_background,
@@ -187,8 +183,7 @@ pub struct Chip {
     pub text: String,
 }
 
-/// The chips under the composer, most pressing first. The tree is paused (the spend cap or another limit): below the
-/// root it names the root, since only a message there ends the pause. It was stopped, by the person or with a session
+/// The chips under the composer, most pressing first. The loop guard paused the tree: below the root it names the root, since only a message there ends the pause. It was stopped, by the person or with a session
 /// above it: only in a crew, since Continue already says it of a session on its own. Results wait for the person's
 /// next message: only while it runs nothing, since a running session reads them itself.
 pub fn crew_chips(facts: &Facts, place: &Place) -> Vec<Chip> {
@@ -202,17 +197,10 @@ pub fn crew_chips(facts: &Facts, place: &Place) -> Vec<Chip> {
                 None => "write to the session you started to continue".to_owned(),
             }
         };
-        let why = if let Some(trip) = facts.crew_spend_trip {
-            format!("Spend cap of ${} reached (${:.2} spent)", trip.cap_usd, trip.spent_usd)
-        } else if facts.crew_tripped {
-            "Spend cap reached".into()
-        } else {
-            // The loop guard ([`crate::Limits::loop_guard`]) is the one limit that pauses a tree.
-            "Paused: no new results for a while".into()
-        };
+        // The loop guard ([`crate::Limits::loop_guard`]) is the one limit that pauses a tree.
         chips.push(Chip {
             kind: ChipKind::Paused,
-            text: format!("{why} · {at}"),
+            text: format!("Paused: no new results for a while · {at}"),
         });
     }
     let halt = if place.linked { facts.halt.as_deref() } else { None };

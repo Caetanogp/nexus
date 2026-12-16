@@ -29,8 +29,6 @@ pub enum Take {
 #[derive(Debug)]
 struct Entry {
     status: TaskStatus,
-    /// Its protocol has named the target that Stop needs.
-    stop_ready: bool,
     /// Every run of it seen in this process; the last is the current one.
     runs: Vec<String>,
     /// A row of it is in the log. A command in the foreground has none until it moves to the background, and none
@@ -216,7 +214,6 @@ impl TaskBook {
         let place = detail.as_deref();
         let entry = Entry {
             status: TaskStatus::Running,
-            stop_ready: false,
             runs: run.into_iter().collect(),
             logged: !command,
             unlogged: None,
@@ -549,32 +546,6 @@ impl TaskBook {
         })
     }
 
-    /// The sub-agents with a row in the log that still run: what the spend cap's trip stops.
-    /// Codex needs a named turn before it can stop one.
-    pub fn running_agents(&self, require_ready: bool) -> Vec<String> {
-        self.tasks
-            .iter()
-            .filter(|(_, entry)| {
-                entry.status == TaskStatus::Running
-                    && entry.logged
-                    && entry.kind == "agent"
-                    && (!require_ready || entry.stop_ready)
-            })
-            .map(|(task, _)| task.clone())
-            .collect()
-    }
-
-    /// Marks a running task as stoppable once the protocol names its turn.
-    pub fn task_ready(&mut self, task: &str) {
-        if let Some(entry) = self
-            .tasks
-            .get_mut(task)
-            .filter(|entry| entry.status == TaskStatus::Running)
-        {
-            entry.stop_ready = true;
-        }
-    }
-
     /// Held progress now due (`Some(now)`), or all of it (`None`, before the turn ends).
     pub fn due(&mut self, now: Option<Instant>) -> Vec<WbEvent> {
         let at = now.unwrap_or_else(Instant::now);
@@ -617,23 +588,6 @@ mod tests {
             }
             .some(),
         }
-    }
-
-    #[test]
-    fn a_stop_that_needs_a_turn_waits_until_the_task_names_one() {
-        let mut book = TaskBook::default();
-        let mut spawned = start("child", "call", "local_agent", "turn", true);
-        if let WbEvent::Task {
-            detail: Some(detail), ..
-        } = &mut spawned
-        {
-            detail.run_id = None;
-        }
-        assert!(matches!(book.take(spawned, Instant::now()), Take::Write(_)));
-        assert_eq!(book.running_agents(false), ["child"]);
-        assert!(book.running_agents(true).is_empty());
-        book.task_ready("child");
-        assert_eq!(book.running_agents(true), ["child"]);
     }
 
     #[test]

@@ -415,8 +415,6 @@ pub enum Out {
     /// Work the agent left running past its turn (a background shell or sub-agent) started, ended, or is now exactly
     /// this list. While any runs, the agent is not idle.
     Background(Background),
-    /// A running sub-agent now has a protocol target for Stop. The core uses this to stop background work.
-    TaskReady(String),
     /// The conversation cannot go on in this process: close the agent's input, so it ends.
     Close,
     /// Where the agent's own conversation now stands, for a revert to go back to: Claude Code's latest message in the

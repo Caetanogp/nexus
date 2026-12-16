@@ -63,10 +63,7 @@ async fn pending(s: &Setup, id: &str) -> StartChoice {
 async fn a_remembered_answer_does_not_skip_the_card_of_a_review_start() {
     let s = setup_reviews(
         "review-card",
-        Limits {
-            max_depth: Some(2),
-            ..Limits::default()
-        },
+        Limits::default(),
         false,
     );
     {

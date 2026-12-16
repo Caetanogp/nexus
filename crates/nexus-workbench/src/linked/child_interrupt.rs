@@ -88,7 +88,7 @@ pub(crate) fn interrupt_released(workbench: &Workbench, thread_id: &str, live: &
             };
             match deferred.source {
                 InterruptSource::Child => request_active_interrupt(workbench, thread_id, state, id),
-                InterruptSource::Person | InterruptSource::Halt | InterruptSource::Spend(_) => {
+                InterruptSource::Person | InterruptSource::Halt => {
                     if state.done || state.stop.is_some() {
                         return false;
                     }

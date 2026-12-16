@@ -113,10 +113,7 @@ async fn a_worker_that_hands_off_keeps_reporting_to_its_lead_and_a_lead_passes_o
     // One level above the default depth lets the worker call handoff_session.
     let s = setup(
         "handoff-place",
-        Limits {
-            max_depth: Some(2),
-            ..bounded()
-        },
+        bounded(),
     );
     let lead = root(&s, new_root(&s.project, "Lead the release")).await;
     let worker = finished_child(&s, &lead.id, child(SessionAgent::Claude, "Build it")).await;
@@ -147,52 +144,6 @@ async fn a_worker_that_hands_off_keeps_reporting_to_its_lead_and_a_lead_passes_o
         thread(&s.workbench, &next.id).parent_thread_id.as_deref(),
         Some(new_lead.id.as_str())
     );
-    s.workbench.shutdown().await;
-    let _ = std::fs::remove_dir_all(&s.root);
-}
-
-#[tokio::test]
-async fn a_chain_of_handoffs_stops_at_the_start_limit_until_the_person_writes() {
-    let s = setup(
-        "handoff-chain",
-        Limits {
-            max_starts: Some(2),
-            ..bounded()
-        },
-    );
-    let mut current = root(&s, new_root(&s.project, "Ping")).await;
-    for agent in [SessionAgent::Codex, SessionAgent::Claude] {
-        let next = s
-            .workbench
-            .hand_off(&current.id, hand_off(agent, "Hand it on."))
-            .await
-            .unwrap_or_else(|e| panic!("{e}"));
-        wait_for(&s.workbench, &next.id, |e| turn_ends(e).len() == 1).await;
-        current = thread(&s.workbench, &next.id);
-    }
-    // The tree's counters moved with each handoff: the third one is past the limit.
-    assert_eq!(
-        code(
-            s.workbench
-                .hand_off(&current.id, hand_off(SessionAgent::Codex, "Again."))
-                .await
-        ),
-        OrchCode::StartsLimit
-    );
-    assert!(
-        !thread(&s.workbench, &current.id).archived,
-        "a refused handoff archives nothing"
-    );
-    // A person message to the root resets the counters.
-    s.workbench
-        .send(&current.id, "Keep going")
-        .await
-        .unwrap_or_else(|e| panic!("{e}"));
-    answered(&s.workbench, &current.id, "Keep going").await;
-    s.workbench
-        .hand_off(&current.id, hand_off(SessionAgent::Codex, "Again."))
-        .await
-        .unwrap_or_else(|e| panic!("{e}"));
     s.workbench.shutdown().await;
     let _ = std::fs::remove_dir_all(&s.root);
 }

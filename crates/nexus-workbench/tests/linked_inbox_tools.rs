@@ -66,27 +66,19 @@ fn states(events: &[StoredEvent], id: i64) -> Vec<(InboxStatus, Option<String>)>
         .collect()
 }
 
-fn turns_left(s: &Setup, id: &str) -> Option<u32> {
-    s.workbench.list_children(id).expect("list").limits.turns_left
-}
-
 fn limited() -> Limits {
-    Limits {
-        max_auto_turns: Some(10),
-        ..Limits::default()
-    }
+    Limits::default()
 }
 
-/// Invariant 5: Two sends with one key give one message, one delivery and one counted turn. The retry answers with
-/// the first message's id and state.
+/// Invariant 5: Two sends with one key give one message and one delivery. The retry answers with the first message's
+/// id and state.
 #[tokio::test]
-async fn a_retry_with_the_same_key_sends_once_and_counts_one_turn() {
+async fn a_retry_with_the_same_key_sends_once() {
     let s = setup("inbox-key", limited());
     slow(&s, "1200");
     let a = root(&s, new_root(&s.project, "Lead")).await;
     let b = root(&s, new_root(&s.project, "Worker")).await;
     busy(&s, &b.id).await;
-    let before = turns_left(&s, &a.id);
     let first = s
         .workbench
         .send_to_session(&a.id, &b.id, "Check the build.", Some("build-1"))
@@ -101,7 +93,6 @@ async fn a_retry_with_the_same_key_sends_once_and_counts_one_turn() {
     assert_eq!(retry.message_id, first.message_id);
     assert_eq!(retry.repeat, Some(InboxStatus::Pending));
     assert_eq!(retry.inbox_state(), InboxStatus::Pending);
-    assert_eq!(turns_left(&s, &a.id), before.map(|left| left - 1), "one counted turn");
     // Another key is another message.
     let other = s
         .workbench
@@ -125,8 +116,56 @@ async fn a_retry_with_the_same_key_sends_once_and_counts_one_turn() {
     let _ = std::fs::remove_dir_all(s.root);
 }
 
+/// A tree the loop guard paused starts no automatic turn (#1516): a message for one of its sessions stays in the
+/// inbox when that session goes idle, so no cut-off turn shows. It goes out once the person writes to the root.
+#[tokio::test]
+async fn a_paused_tree_holds_its_inbox_until_the_person_writes() {
+    let s = setup("inbox-paused", Limits { max_idle_waits: Some(1) });
+    slow(&s, "4000");
+    let lead = root(&s, new_root(&s.project, "Lead")).await;
+    let worker = finished_child(&s, &lead.id, child(SessionAgent::Claude, "Build it")).await;
+    let peer = root(&s, new_root(&s.project, "Peer")).await;
+    busy(&s, &worker.id).await;
+    let id = s
+        .workbench
+        .message_session(&peer.id, &worker.id, "Check the docs.")
+        .await
+        .expect("sent")
+        .message_id
+        .expect("an inbox id");
+    s.workbench.send(&lead.id, "relay Plan").await.expect("the lead waits");
+    let empty = s
+        .workbench
+        .wait_children(
+            &lead.id,
+            nexus_workbench::Wait {
+                timeout: std::time::Duration::from_secs(1),
+                ..Default::default()
+            },
+        )
+        .await
+        .expect("an empty wait");
+    assert!(empty.results.is_empty(), "{empty:?}");
+    assert!(thread(&s.workbench, &lead.id).crew_paused);
+    end_relay(&s, &lead.id).await;
+    // The worker's slow turn ends: it is idle, and the message still waits.
+    wait_for(&s.workbench, &worker.id, |events| turn_ends(events).len() == 2).await;
+    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    let events = s.workbench.events(&worker.id, 0).expect("events");
+    assert!(carriers(&events, id).is_empty(), "no automatic turn in a paused tree");
+    assert_eq!(
+        s.workbench.message_status(&peer.id, &worker.id, id).expect("status"),
+        MessageProgress::Queued
+    );
+    s.workbench.send(&lead.id, "Go on").await.expect("the person writes");
+    let events = wait_for(&s.workbench, &worker.id, |events| carriers(events, id).len() == 1).await;
+    assert_eq!(turn_ends(&events).len(), 3);
+    s.workbench.shutdown().await;
+    let _ = std::fs::remove_dir_all(s.root);
+}
+
 /// Invariant 10: `inbox_read` mid-turn gives the waiting messages once, framed. A second read gives nothing, and the
-/// turn's end does not deliver them again. They started no turn, so their turns come back.
+/// turn's end does not deliver them again.
 #[tokio::test]
 async fn inbox_read_takes_the_waiting_messages_once_mid_turn() {
     let s = setup("inbox-pull", limited());
@@ -134,7 +173,6 @@ async fn inbox_read_takes_the_waiting_messages_once_mid_turn() {
     let a = root(&s, new_root(&s.project, "Lead")).await;
     let b = root(&s, new_root(&s.project, "Worker")).await;
     busy(&s, &b.id).await;
-    let before = turns_left(&s, &a.id);
     let mut ids = Vec::new();
     for text in ["Read the notes.", "Then the <log>."] {
         let sent = s.workbench.message_session(&a.id, &b.id, text).await.expect("sent");
@@ -148,7 +186,6 @@ async fn inbox_read_takes_the_waiting_messages_once_mid_turn() {
     assert!(text.contains(&format!("from=\"{}\"", a.id)));
     let again = s.workbench.read_inbox(&b.id, None).expect("read again");
     assert!(again.message_ids.is_empty() && again.text.is_none());
-    assert_eq!(turns_left(&s, &a.id), before, "a pulled message starts no turn");
     // The slow turn ends, and no second turn carries them.
     wait_for(&s.workbench, &b.id, |events| turn_ends(events).len() == 2).await;
     tokio::time::sleep(std::time::Duration::from_millis(500)).await;
@@ -304,14 +341,13 @@ async fn a_command_sends_as_its_session_only_with_its_run_token() {
 }
 
 /// A side chat is a fork with its own log, not a session: it is never an inbox's target. `inbox_send` and its alias
-/// `message_session` refuse it in words, count no turn, and log nothing in it.
+/// `message_session` refuse it in words and log nothing in it.
 #[tokio::test]
 async fn a_side_chat_is_never_an_inbox_target() {
     let s = setup("inbox-side-chat", limited());
     let a = root(&s, new_root(&s.project, "Lead")).await;
     let b = root(&s, new_root(&s.project, "Worker")).await;
     let side = s.workbench.side_chat(&b.id).await.expect("a side chat on b");
-    let before = turns_left(&s, &a.id);
     let keyed = s
         .workbench
         .send_to_session(&a.id, &side.id, "Hi", Some("k-1"))
@@ -326,7 +362,6 @@ async fn a_side_chat_is_never_an_inbox_target() {
         assert_eq!(refused.code, OrchCode::BadInput);
         assert!(refused.message.contains("side chat"), "{}", refused.message);
     }
-    assert_eq!(turns_left(&s, &a.id), before, "a refused send counts no turn");
     let events = s.workbench.events(&side.id, 0).expect("events");
     assert!(
         !events.iter().any(|e| matches!(e.event, WbEvent::InboxSent { .. })),

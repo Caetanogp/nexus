@@ -244,11 +244,7 @@ async fn a_child_cannot_arm_an_interrupt_after_the_person() {
 
 #[tokio::test]
 async fn deferred_stops_refuse_linked_steers_until_the_prompt_is_sent() {
-    for source in [
-        InterruptSource::Person,
-        InterruptSource::Halt,
-        InterruptSource::Spend("turn_before".into()),
-    ] {
+    for source in [InterruptSource::Person, InterruptSource::Halt] {
         let (wb, live, mut input) = fixture(TurnPhase::Waiting);
         line_up_prompt(&live);
         wb.stop_turn("child", source).expect("stop turn");

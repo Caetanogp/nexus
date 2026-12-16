@@ -437,19 +437,8 @@ impl Workbench {
         if let Some(answer) = self.previous_start_choice(&record, &child, identity.as_deref(), &key)? {
             return Ok(answer);
         }
-        // A fresh app has no catalog until one is asked for: load it, as `start_child` does, so the first child is not
-        // refused for want of prices.
-        if self.missing_spend_prices() {
-            self.inner.host.ensure_prices().await;
-        }
-        let (mut preview, checkout) = self.admit_child(
-            &record,
-            child.clone(),
-            None,
-            None,
-            &self.config().orchestration,
-            ChildAdmission::Preview,
-        )?;
+        let (mut preview, checkout) =
+            self.admit_child(&record, child.clone(), None, None, ChildAdmission::Preview)?;
         let review = checkout.review_number();
         // The card's "New worktree in …": the repository chosen in a folder of repositories.
         let workspace = checkout.repository();

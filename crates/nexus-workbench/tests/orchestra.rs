@@ -632,10 +632,7 @@ async fn the_seventeenth_unauthenticated_connection_is_refused() {
 
 #[tokio::test]
 async fn app_tool_instructions_and_claude_allowlist_match_discovery() {
-    let limits = Limits {
-        max_depth: Some(1),
-        ..bounded()
-    };
+    let limits = bounded();
     let s = setup_with("tool-advertisement", limits, true, |config| Config {
         terminal: true,
         ..config
@@ -646,11 +643,6 @@ async fn app_tool_instructions_and_claude_allowlist_match_discovery() {
     assert_app_tools(&s, "orchestration on", true, false).await;
 
     std::fs::remove_file(record(&s)).expect("clear the lead's launch record");
-    let child = start(&s, &lead.id, SessionAgent::Claude, "Child", "Check the release").await;
-    assert!(thread(&s.workbench, &child.id).at_depth_limit);
-    assert_app_tools(&s, "at the depth limit", false, true).await;
-
-    std::fs::remove_file(record(&s)).expect("clear the child's launch record");
     let mut standalone = new_root(&s.project, "Check the release");
     standalone.orchestration = false;
     root(&s, standalone).await;
@@ -658,41 +650,6 @@ async fn app_tool_instructions_and_claude_allowlist_match_discovery() {
 
     s.workbench.shutdown().await;
     let _ = std::fs::remove_dir_all(s.root);
-}
-
-#[tokio::test]
-async fn a_codex_child_at_the_depth_limit_can_report_with_no_other_app_tools() {
-    let s = setup("report-only-codex", bounded());
-    record_launches(&s);
-    let lead = root(&s, new_root(&s.project, "Coordinate")).await;
-    std::fs::remove_file(record(&s)).expect("clear the lead's launch record");
-    let child = start(&s, &lead.id, SessionAgent::Codex, "Child", "Check the build").await;
-    assert!(thread(&s.workbench, &child.id).at_depth_limit);
-    let launch = launched(&s, |l| endpoint(l).is_some()).await;
-    let at = endpoint(&launch).expect("report-only server in Codex config");
-    let response = rpc(&post(&at, &json!({"jsonrpc":"2.0","id":1,"method":"tools/list"})).await);
-    let listed = response["result"]["tools"].as_array().expect("tools");
-    assert_eq!(listed.len(), 1);
-    assert_eq!(listed[0]["name"], "report_to_parent");
-    let response = rpc(&post(
-        &at,
-        &json!({
-            "jsonrpc": "2.0", "id": 2, "method": "tools/call",
-            "params": {"name": "report_to_parent", "arguments": {"text": "Found a blocker"}}
-        }),
-    )
-    .await);
-    assert_eq!(response["result"]["isError"], false, "{response}");
-    let response = rpc(&post(
-        &at,
-        &json!({
-            "jsonrpc": "2.0", "id": 3, "method": "tools/call",
-            "params": {"name": "list_sessions", "arguments": {}}
-        }),
-    )
-    .await);
-    assert_eq!(response["error"]["code"], -32602, "{response}");
-    cross::done(s).await;
 }
 
 /// A subsession in another project gets the subsession tools as any child does, while depth allows.
@@ -830,7 +787,7 @@ async fn speaks_mcp_over_json_rpc() {
     let text: Value =
         serde_json::from_str(listed["result"]["content"][0]["text"].as_str().unwrap_or_default()).unwrap_or_default();
     assert_eq!(text["sessions"], json!([]));
-    assert_eq!(text["limits"]["starts_left"], 8);
+    assert_eq!(text["limits"], json!({"live": 0}), "only what still means something");
     let projects = rpc(&post(at, &call(50, "list_projects", json!({"limit": 1}))).await);
     assert_eq!(projects["result"]["isError"], false);
     let text: Value = serde_json::from_str(projects["result"]["content"][0]["text"].as_str().expect("tool text"))
@@ -1440,26 +1397,6 @@ async fn a_lead_stops_its_running_child_through_the_server() {
     let args = json!({"session_id": c.id, "text": "Go on"});
     let (error, data) = tool_answer(&post(&lead.at, &tool_call("message_session", &args)).await);
     assert!(!error, "{data}");
-    done(lead).await;
-}
-
-/// A fresh app has no catalog until it asks for one: a start through the server loads it first, as `start_child` does,
-/// instead of refusing the first child with `unpriced_model`.
-#[tokio::test]
-async fn a_start_loads_the_price_catalog_before_it_admits_the_child() {
-    let lead = lead("choice-prices").await;
-    lead.s.workbench.set_orchestration_limits(nexus_workbench::Limits {
-        crew_spend_usd: Some(20.0),
-        ..Default::default()
-    });
-    lead.s.host.no_prices.store(true, std::sync::atomic::Ordering::SeqCst);
-    lead.s
-        .host
-        .prices_on_ensure
-        .store(true, std::sync::atomic::Ordering::SeqCst);
-    ask(&lead);
-    let _stream = open_start(&lead, "priced").await;
-    assert_eq!(pending_choice(&lead).await.title, "Sample child");
     done(lead).await;
 }
 

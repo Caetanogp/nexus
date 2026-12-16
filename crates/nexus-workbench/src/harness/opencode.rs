@@ -254,7 +254,6 @@ impl Harness for Opencode {
     fn linked_policy(&self) -> LinkedPolicy {
         LinkedPolicy {
             owes_turn_after_task: false,
-            children_ready_to_count: false,
         }
     }
 

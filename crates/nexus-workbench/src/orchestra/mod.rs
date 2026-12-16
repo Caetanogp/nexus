@@ -431,7 +431,7 @@ impl Workbench {
     }
 
     fn crew_enabled(&self, summary: &crate::event::ThreadSummary) -> bool {
-        summary.orchestration && summary.depth < self.config().orchestration.depth()
+        summary.orchestration && summary.depth < crate::linked::MAX_DEPTH
     }
 
     /// A preview may be written before the parent's next launch sets its grant.

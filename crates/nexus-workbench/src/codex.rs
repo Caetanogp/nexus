@@ -418,12 +418,7 @@ impl Driver {
                     }
                     child.turn = run.clone();
                 }
-                let ready = run.is_some();
-                let mut out = self.child_status(thread, TaskStatus::Running, None, run);
-                if ready {
-                    out.push(Out::TaskReady(thread.into()));
-                }
-                out
+                self.child_status(thread, TaskStatus::Running, None, run)
             }
             "turn/completed" => {
                 let turn = params.get("turn").unwrap_or(&Value::Null);
@@ -3936,8 +3931,7 @@ mod tests {
             &[json!({"method":"item/started","params":{"threadId":"thr_1","item":spawn}})],
         );
         let named = json!({"method":"turn/started","params":{"threadId":"thr_c","turn":{"id":"t_c1"}}});
-        let out = lines(&mut c, std::slice::from_ref(&named));
-        assert_eq!(out, [Out::TaskReady("thr_c".into())]);
+        assert!(lines(&mut c, std::slice::from_ref(&named)).is_empty());
         assert!(lines(&mut c, &[named]).is_empty());
         let stop = written(&c.say(Say::TaskStop {
             request: "stop".into(),

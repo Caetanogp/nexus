@@ -3,8 +3,8 @@
 //! A message waits in the `inbox` table (`store/inbox.rs`) as `pending` until its recipient is idle. Then the pump
 //! takes up to [`BATCH`] of them, frames them ([`frame`]), and sends them as one automatic turn. The person's queued
 //! messages go first: a run with any turn or queued message is not idle. The pump runs on a send, at a turn's end,
-//! when a paused queue empties, at startup, and when a halt clears. It never delivers to a halted, stopping, starting
-//! or archived session.
+//! when a paused queue empties, at startup, when a halt clears, and when the loop guard's pause ends. It never delivers
+//! to a halted, stopping, starting or archived session, or in a tree the loop guard paused.
 //!
 //! One rule keeps it exactly once: a message becomes `delivered` in the same transaction that logs the `User` row
 //! carrying it (`WbEvent::User::inbox_ids`). Every change is logged in the recipient's log as it is made
@@ -58,7 +58,8 @@ pub(crate) struct Accepted {
     pub interrupted: bool,
 }
 
-/// How the inbox holds a message it takes: whether it counted an automatic turn, and the sender's key, if any.
+/// How the inbox holds a message it takes: whether it is a session's message (stored as `counted`) rather than a
+/// notice, and the sender's key, if any.
 #[derive(Debug, Clone, Copy, Default)]
 pub(crate) struct Taken<'a> {
     pub counted: bool,
@@ -87,8 +88,7 @@ pub(crate) fn relation(sender: &ThreadRecord, target: &ThreadRecord) -> InboxRel
 }
 
 impl Workbench {
-    /// Puts `text` from `sender` in `target`'s inbox, then runs its pump. The caller holds `target`'s message gate
-    /// and has counted the automatic turn in `roots`: given back when the inbox refuses it.
+    /// Puts `text` from `sender` in `target`'s inbox, then runs its pump. The caller holds `target`'s message gate.
     ///
     /// Refused: the inbox holds [`MAX_PER_SENDER`] of the sender's messages, or [`MAX_PER_TARGET`] in all
     /// (`inbox_full`).
@@ -97,16 +97,12 @@ impl Workbench {
         sender: &ThreadRecord,
         target: &ThreadRecord,
         text: &str,
-        roots: &[String],
         key: Option<&str>,
     ) -> Result<Accepted, OrchError> {
         if target.summary.side_chat {
-            for root in roots {
-                self.give_back_turn(root);
-            }
             return refuse(OrchCode::BadInput, SIDE_CHAT_TARGET);
         }
-        let accepted = self.inbox_accept(
+        let id = self.inbox_accept(
             &sender.summary.id,
             &sender.summary.title,
             &target.summary.id,
@@ -117,16 +113,7 @@ impl Workbench {
                 key,
                 next_turn_only: false,
             },
-        );
-        let id = match accepted {
-            Ok(id) => id,
-            Err(error) => {
-                for root in roots {
-                    self.give_back_turn(root);
-                }
-                return Err(error);
-            }
-        };
+        )?;
         Ok(self.inbox_finish_send(sender, target, id, false).await)
     }
 
@@ -321,13 +308,7 @@ impl Workbench {
                 .send_logged(thread_id, &self.frame_of(&batch), vec![], Some(from), false, context)
                 .await
             {
-                Ok(_) => {
-                    // One turn carried the batch: the turns its other messages counted go back.
-                    for row in batch.iter().skip(1) {
-                        self.inbox_refund(row);
-                    }
-                    return Ok(ids);
-                }
+                Ok(_) => return Ok(ids),
                 Err(error) if error == STALE => continue,
                 Err(error) => {
                     self.undeliver(thread_id, &ids)?;
@@ -341,7 +322,8 @@ impl Workbench {
         Ok(Vec::new())
     }
 
-    /// Whether the session may take its inbox now: not halted, archived, stopping or starting, and idle.
+    /// Whether the session may take its inbox now: not halted, archived, stopping or starting, and idle. A tree the loop
+    /// guard paused starts no automatic turn: its messages wait for the person's next message to the root.
     fn inbox_open(&self, thread_id: &str) -> crate::Result<bool> {
         if self.shutting_down() {
             return Ok(false);
@@ -349,7 +331,7 @@ impl Workbench {
         let Some(record) = self.reader().thread(thread_id)? else {
             return Ok(false);
         };
-        if record.summary.archived || Halt::of(&record).is_some() {
+        if record.summary.archived || Halt::of(&record).is_some() || self.tree_paused(&self.root_of(&record)?) {
             return Ok(false);
         }
         Ok(match self.live(thread_id) {
@@ -447,35 +429,4 @@ impl Workbench {
         })
     }
 
-    /// The sessions whose trees message `row` counted its automatic turn in: its recipient's and its sender's.
-    fn inbox_roots(&self, row: &InboxRow) -> Vec<String> {
-        let mut roots: Vec<String> = Vec::new();
-        for id in [&row.thread_id, &row.sender_id] {
-            if let Ok(Some(record)) = self.reader().thread(id)
-                && let Ok(root) = self.root_of(&record)
-                && !roots.contains(&root)
-            {
-                roots.push(root);
-            }
-        }
-        roots
-    }
-
-    /// Gives back the automatic turn message `row` counted, once.
-    fn inbox_refund(&self, row: &InboxRow) {
-        if !row.counted {
-            return;
-        }
-        match self.store().inbox_uncount(row.id) {
-            Ok(true) => {}
-            Ok(false) => return,
-            Err(error) => {
-                eprintln!("nexus-workbench: inbox: {error}");
-                return;
-            }
-        }
-        for root in self.inbox_roots(row) {
-            self.give_back_turn(&root);
-        }
-    }
 }

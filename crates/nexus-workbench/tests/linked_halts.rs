@@ -245,10 +245,7 @@ async fn u14_delete_ends_a_starting_child() {
 /// them. Every descendant becomes a root at depth 0, with its halt cleared and its worktree kept.
 #[tokio::test]
 async fn delete_frees_the_children() {
-    let limits = Limits {
-        max_depth: Some(2),
-        ..bounded()
-    };
+    let limits = bounded();
     let s = setup("delete-frees", limits);
     let lead = root(&s, new_root(&s.project, "Plan the release")).await;
     let middle = finished_child(&s, &lead.id, child(SessionAgent::Claude, "Lead the builders")).await;
@@ -350,201 +347,6 @@ async fn u7_background_calls_follow_the_halt() {
     let _ = std::fs::remove_dir_all(&s.root);
 }
 
-/// The tree's spend reaches its cap while a child works and another's
-/// background sub-agent runs. The child's turn is interrupted and the sub-agent stopped, with no halt; the tree is
-/// paused, and the turn the other child's agent then starts on its own is interrupted at once. The lead's own turn,
-/// which the person started, runs on, and only the person's next message to it resets the spend.
-#[tokio::test]
-async fn limits_spend_interrupts() {
-    // A child's turn costs 0.005 at list price: the second crosses the cap.
-    let limits = Limits {
-        crew_spend_usd: Some(0.013),
-        ..bounded()
-    };
-    let s = setup("spend", limits);
-    own_turns_wait(&s);
-    let lead = root_at_work(&s, new_root(&s.project, "relay Plan the release")).await;
-    let a = start(&s, &lead.id, SessionAgent::Claude, "Surveyor", "bgagent Survey it").await;
-    wait_for(&s.workbench, &a.id, |e| turn_ends(e).len() == 1).await;
-    let left = s
-        .workbench
-        .list_children(&lead.id)
-        .unwrap_or_else(|e| panic!("{e}"))
-        .limits;
-    assert!(close(left.spend_left_usd.expect("cap enabled"), 0.003), "{left:?}");
-
-    let b = start(&s, &lead.id, SessionAgent::Claude, "Builder", "slow Build it").await;
-    wait_for(&s.workbench, &b.id, |e| turn_ends(e) == [TurnStatus::Interrupted]).await;
-    wait_for(&s.workbench, &a.id, |e| tasks_ended(e, TaskStatus::Stopped)).await;
-    for id in [&lead.id, &a.id, &b.id] {
-        assert_eq!(halt(&s, id), None, "a trip halts nothing");
-    }
-    assert!(turn_ends(&s.workbench.events(&lead.id, 0).unwrap_or_default()).is_empty());
-    let left = s
-        .workbench
-        .list_children(&lead.id)
-        .unwrap_or_else(|e| panic!("{e}"))
-        .limits;
-    assert!(close(left.spend_left_usd.expect("cap enabled"), 0.0), "{left:?}");
-    let refused = s
-        .workbench
-        .start_child(&lead.id, child(SessionAgent::Claude, "Build more"))
-        .await;
-    assert_eq!(code(refused), OrchCode::Paused);
-    let refused = s.workbench.message_child(&lead.id, &b.id, "Go on").await;
-    assert_eq!(refused.err().map(|e| e.code), Some(OrchCode::Paused));
-    let got = s
-        .workbench
-        .wait_children(
-            &lead.id,
-            Wait {
-                session_ids: Some(vec![b.id.clone()]),
-                timeout: Duration::from_secs(20),
-                mode: WaitMode::All,
-            },
-        )
-        .await
-        .unwrap_or_else(|e| panic!("{e}"));
-    assert!(got.results.is_empty(), "results wait: {got:?}");
-    assert_eq!(got.blocked.len(), 1);
-    assert_eq!(got.blocked[0].reason, BlockReason::Paused);
-
-    // The sub-agent's end: the turn Claude Code starts to answer it is interrupted at once in the tripped tree.
-    trigger(&s, "bgagent-turn");
-    wait_for(&s.workbench, &a.id, |e| {
-        turn_ends(e) == [TurnStatus::Completed, TurnStatus::Interrupted]
-    })
-    .await;
-    assert!(turn_ends(&s.workbench.events(&lead.id, 0).unwrap_or_default()).is_empty());
-    end_relay(&s, &lead.id).await;
-
-    s.workbench
-        .send(&lead.id, "Go on")
-        .await
-        .unwrap_or_else(|e| panic!("{e}"));
-    wait_for(&s.workbench, &lead.id, |e| turn_ends(e).len() == 2).await;
-    let left = s
-        .workbench
-        .list_children(&lead.id)
-        .unwrap_or_else(|e| panic!("{e}"))
-        .limits;
-    assert!(close(left.spend_left_usd.expect("cap enabled"), 0.008), "{left:?}");
-    s.workbench.shutdown().await;
-    let _ = std::fs::remove_dir_all(&s.root);
-}
-
-/// A child whose worktree is ready after its tree tripped ends as stopped,
-/// with no agent, instead of starting in the paused tree.
-#[tokio::test]
-async fn u5_paused_tree_starts_no_child() {
-    let limits = Limits {
-        crew_spend_usd: Some(0.009),
-        ..bounded()
-    };
-    let s = setup("u5", limits);
-    let lead = root_at_work(&s, new_root(&s.project, "relay Plan the release")).await;
-    hold_setups(&s);
-    let waiting = start(&s, &lead.id, SessionAgent::Claude, "Waiter", "Build it").await;
-    wait_for(&s.workbench, &waiting.id, in_setup).await;
-    s.workbench
-        .set_project_setup(&s.project, None)
-        .unwrap_or_else(|e| panic!("{e}"));
-    let spender = start(&s, &lead.id, SessionAgent::Claude, "Builder", "Build it").await;
-    wait_for(&s.workbench, &spender.id, |e| turn_ends(e).len() == 1).await;
-    until("the tree trips", || {
-        s.workbench
-            .list_children(&lead.id)
-            .is_ok_and(|children| close(children.limits.spend_left_usd.expect("cap enabled"), 0.0))
-    })
-    .await;
-    trigger(&s, "setup-go");
-    wait_for(&s.workbench, &waiting.id, |e| turn_ends(e) == [TurnStatus::Interrupted]).await;
-    assert_eq!(thread(&s.workbench, &waiting.id).status, ThreadStatus::Interrupted);
-    assert!(launches_of(&s, &waiting.id).is_empty(), "it never ran");
-    assert_eq!(halt(&s, &waiting.id), None, "a pause halts nothing");
-    end_relay(&s, &lead.id).await;
-    s.workbench.shutdown().await;
-    let _ = std::fs::remove_dir_all(&s.root);
-}
-
-/// A call the host has no list price for counts at the catalog's highest toward the cap, so one such call trips a tree
-/// that priced calls leave room in. The session's own cost shows it unpriced.
-#[tokio::test]
-async fn an_unpriced_call_counts_at_the_top_price() {
-    let limits = Limits {
-        crew_spend_usd: Some(0.02),
-        ..bounded()
-    };
-    let s = setup("top-price", limits);
-    let lead = root_at_work(&s, new_root(&s.project, "relay Plan the release")).await;
-    let priced = start(&s, &lead.id, SessionAgent::Claude, "Builder", "Build it").await;
-    wait_for(&s.workbench, &priced.id, |e| turn_ends(e).len() == 1).await;
-    let left = s
-        .workbench
-        .list_children(&lead.id)
-        .unwrap_or_else(|e| panic!("{e}"))
-        .limits;
-    assert!(close(left.spend_left_usd.expect("cap enabled"), 0.01), "{left:?}");
-
-    let unpriced = s
-        .workbench
-        .start_child(
-            &lead.id,
-            StartChild {
-                model: Some(UNPRICED.into()),
-                ..child(SessionAgent::Claude, "Build more")
-            },
-        )
-        .await
-        .unwrap_or_else(|e| panic!("{e}"));
-    let events = wait_for(&s.workbench, &unpriced.id, |e| turn_ends(e).len() == 1).await;
-    let costs: Vec<f64> = events
-        .iter()
-        .filter_map(|e| match &e.event {
-            WbEvent::Usage { cost_usd, .. } => Some(*cost_usd),
-            _ => None,
-        })
-        .collect();
-    assert_eq!(costs, [0.0], "its own cost has no list price");
-    until("the tree trips", || {
-        s.workbench
-            .list_children(&lead.id)
-            .is_ok_and(|children| close(children.limits.spend_left_usd.expect("cap enabled"), 0.0))
-    })
-    .await;
-    let refused = s
-        .workbench
-        .start_child(&lead.id, child(SessionAgent::Claude, "Build again"))
-        .await;
-    assert_eq!(code(refused), OrchCode::Paused);
-    end_relay(&s, &lead.id).await;
-    s.workbench.shutdown().await;
-    let _ = std::fs::remove_dir_all(&s.root);
-}
-
-/// With no catalog at all, the spend cap could count nothing: `start_session` answers `unpriced_model`.
-#[tokio::test]
-async fn start_child_refuses_unpriced_model_when_the_host_has_no_prices() {
-    let s = setup(
-        "no-prices",
-        Limits {
-            crew_spend_usd: Some(20.0),
-            ..bounded()
-        },
-    );
-    let lead = root(&s, new_root(&s.project, "Plan the release")).await;
-    s.host.no_prices.store(true, Ordering::SeqCst);
-    let refused = s
-        .workbench
-        .start_child(&lead.id, child(SessionAgent::Claude, "Build it"))
-        .await;
-    assert_eq!(code(refused), OrchCode::UnpricedModel);
-    s.workbench.set_orchestration_limits(bounded());
-    finished_child(&s, &lead.id, child(SessionAgent::Claude, "Build it")).await;
-    s.workbench.shutdown().await;
-    let _ = std::fs::remove_dir_all(&s.root);
-}
-
 /// The person interrupts a lead whose child then finishes: the lead runs on, idle, but takes no result message; the
 /// result goes in front of the person's next message, which frees the lead.
 #[tokio::test]
@@ -582,10 +384,7 @@ async fn an_interrupted_lead_takes_its_results_with_the_persons_next_message() {
 /// so the parent may message the child again at once.
 #[tokio::test]
 async fn stop_child_stops_the_subtree_without_a_halt() {
-    let limits = Limits {
-        max_depth: Some(2),
-        ..bounded()
-    };
+    let limits = bounded();
     let s = setup("stop-child", limits);
     let lead = root_at_work(&s, new_root(&s.project, "relay Plan the release")).await;
     let c = start(&s, &lead.id, SessionAgent::Claude, "Builder", "slow Build it").await;
@@ -783,10 +582,7 @@ async fn a_message_a_halt_refuses_reads_as_not_sent() {
 /// person message to the halted session above frees the tree.
 #[tokio::test]
 async fn a_halt_above_the_parent_refuses_a_start() {
-    let limits = Limits {
-        max_depth: Some(2),
-        ..bounded()
-    };
+    let limits = bounded();
     let s = setup("halt-above", limits);
     let lead = root(&s, new_root(&s.project, "Plan the release")).await;
     let middle = finished_child(&s, &lead.id, child(SessionAgent::Claude, "Lead the builders")).await;

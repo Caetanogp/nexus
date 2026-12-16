@@ -773,12 +773,8 @@ export interface ThreadSummary {
   actionRequests?: AppActionRequest[];
   /** Why it runs no automatic turn: the person stopped it, or a session above it; "fault": a value this core can't read. Only a person message clears it. Absent: none. */
   halt?: "person" | "parent" | "fault" | null;
-  /** Its tree reached a limit (automatic turns, empty waits or spend) since the person last wrote to its root. Never stored. */
+  /** The loop guard paused its tree: a session kept waiting with no new result since the person last wrote to its root. Never stored. Older hosts may also send `crewTripped` and `crewSpendTrip`; ignore them. */
   crewPaused?: boolean;
-  /** The pause is the spend cap's. Never stored. */
-  crewTripped?: boolean;
-  /** Cap and estimated spend when this crew paused. Older hosts omit both. */
-  crewSpendTrip?: { capUsd: number; spentUsd: number };
   /** Its turn is over and a background sub-agent (or a turn its agent owes) still holds it. Never stored. */
   inBackground?: boolean;
   /** It is at the deepest level linked sessions go: its agent gets no tools, and its orchestration can't be turned on. Never stored. */

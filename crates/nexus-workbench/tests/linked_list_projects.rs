@@ -130,10 +130,7 @@ async fn turning_cross_project_off_only_lists_the_callers_project() {
 async fn a_child_outside_the_root_checks_its_own_project_too() {
     let s = setup(
         "list-projects-child",
-        Limits {
-            max_depth: Some(2),
-            ..bounded()
-        },
+        bounded(),
     );
     let other = trusted(&s);
     let lead = root(&s, new_root(&s.project, "Plan the release")).await;

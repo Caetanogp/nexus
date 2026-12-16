@@ -111,9 +111,6 @@ impl Host for SyncHost {
     fn price(&self, _: &str, _: &Usage) -> Option<f64> {
         None
     }
-    fn top_price(&self, _: &Usage) -> Option<f64> {
-        Some(0.0)
-    }
     fn emit(&self, _: Emit) {}
 }
 

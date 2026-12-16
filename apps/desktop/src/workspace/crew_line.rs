@@ -1,5 +1,5 @@
-//! A session's crew in one line under the composer, as the Nexus app's `CrewLine` (`crew-controls.tsx`): the tree is
-//! paused or hit the spend cap, the session was stopped, results go with the next message, and Stop while sessions
+//! A session's crew in one line under the composer, as the Nexus app's `CrewLine` (`crew-controls.tsx`): the loop
+//! guard paused the tree, the session was stopped, results go with the next message, and Stop while sessions
 //! below it still work. The words and when they show are `nexus_workbench::crew_chips`, shared with the Nexus app's
 //! `crew-chips.ts`.
 //!

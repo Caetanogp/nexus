@@ -383,19 +383,14 @@ impl Workbench {
     }
 
     /// The session's agent began a turn of its own (Claude Code answering a background sub-agent). In a halted session
-    /// or a tree past its spend cap, it is interrupted at once, with no new halt. A halt
-    /// that can't be read counts as one.
+    /// it is interrupted at once, with no new halt. A halt that can't be read counts as one.
     pub(crate) fn own_turn_begun(&self, thread_id: &str) {
         let halted = match self.reader().thread(thread_id) {
             Ok(record) => record.is_some_and(|record| record.halt.is_some()),
             Err(_) => true,
         };
-        if halted {
-            if let Err(error) = self.stop_turn(thread_id, crate::InterruptSource::Halt) {
-                eprintln!("nexus-workbench: {thread_id}: {error}");
-            }
-        } else {
-            self.quiet_if_tripped(thread_id);
+        if halted && let Err(error) = self.stop_turn(thread_id, crate::InterruptSource::Halt) {
+            eprintln!("nexus-workbench: {thread_id}: {error}");
         }
     }
 }

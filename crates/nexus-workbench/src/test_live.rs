@@ -69,7 +69,6 @@ pub(crate) fn test_live(protocol: impl Protocol + 'static) -> (Arc<Live>, mpsc::
             release_queued: false,
             interrupt_after_release: None,
             settling_turn: false,
-            spend_notice_pending: false,
             unsent: VecDeque::new(),
             unread: VecDeque::new(),
             steering: HashMap::new(),

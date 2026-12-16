@@ -360,16 +360,6 @@ pub trait Host: Send + Sync + 'static {
     fn end_local_run(&self, _run: &str) {}
     /// One model call's list price in USD, if the model is known.
     fn price(&self, model: &str, usage: &Usage) -> Option<f64>;
-    /// One model call's price at the catalog's highest list price: what a linked session's spend cap counts for a call
-    /// [`Host::price`] can't price ([`linked::spend`]). None with no catalog.
-    fn top_price(&self, _usage: &Usage) -> Option<f64> {
-        None
-    }
-    /// Loads the catalog's list prices now. The hosts load them at each agent launch, so before its first session a
-    /// fresh app has none, and a linked session started first would be refused ([`linked`]).
-    fn ensure_prices(&self) -> BoxFuture<'static, ()> {
-        Box::pin(async {})
-    }
     /// Brings the person's agent context to this machine before an agent starts: the instructions and skills their
     /// Nexus account holds. A cloud machine's host reads them from Nexus and writes them where the agents read them;
     /// other hosts have nothing to do. Answers a notice for the session's transcript, such as "Nexus could not be
@@ -826,7 +816,6 @@ enum Input {
 enum InterruptSource {
     Person,
     Halt,
-    Spend(String),
     Child,
 }
 
@@ -855,7 +844,6 @@ impl InterruptSource {
 
     fn applies_to(&self, turn: Option<&Turn>) -> bool {
         match self {
-            Self::Spend(id) => turn.is_some_and(|turn| !turn.person && turn.id == *id),
             Self::Child => turn.is_some_and(|turn| !turn.person),
             Self::Person | Self::Halt => true,
         }
@@ -894,7 +882,7 @@ struct Turn {
     /// for them.
     person: bool,
     /// Reserved for Nexus's notice whose steer the agent refused (`Out::TurnQueued`): when it begins,
-    /// a halt or a spend trip interrupts it at once (`Workbench::notice_turn_begun`).
+    /// a halt interrupts it at once (`Workbench::notice_turn_begun`).
     notice: bool,
     /// A terminal watch opened the turn or supplied its first input.
     watch_turn: bool,
@@ -1050,8 +1038,6 @@ struct LiveState {
     interrupt_after_release: Option<DeferredInterrupt>,
     /// The previous turn's result is being saved. The inbox waits for its TurnEnd row.
     settling_turn: bool,
-    /// Include the cap interrupt in the next model prompt without starting another turn.
-    spend_notice_pending: bool,
     /// Messages lined up for the agent, in the order they go out, each with its `User` event's number; the first
     /// stays until it is out (`line_up`, `Workbench::send_lined_up`).
     unsent: VecDeque<(Option<i64>, Say)>,
@@ -1082,7 +1068,7 @@ struct LiveState {
     /// When it last came to owe one.
     owed_since: Instant,
     steered_notices: steered_notices::SteeredNotices,
-    /// The id of a notice's reserved turn (`Turn::notice`) that just began: checked against halts and spend trips once
+    /// The id of a notice's reserved turn (`Turn::notice`) that just began: checked against halts once
     /// the agent's lines that began it are handled (`Workbench::notice_turn_begun`).
     notice_due: Option<String>,
     /// This run's grant on the agents' MCP server ([`orchestra`]): made with the run, and cleared first when it stops,
@@ -3670,8 +3656,6 @@ impl Workbench {
                 action_requests: vec![],
                 halt: None,
                 crew_paused: false,
-                crew_tripped: false,
-                crew_spend_trip: None,
                 in_background: false,
                 background: vec![],
                 background_total: 0,
@@ -4208,8 +4192,6 @@ impl Workbench {
                 action_requests: vec![],
                 halt: None,
                 crew_paused: false,
-                crew_tripped: false,
-                crew_spend_trip: None,
                 in_background: false,
                 background: vec![],
                 background_total: 0,
@@ -4895,8 +4877,8 @@ impl Workbench {
     /// ([`linked::results`]).
     ///
     /// `person`: the person sends it now, so it clears halts, starts a root's counters again and runs as their turn.
-    /// A crew member's first prompt is the person's words (`from` None) sent for them: it runs as a linked session's
-    /// turn, which a halt refuses and the crew's spend cap interrupts.
+    /// A subsession's first prompt may be the person's words (`from` None) sent for them: it runs as a linked
+    /// session's turn, which a halt refuses.
     pub(crate) async fn send_with(
         &self,
         thread_id: &str,
@@ -5190,7 +5172,7 @@ impl Workbench {
     }
 
     /// A notice's reserved turn began (`LiveState::notice_due`). It has no `User` event, so it runs as a turn the agent
-    /// starts itself: a halt or a spend trip interrupts it at once (`own_turn_begun`). Called once the agent's lines that
+    /// starts itself: a halt interrupts it at once (`own_turn_begun`). Called once the agent's lines that
     /// began it are handled, so the interrupt goes after the line that starts the turn.
     fn notice_turn_begun(&self, thread_id: &str, live: &Live) {
         let due = live.state().notice_due.take();
@@ -5518,21 +5500,9 @@ impl Workbench {
                     return result;
                 };
                 // Noted before it goes out, so an echo that comes back at once finds it.
-                let linked = matches!(say, Say::LinkedSteer { .. });
                 if let (Some(seq), Say::User { text, .. } | Say::Steer { text, .. } | Say::LinkedSteer { text, .. }) =
                     (seq, &mut say)
                 {
-                    if !linked
-                        && state.spend_notice_pending
-                        && !state
-                            .interrupt_after_release
-                            .as_ref()
-                            .is_some_and(|deferred| state.turns.front().is_some_and(|turn| deferred.applies_to(turn)))
-                        && !text.trim_start().starts_with('/')
-                    {
-                        *text = format!("{}\n\n{text}", linked::spend::STOP_NOTICE);
-                        state.spend_notice_pending = false;
-                    }
                     state.unread.push_back((seq, text.clone()));
                 }
                 if let Say::Steer {
@@ -6044,7 +6014,6 @@ impl Workbench {
                 release_queued: false,
                 interrupt_after_release: None,
                 settling_turn: false,
-                spend_notice_pending: linked::spend::notice_pending(&events),
                 unsent: VecDeque::new(),
                 unread: VecDeque::new(),
                 steering: HashMap::new(),
@@ -6963,17 +6932,7 @@ impl Workbench {
                     } if self.awaits_receipt(thread_id) => Some(output.clone()),
                     _ => None,
                 };
-                let task_running = matches!(
-                    &event,
-                    WbEvent::Task {
-                        status: TaskStatus::Running,
-                        ..
-                    }
-                );
                 self.append_from(thread_id, live, event)?;
-                if task_running {
-                    self.quiet_if_tripped(thread_id);
-                }
                 if let Some(output) = answer {
                     self.tool_result_logged(thread_id, &output);
                 }
@@ -7070,7 +7029,6 @@ impl Workbench {
                 };
                 if let Some(row) = row {
                     self.append_from(thread_id, live, row)?;
-                    self.quiet_if_tripped(thread_id);
                 }
             }
             Out::Call { model, usage, parent } => {
@@ -7079,7 +7037,7 @@ impl Workbench {
                     self.publish_connection(thread_id, live)?;
                 }
                 if parent.is_none() {
-                    // Usage alone must trigger halt and spend checks before final text.
+                    // Usage alone must trigger halt checks before final text.
                     self.begin_own_turn(thread_id, live)?;
                 }
                 let held = live.state().book.due(Some(Instant::now()));
@@ -7137,8 +7095,6 @@ impl Workbench {
                         run.call(id, &model, usage, stored.at);
                     }
                 }
-                // A linked tree's spend cap is checked at every call ([`linked::spend`]).
-                self.count_call(thread_id, live, &model, &usage);
                 // At most once a second: each write is a read and a write of the session and a `wb:thread` that wakes
                 // every list on screen, and a long turn makes hundreds of calls. The turn's end writes what is left.
                 if let Some(due) = due {
@@ -7169,9 +7125,8 @@ impl Workbench {
                 // A result can complete an automatic turn whose stream never opened one.
                 self.open_automatic_turn(thread_id, live, steered_notices::TurnCause::Own)?;
                 let automatic = live.state().turns.front().is_some_and(|turn| !turn.person);
-                // A late success cannot complete a turn forbidden by a halt or spend trip.
-                let interrupted = interrupted
-                    || (automatic && (self.message_refusal(thread_id).is_some() || self.tripped(thread_id)));
+                // A late success cannot complete a turn forbidden by a halt.
+                let interrupted = interrupted || (automatic && self.message_refusal(thread_id).is_some());
                 let mut cleared_halt = false;
                 let (turn, interrupted, turn_cost, total, next, first, written, expired, cursor, unwritten, parked) = {
                     let mut state = live.state();
@@ -7450,10 +7405,6 @@ impl Workbench {
                     self.emit_summary(thread_id);
                 }
             }
-            Out::TaskReady(task) => {
-                live.state().book.task_ready(&task);
-                self.quiet_if_tripped(thread_id);
-            }
             Out::Reply(line) => live.send(line),
             Out::Close => {
                 live.state().explained = true;
@@ -7522,7 +7473,7 @@ impl Workbench {
                 }
                 // A message sent into a turn that ended first (the person stopped it, or it had no step left): the
                 // agent answers it in a turn of its own. That turn answers the person, so it begins as theirs, and a
-                // stop's halt does not end it (`linked::halts`). A spend trip still does (`own_turn_begun`).
+                // stop's halt does not end it (`linked::halts`).
                 if person_steered && live.state().turns.is_empty() {
                     if self.person_turn_begins(thread_id) {
                         self.arm_live_result_resume(thread_id, live);
@@ -8146,7 +8097,7 @@ impl Workbench {
         halted
     }
 
-    /// Interrupt the current turn. A spend trip targets only the automatic turn that exceeded its cap.
+    /// Interrupt the current turn.
     fn stop_turn(&self, thread_id: &str, source: InterruptSource) -> Result<()> {
         let Some(live) = self.live(thread_id) else {
             return Ok(());
@@ -8210,20 +8161,8 @@ impl Workbench {
                     source: source.clone(),
                 });
             }
-            state.spend_notice_pending |= matches!(source, InterruptSource::Spend(_));
             (state.spawned, held)
         };
-        if matches!(source, InterruptSource::Spend(_))
-            && let Err(error) = self.append_from(
-                thread_id,
-                &live,
-                WbEvent::Notice {
-                    text: linked::spend::STOP_NOTICE.into(),
-                },
-            )
-        {
-            eprintln!("nexus-workbench: {thread_id}: {error}");
-        }
         // Still starting: the agent has not read the message (it may not even be recorded yet), and would only get the
         // interrupt after it. Cancel the launch instead.
         if !spawned {
@@ -8287,7 +8226,7 @@ impl Workbench {
         self.ask_about_task_on(thread_id, &live, ask).await
     }
 
-    /// A spend trip controls this exact run, even if another process starts meanwhile.
+    /// [`Workbench::ask_about_task`] on this exact run, even if another process starts meanwhile.
     async fn ask_about_task_on(&self, thread_id: &str, live: &Live, ask: TaskAsk<'_>) -> Result<Value> {
         let not_running = || "The agent is not running.".to_string();
         let label = driver::label(live.agent);

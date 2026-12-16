@@ -245,40 +245,6 @@ async fn a_person_message_rearms_an_interrupted_live_parent() {
 }
 
 #[tokio::test]
-async fn a_paused_or_spend_capped_parent_stays_stopped_after_reopen() {
-    for name in ["paused", "spent"] {
-        let s = setup(name, bounded());
-        let (lead, child) = settled_crew(&s).await;
-        assert!(armed(&s, &lead));
-        if name == "paused" {
-            s.workbench.set_orchestration_limits(Limits {
-                max_auto_turns: Some(1),
-                ..bounded()
-            });
-        } else {
-            s.workbench.set_orchestration_limits(Limits {
-                crew_spend_usd: Some(0.0),
-                ..bounded()
-            });
-            s.workbench
-                .send(&child, "Check one more file")
-                .await
-                .expect("person message");
-            answered(&s.workbench, &child, "Check one more file").await;
-            assert!(thread(&s.workbench, &lead).crew_tripped);
-        }
-        assert!(thread(&s.workbench, &lead).crew_paused);
-        s.workbench.report_to_parent(&child, "Pending report").expect("report");
-        s.workbench.shutdown().await;
-
-        let reopened = reopen(&s, bounded());
-        assert_no_sweep_resume(&s, &reopened, &lead, &child).await;
-        reopened.shutdown().await;
-        cross::done(s).await;
-    }
-}
-
-#[tokio::test]
 async fn unarchiving_does_not_restore_result_resume() {
     let s = reaper_setup("restore-archive");
     let (lead, child) = settled_crew(&s).await;
@@ -420,10 +386,7 @@ async fn lowering_permissions_keeps_a_stopped_descendant_armed() {
 
     let s = setup(
         "lower-keeps-result-resume",
-        Limits {
-            max_depth: Some(2),
-            ..bounded()
-        },
+        bounded(),
     );
     let lead = root(&s, new_root(&s.project, "Coordinate")).await.id;
     let middle = finished_child(

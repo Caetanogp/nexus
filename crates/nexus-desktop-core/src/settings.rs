@@ -184,14 +184,6 @@ pub struct Settings {
     /// On unless the person turned it off (Settings › App, `opens_chat_bar`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub chat_bar: Option<bool>,
-    /// The limits on subsessions ([`OrchestrationLimits`]): off unless the block says `limitsOn`. A block that does not
-    /// read is no block, so no limit ([`lenient_limits`]).
-    #[serde(
-        default,
-        skip_serializing_if = "Option::is_none",
-        deserialize_with = "lenient_limits"
-    )]
-    pub orchestration: Option<OrchestrationLimits>,
     /// How many watched commands can wake one session. A null value means Unlimited.
     #[serde(
         default,
@@ -721,13 +713,6 @@ pub struct AutoWake {
     pub detached: Vec<String>,
 }
 
-/// `orchestration` with a value that does not read (a wrong type, a negative number) is no block, so no limit, rather
-/// than lose the whole file, and with it the Gateway and the organization.
-fn lenient_limits<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Option<OrchestrationLimits>, D::Error> {
-    let value = serde_json::Value::deserialize(deserializer)?;
-    Ok(serde_json::from_value(value).ok().flatten())
-}
-
 fn lenient_keep_awake<'de, D: serde::Deserializer<'de>>(
     deserializer: D,
 ) -> Result<Option<crate::keep_awake::KeepAwake>, D::Error> {
@@ -788,88 +773,6 @@ fn lenient_chat_width<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Resu
     Ok(serde_json::from_value(value).ok().flatten())
 }
 
-/// `settings.json`'s `orchestration`: the limits on subsessions, applied at once to every tree.
-///
-/// `limitsOn` turns the limits on. While it is on, each field is one limit: absent or `null` is no limit, and a number
-/// is the limit as set, with no ceiling (depth stops at `nexus_workbench::linked::MAX_DEPTH` either way). False, the
-/// default, Nexus enforces none, `crewSpendUsd` included, and the fields stay in the file for when limits are on
-/// again. A file written before `limitsOn` has no such key: it reads with limits on when it sets any limit, so a cap
-/// the person saved then still applies ([`RawOrchestrationLimits`]). `limitsOn` is always written, so a block the
-/// person turned off stays off.
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", from = "RawOrchestrationLimits")]
-pub struct OrchestrationLimits {
-    pub limits_on: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub max_depth: Option<u32>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub max_live_children: Option<u32>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub max_live_linked: Option<u32>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub max_child_worktrees: Option<u32>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub max_starts: Option<u32>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub max_auto_turns: Option<u32>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub max_idle_waits: Option<u32>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub crew_spend_usd: Option<f64>,
-}
-
-/// `orchestration` as the file holds it: `limitsOn` absent in a file written before the switch existed.
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct RawOrchestrationLimits {
-    #[serde(default)]
-    limits_on: Option<bool>,
-    #[serde(default)]
-    max_depth: Option<u32>,
-    #[serde(default)]
-    max_live_children: Option<u32>,
-    #[serde(default)]
-    max_live_linked: Option<u32>,
-    #[serde(default)]
-    max_child_worktrees: Option<u32>,
-    #[serde(default)]
-    max_starts: Option<u32>,
-    #[serde(default)]
-    max_auto_turns: Option<u32>,
-    #[serde(default)]
-    max_idle_waits: Option<u32>,
-    #[serde(default)]
-    crew_spend_usd: Option<f64>,
-}
-
-impl From<RawOrchestrationLimits> for OrchestrationLimits {
-    fn from(raw: RawOrchestrationLimits) -> OrchestrationLimits {
-        let any_set = [
-            raw.max_depth,
-            raw.max_live_children,
-            raw.max_live_linked,
-            raw.max_child_worktrees,
-            raw.max_starts,
-            raw.max_auto_turns,
-            raw.max_idle_waits,
-        ]
-        .iter()
-        .any(Option::is_some)
-            || raw.crew_spend_usd.is_some();
-        OrchestrationLimits {
-            limits_on: raw.limits_on.unwrap_or(any_set),
-            max_depth: raw.max_depth,
-            max_live_children: raw.max_live_children,
-            max_live_linked: raw.max_live_linked,
-            max_child_worktrees: raw.max_child_worktrees,
-            max_starts: raw.max_starts,
-            max_auto_turns: raw.max_auto_turns,
-            max_idle_waits: raw.max_idle_waits,
-            crew_spend_usd: raw.crew_spend_usd,
-        }
-    }
-}
-
 fn default_watch_notice_limit(limit: &WatchNoticeLimit) -> bool {
     *limit == WatchNoticeLimit::default()
 }
@@ -880,12 +783,6 @@ fn read_watch_notice_limit<'de, D: serde::Deserializer<'de>>(deserializer: D) ->
 }
 
 impl Settings {
-    /// The limits Nexus enforces: the loop guard only ([`Limits::loop_guard`], #1516). Limits saved by an older app
-    /// are read and ignored.
-    pub fn linked_limits(&self) -> Limits {
-        Limits::loop_guard()
-    }
-
     /// Subsessions for new sessions: on unless the person turned them off.
     pub fn subsessions_on(&self) -> bool {
         self.subsessions.unwrap_or(true)
@@ -928,32 +825,13 @@ impl Settings {
         Subsessions {
             on: self.subsessions_on(),
             first_start: self.subsessions_first_start.unwrap_or_default(),
-            limits: self.linked_limits(),
+            // The loop guard only (#1516). An older app's `orchestration` block in the file is ignored.
+            limits: Limits::loop_guard(),
             watch_notice_limit: self.watch_notice_limit,
             cross_agent_off: !self.cross_agent_subsessions_on(),
             cross_project_on: self.cross_project_subsessions_on(),
             agents,
         }
-    }
-}
-
-impl OrchestrationLimits {
-    /// The limits these set: none while limits are off, else each one set, as set.
-    pub fn limits(&self) -> Limits {
-        if !self.limits_on {
-            return Limits::default();
-        }
-        Limits {
-            max_depth: self.max_depth,
-            max_live_children: self.max_live_children,
-            max_live_linked: self.max_live_linked,
-            max_child_worktrees: self.max_child_worktrees,
-            max_starts: self.max_starts,
-            max_auto_turns: self.max_auto_turns,
-            max_idle_waits: self.max_idle_waits,
-            crew_spend_usd: self.crew_spend_usd,
-        }
-        .sanitized()
     }
 }
 
@@ -1289,23 +1167,26 @@ mod tests {
         );
     }
 
-    /// Only the loop guard applies (#1516). Limits an older app saved, on or off, with a spend cap or without, still
-    /// read, survive a save, and change nothing.
+    /// A file an older app wrote, with subsession limits in it (even ones that do not read), still loads with
+    /// everything else it holds. Only the loop guard applies, and a save drops the old block (#1516).
     #[test]
-    fn saved_limits_are_read_and_only_the_loop_guard_applies() {
-        for text in [
-            "{}",
-            r#"{"orchestration": {}}"#,
-            r#"{"orchestration": {"maxDepth": 2, "maxStarts": 4}}"#,
-            r#"{"orchestration": {"limitsOn": false, "maxStarts": 4, "crewSpendUsd": 20}}"#,
-            r#"{"orchestration": {"limitsOn": true, "maxAutoTurns": 12, "crewSpendUsd": 0}}"#,
+    fn an_old_file_with_subsession_limits_loads_and_ignores_them() {
+        for block in [
+            r#"{"limitsOn": true, "maxDepth": 1, "maxLiveChildren": 4, "maxLiveLinked": 8, "maxChildWorktrees": 16,
+                "maxStarts": 8, "maxAutoTurns": 12, "maxIdleWaits": 5, "crewSpendUsd": 20}"#,
+            r#"{"maxStarts": "lots", "crewSpendUsd": [1]}"#,
+            "7",
         ] {
-            let settings: Settings = serde_json::from_str(text).unwrap_or_else(|e| panic!("{text}: {e}"));
-            assert_eq!(settings.linked_limits(), Limits::loop_guard(), "{text}");
-            assert_eq!(settings.subsessions().limits, Limits::loop_guard(), "{text}");
-            let saved = serde_json::to_string(&settings).expect("save");
-            let again: Settings = serde_json::from_str(&saved).expect("load");
-            assert_eq!(again, settings, "{text} round-trips");
+            let text = format!(r#"{{"org": "acme", "subsessions": false, "orchestration": {block}}}"#);
+            let settings: Settings = serde_json::from_str(&text).unwrap_or_else(|e| panic!("{block}: {e}"));
+            assert_eq!(settings.org.as_deref(), Some("acme"), "{block}");
+            assert!(!settings.subsessions().on, "{block}");
+            assert_eq!(settings.subsessions().limits, Limits::loop_guard(), "{block}");
+            assert_eq!(
+                serde_json::to_value(&settings).expect("save"),
+                serde_json::json!({ "org": "acme", "subsessions": false }),
+                "{block}"
+            );
         }
     }
 
@@ -1497,7 +1378,7 @@ mod tests {
     /// Subsessions are on in a file written before the switch, and only a choice the person made is written.
     #[test]
     fn subsessions_are_on_unless_turned_off() {
-        let older: Settings = serde_json::from_str(r#"{"org":"acme","orchestration":{"maxStarts":4}}"#)
+        let older: Settings = serde_json::from_str(r#"{"org":"acme"}"#)
             .expect("a file without the switch reads");
         assert!(older.subsessions_on());
         assert_eq!(
@@ -1505,7 +1386,7 @@ mod tests {
             Subsessions {
                 on: true,
                 first_start: Preference::Ask,
-                limits: older.linked_limits(),
+                limits: Limits::loop_guard(),
                 watch_notice_limit: WatchNoticeLimit::default(),
                 cross_agent_off: false,
                 cross_project_on: true,
@@ -1514,8 +1395,8 @@ mod tests {
         );
         assert_eq!(
             serde_json::to_value(&older).expect("the settings serialize"),
-            serde_json::json!({ "org": "acme", "orchestration": { "limitsOn": true, "maxStarts": 4 } }),
-            "nothing is written for the subsessions switch never touched; the old cap is written on"
+            serde_json::json!({ "org": "acme" }),
+            "nothing is written for the subsessions switch never touched"
         );
         let off: Settings = serde_json::from_str(r#"{"subsessions":false}"#).expect("the setting reads");
         assert!(!off.subsessions().on);
@@ -1523,30 +1404,6 @@ mod tests {
             serde_json::to_value(&off).expect("the settings serialize"),
             serde_json::json!({ "subsessions": false })
         );
-    }
-
-    #[test]
-    fn orchestration_limits_that_do_not_read_are_no_limit_and_keep_the_rest_of_the_file() {
-        for block in [
-            r#"{"limitsOn": true, "maxDepth": -1}"#,
-            r#"{"limitsOn": "yes", "maxStarts": 4}"#,
-            r#"{"maxDepth": "deep"}"#,
-            r#"{"crewSpendUsd": [1]}"#,
-            r#""many""#,
-            "7",
-            "null",
-        ] {
-            let text = format!(r#"{{"org": "acme", "orchestration": {block}}}"#);
-            let settings: Settings = serde_json::from_str(&text).unwrap_or_else(|e| panic!("{block}: {e}"));
-            assert_eq!(settings.org.as_deref(), Some("acme"), "{block}");
-            assert_eq!(settings.orchestration, None, "{block}");
-        }
-        let dir = std::env::temp_dir().join(format!("nexus-desktop-settings-lenient-{}", std::process::id()));
-        let path = dir.join("settings.json");
-        std::fs::create_dir_all(&dir).expect("dir");
-        std::fs::write(&path, r#"{"org": "acme", "orchestration": {"maxStarts": "lots"}}"#).expect("write");
-        assert_eq!(load(&path).org.as_deref(), Some("acme"));
-        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]

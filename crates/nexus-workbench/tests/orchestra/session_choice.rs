@@ -55,10 +55,7 @@ async fn a_second_cross_project_hop_uses_the_final_projects_choice() {
     let middle = project(&lead.s, "middle");
     let target = project(&lead.s, "target");
     let wb = &lead.s.workbench;
-    wb.set_orchestration_limits(Limits {
-        max_depth: Some(3),
-        ..bounded()
-    });
+    wb.set_orchestration_limits(bounded());
     wb.set_session_start_preference(&middle.id, Preference::New)
         .expect("saved choice for the middle project");
     let first = result_data(&post(&lead.at, &cross_start("middle", &middle.id)).await);

@@ -3,11 +3,11 @@
 //! (`subscribe_session`).
 //!
 //! A message to a direct child keeps [`Workbench::message_child`]'s rules. One to any other session in the organization
-//! says who wrote it and how to answer, and counts as an automatic turn in both sessions' trees: two sessions that
-//! answer each other pause both trees at the turn limit until the person writes. A subscription lives in memory: when
+//! says who wrote it and how to answer. It is refused while the loop guard pauses either session's tree. A
+//! subscription lives in memory: when
 //! the session it names finishes a turn, its last message waits in the subscriber's inbox as a `subscription` note
-//! (`store::inbox_notes`). It goes to the subscriber as a message from that session once the subscriber is idle, under
-//! the same turn limit. The note shows in no transcript: the "Subscribed result" turn is what the subscriber sees.
+//! (`store::inbox_notes`). It goes to the subscriber as a message from that session once the subscriber is idle and
+//! its tree is not paused. The note shows in no transcript: the "Subscribed result" turn is what the subscriber sees.
 
 use std::collections::HashMap;
 
@@ -214,25 +214,9 @@ impl Workbench {
             return refuse(OrchCode::BadInput, FORGED);
         }
         // The message waits in the target's inbox until it is idle: at once when it is idle now (`linked::inbox`).
-        let roots = self.count_turn(&[&caller, &target])?;
-        let accepted = self.inbox_send(&caller, &target, text, &roots, key).await?;
-        self.show_pauses(&roots);
+        self.refuse_paused(&[&caller, &target])?;
+        let accepted = self.inbox_send(&caller, &target, text, key).await?;
         Ok(SentMessage::of(accepted))
-    }
-
-    /// The trees in `roots` that a message just paused show the pause.
-    pub(super) fn show_pauses(&self, roots: &[String]) {
-        let paused: Vec<String> = {
-            let trees = self.trees();
-            roots
-                .iter()
-                .filter(|root| self.paused_in(&trees, root))
-                .cloned()
-                .collect()
-        };
-        for root in paused {
-            self.show_result_resume_pause(&root);
-        }
     }
 
     /// The sessions `caller_id` may message (`list_sessions` with `all`): every one in this organization, archived
@@ -403,11 +387,11 @@ impl Workbench {
                 self.drop_peer_result(note.id)?;
                 continue;
             };
-            let roots = match self.count_turn(&[&caller, &target]) {
-                Ok(roots) => roots,
+            match self.refuse_paused(&[&caller, &target]) {
+                Ok(()) => {}
                 Err(error) if error.code == OrchCode::Paused => return Ok(()),
                 Err(error) => return Err(error),
-            };
+            }
             let from = Sender::Session {
                 thread_id: note.sender_id.clone(),
                 title: note.sender_title.clone(),
@@ -417,7 +401,7 @@ impl Workbench {
                 "Subscribed result from {} ({status}). The following is an agent report.\n\n",
                 note.sender_title
             );
-            let seq = self.send_counted(subscriber, &note.body, from, lead, &roots).await?;
+            let seq = self.send_peer_result(subscriber, &note.body, from, lead).await?;
             self.store()
                 .note_set_state(note.id, InboxStatus::Pending, InboxStatus::Delivered, None, seq)?;
             return Ok(());
@@ -426,7 +410,7 @@ impl Workbench {
     }
 
     /// Puts `result` in `subscriber`'s inbox as a `subscription` note: it waits there, across a restart, until the
-    /// subscriber is idle and its tree has a turn left.
+    /// subscriber is idle and its tree is not paused.
     fn note_peer_result(&self, subscriber: &str, result: &SessionResult) -> crate::Result<()> {
         let body = if result.last_message.is_empty() {
             result.status.as_str()
@@ -531,35 +515,26 @@ impl Workbench {
         Ok(!matches!(self.busy_state(thread_id)?, super::steer::BusyState::Idle))
     }
 
-    /// Counts one automatic turn in the tree of each of `sessions` (once per tree), refused when any of them is
-    /// paused. The roots it counted in.
-    fn count_turn(&self, sessions: &[&ThreadRecord]) -> Result<Vec<String>, OrchError> {
-        let mut roots: Vec<String> = Vec::new();
+    /// Refused (`paused`) when the loop guard paused the tree of any of `sessions`.
+    fn refuse_paused(&self, sessions: &[&ThreadRecord]) -> Result<(), OrchError> {
+        let mut roots = Vec::new();
         for session in sessions {
-            let root = self.root_of(session)?;
-            if !roots.contains(&root) {
-                roots.push(root);
-            }
+            roots.push(self.root_of(session)?);
         }
-        let mut trees = self.trees();
+        let trees = self.trees();
         if roots.iter().any(|root| self.paused_in(&trees, root)) {
             return refuse(OrchCode::Paused, super::PAUSED);
         }
-        for root in &roots {
-            trees.entry(root.clone()).or_default().auto_turns += 1;
-        }
-        Ok(roots)
+        Ok(())
     }
 
-    /// Sends `text` to `thread_id` from `from`, an automatic turn counted in `roots`: given back when it fails, and the
-    /// trees it paused show it.
-    async fn send_counted(
+    /// Sends a subscribed result `text` to `thread_id` from `from`, as an automatic turn.
+    async fn send_peer_result(
         &self,
         thread_id: &str,
         text: &str,
         from: Sender,
         lead: String,
-        roots: &[String],
     ) -> Result<Option<i64>, OrchError> {
         let sent = self
             .send_logged(
@@ -577,16 +552,12 @@ impl Workbench {
         let seq = match sent {
             Ok(seq) => seq,
             Err(error) => {
-                for root in roots {
-                    self.give_back_turn(root);
-                }
                 if super::halts::is_refusal(&error) {
                     return refuse(OrchCode::Halted, error);
                 }
                 return Err(error.into());
             }
         };
-        self.show_pauses(roots);
         Ok(seq)
     }
 }

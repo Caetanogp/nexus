@@ -126,9 +126,6 @@ impl Host for ControlHost {
     fn price(&self, _: &str, usage: &crate::event::Usage) -> Option<f64> {
         Some(usage.output_tokens as f64 * 0.0001)
     }
-    fn top_price(&self, _: &crate::event::Usage) -> Option<f64> {
-        Some(0.001)
-    }
     fn emit(&self, _: Emit) {}
 }
 

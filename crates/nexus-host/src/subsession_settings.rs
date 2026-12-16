@@ -1,6 +1,6 @@
 //! Settings' subsession settings on a server or a cloud machine (`host_subsessions`): the app hands them when it
 //! connects and after each save, and the host applies them under its own ceiling, [`crate::SERVER_LIMITS`]. The app
-//! can tighten the host's limits, never loosen them. The watch-notice cap has no ceiling of its own here: the app's
+//! can tighten the host's loop guard, never turn it off. The watch-notice cap has no ceiling of its own here: the app's
 //! value applies. Until the app hands them, and after a restart, the host runs with its own limits.
 
 use nexus_workbench::orchestra::handed_subsessions::{HandedSubsessions, capped};

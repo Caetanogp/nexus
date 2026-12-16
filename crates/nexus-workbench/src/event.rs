@@ -585,15 +585,11 @@ pub struct ThreadSummary {
     /// from the row when the summary is read; never stored from this field.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub halt: Option<String>,
-    /// Its tree reached a limit (automatic turns, empty waits or spend) since the person last wrote to its root.
-    /// Never stored: the counters live in memory.
+    /// The loop guard paused its tree: a session kept waiting with no new result since the person last wrote to its
+    /// root. Never stored: the counts live in memory. An older host may also send `crewTripped` and `crewSpendTrip`
+    /// for its spend cap; they are ignored.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub crew_paused: bool,
-    /// Its tree's pause is the spend cap's. Never stored.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub crew_tripped: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub crew_spend_trip: Option<SpendTrip>,
     /// Its turn is over and a background sub-agent (or a turn its agent owes) still holds it. Never stored.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub in_background: bool,
@@ -625,14 +621,6 @@ pub struct ThreadSummary {
     pub aside: crate::snooze::Aside,
 }
 
-/// The list-price estimate at the call that paused a crew.
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct SpendTrip {
-    pub cap_usd: f64,
-    pub spent_usd: f64,
-}
-
 /// The fields of a [`ThreadSummary`] that only the running workbench knows (`fill_live_fields`): the store never
 /// holds them. A reader of the store keeps them from the workbench's last push of each session and puts them back on
 /// what it reads ([`ThreadSummary::take_live`], [`ThreadSummary::with_live`]).
@@ -644,8 +632,6 @@ pub struct LiveFields {
     pub start_choices: Vec<crate::session_choice::StartChoice>,
     pub action_requests: Vec<crate::app_actions::ActionRequest>,
     pub crew_paused: bool,
-    pub crew_tripped: bool,
-    pub crew_spend_trip: Option<SpendTrip>,
     pub in_background: bool,
     pub background: Vec<BackgroundWork>,
     pub background_total: u32,
@@ -677,8 +663,6 @@ impl ThreadSummary {
             start_choices: self.start_choices.clone(),
             action_requests: self.action_requests.clone(),
             crew_paused: self.crew_paused,
-            crew_tripped: self.crew_tripped,
-            crew_spend_trip: self.crew_spend_trip,
             in_background: self.in_background,
             background: self.background.clone(),
             background_total: self.background_total,
@@ -697,8 +681,6 @@ impl ThreadSummary {
         self.start_choices = live.start_choices.clone();
         self.action_requests = live.action_requests.clone();
         self.crew_paused = live.crew_paused;
-        self.crew_tripped = live.crew_tripped;
-        self.crew_spend_trip = live.crew_spend_trip;
         self.in_background = live.in_background;
         self.background = live.background.clone();
         self.background_total = live.background_total;
@@ -1557,11 +1539,6 @@ mod tests {
         pushed.waits_on = vec!["child".into()];
         pushed.pending_results = 2;
         pushed.crew_paused = true;
-        pushed.crew_tripped = true;
-        pushed.crew_spend_trip = Some(SpendTrip {
-            cap_usd: 20.0,
-            spent_usd: 20.4,
-        });
         pushed.in_background = true;
         pushed.background = vec![BackgroundWork {
             kind: BackgroundKind::Agent,
@@ -1851,35 +1828,25 @@ mod tests {
         );
         let back: ThreadSummary = serde_json::from_value(live).expect("the live fields read back");
         assert_eq!((back.waits_on, back.pending_results), (vec!["t_a".to_string()], 2));
-        // The halt and the crew's pause go out only when set, under the names contract.ts reads.
+        // The halt and the tree's pause go out only when set, under the names contract.ts reads.
         assert_eq!(
-            (
-                linked.get("halt"),
-                linked.get("crewPaused"),
-                linked.get("crewTripped"),
-                linked.get("inBackground")
-            ),
-            (None, None, None, None)
+            (linked.get("halt"), linked.get("crewPaused"), linked.get("inBackground")),
+            (None, None, None)
         );
         summary.halt = Some("person".into());
         summary.crew_paused = true;
-        summary.crew_tripped = true;
-        summary.crew_spend_trip = Some(SpendTrip {
-            cap_usd: 20.0,
-            spent_usd: 20.4,
-        });
         summary.in_background = true;
         let halted = serde_json::to_value(&summary).unwrap_or_default();
-        assert_eq!(halted["crewSpendTrip"], json!({"capUsd": 20.0, "spentUsd": 20.4}));
         assert_eq!(
-            (
-                &halted["halt"],
-                &halted["crewPaused"],
-                &halted["crewTripped"],
-                &halted["inBackground"]
-            ),
-            (&json!("person"), &json!(true), &json!(true), &json!(true))
+            (&halted["halt"], &halted["crewPaused"], &halted["inBackground"]),
+            (&json!("person"), &json!(true), &json!(true))
         );
+        // An older host's spend-cap fields still read, and are dropped.
+        let mut older = halted.clone();
+        older["crewTripped"] = json!(true);
+        older["crewSpendTrip"] = json!({"capUsd": 20.0, "spentUsd": 20.4});
+        let read: ThreadSummary = serde_json::from_value(older).expect("an older host's summary reads");
+        assert_eq!(serde_json::to_value(&read).unwrap_or_default(), halted);
         assert_eq!(linked.get("background"), None);
         summary.background = vec![BackgroundWork {
             kind: BackgroundKind::Shell,

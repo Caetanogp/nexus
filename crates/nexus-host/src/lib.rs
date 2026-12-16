@@ -861,8 +861,7 @@ mod tests {
         assert_eq!(host.token().as_deref(), Some(FRESH));
     }
 
-    /// A standalone host reads no Settings, so its subsessions stop at its own ceiling, spend included. The app's
-    /// service follows the app: no limit until the person sets one.
+    /// A standalone host keeps its own loop guard, whatever it is handed. The app's service follows the app.
     #[test]
     fn a_server_host_keeps_a_ceiling_and_the_app_service_follows_the_app() {
         use nexus_workbench::event::SessionAgent;
@@ -884,8 +883,7 @@ mod tests {
         let set = nexus_workbench::Subsessions {
             watch_notice_limit: nexus_workbench::WatchNoticeLimit::UNLIMITED,
             limits: nexus_workbench::Limits {
-                max_starts: Some(3),
-                ..Default::default()
+                max_idle_waits: Some(3),
             },
             ..saved.subsessions()
         };

@@ -52,16 +52,8 @@ fn marked_steer(parent: &nexus_workbench::event::ThreadSummary, text: &str) -> S
     )
 }
 
-fn turns_left(s: &Setup, parent_id: &str) -> Option<u32> {
-    s.workbench
-        .list_children(parent_id)
-        .expect("list children")
-        .limits
-        .turns_left
-}
-
 /// A parent steers a running Claude Code child mid-turn: delivered at its next step with the marked prefix,
-/// logged with the parent as the sender and counting one automatic turn.
+/// logged with the parent as the sender.
 ///
 /// Mirrors the coordinator-and-fixer scenario: the coordinator starts a fixer, steers it mid-turn to name the
 /// command in its notice, and the fixer receives that instruction before its turn finishes.
@@ -69,11 +61,7 @@ fn turns_left(s: &Setup, parent_id: &str) -> Option<u32> {
 async fn a_parent_steers_a_running_claude_child_at_its_next_step() {
     let s = setup(
         "steer-claude",
-        Limits {
-            max_live_children: Some(1),
-            max_auto_turns: Some(3),
-            ..bounded()
-        },
+        bounded(),
     );
     let lead = root(&s, new_root(&s.project, "Coordinate the fix")).await;
     let fixer = s
@@ -85,7 +73,6 @@ async fn a_parent_steers_a_running_claude_child_at_its_next_step() {
         .await
         .expect("start claude child");
     wait_for(&s.workbench, &fixer.id, |events| !texts(events).is_empty()).await;
-    assert_eq!(turns_left(&s, &lead.id), Some(3));
 
     let steer = "Name the command in your notice.";
     let expected = marked_steer(&lead, steer);
@@ -93,7 +80,6 @@ async fn a_parent_steers_a_running_claude_child_at_its_next_step() {
         .message_session(&lead.id, &fixer.id, steer)
         .await
         .expect("steer running claude child");
-    assert_eq!(turns_left(&s, &lead.id), Some(2));
 
     let events = wait_for(&s.workbench, &fixer.id, |events| turn_ends(events).len() == 1).await;
     assert_eq!(turn_ends(&events), [TurnStatus::Completed]);
@@ -177,15 +163,12 @@ async fn a_parent_steers_a_running_codex_child_at_its_next_step() {
 }
 
 /// Running ACP (Antigravity) and Nexus children, and running peers, get the message in their inbox (`queued`), never
-/// on the person's queue. Each counts one automatic turn.
+/// on the person's queue.
 #[tokio::test]
 async fn non_steering_children_and_running_peers_get_the_message_in_their_inbox() {
     let s = setup(
         "steer-busy-targets",
-        Limits {
-            max_auto_turns: Some(5),
-            ..bounded()
-        },
+        bounded(),
     );
     s.host
         .extra
@@ -266,9 +249,6 @@ async fn non_steering_children_and_running_peers_get_the_message_in_their_inbox(
             .expect("status"),
         nexus_workbench::MessageProgress::Queued
     );
-
-    // Each waiting message counts one automatic turn.
-    assert_eq!(turns_left(&s, &lead.id), Some(2));
 
     s.workbench.interrupt(&agy.id).expect("interrupt agy");
     s.workbench.interrupt(&nexus.id).expect("interrupt nexus");
@@ -363,15 +343,12 @@ async fn queued_acp_message(agent: SessionAgent, name: &str) {
 }
 
 /// Refusals on a running child: halted, stopped, stopping, archived, parent in Plan mode, and orchestration off.
-/// None clears a halt, writes a notice, or spends automatic turn budget.
+/// None clears a halt or writes a notice.
 #[tokio::test]
 async fn refusals_hold_for_halted_stopped_archived_plan_mode_and_orchestration_off() {
     let s = setup(
         "steer-refusals",
-        Limits {
-            max_auto_turns: Some(4),
-            ..bounded()
-        },
+        bounded(),
     );
     let lead = root(&s, new_root(&s.project, "Lead")).await;
     // Keep the lead not running (restarted, not halted) so child stops never auto-deliver results and spend turns.
@@ -517,7 +494,6 @@ async fn refusals_hold_for_halted_stopped_archived_plan_mode_and_orchestration_o
     s.workbench.interrupt(&active.id).expect("stop active child");
 
     // None of the refusals spent budget or logged a steer notice.
-    assert_eq!(turns_left(&s, &lead.id), Some(4));
     assert!(notices(&s.workbench.events(&c.id, 0).expect("events")).is_empty());
     assert!(notices(&s.workbench.events(&stopped.id, 0).expect("events")).is_empty());
     assert!(notices(&s.workbench.events(&deaf.id, 0).expect("events")).is_empty());
@@ -603,91 +579,6 @@ async fn an_idle_child_keeps_its_existing_user_row_delivery() {
     let events = wait_for(&s.workbench, &c.id, |events| turn_ends(events).len() == 4).await;
     assert_eq!(users(&events).last().map(|row| row.0.as_str()), Some(expected.as_str()));
 
-    s.workbench.shutdown().await;
-    let _ = std::fs::remove_dir_all(&s.root);
-}
-
-/// At `max_live_children`, an idle child that is still active because of a background sub-agent gets
-/// `children_limit`.
-#[tokio::test]
-async fn children_limit_holds_for_idle_child_with_background_subagent() {
-    let s = setup(
-        "steer-bgagent-limit",
-        Limits {
-            max_live_children: Some(1),
-            ..bounded()
-        },
-    );
-    let lead = root(&s, new_root(&s.project, "Lead")).await;
-    s.workbench.restart(&lead.id).expect("restart lead");
-    until_stopped(&s.workbench, &lead.id).await;
-    let c = s
-        .workbench
-        .start_child(
-            &lead.id,
-            start_named(SessionAgent::Claude, "Surveyor", "bgagent Survey it"),
-        )
-        .await
-        .expect("start bgagent child");
-    wait_for(&s.workbench, &c.id, |events| turn_ends(events).len() == 1).await;
-    assert_eq!(
-        s.workbench.list_children(&lead.id).expect("list children").limits.live,
-        1
-    );
-
-    let err = s
-        .workbench
-        .message_session(&lead.id, &c.id, "Follow up")
-        .await
-        .expect_err("idle child with running background sub-agent hits children_limit");
-    assert_eq!(err.code, OrchCode::ChildrenLimit);
-
-    s.workbench.shutdown().await;
-    let _ = std::fs::remove_dir_all(&s.root);
-}
-
-/// Steering counts against `max_auto_turns` and refuses with `paused` once the budget is spent.
-#[tokio::test]
-async fn steering_counts_against_auto_turns_and_paused_tree_refuses() {
-    let s = setup(
-        "steer-budget",
-        Limits {
-            max_auto_turns: Some(2),
-            ..bounded()
-        },
-    );
-    let lead = root(&s, new_root(&s.project, "Lead")).await;
-    let c = s
-        .workbench
-        .start_child(&lead.id, start_named(SessionAgent::Codex, "Worker", "queue-probe Work"))
-        .await
-        .expect("start codex child");
-    wait_for(&s.workbench, &c.id, |events| {
-        events.iter().any(|e| matches!(e.event, WbEvent::Tool { .. }))
-    })
-    .await;
-
-    s.workbench
-        .message_session(&lead.id, &c.id, "First steer")
-        .await
-        .expect("first steer");
-    assert_eq!(turns_left(&s, &lead.id), Some(1));
-
-    s.workbench
-        .message_session(&lead.id, &c.id, "Second steer")
-        .await
-        .expect("second steer");
-    assert_eq!(turns_left(&s, &lead.id), Some(0));
-
-    let err = s
-        .workbench
-        .message_session(&lead.id, &c.id, "Third steer")
-        .await
-        .expect_err("budget spent pauses the tree");
-    assert_eq!(err.code, OrchCode::Paused);
-    assert_eq!(turns_left(&s, &lead.id), Some(0));
-
-    s.workbench.interrupt(&c.id).expect("interrupt");
     s.workbench.shutdown().await;
     let _ = std::fs::remove_dir_all(&s.root);
 }
