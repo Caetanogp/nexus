@@ -18,6 +18,7 @@ const KEY: &str = "nx_me";
 const RUNS: &str = "cs_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 /// A session that fails while it starts.
 const FAILS: &str = "cs_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+const FLAKY: &str = "cs_cccccccccccccccccccccccccccccccccccccccc";
 
 #[derive(Debug, Clone)]
 struct Seen {
@@ -46,6 +47,7 @@ fn started(body: &Value) -> Response {
             json!({ "error": { "message": "Nothing covers 15 minutes of cloud compute", "code": "budget_exceeded" } }),
         ),
         "fail" => answer(201, session(FAILS, "starting")),
+        "flaky" => answer(201, session(FLAKY, "starting")),
         _ => answer(201, session(RUNS, "starting")),
     }
 }
@@ -88,6 +90,17 @@ fn gateway() -> (String, Arc<Mutex<Vec<Seen>>>) {
                             answer(200, session(RUNS, if reads < 2 { "starting" } else { "running" }))
                         }
                         ("GET", p) if p == format!("/v1/sessions/{FAILS}") => answer(200, session(FAILS, "failed")),
+                        // The first read is a passing 503; the next one runs.
+                        ("GET", p) if p == format!("/v1/sessions/{FLAKY}") => {
+                            if reads < 2 {
+                                answer(
+                                    503,
+                                    json!({ "error": { "message": "try again", "code": "unavailable" } }),
+                                )
+                            } else {
+                                answer(200, session(FLAKY, "running"))
+                            }
+                        }
                         _ => answer(404, json!({ "error": { "message": "no such route" } })),
                     }
                 }
@@ -213,6 +226,14 @@ fn wait_reads_the_session_until_it_runs_or_fails() {
     assert_eq!(failed.code, 1, "{}", failed.err);
     let printed: Value = serde_json::from_str(&failed.out).expect("json");
     assert_eq!(printed["state"], "failed");
+}
+
+/// One failed read (a passing 503) does not end the wait: the session is running a read later.
+#[test]
+fn wait_survives_one_failed_read() {
+    let waited = run(&["sessions", "start", "--cloud", "flaky", "--wait"]);
+    assert_eq!(waited.code, 0, "{}", waited.err);
+    assert!(waited.out.contains(&format!("{FLAKY} is running")), "{}", waited.out);
 }
 
 #[test]

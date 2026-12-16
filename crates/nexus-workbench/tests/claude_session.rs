@@ -7533,3 +7533,45 @@ async fn auto_launch_persists_routed_model_and_sends_prompt_counts() {
     workbench.shutdown().await;
     let _ = std::fs::remove_dir_all(&s.root);
 }
+
+/// What `nexus sessions wait` reads (`show_session`): the status and the last turn. After a send, the new turn is
+/// on record before the send returns, so a wait that follows it cannot read the previous turn as finished. After a
+/// crash mid-turn, the session is in a final state, so the wait ends.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_wait_after_a_send_reads_the_new_turn_and_a_crashed_turn_ends() {
+    let s = setup("waitreads");
+    let id = s
+        .workbench
+        .create_thread(new_thread(&s.project, "hello"))
+        .await
+        .map(|t| t.id)
+        .unwrap_or_else(|e| panic!("{e}"));
+    wait_for(&s.workbench, &id, |e| turn_ends(e).len() == 1).await;
+
+    s.workbench.send(&id, "again").await.unwrap_or_else(|e| panic!("{e}"));
+    let events = s.workbench.events(&id, 0).unwrap_or_else(|e| panic!("{e}"));
+    let last_user = events.iter().rev().find_map(|e| match &e.event {
+        WbEvent::User { text, .. } => Some(text.clone()),
+        _ => None,
+    });
+    assert_eq!(
+        last_user.as_deref(),
+        Some("again"),
+        "the sent turn is not on record yet: {events:#?}"
+    );
+    wait_for(&s.workbench, &id, |e| turn_ends(e).len() == 2).await;
+
+    s.workbench
+        .send(&id, "crash now")
+        .await
+        .unwrap_or_else(|e| panic!("{e}"));
+    wait_for(&s.workbench, &id, |e| turn_ends(e).contains(&TurnStatus::Error)).await;
+    wait_for(&s.workbench, &id, |_| !thread(&s.workbench, &id).status.busy()).await;
+    let status = thread(&s.workbench, &id).status;
+    assert!(
+        matches!(status, ThreadStatus::Error | ThreadStatus::Interrupted),
+        "a crashed session reads {status:?}, which a wait does not end on"
+    );
+    s.workbench.shutdown().await;
+    let _ = std::fs::remove_dir_all(&s.root);
+}
