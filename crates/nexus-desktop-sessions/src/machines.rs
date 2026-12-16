@@ -126,6 +126,8 @@ pub struct Machines {
     cloud: Mutex<Option<Cloud>>,
     /// The GitHub sign-in running on each cloud machine (`cloud:github`), its latest word.
     github: Mutex<HashMap<String, Value>>,
+    /// Codex's sign-in on each cloud machine (`cloud:codex`), its latest word: a new session's start card reads it.
+    codex: Mutex<HashMap<String, Value>>,
     /// The server a chat asked to sign in to Nexus (its error's button): Settings › Remote servers starts it.
     sign_in_asked: Mutex<Option<String>>,
     /// Each server's dev-server forwards, for its sessions' Browser (`machines/previews.rs`). Apart from the state's
@@ -360,6 +362,7 @@ impl Machines {
             gateway: Mutex::new(String::new()),
             cloud: Mutex::new(None),
             github: Mutex::new(HashMap::new()),
+            codex: Mutex::new(HashMap::new()),
             sign_in_asked: Mutex::new(None),
             previews: Mutex::new(HashMap::new()),
             server_tools: Mutex::default(),
@@ -403,9 +406,20 @@ impl Machines {
                     github.insert(machine.clone(), payload.clone());
                 }
             }
+            nexus_cloud::desktop::codex_sign_in::EVENT => {
+                if let Ok(mut codex) = self.codex.lock() {
+                    codex.insert(machine.clone(), payload.clone());
+                }
+            }
             _ => {}
         }
         self.changed(&machine);
+    }
+
+    /// The latest word of Codex's sign-in on cloud machine `machine` (`cloud:codex`): `{state: code, code, link,
+    /// expiresAt}`, `{state: done}` or `{state: failed, error}`. It stays until the next one.
+    pub fn codex_login(&self, machine: &str) -> Option<Value> {
+        self.codex.lock().ok()?.get(machine).cloned()
     }
 
     /// The latest word of the GitHub sign-in on cloud machine `machine` (`cloud:github`): `{state: code, code, link}`,

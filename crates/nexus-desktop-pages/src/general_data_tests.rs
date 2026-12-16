@@ -59,6 +59,7 @@ fn fixture(cx: &mut TestAppContext) -> (Entity<GeneralPage>, Arc<BackendFixture>
             org_name: "Example".into(),
             email: "a@example.test".into(),
             new_cloud_session: Rc::new(|_, _| {}),
+            codex_team_api: Rc::new(|_, _| {}),
             team: Rc::new(|_| Default::default()),
             watch: Rc::new(|_, _, _| {}),
             fixer: crate::setup::Fixer::inert(),

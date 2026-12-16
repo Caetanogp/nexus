@@ -199,6 +199,8 @@ pub struct Ctx {
     pub email: String,
     /// Settings › Cloud's "Start a session": New session with Cloud picked.
     pub new_cloud_session: Rc<dyn Fn(&mut Window, &mut App)>,
+    /// Settings › Cloud's Codex "Use Team API instead": Codex sessions run on Team API, and New session opens on Cloud.
+    pub codex_team_api: Rc<dyn Fn(&mut Window, &mut App)>,
     /// The sidebar's presence poll as it stands now, for Settings › Members.
     pub team: Rc<dyn Fn(&App) -> members_presence::Team>,
     /// Open a teammate's shared sessions, by user id.

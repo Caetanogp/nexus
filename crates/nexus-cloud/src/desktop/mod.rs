@@ -31,9 +31,10 @@
 //!   browser in `mcp.json`, [`AGENT_INSTRUCTIONS`] in `~/.claude/CLAUDE.md` and Codex's `~/.codex/AGENTS.md`, git's
 //!   name and email from this computer, and the GitHub token for `gh` and git. A token changed in Settings reaches the
 //!   machine on the next connect; setting or clearing it reconnects the connected machines at once.
-//! - **Codex runs through Nexus**. No ChatGPT sign-in goes to a machine: OpenAI permits a ChatGPT plan on
-//!   a hosted machine only through its Sign in with ChatGPT partner program. The machine's host starts Codex on Team
-//!   API with its own Nexus key, and refuses Codex on a plan. [`agent_env`] is where that program's token would join.
+//! - **Codex signs in on the machine**. This computer's ChatGPT sign-in never goes to a machine: its refresh token
+//!   rotates, so a copy would sign this computer out. A Codex session on the plan runs `codex login --device-auth` on
+//!   its new machine over SSH ([`Cloud::codex_sign_in`], `cloud:codex`), and the person enters the code. The machine
+//!   keeps that sign-in while it sleeps. On Team API, the host starts Codex with its own Nexus key.
 //! - **Sleep is Gateway's.** The machine's host tells Gateway what its sessions do every minute, and Gateway decides
 //!   when the machine sleeps. Archiving a cloud session deletes its machine ([`Cloud::delete`]).
 //! - **GitHub, repos, ports, previews** over SSH to the machine (the target the last connect reached).
@@ -53,6 +54,7 @@
 //! fake boat server) and a local sshd (desktop-gpui's src/cloud/tests.rs).
 
 mod bot_plan;
+pub mod codex_sign_in;
 pub mod files;
 pub mod gateway;
 pub mod history;
@@ -723,8 +725,7 @@ pub fn playwright_config() -> String {
 
 /// The machine's `agent.env` from the plan sign-ins kept on this device, or None with none. One line per agent plan,
 /// named by the agent's plan credential (nexus-host's `agent_files::plan_credential` reads the same names).
-/// Only Claude's today: a ChatGPT plan never goes to a cloud machine until Nexus can use Sign in with ChatGPT, and then
-/// its token is one more line here.
+/// Only Claude's: a ChatGPT plan signs in on the machine itself ([`Cloud::codex_sign_in`]).
 pub fn agent_env(claude: Option<String>) -> Option<String> {
     let lines: String = [(SessionAgent::Claude, claude)]
         .into_iter()

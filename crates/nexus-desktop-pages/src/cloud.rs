@@ -538,6 +538,21 @@ impl CloudPage {
             )
     }
 
+    /// Codex needs nothing set up here: each new machine signs in to the person's ChatGPT plan with a code.
+    fn render_codex(&self, palette: Palette) -> Div {
+        let team_api = self.ctx.codex_team_api.clone();
+        let action = ui::button("cloud-codex-team-api", "Use Team API instead", palette)
+            .on_click(move |_, window, cx| team_api(window, cx));
+        Self::step(
+            3,
+            true,
+            "Codex",
+            "Your ChatGPT plan. Each new cloud machine shows a code to sign in once.".into(),
+            action.into_any_element(),
+            palette,
+        )
+    }
+
     fn render_github(&self, account: &CloudAccount, palette: Palette, cx: &mut Context<Self>) -> Div {
         let github = &account.github;
         if github.connected {
@@ -814,11 +829,7 @@ impl Render for CloudPage {
                             let step = self.render_github(&account, palette, cx);
                             self.ctx.settings_fields.field(GITHUB_ANCHOR, step, None, cx)
                         })
-                        .child(div().pt(px(12.)).child(ui::note(
-                            "Codex needs nothing here: on Cloud it runs on Team API. Your ChatGPT sign-in stays on \
-                             this computer.",
-                            palette,
-                        )))
+                        .child(self.render_codex(palette))
                         .child(ui::section_head("Your agent setup", palette))
                         .child(self.personal.clone());
                 }

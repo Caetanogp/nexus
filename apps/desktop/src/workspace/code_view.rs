@@ -2340,6 +2340,7 @@ impl Workspace {
         // A cloud session's first message waits for its machine, and says so.
         if let Some(pending) = view.pending.as_ref() {
             let waits = pending.failed.is_none() && pending.cloud.as_ref().is_some_and(|start| start.waiting.is_open());
+            let sends_when = super::cloud_codex::sends_when(view);
             let message = v_flex()
                 .w_full()
                 .gap(px(4.))
@@ -2366,7 +2367,7 @@ impl Workspace {
                             .text_size(px(12.))
                             .text_color(palette.faint)
                             .debug_selector(|| "pending-sends-when-ready".into())
-                            .child(crate::cloud::words::SENDS_WHEN_READY),
+                            .child(sends_when),
                     )
                 });
             tail.push(if self.launch_owns_arrival(cx) {
@@ -2519,7 +2520,9 @@ impl Workspace {
     /// Under the session: its cloud machine's line while it comes up, then the dock.
     fn render_code_dock(&self, view: &CodeView, palette: Palette, cx: &mut Context<Self>) -> AnyElement {
         let notices: Vec<_> = [
-            self.render_start_line(view, palette, cx),
+            // While Codex's code waits, its card stands in for the start line (`cloud_codex.rs`).
+            super::cloud_codex::render(view, self.plan_probe.local_reading(), palette, cx)
+                .or_else(|| self.render_start_line(view, palette, cx)),
             self.render_background_workbench(palette, cx),
             self.render_browser_permission(&view.id, palette, cx),
         ]

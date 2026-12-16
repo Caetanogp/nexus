@@ -1597,6 +1597,21 @@ impl Workspace {
                     .ok();
                 }
             }),
+            codex_team_api: std::rc::Rc::new({
+                let this = this.clone();
+                move |window, cx| {
+                    // Codex runs on Team API until the person picks the plan again in Who pays.
+                    this.update(cx, |workspace, cx| {
+                        workspace.code_form.save_via(
+                            nexus_workbench::event::SessionAgent::Codex,
+                            Some(nexus_workbench::event::Via::Nexus),
+                        );
+                        workspace.open_new_code(window, cx);
+                        workspace.pick_cloud(window, cx);
+                    })
+                    .ok();
+                }
+            }),
             team: std::rc::Rc::new({
                 let this = this.clone();
                 move |cx| {

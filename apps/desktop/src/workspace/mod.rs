@@ -38,6 +38,7 @@ mod claude_trust;
 mod clone_form;
 mod clones;
 mod cloud_accounts;
+mod cloud_codex;
 mod cloud_default;
 #[cfg(test)]
 #[path = "cloud_default_view_tests.rs"]
@@ -2317,6 +2318,7 @@ impl Workspace {
         // A machine on its way out was read: its row may go by another id now (`cloud_ending.rs`).
         cloud_ending::Ending::follow(self, cx);
         self.cloud_panel_follow(cx);
+        self.cloud_ui.codex_pages.open_once(&self.view, cx);
         self.refresh_code(cx);
         cx.notify();
     }

@@ -31,6 +31,10 @@ impl CloudAgent for Opencode {
         None
     }
 
+    fn device_sign_in(&self) -> bool {
+        false
+    }
+
     fn first_run(&self) -> Option<FirstRun> {
         None
     }

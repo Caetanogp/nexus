@@ -1133,7 +1133,8 @@ fn the_setup_the_repositories_and_the_endings_read_as_in_the_nexus_app() {
         ),
         vec![words::Check::Github]
     );
-    assert!(words::plan_refused(SessionAgent::Codex, Via::Subscription));
+    // Codex on the ChatGPT plan runs: its machine signs in with Codex's device code.
+    assert!(!words::plan_refused(SessionAgent::Codex, Via::Subscription));
     assert!(!words::plan_refused(SessionAgent::Claude, Via::Subscription));
     // Antigravity runs on its Google AI plan only, whose sign-in stays here: never on Cloud, and no Claude step for it.
     for via in [Via::Subscription, Via::Nexus] {
@@ -1153,7 +1154,7 @@ fn the_setup_the_repositories_and_the_endings_read_as_in_the_nexus_app() {
     );
     let line = |agent, via| words::plan_refused_line(agent, via).unwrap_or_default();
     assert!(line(SessionAgent::Antigravity, Via::Subscription).starts_with("Antigravity doesn't run on Cloud."));
-    assert!(line(SessionAgent::Codex, Via::Subscription).starts_with("Codex on Cloud runs on Team API."));
+    assert_eq!(words::plan_refused_line(SessionAgent::Codex, Via::Subscription), None);
     assert_eq!(words::plan_refused_line(SessionAgent::Codex, Via::Nexus), None);
     assert_eq!(words::plan_refused_line(SessionAgent::Claude, Via::Subscription), None);
     assert_eq!(words::session_title("  \n"), "Cloud session");
