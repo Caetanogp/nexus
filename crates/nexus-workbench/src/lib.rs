@@ -51,6 +51,7 @@ pub mod clone;
 pub mod cloud_agent;
 pub mod cloud_approval;
 pub mod cloud_setup;
+pub mod cloud_start;
 pub mod codex;
 mod codex_computer_use;
 pub mod default_setup;

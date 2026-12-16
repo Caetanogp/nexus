@@ -264,6 +264,28 @@ export interface CloudSetup {
    * branch). Empty when idle. An older host leaves it out.
    */
   repos?: CloudSetupRepo[];
+  /** The start's steps with their times. Null when the machine recorded none; an older host leaves it out. */
+  start?: CloudStartSteps | null;
+}
+
+/**
+ * What a cloud machine does between its boot and its session's first turn, in order. `version` is 1; an app that does not
+ * know the version shows no steps. Times are Unix milliseconds on the machine's clock, and `now` is that clock.
+ */
+export interface CloudStartSteps {
+  version: number;
+  now: number;
+  steps: CloudStartStep[];
+}
+
+/** One step. `finishedAt` is null while it runs: only the last step can. */
+export interface CloudStartStep {
+  /** `code`, `setup` or `agent`. */
+  id: string;
+  /** `getting_code`, `running_setup` or `starting_agent`. */
+  label: string;
+  startedAt: number;
+  finishedAt: number | null;
 }
 
 /** One repository a cloud machine's setup checks out: `owner/name`, its folder's name and its base branch. */

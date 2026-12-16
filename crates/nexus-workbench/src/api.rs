@@ -1149,7 +1149,11 @@ impl Api {
                 if args.request_id.is_none() {
                     return Err("A session creation ID is required.".into());
                 }
-                json(self.thread_create(args).await)
+                let created = self.thread_create(args).await;
+                if created.is_ok() {
+                    self.setup.session_created();
+                }
+                json(created)
             }
             "wb_pull_requests" => {
                 let a: ProjectArg = args_of(name, args)?;
