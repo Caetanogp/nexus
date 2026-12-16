@@ -179,6 +179,49 @@ impl Store {
         crate::owner::StoreOwner::take_lock(std::path::Path::new(&lock)).map(Some)
     }
 
+    pub(crate) fn has_custom_history(&self, scope: &HistoryScope) -> Result<bool> {
+        self.db
+            .query_row(
+                "select exists(select 1 from custom_threads where scope=?1 and installation=?2 and owner=?3)",
+                params![scope.workbench, scope.installation.as_bytes(), scope.user.as_bytes()],
+                |row| row.get(0),
+            )
+            .map_err(sql)
+    }
+
+    pub(crate) fn check_custom_scope_move(&self, scope: &HistoryScope, to: &str) -> Result<()> {
+        let blocked: bool = self.db.query_row(
+            "select exists(select 1 from custom_threads old where old.scope=?1 and old.installation=?2 and old.owner=?3
+             and (old.run_token is not null or exists(
+                 select 1 from custom_threads new where new.scope=?4 and new.installation=old.installation
+                 and new.owner=old.owner and new.profile=old.profile and new.native_id=old.native_id)))",
+            params![scope.workbench, scope.installation.as_bytes(), scope.user.as_bytes(), to],
+            |row| row.get(0),
+        ).map_err(sql)?;
+        if blocked {
+            return Err("Local ACP history still has an active run or conflicts with the destination scope.".into());
+        }
+        Ok(())
+    }
+
+    pub(crate) fn move_custom_scope(&self, scope: &HistoryScope, to: &str) -> Result<usize> {
+        let tx = Transaction::new_unchecked(&self.db, TransactionBehavior::Immediate).map_err(sql)?;
+        self.check_custom_scope_move(scope, to)?;
+        let rows = tx
+            .execute(
+                "update custom_threads set scope=?4 where scope=?1 and installation=?2 and owner=?3",
+                params![
+                    scope.workbench,
+                    scope.installation.as_bytes(),
+                    scope.user.as_bytes(),
+                    to
+                ],
+            )
+            .map_err(sql)?;
+        tx.commit().map_err(sql)?;
+        Ok(rows)
+    }
+
     pub(crate) fn insert_custom(
         &self,
         start: &Start<'_>,
@@ -290,9 +333,6 @@ impl Store {
         body: &WbEvent,
         status: ThreadStatus,
     ) -> Result<i64> {
-        if !supported_event(body) {
-            return Err("Custom session history does not accept usage or cost.".into());
-        }
         let tx = Transaction::new_unchecked(&self.db, TransactionBehavior::Immediate).map_err(sql)?;
         if !matches!(
             self.custom_run_status(scope, id, token)?,
@@ -300,15 +340,7 @@ impl Store {
         ) {
             return Err("This custom run was interrupted.".into());
         }
-        let seq = tx
-            .query_row(
-                "insert into custom_events(thread_id,seq,at,body)
-             select ?1,coalesce(max(seq),0)+1,?2,?3 from custom_events
-             where thread_id=?1 and typeof(seq)='integer' and seq>0 returning seq",
-                params![id, at, serde_json::to_string(body).map_err(sql)?],
-                |row| row.get(0),
-            )
-            .map_err(sql)?;
+        let seq = insert_custom_event(&tx, id, at, body)?;
         // Only a launch claim can enter startup. Record early events while awaiting native readiness.
         tx.execute(
             "update custom_threads set status=?2 where id=?1 and status<>'starting' and ?2<>'starting'",
@@ -396,28 +428,7 @@ impl Store {
     }
 
     pub(crate) fn end_custom_run(&self, scope: &HistoryScope, id: &str, token: Uuid, end: RunEnd) -> Result<()> {
-        let pending_only = matches!(end, RunEnd::FailedStart);
-        let changed = self
-            .db
-            .execute(
-                "update custom_threads set run_token=null,
-                 status=case when status in ('starting','running','approval') then 'interrupted' else status end
-             where scope=?1 and installation=?2 and owner=?3 and id=?4 and run_token=?5
-               and (not ?6 or status='starting')",
-                params![
-                    scope.workbench,
-                    scope.installation.as_bytes(),
-                    scope.user.as_bytes(),
-                    id,
-                    token.as_bytes(),
-                    pending_only
-                ],
-            )
-            .map_err(sql)?;
-        if changed != 1 {
-            return Err("This custom run cannot be released from its current state.".into());
-        }
-        Ok(())
+        end_custom_run(&self.db, scope, id, token, end)
     }
 
     pub(crate) fn delete_custom(&self, scope: &HistoryScope, id: &str) -> Result<()> {
@@ -440,6 +451,44 @@ impl Store {
             .map_err(sql)?;
         tx.commit().map_err(sql)
     }
+}
+
+fn end_custom_run(db: &Connection, scope: &HistoryScope, id: &str, token: Uuid, end: RunEnd) -> Result<()> {
+    let pending_only = matches!(end, RunEnd::FailedStart);
+    let changed = db
+        .execute(
+            "update custom_threads set run_token=null,
+                 status=case when status in ('starting','running','approval') then 'interrupted' else status end
+             where scope=?1 and installation=?2 and owner=?3 and id=?4 and run_token=?5
+               and (not ?6 or status='starting')",
+            params![
+                scope.workbench,
+                scope.installation.as_bytes(),
+                scope.user.as_bytes(),
+                id,
+                token.as_bytes(),
+                pending_only
+            ],
+        )
+        .map_err(sql)?;
+    if changed != 1 {
+        return Err("This custom run cannot be released from its current state.".into());
+    }
+    Ok(())
+}
+
+fn insert_custom_event(db: &Connection, id: &str, at: i64, body: &WbEvent) -> Result<i64> {
+    if !supported_event(body) {
+        return Err("Custom session history does not accept usage or cost.".into());
+    }
+    db.query_row(
+        "insert into custom_events(thread_id,seq,at,body)
+             select ?1,coalesce(max(seq),0)+1,?2,?3 from custom_events
+             where thread_id=?1 and typeof(seq)='integer' and seq>0 returning seq",
+        params![id, at, serde_json::to_string(body).map_err(sql)?],
+        |row| row.get(0),
+    )
+    .map_err(sql)
 }
 
 fn push_custom_event(events: &mut Vec<CustomEvent>, previous: &mut i64, row: &Row<'_>) -> Result<()> {

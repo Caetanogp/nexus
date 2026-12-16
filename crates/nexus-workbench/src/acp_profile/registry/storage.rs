@@ -13,6 +13,8 @@ pub(super) struct Storage {
     owner: LocalScope,
 }
 
+mod scope_move;
+
 fn open_database(path: &Path) -> Result<Connection, &'static str> {
     let db = Connection::open(path).map_err(|_| STORAGE)?;
     db.execute_batch(
@@ -28,6 +30,7 @@ fn open_database(path: &Path) -> Result<Connection, &'static str> {
             )",
     )
     .map_err(|_| STORAGE)?;
+    scope_move::schema(&db)?;
     Ok(db)
 }
 
@@ -45,6 +48,9 @@ impl Profiles {
         }
         let mut profiles = Self::new(owner)?;
         let db = open_database(path)?;
+        if scope_move::blocked(&db, scope, owner)? {
+            return Err(scope_move::MOVING);
+        }
         {
             let mut query = db
                 .prepare("select id,profile,revision,approved from acp_approvals where scope=?1 and installation=?2 and owner=?3")
@@ -88,7 +94,11 @@ impl Profiles {
 
 impl Storage {
     fn write_gate(&self) -> Result<Transaction<'_>, &'static str> {
-        Transaction::new_unchecked(&self.db, TransactionBehavior::Immediate).map_err(|_| STORAGE)
+        let gate = Transaction::new_unchecked(&self.db, TransactionBehavior::Immediate).map_err(|_| STORAGE)?;
+        if scope_move::blocked(&gate, &self.scope, self.owner)? {
+            return Err(scope_move::MOVING);
+        }
+        Ok(gate)
     }
 
     pub(super) fn insert(&self, id: ProfileId, entry: &Entry) -> Result<(), &'static str> {
@@ -145,6 +155,9 @@ impl Storage {
     }
 
     pub(super) fn current(&self, id: ProfileId, entry: &Entry) -> bool {
+        if scope_move::blocked(&self.db, &self.scope, self.owner) != Ok(false) {
+            return false;
+        }
         self.db
             .query_row(
                 "select approved from acp_approvals

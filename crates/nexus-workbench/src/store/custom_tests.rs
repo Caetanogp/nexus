@@ -339,3 +339,80 @@ fn nullable_schema_gains_run_claims_and_current_schema_opens_without_a_write_loc
     tx.rollback().map_err(sql)?;
     Ok(())
 }
+
+#[test]
+fn independent_store_connections_compete_for_one_resume_claim() -> Result<()> {
+    let dir = tempfile::tempdir().map_err(sql)?;
+    let path = dir.path().join("history.db");
+    let store = Store::open(&path)?;
+    let row = thread(history("org", 1, 1)?, "profile", "Saved", ThreadStatus::Idle);
+    insert(&store, &row)?;
+    store.end_custom_run(&row.scope, &row.id, Uuid::nil(), RunEnd::ProcessExited)?;
+    let race = std::sync::Barrier::new(2);
+    let compete = |connection: Store| -> Result<Uuid> {
+        let token = Uuid::new_v4();
+        race.wait();
+        connection.claim_custom_resume(&row.scope, &row.id, token, |saved| {
+            assert_eq!(saved.native_id.as_deref(), Some("same"));
+            Ok(token)
+        })
+    };
+    // Open both write connections before either makes its claim.
+    let first = Store::open(&path)?;
+    let second = Store::open(&path)?;
+    let (left, right) = std::thread::scope(|scope| {
+        let left = scope.spawn(|| compete(first));
+        let right = scope.spawn(|| compete(second));
+        (
+            left.join().expect("join the competing claim"),
+            right.join().expect("join the competing claim"),
+        )
+    });
+    let winner = match (left, right) {
+        (Ok(winner), Err(_)) | (Err(_), Ok(winner)) => winner,
+        result => panic!("expected one claim, got {result:?}"),
+    };
+    assert!(
+        store
+            .end_custom_run(&row.scope, &row.id, Uuid::nil(), RunEnd::ProcessExited)
+            .is_err()
+    );
+    store.bind_custom_native(&row.scope, &row.id, winner, "same")?;
+    store.end_custom_run(&row.scope, &row.id, winner, RunEnd::ProcessExited)
+}
+
+#[test]
+fn built_in_zero_cost_survives_reopen_alongside_custom_history() -> Result<()> {
+    use crate::event::TurnStatus;
+
+    let dir = tempfile::tempdir().map_err(sql)?;
+    let path = dir.path().join("history.db");
+    let store = Store::open(&path)?;
+    let saved = thread(history("org", 1, 1)?, "profile", "Custom", ThreadStatus::Idle);
+    insert(&store, &saved)?;
+    let builtin = record("builtin", "org");
+    store.insert_thread(&builtin)?;
+    store.append(
+        "builtin",
+        1,
+        &WbEvent::TurnEnd {
+            turn_id: "turn".into(),
+            status: TurnStatus::Completed,
+            cost_usd: Some(0.0),
+            duration_ms: 1,
+            error: None,
+            cursor: None,
+        },
+    )?;
+    drop(store);
+    let reopened = Store::open(&path)?;
+    let events = reopened.events_after("builtin", 0)?;
+    assert!(matches!(
+        events[0].event,
+        WbEvent::TurnEnd {
+            cost_usd: Some(0.0),
+            ..
+        }
+    ));
+    unchanged(&reopened, &saved)
+}
