@@ -4,6 +4,9 @@ mod download;
 mod feed;
 mod view;
 
+#[cfg(test)]
+mod live_tests;
+
 use super::{
     Workspace,
     gateway_access::AccountGateway,
@@ -294,19 +297,24 @@ impl Channels {
 }
 
 #[cfg(test)]
+fn init_test_window(cx: &mut gpui_kit::TestAppContext) {
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        cx.set_global(crate::pages::Theme(crate::palette::Palette::for_choice(
+            crate::palette::ThemeChoice::Dark,
+            gpui_kit::WindowAppearance::Dark,
+        )));
+    });
+}
+
+#[cfg(test)]
 mod tests {
     use super::{Channels, Destination, workspace_matches};
     use gpui_kit::TestAppContext;
 
     #[gpui_kit::test]
     fn reloading_keeps_each_draft_with_its_destination(cx: &mut TestAppContext) {
-        cx.update(|cx| {
-            gpui_kit::init(cx);
-            cx.set_global(crate::pages::Theme(crate::palette::Palette::for_choice(
-                crate::palette::ThemeChoice::Dark,
-                gpui_kit::WindowAppearance::Dark,
-            )));
-        });
+        super::init_test_window(cx);
         let (board, cx) = cx.add_window_view(|window, cx| Channels::new(None, window, cx));
         board.update_in(cx, |board, window, cx| {
             let channel = Destination {

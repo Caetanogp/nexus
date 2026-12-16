@@ -57,3 +57,19 @@ On an empty board, start **#general** with a public message.
 Check live updates from a second client, then reply, react, and save a small attachment.
 Refresh while drafting a reply and check that the same thread and draft return.
 Switch organizations and check that the first board closes.
+
+### Check the Desktop against a local Board
+
+Use an empty disposable server for this test.
+It accepts only a port on IPv4 loopback and sends a fixed test credential.
+The server must mount the Board at `/w/ten_local` and map `local-fixture` to `usr_desktop`.
+Set `BOARD_TEST_PORT` to its port.
+
+```sh
+cargo test --locked -p nexus-desktop-gpui --bin nexus-desktop-gpui -- \
+  --ignored workspace::channels::live_tests::send_save_and_follow_a_thread
+```
+
+The test starts a public channel, sends a file and verifies its downloaded bytes.
+It also checks draft recovery and a live reply from another client.
+Restart the disposable server with an empty database before each run.

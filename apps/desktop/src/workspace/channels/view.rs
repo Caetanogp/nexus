@@ -2,7 +2,7 @@ use super::*;
 use crate::{palette::Palette, workspace::glass::FloatingGround};
 use gpui_kit::component::{h_flex, input::Textarea, v_flex};
 
-fn action(id: impl Into<SharedString>, text: impl Into<SharedString>, p: Palette) -> Stateful<Div> {
+fn button(id: impl Into<SharedString>, text: impl Into<SharedString>) -> Stateful<Div> {
     div()
         .id(id.into())
         .cursor_pointer()
@@ -10,9 +10,11 @@ fn action(id: impl Into<SharedString>, text: impl Into<SharedString>, p: Palette
         .px(px(8.))
         .py(px(4.))
         .text_size(px(12.))
-        .text_color(p.secondary)
-        .hover(move |s| s.bg(p.hover))
         .child(text.into())
+}
+
+fn action(id: impl Into<SharedString>, text: impl Into<SharedString>, p: Palette) -> Stateful<Div> {
+    button(id, text).text_color(p.secondary).hover(move |s| s.bg(p.hover))
 }
 
 fn title(text: impl Into<SharedString>, p: Palette) -> Div {
@@ -125,6 +127,7 @@ impl Channels {
             .child(
                 h_flex().justify_between().child("Channels").child(
                     action("refresh-board", "Refresh", p)
+                        .debug_selector(|| "board-refresh".into())
                         .on_click(cx.listener(|this, _, w, cx| this.reload_directory(w, cx))),
                 ),
             )
@@ -166,6 +169,7 @@ impl Channels {
                     },
                     p,
                 )
+                .debug_selector(|| "board-open-thread".into())
                 .on_click(cx.listener(move |this, _, w, cx| {
                     this.navigate(
                         Destination {
@@ -270,6 +274,7 @@ impl Channels {
                 };
                 let attachment = file.clone();
                 action(format!("{key}-file-{}", file.id), label, p)
+                    .debug_selector(|| "board-download".into())
                     .truncate()
                     .when(self.download.is_some(), |row| row.cursor_default().opacity(0.6))
                     .on_click(cx.listener(move |this, _, _, cx| this.download(attachment.clone(), cx)))
@@ -401,7 +406,11 @@ impl Channels {
         }
         bar = bar
             .when(!editing, |h| {
-                h.child(action("attach", "Attach", p).on_click(cx.listener(|this, _, w, cx| this.attach(w, cx))))
+                h.child(
+                    action("attach", "Attach", p)
+                        .debug_selector(|| "board-attach".into())
+                        .on_click(cx.listener(|this, _, w, cx| this.attach(w, cx))),
+                )
             })
             .when(editing, |h| {
                 h.child(
@@ -413,7 +422,7 @@ impl Channels {
                 )
             })
             .child(
-                action(
+                button(
                     "send",
                     if busy {
                         "Working…"
@@ -424,8 +433,8 @@ impl Channels {
                     } else {
                         "Send"
                     },
-                    p,
                 )
+                .debug_selector(|| "board-send".into())
                 .bg(p.primary)
                 .text_color(p.primary_foreground)
                 .hover(|s| s.opacity(0.85))
@@ -507,8 +516,9 @@ impl Render for Channels {
                         self.destination.path.is_none() && !self.loading && self.problem.is_none(),
                         |s| {
                             s.child(
-                                action("start-general", "Start #general with a public message", p).on_click(
-                                    cx.listener(|this, _, w, cx| {
+                                action("start-general", "Start #general with a public message", p)
+                                    .debug_selector(|| "board-start".into())
+                                    .on_click(cx.listener(|this, _, w, cx| {
                                         this.directory.channels.push(nexus_board_client::Channel {
                                             path: "general".into(),
                                             messages: None,
@@ -516,8 +526,7 @@ impl Render for Channels {
                                         });
                                         this.destination.path = Some("general".into());
                                         this.restore_draft(w, cx);
-                                    }),
-                                ),
+                                    })),
                             )
                         },
                     ),
@@ -554,7 +563,22 @@ fn tree_row(i: usize, selected: Option<usize>, nested: usize) -> Row {
 
 #[cfg(test)]
 mod tests {
-    use super::{Row, tree_row};
+    use super::{Channels, Row, tree_row};
+    use gpui_kit::TestAppContext;
+
+    #[gpui_kit::test]
+    fn the_composer_builds_in_channel_and_thread_modes(cx: &mut TestAppContext) {
+        super::super::init_test_window(cx);
+        let (board, cx) = cx.add_window_view(|window, cx| Channels::new(None, window, cx));
+        board.update(cx, |board, cx| {
+            board.destination.path = Some("general".into());
+            for root in [None, Some("1".into())] {
+                board.destination.root = root;
+                let _composer = board.composer(crate::pages::palette(cx), cx);
+            }
+        });
+    }
+
     #[test]
     fn only_expand_the_selected_channel() {
         assert_eq!(tree_row(0, Some(1), 2), Row::Channel(0));
