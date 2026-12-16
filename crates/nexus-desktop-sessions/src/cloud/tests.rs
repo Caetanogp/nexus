@@ -180,8 +180,19 @@ async fn rig() -> (FakeBoat, FakeGateway) {
     (boat, gateway)
 }
 
-/// Device `token`'s app: its machines, its environment and its cloud machines, signed in to `gateway`.
+/// Device `token`'s app: its machines, its environment and its cloud machines, signed in to `gateway`. A relay that
+/// fails tries again after 50 ms.
 fn device(dir: &Path, gateway: &FakeGateway, token: &str) -> (Arc<Machines>, Arc<TestEnv>, Cloud, Arc<Fake>) {
+    device_with(dir, gateway, token, Duration::from_millis(50))
+}
+
+/// [`device`], whose failed relay waits `retry` before it tries again on its own.
+fn device_with(
+    dir: &Path,
+    gateway: &FakeGateway,
+    token: &str,
+    retry: Duration,
+) -> (Arc<Machines>, Arc<TestEnv>, Cloud, Arc<Fake>) {
     let host = Fake::new(PROTOCOL);
     let machines = machines(&host);
     let env = Arc::new(TestEnv {
@@ -197,8 +208,8 @@ fn device(dir: &Path, gateway: &FakeGateway, token: &str) -> (Arc<Machines>, Arc
     let options = Options {
         local_gh: dir.join("no-local-gh"),
         backoff: Backoff {
-            first: Duration::from_millis(50),
-            max: Duration::from_millis(200),
+            first: retry,
+            max: retry.max(Duration::from_millis(200)),
             healthy: Duration::from_secs(60),
         },
         // The tests ask for the list themselves.
@@ -684,7 +695,9 @@ async fn ending_a_queued_session_deletes_its_machine_without_waking_it() {
 async fn refusals_and_a_failed_step_say_why_and_try_again_resumes() {
     let dir = Scratch::new("errors");
     let (_boat, gateway) = rig().await;
-    let (machines, env, cloud, host) = device(dir.path(), &gateway, LAPTOP);
+    // The relay does not try again on its own while the test runs. Such a try clears the failed step's error for a
+    // moment, and the checks below read that step. Try again reconnects at once, as the person's click does.
+    let (machines, env, cloud, host) = device_with(dir.path(), &gateway, LAPTOP, Duration::from_secs(3600));
     let settings = {
         let env = env.clone();
         move || env.settings()
