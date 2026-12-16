@@ -437,6 +437,8 @@ pub trait Host: Send + Sync + 'static {
     fn window(&self, _call: app_actions::WindowCall) -> std::result::Result<serde_json::Value, linked::OrchError> {
         Err(app_actions::window::unavailable())
     }
+    /// Publishes a workbench update. A delta can arrive while the session's live state is locked.
+    /// Defer any work that needs that state until this callback returns.
     fn emit(&self, emit: Emit);
 }
 
@@ -3321,7 +3323,6 @@ impl Workbench {
         // A screen reading the log may not have the streamed text so far (it opened the session mid-answer, or missed
         // a delta): the next delta of each stream is whole again.
         if let Some(live) = self.live(thread_id) {
-            live.state().streamed.clear();
             self.replies_reloaded(thread_id, &live);
         }
         self.reader().events_after(thread_id, after_seq)
@@ -3333,7 +3334,6 @@ impl Workbench {
         if before.is_none()
             && let Some(live) = self.live(thread_id)
         {
-            live.state().streamed.clear();
             self.replies_reloaded(thread_id, &live);
         }
         self.reader().events_page(thread_id, before, limit)
@@ -6810,31 +6810,7 @@ impl Workbench {
                     self.begin_own_turn(thread_id, live)?;
                 }
                 self.partial_delta(thread_id, live, &id, parent.as_deref(), &text);
-                // "Show replies" decides how much of the text the screen gets now ([`reply_stream`]).
-                let mode = self.reply_streaming();
-                let now = Instant::now();
-                let key = (id, parent);
-                let (shown, arm) = {
-                    let state = &mut *live.state();
-                    let shown = state.replies.delta(mode, &key, &text, now);
-                    // Word by word: at most one update every 50 ms per stream reaches the screen; the final text
-                    // replaces it anyway. The main answer and each sub-agent have their own slot, so one streaming
-                    // beside another never starves it. Paragraph mode keeps its own, slower pace.
-                    let shown = shown.filter(|_| {
-                        mode != reply_stream::ReplyStreaming::Word || delta_due(&mut state.last_delta, &key.1, now)
-                    });
-                    let arm = state.replies.next_due().is_some() && !state.reply_timer;
-                    if arm {
-                        state.reply_timer = true;
-                    }
-                    (shown, arm)
-                };
-                if let Some(text) = shown {
-                    self.show_reply(thread_id, live, key, text);
-                }
-                if arm {
-                    self.arm_reply_flush(thread_id);
-                }
+                self.reply_delta(thread_id, live, (id, parent), &text);
             }
             Out::Event(event) => {
                 self.replies_before(thread_id, live, &event);
@@ -6898,10 +6874,6 @@ impl Workbench {
                 let Some(event) = event else {
                     return Ok(());
                 };
-                if let WbEvent::Text { id, parent, .. } = &event {
-                    // The final text replaces the streamed one on screen: nothing more streams under this id.
-                    live.state().streamed.remove(&(id.clone(), parent.clone()));
-                }
                 // Work a sub-agent owns (its events, its reports, its call's result) is that agent's, never the
                 // session's: it opens no turn, wherever it lands. Only the session's own agent starts a turn of its own
                 // (Claude Code answering a background agent's report). a private formal model I1. A notice needs no turn of
@@ -7346,6 +7318,7 @@ impl Workbench {
                         self.append_from(thread_id, live, WbEvent::QueueNoticeHold { seq, held: true })?;
                     }
                     self.record_watch_turn(thread_id, live, turn.as_ref())?;
+                    self.end_main_replies(live);
                     let ended = self.append_from(
                         thread_id,
                         live,

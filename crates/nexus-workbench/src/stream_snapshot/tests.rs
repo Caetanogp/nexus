@@ -8,13 +8,15 @@ use futures::future::BoxFuture;
 use serde_json::json;
 use std::{
     path::Path,
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, OnceLock, TryLockError, Weak},
     time::Instant,
 };
 #[derive(Default)]
 struct Owner {
     identity: Mutex<String>,
     ended: Mutex<Vec<String>>,
+    emitted: Mutex<Vec<Emit>>,
+    locked_delta_producer: OnceLock<Weak<Live>>,
 }
 impl Host for Owner {
     fn session_choice_identity(&self) -> Option<String> {
@@ -30,7 +32,17 @@ impl Host for Owner {
     fn price(&self, _: &str, _: &Usage) -> Option<f64> {
         None
     }
-    fn emit(&self, _: Emit) {}
+    fn emit(&self, emit: Emit) {
+        if matches!(emit, Emit::Delta(_))
+            && let Some(live) = self.locked_delta_producer.get().and_then(Weak::upgrade)
+        {
+            assert!(
+                matches!(live.state.try_lock(), Err(TryLockError::WouldBlock)),
+                "a timer delta must reach the host while the live state is locked"
+            );
+        }
+        self.emitted.lock().expect("fixture emissions").push(emit);
+    }
 }
 struct Silent;
 impl Protocol for Silent {
@@ -94,6 +106,101 @@ fn text(id: &str) -> WbEvent {
         parent: None,
         text: "complete".into(),
     }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_steered_turn_cannot_flush_its_draft_after_completion() {
+    let (wb, owner, live) = fixture();
+    let delta = |id: &str, parent: Option<&str>| Out::Delta {
+        id: id.into(),
+        parent: parent.map(str::to_string),
+        text: "Some unfinished text".into(),
+    };
+    wb.handle("side", &live, delta("abandoned", None))
+        .expect("initial stream");
+    let seq = wb
+        .send_logged(
+            "side",
+            "Follow up",
+            vec![],
+            None,
+            true,
+            crate::SendContext {
+                queued: true,
+                ..Default::default()
+            },
+        )
+        .await
+        .expect("queue follow-up")
+        .expect("queued row");
+    wb.queue_steer("side", seq).expect("send queued follow-up now");
+    wb.handle(
+        "side",
+        &live,
+        Out::Taken {
+            texts: vec!["Follow up".into()],
+        },
+    )
+    .expect("agent takes the steer");
+    wb.handle("side", &live, delta("abandoned", Some("task")))
+        .expect("concurrent child stream");
+    wb.handle("side", &live, Out::Event(text("answer")))
+        .expect("final answer lands");
+    wb.handle(
+        "side",
+        &live,
+        Out::Result {
+            total_cost_usd: None,
+            duration_ms: 0,
+            error: None,
+            interrupted: false,
+            context_window: None,
+        },
+    )
+    .expect("turn completes");
+
+    let saved = wb.reader().events_after("side", 0).expect("saved transcript");
+    assert!(
+        saved
+            .iter()
+            .any(|stored| matches!(stored.event, WbEvent::Read { seq: read } if read == seq))
+    );
+    let saved_texts: Vec<_> = saved
+        .iter()
+        .filter_map(|stored| match &stored.event {
+            WbEvent::Text { id, .. } => Some(id.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(saved_texts, ["answer"]);
+
+    // Run the timer's work at its deadline without waiting for wall time.
+    owner
+        .locked_delta_producer
+        .set(Arc::downgrade(&live))
+        .expect("one timer producer");
+    wb.flush_due_replies("side", &live, Instant::now() + crate::reply_stream::IDLE_FLUSH);
+
+    let emitted = owner.emitted.lock().expect("fixture emissions");
+    let end = emitted
+        .iter()
+        .position(|emit| {
+            matches!(emit,
+                Emit::Event(stored) if matches!(stored.event, WbEvent::TurnEnd { .. })
+            )
+        })
+        .expect("live turn end");
+    let late: Vec<_> = emitted[end + 1..]
+        .iter()
+        .filter_map(|emit| match emit {
+            Emit::Delta(delta) => Some((delta.id.as_str(), delta.parent.as_deref())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(late, [("abandoned", Some("task"))]);
+    assert!(!emitted[..end].iter().any(|emit| matches!(emit,
+        Emit::Delta(delta) if delta.id == "abandoned" && delta.parent.is_none()
+    )));
 }
 #[test]
 fn coherent_snapshot_survives_log_reads_and_final_text_removes_exact_partial() {
