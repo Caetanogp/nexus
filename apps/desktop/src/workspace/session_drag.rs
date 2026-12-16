@@ -41,6 +41,10 @@ impl Workspace {
         palette: Palette,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        // A session not read yet has no place of its own to save: its row does not lift.
+        if self.row_kind(session) != super::sidebar_machines::RowKind::Listed {
+            return row;
+        }
         let id = session.id.clone();
         let drag = SessionDrag {
             facts: Facts {

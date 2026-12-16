@@ -330,9 +330,9 @@ describe("the drawer with cloud sessions in it", () => {
     expect(keys(groups.recent)).toEqual(["cm_none", "chat:chat"]);
   });
 
-  it("keeps Recent to its rows after the cloud sessions join it, and says it holds more", () => {
+  it("keeps Recent's sessions at rest to its rows after the cloud sessions join it, and says it holds more", () => {
     const groups = drawerEntries([chat("one", 1), chat("two", 2)], {}, "folder", [cloud("cm_1", "needsYou", null, 50), cloud("cm_2", "idle", null, 0)], 2);
-    expect(keys(groups.recent)).toEqual(["cm_1", "cm_2"]);
+    expect(keys(groups.recent)).toEqual(["cm_1", "cm_2", "chat:one"]);
     expect(groups.more).toBe(true);
   });
 

@@ -135,6 +135,17 @@ pub fn menu_row_still(
     menu_row_content(id, label, hint, picked, None, palette)
 }
 
+/// [`menu_row_still`] with a mark before its label, for an unavailable row in a menu whose rows have marks.
+pub fn menu_row_still_marked(
+    id: impl Into<ElementId>,
+    label: SharedString,
+    hint: Option<SharedString>,
+    mark: AnyElement,
+    palette: Palette,
+) -> Stateful<Div> {
+    menu_row_content(id, label, hint, false, Some(mark), palette)
+}
+
 fn menu_row_content(
     id: impl Into<ElementId>,
     label: SharedString,

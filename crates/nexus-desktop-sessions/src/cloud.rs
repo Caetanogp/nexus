@@ -10,6 +10,7 @@
 //! The cloud machines run only while this build owns the store ([`start`]): they write
 //! settings.json. While the Nexus app runs, it runs them, and they are listed here as it saved them.
 
+pub mod codex_sign_in;
 mod first_message;
 pub mod project_start;
 pub mod setup_line;

@@ -127,9 +127,9 @@ impl Workspace {
         super::session_menu_offer::cloud_stand_in(id, machine, &super::sidebar_machines::cloud_title(machine))
     }
 
-    /// The id a change to session `id` goes to: a cloud session not read yet is known by Gateway's id (`cs_…`), and
-    /// its machine by its own (`t_…`), when this device's start learned it.
-    fn change_target(&self, id: &str) -> String {
+    /// The id session `id` has on its machine, for a change to it and for its history: a cloud session not read yet may
+    /// be known by Gateway's id (`cs_…`), and its machine knows only its own (`t_…`), when this device learned it.
+    pub(super) fn change_target(&self, id: &str) -> String {
         if self.session_by_id(id).is_some() {
             return id.to_string();
         }
@@ -1034,7 +1034,7 @@ impl Workspace {
                         item("branch", None, "Copy branch name".into())
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 cx.stop_propagation();
-                                cx.write_to_clipboard(ClipboardItem::new_string(branch.clone()));
+                                crate::ui::clipboard::write(branch.clone(), cx);
                                 this.overlay.close_session_menu();
                                 this.restore_session_anchor(window, cx);
                                 cx.notify();
@@ -1047,7 +1047,7 @@ impl Workspace {
                         item("copy-id", None, tr("Copy session ID"))
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 cx.stop_propagation();
-                                cx.write_to_clipboard(ClipboardItem::new_string(copied.clone()));
+                                crate::ui::clipboard::write(copied.clone(), cx);
                                 this.overlay.close_session_menu();
                                 this.restore_session_anchor(window, cx);
                                 cx.notify();

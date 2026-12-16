@@ -8,7 +8,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::bots::{BotAudience, BotGrants, BotLimits, BotRunsOn, BotTone, BotTrustLevel, one};
+use crate::bots::{BotAudience, BotGrants, BotLimits, BotPays, BotRunsOn, BotTone, BotTrustLevel, one};
 use crate::lenient::objects;
 use crate::url::{search, segment};
 
@@ -158,6 +158,9 @@ pub struct UpdateBotRequest {
     pub language: Option<Option<String>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub paused: Option<bool>,
+    /// Who pays for the bot's next runs. Gateway refuses `Plan` for a company bot (400).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pays: Option<BotPays>,
 }
 
 /// Read `GET /v1/bots/{id}/workers`. A worker without a session id is dropped.

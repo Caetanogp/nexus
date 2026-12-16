@@ -800,6 +800,18 @@ impl CodeForm {
         self.remember();
     }
 
+    /// Saves who pays for `agent` without picking the agent: its rows restore it. The form's own agent takes it now.
+    pub fn save_via(&mut self, agent: SessionAgent, via: Option<Via>) {
+        if agent == self.agent {
+            return self.set_via(via);
+        }
+        if !self.remembered["via"].is_object() {
+            self.remembered["via"] = json!({});
+        }
+        self.remembered["via"][agent.as_str()] = json!(via.map(Via::as_str));
+        self.save_picks();
+    }
+
     /// A plan runs its own agent, with that agent's saved model and effort.
     pub fn pick_plan(&mut self, agent: SessionAgent) {
         if agent == SessionAgent::Acp {
@@ -939,5 +951,18 @@ mod local_acp_tests {
         assert_eq!(form.agent, SessionAgent::Codex);
         assert_eq!(form.model, None);
         assert_eq!(form.via, None);
+    }
+
+    /// Settings › Cloud's "Use Team API instead" saves Codex's payer whichever agent the form has.
+    #[test]
+    fn a_saved_payer_reaches_the_agent_it_names() {
+        let mut form = CodeForm::default();
+        form.take_agent(SessionAgent::Claude);
+        form.save_via(SessionAgent::Codex, Some(Via::Nexus));
+        assert_eq!(form.via_for(SessionAgent::Codex), Some(Via::Nexus));
+        assert_eq!(form.via_for(SessionAgent::Claude), None);
+        form.take_agent(SessionAgent::Codex);
+        form.save_via(SessionAgent::Codex, Some(Via::Subscription));
+        assert_eq!(form.via, Some(Via::Subscription));
     }
 }

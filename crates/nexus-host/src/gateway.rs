@@ -327,6 +327,9 @@ pub struct HeadlessHost {
     /// How long a plan launch on a cloud machine waits for the person's sign-in ([`PLAN_SIGN_IN_WAIT`]); shorter in
     /// tests.
     plan_sign_in_wait: Duration,
+    /// How long a plan launch on a cloud machine waits for the agent's own sign-in there, made with its device code
+    /// ([`nexus_workbench::cloud_agent::DEVICE_SIGN_IN_WAIT`]); shorter in tests.
+    device_sign_in_wait: Duration,
     /// Where a plan launch looks for the machine's own sign-in: the agents' environment, or a test's.
     plan_sign_in_env: Option<HashMap<String, String>>,
 }
@@ -451,8 +454,14 @@ impl HeadlessHost {
                 agent_cli_config::enabled()
             },
             plan_sign_in_wait: PLAN_SIGN_IN_WAIT,
+            device_sign_in_wait: nexus_workbench::cloud_agent::DEVICE_SIGN_IN_WAIT,
             plan_sign_in_env: None,
         }
+    }
+
+    /// The environment a launch reads the machine's own sign-ins in: a test's, else the agents'.
+    fn sign_in_env(&self) -> HashMap<String, String> {
+        self.plan_sign_in_env.clone().unwrap_or_else(|| agent_env(&self.shell))
     }
 
     /// Gives the agents their own empty CLI config, or not, whatever the switches say.
@@ -870,6 +879,7 @@ impl Host for HeadlessHost {
         let empty_cli_config = (self.empty_cli_config && !cloud_machine).then(|| self.data.join(agent_cli_config::DIR));
         let agent_kind = request.agent;
         let plan_sign_in_wait = self.plan_sign_in_wait;
+        let device_sign_in_wait = self.device_sign_in_wait;
         let plan_sign_in_env = self.plan_sign_in_env.clone();
         let launched = async move {
             let local = sign_in.local_launch(&request, on_server, &local_providers_opt_in);
@@ -971,6 +981,13 @@ impl Host for HeadlessHost {
                 while lacks() {
                     if started.elapsed() >= plan_sign_in_wait {
                         return Err(AgentFiles::no_plan_sign_in(request.agent));
+                    }
+                    tokio::time::sleep(PLAN_SIGN_IN_POLL).await;
+                }
+                // Codex on the plan signs in on the machine itself, with the code the app shows: it waits for that.
+                while files.lacks_device_sign_in(request.agent, request.via, &own) {
+                    if started.elapsed() >= device_sign_in_wait {
+                        return Err(AgentFiles::no_device_sign_in(request.agent));
                     }
                     tokio::time::sleep(PLAN_SIGN_IN_POLL).await;
                 }
@@ -1414,7 +1431,7 @@ impl Machine for HeadlessMachine {
     }
 
     fn switch_refusal(&self, target: &nexus_workbench::agent_switch::AgentSwitch) -> Option<String> {
-        self.host.files.switch_refusal(target)
+        self.host.files.switch_refusal(target, &self.host.sign_in_env())
     }
 }
 
@@ -2276,16 +2293,20 @@ mod tests {
     fn cloud_switch_preflight_refuses_unsupported_plans_and_missing_plan_credentials() {
         let cloud = tempfile::tempdir().expect("cloud fixture");
         std::fs::write(cloud.path().join("cloud.json"), r#"{"machineId":"bx_1"}"#).expect("cloud file");
+        let mut host = HeadlessHost::new(
+            None,
+            cloud.path().to_path_buf(),
+            Hub::new(),
+            Shell::sh(),
+            true,
+            LocalProvidersOptIn::Disabled,
+        );
+        // The machine's home, not this computer's: Codex's own sign-in is looked for there.
+        let home = cloud.path().join("home");
+        host.plan_sign_in_env = Some(HashMap::from([("HOME".into(), home.display().to_string())]));
         let cloud_machine = HeadlessMachine {
             home: cloud.path().to_path_buf(),
-            host: Arc::new(HeadlessHost::new(
-                None,
-                cloud.path().to_path_buf(),
-                Hub::new(),
-                Shell::sh(),
-                true,
-                LocalProvidersOptIn::Disabled,
-            )),
+            host: Arc::new(host),
         };
         let choice = |agent, via| nexus_workbench::agent_switch::AgentSwitch {
             expected_agent: if agent == SessionAgent::Codex {
@@ -2300,10 +2321,17 @@ mod tests {
             account: None,
             fast: false,
         };
+        // Codex's plan needs the machine's own sign-in first: a switch shows no code.
         let refused = cloud_machine
             .switch_refusal(&choice(SessionAgent::Codex, Via::Subscription))
-            .expect("Codex's plan is not available on a cloud machine");
+            .expect("Codex is not signed in on this cloud machine");
         assert!(refused.contains("Codex") && refused.contains("Team API"), "{refused}");
+        std::fs::create_dir_all(home.join(".codex")).expect("Codex's folder");
+        std::fs::write(home.join(".codex/auth.json"), "{}").expect("the machine's own sign-in");
+        assert_eq!(
+            cloud_machine.switch_refusal(&choice(SessionAgent::Codex, Via::Subscription)),
+            None
+        );
         assert_eq!(
             cloud_machine.switch_refusal(&choice(SessionAgent::Codex, Via::Nexus)),
             None
@@ -2360,9 +2388,11 @@ mod tests {
         );
     }
 
-    /// Codex on a ChatGPT plan never starts on a cloud machine: refused before Gateway is asked, with the way out.
+    /// Codex on a ChatGPT plan was refused on a cloud machine until 2026-12-16. Now it waits for the machine's own
+    /// sign-in, and with none it is refused after the wait with the way out, before Gateway is asked. Team API never
+    /// waits.
     #[test]
-    fn a_cloud_machine_refuses_codex_on_a_chatgpt_plan() {
+    fn a_cloud_machine_refuses_codex_on_a_chatgpt_plan_only_without_its_sign_in() {
         let dir = std::env::temp_dir().join(format!("nh-cloud-plan-{}", std::process::id()));
         let _ = std::fs::create_dir_all(&dir);
         let _ = std::fs::write(dir.join("cloud.json"), r#"{"machineId":"bx_1"}"#);
@@ -2372,7 +2402,7 @@ mod tests {
             org: Some("acme".into()),
             label: "test".into(),
         };
-        let host = HeadlessHost::new(
+        let mut host = HeadlessHost::new(
             Some(&credentials),
             dir.clone(),
             Hub::new(),
@@ -2380,6 +2410,8 @@ mod tests {
             true,
             LocalProvidersOptIn::Disabled,
         );
+        host.device_sign_in_wait = Duration::from_millis(300);
+        host.plan_sign_in_env = Some(HashMap::from([("HOME".into(), dir.join("home").display().to_string())]));
         let request = |via| LaunchRequest {
             thread_id: "t".into(),
             agent: SessionAgent::Codex,
@@ -2403,7 +2435,9 @@ mod tests {
         };
         let refused = launch(Via::Subscription);
         assert!(
-            refused.as_deref().is_some_and(|e| e.contains("Team API")),
+            refused
+                .as_deref()
+                .is_some_and(|e| e.contains("not signed in on this cloud machine") && e.contains("Team API")),
             "{refused:?}"
         );
         // Through Nexus it goes on (and fails later here, at the unreachable Gateway or a missing Codex, not on the plan).

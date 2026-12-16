@@ -1302,15 +1302,36 @@ impl DevicesPage {
             _ => Vec::new(),
         };
         let handover = approver::handover_for(&self.ctx.gateway, &key.key, &devices, device);
+        let sealing = (self.ctx.code)(cx).approval_keys.map(|seal| {
+            seal(nexus_workbench::session_sync::ApprovalDevice {
+                id: device.id.clone(),
+                encryption_key: device.encryption_key.clone(),
+                signing_key: device.signing_key.clone(),
+            })
+        });
         let gateway = self.ctx.gateway.clone();
         self.busy = true;
         self.code.update(cx, |state, cx| state.set_value("", window, cx));
-        // This computer's trusted list and revoked ids go with the approval, sealed to the new device.
+        // This computer's trusted list and revoked ids go with the approval, sealed to the new device, and so do its
+        // session keys: the device's sessions open at once, and the backfill sends what did not fit.
         let request = async move {
             if let Some(handover) = handover.await {
                 body["handover"] = json!(handover);
             }
-            gateway.request(Verb::Post, path, Some(body)).await
+            let sealed = match sealing {
+                Some(sealing) => sealing.await,
+                None => None,
+            };
+            if let Some(sealed) = &sealed {
+                body["keys"] = json!(sealed.keys);
+            }
+            let answer = gateway.request(Verb::Post, path, Some(body)).await;
+            if answer.is_ok()
+                && let Some(sealed) = sealed
+            {
+                sealed.approved();
+            }
+            answer
         };
         fetch(cx, request, move |this, answer, cx| match answer {
             Ok(_) => this.show_approved(name, cx),

@@ -654,10 +654,27 @@ impl Engine {
     pub async fn queue_edit(&self, thread_id: String, seq: i64, text: String) -> Result<(), String> {
         match &self.service {
             Some(remote) => {
-                let args = json!({ "threadId": thread_id, "seq": seq, "text": text });
+                let args = json!({"threadId": thread_id, "seq": seq, "text": text});
                 Self::relay::<Value>(remote, "wb_queue_edit", args).await.map(drop)
             }
             None => self.api.queue_edit(thread_id, seq, text).await,
+        }
+    }
+
+    pub async fn queue_edit_attached(
+        &self,
+        thread_id: String,
+        seq: i64,
+        text: String,
+        images: Vec<Image>,
+        files: Vec<nexus_workbench::attachments::FileInput>,
+    ) -> Result<(), String> {
+        match &self.service {
+            Some(remote) => {
+                let args = json!({"threadId": thread_id, "seq": seq, "text": text, "images": images, "files": files});
+                Self::relay::<Value>(remote, "wb_queue_edit", args).await.map(drop)
+            }
+            None => self.api.queue_edit_attached(thread_id, seq, text, images, files).await,
         }
     }
 
@@ -955,6 +972,22 @@ impl Engine {
     pub async fn call(&self, name: &str, args: Value) -> Result<Value, String> {
         match &self.service {
             Some(remote) => Self::relay(remote, name, args).await,
+            None => self.api.call(name, args).await,
+        }
+    }
+
+    /// Read a result on the original store, while the caller's source is current.
+    pub async fn result_snapshot(
+        &self,
+        args: Value,
+        valid: &(dyn Fn() -> bool + Send + Sync),
+    ) -> Result<Value, String> {
+        let name = nexus_workbench::session_results::snapshot::CALL;
+        if !valid() {
+            return Err("The result's original source is unavailable.".into());
+        }
+        match &self.service {
+            Some(remote) => Self::relay_guarded(remote, name, args, Some(valid)).await,
             None => self.api.call(name, args).await,
         }
     }

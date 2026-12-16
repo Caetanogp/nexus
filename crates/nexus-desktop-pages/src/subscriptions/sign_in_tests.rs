@@ -109,6 +109,7 @@ impl Fake {
             }),
             remove: Rc::new(|_, _, _| Box::pin(futures::future::pending())),
             sign_in: ops,
+            cloud: super::cloud_step::Ops::inert(),
         };
         cx.new(|_| {
             let mut plans = Plans::with(Rc::new(|_, _| {}), backend);

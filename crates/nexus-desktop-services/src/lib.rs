@@ -54,6 +54,7 @@ pub mod local_store;
 pub mod logging;
 pub mod managed;
 pub mod mcp;
+pub mod mcp_setup;
 pub mod measure;
 pub mod microphones;
 pub mod model;

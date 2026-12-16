@@ -13,6 +13,9 @@
 //! workbench. "Having trouble?" offers the vendor's login in a terminal, with the shared login scripts.
 
 pub mod account_controls;
+pub mod cloud_step;
+#[cfg(test)]
+mod cloud_step_tests;
 pub mod login;
 #[cfg(test)]
 mod removal_tests;
@@ -764,6 +767,8 @@ pub struct Backend {
     remove: Remove,
     /// The sign-in's work ([`sign_in::Ops`]).
     sign_in: sign_in::Ops,
+    /// The cloud approval's work ([`cloud_step::Ops`]).
+    cloud: cloud_step::Ops,
 }
 
 impl Backend {
@@ -775,6 +780,7 @@ impl Backend {
                 Box::pin(off_thread(move || remove_login(agent, id, replacement)))
             }),
             sign_in: sign_in::Ops::local(),
+            cloud: cloud_step::Ops::local(),
         }
     }
 }
@@ -791,6 +797,7 @@ pub fn fixture_backend(cx: &mut App) {
         probe: Rc::new(|_| Box::pin(async { Ok(()) })),
         remove: Rc::new(|_, _, _| panic!("unexpected login removal")),
         sign_in: sign_in::Ops::inert(),
+        cloud: cloud_step::Ops::inert(),
     }));
 }
 
@@ -875,6 +882,8 @@ pub struct Plans {
     pub removed: HashMap<String, u64>,
     /// What the last removal did, under its agent's card. The next action on the card clears it.
     pub removed_note: Option<(SessionAgent, String)>,
+    /// Claude's cloud approvals ([`cloud_step`]).
+    pub cloud: cloud_step::CloudApprovals,
 }
 
 impl Plans {
@@ -921,6 +930,7 @@ impl Plans {
             removal_errors: HashMap::new(),
             removed: HashMap::new(),
             removed_note: None,
+            cloud: cloud_step::CloudApprovals::default(),
         }
     }
 
@@ -972,6 +982,7 @@ impl Plans {
                     Err(error) if !matches!(page.plans, Load::Ready(_)) => page.plans = Load::Failed(error.into()),
                     Err(error) => page.problem = Some(error),
                 }
+                page.read_cloud(cx);
                 if std::mem::take(&mut page.recheck) {
                     page.check(cx);
                 }
@@ -1187,6 +1198,9 @@ impl Plans {
                         " Nexus could not move new sessions to another account: {error}"
                     )),
                     None => {}
+                }
+                if self.forget_cloud(&key, removal.account.clone(), cx) {
+                    note.push_str(" Cloud sessions no longer use it.");
                 }
                 self.removed.insert(key.clone(), self.check_seq);
                 self.removed_note = Some((removal.agent, note));

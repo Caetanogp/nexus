@@ -147,6 +147,7 @@ fn the_seatbelt_profile_denies_then_allows_again() {
     let allow = profile.find("(allow file-read* file-write*").expect("an allow rule");
     assert!(deny < allow, "the open folders come last, so they win");
     assert!(profile.contains("(subpath \"/Users/a/.nexus\")"));
+    assert!(profile.contains("(deny network-outbound\n  (remote unix-socket (path-literal \"/run/bus\")))"));
     assert!(profile.contains("(subpath \"/Users/a/we\\\"ird\\\\dir\")"), "{profile}");
     assert!(profile.contains("(literal \"/run/bus\")"));
     assert!(profile.contains("(subpath \"/Users/a/.nexus/pages\")"));

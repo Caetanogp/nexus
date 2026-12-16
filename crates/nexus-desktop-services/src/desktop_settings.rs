@@ -59,6 +59,17 @@ pub fn update<T>(change: impl FnOnce(&mut Settings) -> Result<T, String>) -> Res
     update_at(&file, writable(), change)
 }
 
+/// Update settings under a required file lock and a strict read, with no related writes.
+pub(crate) fn update_strict_at<T>(
+    file: &Path,
+    owns: bool,
+    change: impl FnOnce(&mut Settings) -> Result<T, String>,
+) -> Result<(Settings, T), String> {
+    write_at(file, owns, LockPolicy::Required, |settings| {
+        Ok((change(settings)?, || Ok(())))
+    })
+}
+
 /// Undo a related write before releasing the settings lock if the file cannot be saved.
 pub fn update_with_rollback<T, F: FnOnce() -> Result<(), String>>(
     change: impl FnOnce(&mut Settings) -> Result<(T, F), String>,

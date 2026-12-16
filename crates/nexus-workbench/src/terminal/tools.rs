@@ -1,6 +1,9 @@
 //! Terminal tools on the existing authenticated, run-scoped app MCP server.
-use crate::Workbench;
+use crate::event::{PermissionMode, SessionAgent};
+use crate::orchestra::{Grant, claude_terminal_operation};
+use crate::{Asked, Workbench};
 use serde_json::{Value, json};
+use std::collections::HashMap;
 
 pub const NAMES: [&str; 8] = [
     "terminal_open",
@@ -12,6 +15,52 @@ pub const NAMES: [&str; 8] = [
     "terminal_interrupt",
     "terminal_stop",
 ];
+
+/// Tools that can start a process or send it input.
+pub(crate) const EXECUTION_TOOLS: [&str; 3] = ["terminal_run", "terminal_open", "terminal_input"];
+
+/// A Claude Code call for which the terminal still owes a decision.
+pub(crate) struct DeferredReview {
+    operation: String,
+    input: Value,
+}
+
+impl DeferredReview {
+    pub(crate) fn matches(&self, operation: &str, input: &Value) -> bool {
+        self.operation == operation
+            && match operation {
+                "run" | "open" => self.input["request_id"] == input["request_id"],
+                "input" => ["id", "lease", "data"]
+                    .iter()
+                    .all(|key| self.input[*key] == input[*key]),
+                _ => false,
+            }
+    }
+}
+
+/// Allow Claude Code's request once when the authenticated Nexus terminal will stage or refuse the call.
+pub(crate) fn defer_review(
+    reviews: &mut HashMap<String, DeferredReview>,
+    grant: Option<&Grant>,
+    agent: SessionAgent,
+    mode: PermissionMode,
+    ask: &Asked,
+) -> bool {
+    if agent != SessionAgent::Claude || mode.allows_unasked() || !grant.is_some_and(|grant| grant.toolsets.terminal) {
+        return false;
+    }
+    let (Some(operation), Some(id)) = (claude_terminal_operation(&ask.tool), &ask.tool_use_id) else {
+        return false;
+    };
+    reviews.insert(
+        id.clone(),
+        DeferredReview {
+            operation: operation.into(),
+            input: ask.input.clone(),
+        },
+    );
+    true
+}
 
 pub fn definitions(steers_mid_turn: bool) -> Vec<Value> {
     let id = json!({"type":"string","maxLength":128});

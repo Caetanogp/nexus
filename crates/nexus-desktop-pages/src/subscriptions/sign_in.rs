@@ -602,6 +602,8 @@ impl Plans {
         };
         let name = login_name(&plan);
         let active = plan.active;
+        // A Claude account goes on to its cloud approval (`cloud_step.rs`).
+        self.after_sign_in(&plan, cx);
         self.merge(plan);
         if only && !active {
             // Busy until the choice is saved, so nothing else changes the settings meanwhile.

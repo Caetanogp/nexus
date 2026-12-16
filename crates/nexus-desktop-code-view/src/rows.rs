@@ -172,7 +172,7 @@ pub fn failed_tool(tool: FailedTool<'_>, palette: Palette, toggle: impl Click, f
                     })
                     .child(
                         action_button(("copy-error", ix), None, "Copy error", false, palette)
-                            .on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()))),
+                            .on_click(move |_, _, cx| nexus_desktop_ui::clipboard::write(copy.clone(), cx)),
                     ),
             )
             .into_any_element()

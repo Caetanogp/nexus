@@ -106,7 +106,7 @@ pub(super) fn marks(step: &Step) -> [Mark; 3] {
     }
 }
 
-fn mark(mark: Mark, id: SharedString, reduce_motion: bool, palette: Palette) -> AnyElement {
+pub(super) fn mark(mark: Mark, id: SharedString, reduce_motion: bool, palette: Palette) -> AnyElement {
     let slot = div().flex_none().size(px(16.)).flex().items_center().justify_center();
     match mark {
         Mark::Done => slot

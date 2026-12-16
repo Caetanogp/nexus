@@ -58,6 +58,28 @@ pub(in crate::workspace) fn pay_options(
     options
 }
 
+/// What the plan means for an agent that signs in on each cloud machine (design page "Codex", board C2).
+const CLOUD_PLAN_NOTE: &str = "Sign in once on each new cloud machine with a code";
+
+/// Who pays for a cloud session with an agent that signs in on its machine (Codex): the person's plan and Team API,
+/// the plan first when the person has one. None for every other agent, which keeps [`pay_options`].
+pub(in crate::workspace) fn cloud_pay_options(agent: SessionAgent, has_plan: bool) -> Option<Vec<PayOption>> {
+    if !nexus_workbench::cloud_agent::cloud_agent(agent).device_sign_in() {
+        return None;
+    }
+    let plan = PayOption {
+        pick: Some(Via::Subscription),
+        name: format!("Your {}", plan_payer_label(agent)),
+        locked: !has_plan,
+    };
+    let team = PayOption {
+        pick: Some(Via::Nexus),
+        name: "Team API".into(),
+        locked: false,
+    };
+    Some(if has_plan { vec![plan, team] } else { vec![team, plan] })
+}
+
 /// What the pick means, under its name in the closed row. `None` when a reason line under the select says it instead.
 pub(in crate::workspace) fn pay_note(
     pick: Option<Via>,
@@ -104,6 +126,39 @@ fn auto_via(workspace: &Workspace, agent: SessionAgent) -> Option<Via> {
 }
 
 impl Workspace {
+    /// Whether the person has `agent`'s plan here: plans are allowed, and this computer is signed in to it.
+    fn has_plan_account(&self, agent: SessionAgent) -> bool {
+        let signed_in = self
+            .plan_probe
+            .local_reading()
+            .and_then(|reading| reading.as_ref().ok())
+            .is_some_and(|plans| plans.iter().any(|plan| plan.agent == agent && plan.signed_in));
+        self.code_form.plans_allowed() && signed_in
+    }
+
+    /// Who pays for a cloud session with `agent` and no pick: an agent that signs in on its machine runs on the
+    /// person's plan when they have one (C2), else on Team API. Any other agent, or a pick, as the form says.
+    fn cloud_via_for(&self, agent: SessionAgent) -> Via {
+        let form = &self.code_form;
+        match form.via_for(agent) {
+            None if cloud_pay_options(agent, true).is_some() => match self.has_plan_account(agent) {
+                true => Via::Subscription,
+                false => Via::Nexus,
+            },
+            _ => form.row_pay(agent, "").via,
+        }
+    }
+
+    /// Who pays for the new cloud session this form starts ([`Self::cloud_via_for`] for its agent).
+    pub(in crate::workspace) fn cloud_via(&self) -> Via {
+        match cloud_pay_options(self.code_form.agent, true) {
+            Some(_) if self.code_form.via_for(self.code_form.agent).is_none() => {
+                self.cloud_via_for(self.code_form.agent)
+            }
+            _ => self.code_form.effective_via(),
+        }
+    }
+
     /// The Who pays section of the model panel for `row`, on Gateway.
     pub(super) fn render_who_pays(&self, row: &LaunchRow, palette: Palette, cx: &mut Context<Self>) -> AnyElement {
         let form = &self.code_form;
@@ -120,8 +175,18 @@ impl Workspace {
         let coding = agent.coding().is_some();
         let installed = coding && self.agent_installed(agent);
         let row_pay = form.row_pay(agent, &org);
-        let marked = shown_pick(agent, row_pay.marked());
-        let options = pay_options(agent, &org, plans, installed);
+        let cloud_options = self
+            .cloud_ui
+            .on
+            .then(|| cloud_pay_options(agent, self.has_plan_account(agent)))
+            .flatten();
+        let cloud = cloud_options.is_some();
+        let options = cloud_options.unwrap_or_else(|| pay_options(agent, &org, plans, installed));
+        // On Cloud with no Auto row, no pick shows the route the session takes (`cloud_via`).
+        let marked = match shown_pick(agent, row_pay.marked()) {
+            None if cloud => Some(self.cloud_via_for(agent)),
+            marked => marked,
+        };
         let auto_hint = {
             let resolved = auto_via(self, agent)
                 .and_then(|via| form.access.as_ref().map(|access| access.payer(agent, via, &org).0));
@@ -134,7 +199,10 @@ impl Workspace {
             .or(options.first())
             .map(|option| option.name.clone())
             .unwrap_or_default();
-        let note = pay_note(marked, agent, row_pay.payer, &auto_hint, &org);
+        let note = match marked {
+            Some(Via::Subscription) if cloud => Some(CLOUD_PLAN_NOTE.to_string()),
+            _ => pay_note(marked, agent, row_pay.payer, &auto_hint, &org),
+        };
 
         let toggle = row.clone();
         let select = h_flex()
@@ -313,7 +381,24 @@ impl Workspace {
 
 #[cfg(test)]
 mod tests {
-    use super::{PayOption, Payer, SessionAgent, Via, pay_note, pay_options, plan_only, shown_pick};
+    use super::{PayOption, Payer, SessionAgent, Via, cloud_pay_options, pay_note, pay_options, plan_only, shown_pick};
+
+    /// C2: Codex on Cloud offers the person's plan first when they have one, else Team API first. Other agents keep
+    /// the usual list.
+    #[test]
+    fn codex_on_cloud_offers_the_plan_first_when_the_person_has_one() {
+        let options = cloud_pay_options(SessionAgent::Codex, true).expect("Codex signs in on the machine");
+        assert_eq!(picks(&options), [Some(Via::Subscription), Some(Via::Nexus)]);
+        assert!(options[0].name.starts_with("Your ") && options[0].name.ends_with(" plan"));
+        assert_eq!(options[1].name, "Team API");
+        assert!(options.iter().all(|option| !option.locked));
+
+        let options = cloud_pay_options(SessionAgent::Codex, false).expect("Codex signs in on the machine");
+        assert_eq!(picks(&options), [Some(Via::Nexus), Some(Via::Subscription)]);
+        assert!(options[1].locked);
+
+        assert_eq!(cloud_pay_options(SessionAgent::Claude, true), None);
+    }
 
     fn picks(options: &[PayOption]) -> Vec<Option<Via>> {
         options.iter().map(|option| option.pick).collect()

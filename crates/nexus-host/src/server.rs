@@ -1720,6 +1720,7 @@ mod tests {
         assert!(!background_work(&[]));
         assert!(!background_work(&[hold(Held::Turn)]));
         assert!(background_work(&[hold(Held::Turn), hold(Held::Subagent)]));
+        assert!(background_work(&[hold(Held::Command)]));
     }
 
     /// Only the person's calls move `interactedAt`; the app's own background reads do not.

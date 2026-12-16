@@ -45,7 +45,11 @@ pub fn public(device: &DeviceKey) -> DevicePublic {
 /// The stored key, if any. An entry that is not a key (edited by hand) reads as an error, never as no key: making a new
 /// one would silently orphan the device the person paired.
 fn load(vault: &Vault, gateway: &str) -> Result<Option<DeviceKey>, String> {
-    let Some(text) = vault.get(&account(gateway)).map(Zeroizing::new) else {
+    decode(vault.get(&account(gateway)))
+}
+
+fn decode(text: Option<String>) -> Result<Option<DeviceKey>, String> {
+    let Some(text) = text.map(Zeroizing::new) else {
         return Ok(None);
     };
     let bytes = Zeroizing::new(URL_SAFE_NO_PAD.decode(text.as_bytes()).unwrap_or_default());
@@ -77,6 +81,11 @@ pub fn load_or_create(vault: &Vault, gateway: &str) -> Result<DeviceKey, String>
 /// The stored key, without making one: session sync (src/session_sync.rs) syncs only after the person set up Devices.
 pub fn stored_key(vault: &Vault, gateway: &str) -> Result<Option<DeviceKey>, String> {
     load(vault, gateway)
+}
+
+/// Read the device identity without treating a keychain failure as an unpaired device.
+pub fn stored_key_strict(vault: &Vault, gateway: &str) -> Result<Option<DeviceKey>, String> {
+    decode(vault.try_get(&account(gateway))?)
 }
 
 /// The stored key, or an error when there is none yet.

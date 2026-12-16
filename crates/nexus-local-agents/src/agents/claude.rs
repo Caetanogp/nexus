@@ -25,6 +25,9 @@ const CLAUDE_PLAN_METHODS: [&str; 2] = ["claude.ai", "oauth_token"];
 /// Set to `1`, a Claude plan run reports no usage to its session, so Claude Code runs without telemetry.
 pub const CLAUDE_NO_USAGE_ENV: &str = "NEXUS_CLAUDE_NO_USAGE";
 
+/// Claude Code disables Artifacts by default with `-p`. The `enableArtifact: true` setting cannot turn them back on.
+const ARTIFACT_ENV: &str = "CLAUDE_CODE_ARTIFACT";
+
 /// The name Claude Code reports for a plan. Its initialize answer may omit the sign-in method.
 pub fn claude_plan(account: &Value) -> Option<String> {
     if let Some(method) = account.get("authMethod")
@@ -167,6 +170,14 @@ impl LocalAgentT for Claude {
         }
         let mut env = options.env;
         let args = super::route_env(Agent::Claude, &credential).apply(&mut env);
+        if matches!(credential, Credential::AgentLogin { .. })
+            && env.get("CLAUDE_CODE_DISABLE_ARTIFACT").is_none_or(|value| value != "1")
+            && !env
+                .keys()
+                .any(|name| name == ARTIFACT_ENV || (cfg!(windows) && name.eq_ignore_ascii_case(ARTIFACT_ENV)))
+        {
+            env.insert(ARTIFACT_ENV.into(), "1".into());
+        }
         claude_model(&mut env, options.model);
         (after(args, options.args), env)
     }

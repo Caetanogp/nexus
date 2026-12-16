@@ -24,6 +24,7 @@ pub(super) fn render_action_card(
     cx: &mut Context<Workspace>,
 ) -> AnyElement {
     let sending = action.sending();
+    let mcp_setup = request.action == nexus_workbench::app_actions::mcp::ADD;
     let Some(target) = action.render_target(&request.id) else {
         return div().into_any_element();
     };
@@ -56,11 +57,13 @@ pub(super) fn render_action_card(
                 .when(count > 1, |row| row.child(format!("{count} requests"))),
         )
         .child(div().text_color(palette.muted).child(request.detail.clone()))
-        .child(
-            div()
-                .text_color(palette.muted)
-                .child(format!("This session's agent asks to run {}.", request.action)),
-        )
+        .when(!mcp_setup, |card| {
+            card.child(
+                div()
+                    .text_color(palette.muted)
+                    .child(format!("This session's agent asks to run {}.", request.action)),
+            )
+        })
         .child(
             h_flex()
                 .gap(px(8.))
@@ -77,7 +80,13 @@ pub(super) fn render_action_card(
                     action.bind(
                         answer_button(
                             "action-approve",
-                            if sending { "Working…" } else { "Approve  Ctrl/⌘↵" },
+                            if sending {
+                                "Working…"
+                            } else if mcp_setup {
+                                "Save disabled  Ctrl/⌘↵"
+                            } else {
+                                "Approve  Ctrl/⌘↵"
+                            },
                             true,
                             !sending,
                             palette,

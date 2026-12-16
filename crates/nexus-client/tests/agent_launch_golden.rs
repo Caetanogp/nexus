@@ -183,6 +183,7 @@ fn claude_code_on_its_plan() {
             ("NEXUS_CODEX_AUTH", "gateway"),
             ("NEXUS_ANTIGRAVITY_AUTH", "subscription"),
             ("CLAUDE_CODE_OAUTH_TOKEN", "sk-ant-oat01-own"),
+            ("CLAUDE_CODE_ARTIFACT", "1"),
             ("CLAUDE_CODE_ENABLE_TELEMETRY", "1"),
             ("OPENAI_API_KEY", "sk-own"),
             ("NEXUS_API_KEY", "nx_stale"),
@@ -366,6 +367,7 @@ fn least_input_on_each_route() {
         (
             Vec::new(),
             vars(&[
+                ("CLAUDE_CODE_ARTIFACT", "1"),
                 ("CLAUDE_CODE_ENABLE_TELEMETRY", "1"),
                 ("OTEL_LOGS_EXPORTER", "otlp"),
                 ("OTEL_EXPORTER_OTLP_LOGS_PROTOCOL", "http/json"),

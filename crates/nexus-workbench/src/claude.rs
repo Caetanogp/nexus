@@ -133,6 +133,8 @@ pub struct Translator {
     browser: crate::browser_routing::Gate,
     /// The run has the shared terminal tools (its `init` lists `terminal_run`), so its sub-agents need telling.
     terminal_tools: bool,
+    /// Check for the Artifact tool on the first init of a subscription run.
+    check_artifact: bool,
 }
 
 /// Declares `perTaskStopAffordance` in `initialize`: the session's Interrupt then ends only the lead's turn, and
@@ -224,6 +226,13 @@ pub fn cache_writes(usage: &Value) -> Option<CacheWrites> {
 }
 
 impl Translator {
+    pub(crate) fn new(on_subscription: bool) -> Self {
+        Self {
+            check_artifact: on_subscription,
+            ..Self::default()
+        }
+    }
+
     pub fn line(&mut self, line: &str) -> Vec<Out> {
         let out = self.translate(line);
         for out in &out {
@@ -344,6 +353,12 @@ impl Translator {
                     .flatten()
                     .filter_map(|tool| tool.as_str().map(String::from))
                     .collect();
+                if std::mem::take(&mut self.check_artifact) && !tools.iter().any(|tool| tool == "Artifact") {
+                    eprintln!(
+                        "nexus-workbench: Claude Code did not report the Artifact tool. Check the Claude Code version \
+                         and your organization's Artifacts setting. Confirm CLAUDE_CODE_ARTIFACT is set to 1 and supported."
+                    );
+                }
                 self.browser.init(&tools);
                 self.terminal_tools = tools
                     .iter()
@@ -705,8 +720,10 @@ impl Translator {
                 .to_string(),
             )];
         }
+        let tool = text_of(request.get("tool_name"));
         let suggestions = request
             .get("permission_suggestions")
+            .filter(|_| crate::orchestra::claude_terminal_operation(&tool).is_none())
             .and_then(Value::as_array)
             .into_iter()
             .flatten()
@@ -731,7 +748,7 @@ impl Translator {
         vec![Out::Event(WbEvent::Approval {
             request_id,
             tool_use_id: request.get("tool_use_id").and_then(Value::as_str).map(String::from),
-            tool: text_of(request.get("tool_name")),
+            tool,
             input: request.get("input").cloned().unwrap_or(Value::Null),
             description,
             suggestions,

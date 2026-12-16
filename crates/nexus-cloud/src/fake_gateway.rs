@@ -32,7 +32,7 @@
 //!   ([`FakeGateway::set_own_repositories`]). Without a connection the route is 409 `github_connection_required`, as
 //!   a sign-in with none gets.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::convert::Infallible;
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -57,6 +57,9 @@ use tokio_tungstenite::tungstenite::protocol::Role;
 
 use crate::boat::Boat;
 use crate::{Error, Provider, Size, Spec, State};
+
+/// Where the app asks for the next bot run on the person's plan.
+const PLAN_CLAIM: &str = "/v1/bots/plan/claim";
 
 /// How the fake Gateway behaves.
 #[derive(Debug, Clone)]
@@ -133,6 +136,8 @@ struct Shared {
     host_calls: Mutex<Vec<(String, String, Value)>>,
     /// What a host answers to every call.
     host_answer: Mutex<Value>,
+    /// The bots whose runs wait for the person's plan, in order. None: a Gateway without the claim route.
+    plan_runs: Mutex<Option<VecDeque<String>>>,
 }
 
 /// One session the fake started: its machine, what it was started from, and its thread.
@@ -215,6 +220,7 @@ impl FakeGateway {
             hosts_online: Mutex::new(HashSet::new()),
             host_calls: Mutex::new(Vec::new()),
             host_answer: Mutex::new(json!({})),
+            plan_runs: Mutex::new(None),
         });
         let serving = shared.clone();
         let task = tokio::spawn(async move {
@@ -361,6 +367,13 @@ impl FakeGateway {
         }
     }
 
+    /// A run of each bot in `bots` waits for the person's plan (`POST /v1/bots/plan/claim`).
+    pub fn wait_for_plan(&self, bots: &[&str]) {
+        if let Ok(mut runs) = self.shared.plan_runs.lock() {
+            *runs = Some(bots.iter().map(|bot| bot.to_string()).collect());
+        }
+    }
+
     /// What every host answers to a call from now on (`{}` before).
     pub fn set_host_answer(&self, answer: Value) {
         if let Ok(mut kept) = self.shared.host_answer.lock() {
@@ -492,7 +505,8 @@ async fn handle(shared: &Shared, request: Request<Incoming>) -> Response<Full<By
     let machines = path.strip_prefix("/v1/cloud/machines");
     let sessions = path.strip_prefix("/v1/sessions");
     let connections = path.strip_prefix(nexus_client::connectors::CONNECTIONS);
-    let Some(route) = machines.or(sessions).or(connections) else {
+    let plan_claim = path.strip_prefix(PLAN_CLAIM);
+    let Some(route) = machines.or(sessions).or(connections).or(plan_claim) else {
         return reply(404, refusal(404, "not_found", "No such route.").1);
     };
     // A session's calls are recorded under `/sessions` and a connector's under `/connections`, so they are told
@@ -500,6 +514,7 @@ async fn handle(shared: &Shared, request: Request<Incoming>) -> Response<Full<By
     let recorded = match (sessions.is_some(), connections.is_some()) {
         (true, _) => format!("/sessions{route}"),
         (false, true) => format!("/connections{route}"),
+        _ if plan_claim.is_some() => "/bots/plan/claim".to_string(),
         _ => route.to_string(),
     };
     if let Ok(mut calls) = shared.calls.lock() {
@@ -553,6 +568,7 @@ async fn handle(shared: &Shared, request: Request<Incoming>) -> Response<Full<By
     let segments: Vec<&str> = route.trim_matches('/').split('/').filter(|s| !s.is_empty()).collect();
     let (status, body) = match (method.as_str(), segments.as_slice()) {
         ("GET", [id, "history", thread, "events"]) => history_page(shared, id, thread, &query),
+        _ if plan_claim.is_some() => claim_plan_run(shared, &body).await,
         _ if sessions.is_some() => session_call(shared, &method, &segments, &body, idempotency_key).await,
         _ => route_call(shared, &method, &segments, body).await,
     };
@@ -917,6 +933,31 @@ async fn make_machine(shared: &Shared, body: &Value) -> (u16, Value) {
     }
     let queued = machine.get("state").and_then(Value::as_str) == Some("queued");
     (if queued { 202 } else { 201 }, machine)
+}
+
+/// `POST /v1/bots/plan/claim`: the next waiting run on a machine of its own, or 204.
+async fn claim_plan_run(shared: &Shared, body: &Value) -> (u16, Value) {
+    let can_pay = body["agents"].as_array().is_some_and(|agents| !agents.is_empty())
+        && body["usedUpUntilMs"].as_i64().is_none_or(|until| until <= now_ms());
+    let bot = match shared.plan_runs.lock().ok().as_deref_mut() {
+        Some(Some(runs)) if can_pay => runs.pop_front(),
+        Some(Some(_)) => None,
+        _ => return refusal(404, "not_found", "No such route."),
+    };
+    let Some(bot) = bot else {
+        return (204, Value::Null);
+    };
+    let n = shared.next.fetch_add(1, Ordering::SeqCst);
+    let session = format!("cs_{n:040x}");
+    let (status, machine) = make_machine(shared, &json!({ "sessionId": session, "title": null })).await;
+    if status != 201 && status != 202 {
+        return (status, machine);
+    }
+    let run = json!({ "id": format!("brun_{n}"), "botId": bot });
+    (
+        200,
+        json!({ "run": run, "sessionId": session, "machineId": machine["id"] }),
+    )
 }
 
 /// `/v1/sessions`: a start, a session read and a stop.

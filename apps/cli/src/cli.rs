@@ -1421,8 +1421,9 @@ fn device_login(url: &str, ui: &str, args: &Args, ctx: &Context, style: &Style, 
                         granted.get("tenant"),
                     );
                     save_login(ctx, args, &saved)?;
-                    // A person signed in: under Gateway's device trust, this computer registers now, as the desktop
-                    // app does. A failure here never fails the sign-in.
+                    // A person signed in: under Gateway's device trust, or as the person's first device under
+                    // approvals, this computer registers now, as the desktop app does. A failure here never fails the
+                    // sign-in.
                     let had_key = crate::device_key::kept_in(ctx, url).is_some();
                     let registered = crate::this_computer::register(
                         &cli_client_with_timeout(url, saved.api_key.as_deref(), Duration::from_secs(30)),
@@ -1430,6 +1431,7 @@ fn device_login(url: &str, ui: &str, args: &Args, ctx: &Context, style: &Style, 
                         url,
                         &crate::devices::device_name(ctx),
                         crate::session_log::allow_local_cache(),
+                        true,
                     );
                     // What Gateway said holds for the next runs, which then ask nothing until it changes.
                     if saved.api_key.is_some() {
@@ -1502,6 +1504,12 @@ fn device_login(url: &str, ui: &str, args: &Args, ctx: &Context, style: &Style, 
                                 registration: crate::this_computer::Registration::Trusted { trust, .. },
                                 ..
                             }) if !trust.waits_for_opt_in()
+                        ) || matches!(
+                            &registered,
+                            Ok(crate::this_computer::Registered {
+                                registration: crate::this_computer::Registration::FirstDevice,
+                                ..
+                            })
                         );
                         if let Some(hint) = trusted
                             .then(|| crate::devices_serve::sign_in_hint(ctx, style))

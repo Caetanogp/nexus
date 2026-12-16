@@ -441,6 +441,13 @@ fn the_plan_excludes_local_service_credentials() {
     let data = crate::paths::data_dir().expect("test data directory");
     assert!(plan.files.contains(&data.join("token")));
     assert!(plan.files.contains(&data.join("outside-access.json")));
+    let id = nexus_desktop_core::settings::APP_IDENTIFIER;
+    assert!(
+        plan.files
+            .contains(&nexus_desktop_core::service::socket_here(id, &data))
+    );
+    assert!(plan.files.contains(&data.join("run/service.sock")));
+    assert!(!plan.files.iter().any(|path| path.ends_with("sessions.sock")));
 }
 
 #[cfg(target_os = "linux")]

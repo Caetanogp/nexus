@@ -13,7 +13,7 @@ use crate::Workbench;
 use crate::event::ThreadStatus;
 use crate::linked::results::{
     ChildInfo, Children, FORGED, RESULTS_HEADER, ResultStatus, Running, SessionResult, Wait, WaitAnswer, WaitMode,
-    cut_message,
+    unpageable_preview,
 };
 use crate::linked::{Halt, MAX_PROMPT, OrchCode, OrchError, refuse};
 
@@ -56,12 +56,14 @@ impl CloudView {
             ),
             _ => return None,
         };
+        let (last_message, availability) = unpageable_preview(&text);
         let result = SessionResult {
             session_id: self.child.id.clone(),
             title: self.child.title.clone(),
             agent: self.child.agent,
             status,
-            last_message: cut_message(&text),
+            last_message,
+            availability,
             cost_usd: 0.0,
             branch: None,
             base: None,

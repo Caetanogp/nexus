@@ -798,15 +798,18 @@ header and composer retain its origin. Search queries Chat messages through Gate
 already opened on this phone. It does not send decrypted computer titles to server search or the ordinary Chat cache.
 
 On the computer, open **Settings → Devices** and choose **Show connection code**.
-On the phone, sign in and open **Settings → Connections → Computers → Connect a computer**.
+On the phone, sign in and open **Settings → Connections → Computers → Connect a computer**, or **Run on** in the
+composer, which lists **Connect a computer** under your computers.
 If a system link opens the signed-out app, the sign-in screen keeps the invitation in memory until sign-in completes.
 Scan the QR code, then choose **Approve phone** on the computer. The preview shows **Approve device**.
-Once the phone verifies the computer is awake with remote control enabled, choose **Open computer**.
+Once the phone verifies the computer is awake with remote control enabled, it opens the computer.
 If this is a new computer on an account with trusted devices, scan with a phone the account already trusts.
 The first device on an account becomes trusted during setup.
 
-To trust the computer for encrypted sync, open **Settings → Devices → This device** on the computer.
-Choose **Trust this computer** for a first device. Otherwise, choose **Request approval**.
+A computer that signs in to an account with no trusted or revoked device becomes its first trusted device at sign-in:
+the desktop app and `nexus auth login` both do it, with no visit to **Settings → Devices**.
+Any other computer asks for approval: open **Settings → Devices → This device** on it and choose **Request approval**,
+or run `nexus devices pair`.
 On a trusted phone, open **Computers**: each computer that waits for approval is listed under **Waiting for approval**.
 Tap it, check that its code matches the computer's screen, and tap **Approve computer**.
 Or, on the computer, choose **Show connection code**. On a trusted phone, open **Connect a computer** and scan it.

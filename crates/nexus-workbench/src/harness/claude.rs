@@ -154,8 +154,8 @@ impl Harness for Claude {
         args
     }
 
-    fn protocol(&self, _start: &Start) -> Box<dyn Protocol> {
-        Box::new(crate::claude::Translator::default())
+    fn protocol(&self, start: &Start) -> Box<dyn Protocol> {
+        Box::new(crate::claude::Translator::new(start.on_subscription))
     }
 
     /// A foreground nested agent's `background_tasks` is not recorded: only commands move.

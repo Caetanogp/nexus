@@ -304,3 +304,6 @@ fn fresh_down(cx: &mut VisualTestContext) {
 
 #[path = "action_card_transition_tests.rs"]
 mod transitions;
+
+#[path = "start_card_view_tests.rs"]
+mod start_card_view;

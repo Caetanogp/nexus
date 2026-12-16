@@ -164,6 +164,25 @@ struct MachineState {
     sessions: Mutex<Vec<Value>>,
     /// The host's version: the image's until the update installs this app's.
     version: Mutex<&'static str>,
+    /// A command left running, which no session's turn shows.
+    command: AtomicBool,
+    /// When the person last used the machine.
+    used: AtomicU32,
+    /// How many updates fail before one works.
+    failing: AtomicU32,
+}
+
+impl MachineState {
+    fn new(setup: &'static str) -> Arc<MachineState> {
+        Arc::new(MachineState {
+            setup: Mutex::new(setup),
+            sessions: Mutex::new(Vec::new()),
+            version: Mutex::new(IMAGE_HOST),
+            command: AtomicBool::new(false),
+            used: AtomicU32::new(1),
+            failing: AtomicU32::new(0),
+        })
+    }
 }
 
 const IMAGE_HOST: &str = "0.9.0+image";
@@ -188,7 +207,9 @@ impl Link for NewMachine {
                 let answer = match request["call"].as_str() {
                     Some("host_status") => {
                         let sessions = machine.sessions.lock().unwrap_or_else(PoisonError::into_inner).clone();
-                        json!({ "id": id, "ok": { "sessions": sessions } })
+                        let active = !sessions.is_empty() || machine.command.load(Ordering::SeqCst);
+                        let used = machine.used.load(Ordering::SeqCst);
+                        json!({ "id": id, "ok": { "sessions": sessions, "activeWork": active, "interactedAt": used } })
                     }
                     Some("wb_cloud_setup") => {
                         let state = *machine.setup.lock().unwrap_or_else(PoisonError::into_inner);
@@ -213,6 +234,14 @@ impl Link for NewMachine {
 
     fn update(&self) -> BoxFuture<'_, Result<()>> {
         self.updates.fetch_add(1, Ordering::SeqCst);
+        let failed = self
+            .state
+            .failing
+            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |left| left.checked_sub(1))
+            .is_ok();
+        if failed {
+            return Box::pin(async { Err("the new host did not start".to_string()) });
+        }
         *self.state.version.lock().unwrap_or_else(PoisonError::into_inner) = APP_HOST;
         Box::pin(async { Ok(()) })
     }
@@ -222,11 +251,7 @@ impl Link for NewMachine {
 /// host version the remote is connected to once it settles.
 async fn first_turn_host(session: Option<Value>) -> (String, u32) {
     let link = Arc::new(NewMachine {
-        state: Arc::new(MachineState {
-            setup: Mutex::new("setup"),
-            sessions: Mutex::new(Vec::new()),
-            version: Mutex::new(IMAGE_HOST),
-        }),
+        state: MachineState::new("setup"),
         updates: AtomicU32::new(0),
     });
     let backoff = Backoff {
@@ -285,4 +310,116 @@ async fn a_session_open_when_the_setup_ends_keeps_its_host() {
     // An older Gateway started the turn at once: the host is busy, and stopping it would cut the turn off.
     let session = json!({ "id": "s1", "status": "working" });
     assert_eq!(first_turn_host(Some(session)).await, (IMAGE_HOST.to_string(), 0));
+}
+
+/// A connected remote of a machine whose setup is over.
+fn connected(state: Arc<MachineState>, manual: bool) -> (Arc<NewMachine>, Remote) {
+    let link = Arc::new(NewMachine {
+        state,
+        updates: AtomicU32::new(0),
+    });
+    let backoff = Backoff {
+        first: Duration::from_millis(5),
+        max: Duration::from_millis(5),
+        healthy: Duration::from_secs(60),
+    };
+    let remote = match manual {
+        true => Remote::start_manual(link.clone(), Arc::new(Quiet), backoff),
+        false => Remote::start(link.clone(), Arc::new(Quiet), backoff),
+    };
+    (link, remote)
+}
+
+async fn runs(remote: &Remote, want: &str) {
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while !matches!(remote.status(), Status::Connected { host, .. } if host.version == want) {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("never connected to {want}: {:?}", remote.status()));
+}
+
+/// The image's host had a turn at every connect, so it served for good. It goes once the turn and the command the
+/// turn left are over, on the connection that found it busy.
+#[tokio::test]
+async fn a_busy_host_is_replaced_once_nothing_runs_on_it() {
+    for manual in [false, true] {
+        let state = MachineState::new("ready");
+        let sessions = |list: Vec<Value>| *state.sessions.lock().unwrap_or_else(PoisonError::into_inner) = list;
+        sessions(vec![json!({ "id": "s1", "status": "working" })]);
+        state.command.store(true, Ordering::SeqCst);
+        let (link, remote) = connected(state.clone(), manual);
+        runs(&remote, IMAGE_HOST).await;
+        sessions(Vec::new());
+        // The turn is over, its server still runs: replacing the host would end it.
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        assert_eq!(link.updates.load(Ordering::SeqCst), 0, "a command still runs");
+        state.command.store(false, Ordering::SeqCst);
+        runs(&remote, APP_HOST).await;
+        assert_eq!(link.updates.load(Ordering::SeqCst), 1);
+        remote.close();
+    }
+}
+
+/// A command left running keeps the host at a connect too.
+#[tokio::test]
+async fn a_connect_does_not_end_a_command_left_running() {
+    let state = MachineState::new("ready");
+    state.command.store(true, Ordering::SeqCst);
+    let (link, remote) = connected(state, false);
+    runs(&remote, IMAGE_HOST).await;
+    assert_eq!(link.updates.load(Ordering::SeqCst), 0);
+    remote.close();
+}
+
+#[tokio::test]
+async fn a_host_the_person_uses_is_not_replaced_under_them() {
+    let state = MachineState::new("ready");
+    state.command.store(true, Ordering::SeqCst);
+    let (link, remote) = connected(state.clone(), false);
+    runs(&remote, IMAGE_HOST).await;
+    state.command.store(false, Ordering::SeqCst);
+    // Keys typed in a terminal, for longer than the quiet time.
+    for used in 2..40 {
+        state.used.store(used, Ordering::SeqCst);
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(link.updates.load(Ordering::SeqCst), 0);
+    runs(&remote, APP_HOST).await;
+    remote.close();
+}
+
+#[tokio::test]
+async fn a_failed_update_is_tried_again_and_not_for_ever() {
+    for (failing, host, tries) in [(1, APP_HOST, 2), (10, IMAGE_HOST, 3)] {
+        let state = MachineState::new("ready");
+        state.failing.store(failing, Ordering::SeqCst);
+        let (link, remote) = connected(state, false);
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while link.updates.load(Ordering::SeqCst) < tries {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .unwrap_or_else(|_| panic!("{failing} failing: no more tries"));
+        runs(&remote, host).await;
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        assert_eq!(link.updates.load(Ordering::SeqCst), tries, "{failing} failing");
+        remote.close();
+    }
+}
+
+/// Two apps bring different hosts to one machine: each installs its own once, then keeps the other's.
+#[tokio::test]
+async fn another_apps_host_is_not_replaced_again() {
+    let state = MachineState::new("ready");
+    let (link, remote) = connected(state.clone(), false);
+    runs(&remote, APP_HOST).await;
+    *state.version.lock().unwrap_or_else(PoisonError::into_inner) = "0.11.0+other";
+    remote.drop_connection();
+    runs(&remote, "0.11.0+other").await;
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    assert_eq!(link.updates.load(Ordering::SeqCst), 1);
+    remote.close();
 }

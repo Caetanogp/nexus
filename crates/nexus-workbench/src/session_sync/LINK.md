@@ -157,6 +157,9 @@ seen" on the Devices page). The phone no longer sends its own presence heartbeat
   verifies the signature for identity and uses `GET /v1/computers/connected` and the link itself for online.
 - Encrypted session history: the existing upload of sealed events and key copies stays (batched), so the phone can
   read past sessions while the computer is off.
+- Session keys reach a phone only through Gateway's key copies, never over the link, and the phone never asks for
+  them: the computer that approves it sends its keys in the approval, and the backfill sends the rest (README, Keys
+  at approval).
 - Messages for a sleeping computer: only when no link can be opened, the phone uses the existing
   `POST /v1/threads/{t}/commands` with `waits`. The computer drains `GET /v1/devices/{me}/code-commands` once at start,
   once on wake from sleep, and once each time its host connection (re)connects — never on a timer.

@@ -58,7 +58,7 @@ On the phone, open Settings › Connections › Computers › Connect a computer
 Scan the QR code or paste the connection link from the computer.
 Choose Approve phone on the computer. The preview shows Approve device.
 If the computer is new and your account has trusted devices, use a phone you already trust.
-Choose Open computer when the phone shows that it is ready.
+The phone opens the computer once it is ready.
 A trusted phone lists each computer that waits under Computers › Waiting for approval.
 Tap it, check that its code matches the computer's screen, and tap Approve computer.
 

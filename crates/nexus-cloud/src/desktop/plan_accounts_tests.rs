@@ -27,11 +27,11 @@ fn setup_token(name: &str) -> String {
     )
 }
 
-fn first() -> String {
+pub(in crate::desktop) fn first() -> String {
     setup_token("first")
 }
 
-fn work_token() -> String {
+pub(in crate::desktop) fn work_token() -> String {
     setup_token("work")
 }
 
@@ -91,10 +91,10 @@ impl CloudEnv for TestEnv {
     }
 }
 
-struct Rig {
+pub(in crate::desktop) struct Rig {
     env: Arc<TestEnv>,
-    cloud: Cloud,
-    gateway: FakeGateway,
+    pub(in crate::desktop) cloud: Cloud,
+    pub(in crate::desktop) gateway: FakeGateway,
     _boat: FakeBoat,
 }
 
@@ -105,7 +105,7 @@ fn client(gateway: &FakeGateway, token: &str) -> Client {
 }
 
 impl Rig {
-    async fn start() -> Rig {
+    pub(in crate::desktop) async fn start() -> Rig {
         let boat = FakeBoat::start(Config::default()).await.expect("the fake boat");
         let gateway = FakeGateway::start(GatewayConfig {
             tokens: vec![SIGN_IN.into(), SIGN_IN_OTHER.into()],
@@ -147,7 +147,7 @@ impl Rig {
     }
 
     /// Saves an account and returns its id.
-    fn add(&self, label: &str, token: &str) -> String {
+    pub(in crate::desktop) fn add(&self, label: &str, token: &str) -> String {
         let account = self.cloud.claude_account_add(label, token).expect("saved");
         account.claude_accounts.last().expect("listed").id.clone()
     }

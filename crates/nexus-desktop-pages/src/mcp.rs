@@ -331,22 +331,17 @@ fn preserve_unowned(
     saved: &Values,
     mut kept: Values,
 ) -> Result<Values, String> {
-    let owned: BTreeSet<_> = previous.iter().map(|server| server.name.as_str()).collect();
-    let claimed: BTreeSet<_> = current
-        .iter()
-        .filter(|server| server.plugin.is_none() && !owned.contains(server.name.as_str()))
-        .map(|server| server.name.to_ascii_lowercase())
-        .collect();
+    use nexus_desktop_mcp::mcp::{check_credential_claim, owns_credentials};
+
+    for server in current {
+        if server.plugin.is_none() && !owns_credentials(previous, &server.name) {
+            check_credential_claim(previous, saved, &server.name)?;
+        }
+    }
     for (name, values) in saved {
-        if owned.contains(name.as_str()) {
-            continue;
+        if !owns_credentials(previous, name) {
+            kept.insert(name.clone(), values.clone());
         }
-        if claimed.contains(&name.to_ascii_lowercase()) {
-            return Err(
-                "Saved credentials already use this name. Restore your settings or choose another server name.".into(),
-            );
-        }
-        kept.insert(name.clone(), values.clone());
     }
     Ok(kept)
 }
@@ -372,13 +367,7 @@ fn save<'a>(
     }
     // Plugin entries never own Settings credentials, even under the same name.
     previous.retain(|old| old.plugin.is_none());
-    const UNREADABLE: &str = "Nexus could not read the saved MCP credentials. It stopped the save to preserve them.";
-    let original = vault.try_get(VAULT_ACCOUNT).map_err(|_| UNREADABLE)?;
-    let saved: Values = original
-        .as_deref()
-        .map(|text| serde_json::from_str(text).map_err(|_| UNREADABLE))
-        .transpose()?
-        .unwrap_or_default();
+    let (original, saved) = nexus_desktop_mcp::mcp::read_values_strict(vault)?;
     // Only previously declared keys at the exact persisted name can supply an editor value.
     let existing = nexus_desktop_mcp::mcp::merge(&previous, &saved, &Values::new());
     let kept = nexus_desktop_mcp::mcp::merge(&settings.mcp_servers, &existing, given);

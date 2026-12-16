@@ -728,6 +728,54 @@ _version: 2
 "Copy":
   es: "Copiar"
   pt-BR: "Copiar"
+"Copy preview":
+  es: "Copiar vista previa"
+  pt-BR: "Copiar prévia"
+"Result preview":
+  es: "Vista previa del resultado"
+  pt-BR: "Prévia do resultado"
+"Load full result":
+  es: "Cargar el resultado completo"
+  pt-BR: "Carregar resultado completo"
+"Loading full result…":
+  es: "Cargando el resultado completo…"
+  pt-BR: "Carregando resultado completo…"
+"Checking access…":
+  es: "Comprobando el acceso…"
+  pt-BR: "Verificando acesso…"
+"Retry Copy":
+  es: "Volver a intentar copiar"
+  pt-BR: "Tentar copiar novamente"
+"Markdown source":
+  es: "Código fuente Markdown"
+  pt-BR: "Código-fonte Markdown"
+"The full result could not load.":
+  es: "No se pudo cargar el resultado completo."
+  pt-BR: "Não foi possível carregar o resultado completo."
+"Update the Nexus host to load the full result.":
+  es: "Actualiza el host de Nexus para cargar el resultado completo."
+  pt-BR: "Atualize o host do Nexus para carregar o resultado completo."
+"This machine is asleep. Try again when it wakes.":
+  es: "Esta máquina está en reposo. Inténtalo de nuevo cuando se active."
+  pt-BR: "Esta máquina está suspensa. Tente novamente quando ela despertar."
+"Open child session":
+  es: "Abrir sesión secundaria"
+  pt-BR: "Abrir sessão filha"
+"Retry loading full result":
+  es: "Volver a cargar el resultado completo"
+  pt-BR: "Tentar carregar o resultado completo novamente"
+"The full result is unavailable.":
+  es: "El resultado completo no está disponible."
+  pt-BR: "O resultado completo não está disponível."
+"This result exceeds Desktop’s {size} MiB limit.":
+  es: "Este resultado supera el límite de {size} MiB de Desktop."
+  pt-BR: "Este resultado ultrapassa o limite de {size} MiB do Desktop."
+"Access to the full result was denied.":
+  es: "Se denegó el acceso al resultado completo."
+  pt-BR: "O acesso ao resultado completo foi negado."
+"Access to the full result is paused.":
+  es: "El acceso al resultado completo está en pausa."
+  pt-BR: "O acesso ao resultado completo está pausado."
 "The command's answer was lost.":
   es: "Se perdió la respuesta del comando."
   pt-BR: "A resposta do comando foi perdida."
