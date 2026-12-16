@@ -31,7 +31,8 @@ pub fn interrupted_since_message(events: &[StoredEvent]) -> bool {
 /// After an Interrupt that left work running, while its agent process lives (`live`: the summary has capabilities, so
 /// "Stop all" has a process to end): what still runs, for the row that offers to stop it all. None otherwise.
 pub fn still_running(interrupted: bool, live: bool, counts: &CrewCounts) -> Option<String> {
-    let (agents, shells) = (counts.agents_running, counts.shells_running);
+    // A kept command still runs too: the row names everything the Interrupt left.
+    let (agents, shells) = (counts.agents_running, counts.shells_running + counts.kept_running);
     if !interrupted || !live || agents + shells == 0 {
         return None;
     }
@@ -75,6 +76,14 @@ mod tests {
         assert_eq!(
             still_running(true, true, &counts(0, 3)).as_deref(),
             Some("3 background commands are still running.")
+        );
+        let kept = CrewCounts {
+            kept_running: 1,
+            ..counts(0, 0)
+        };
+        assert_eq!(
+            still_running(true, true, &kept).as_deref(),
+            Some("1 background command is still running.")
         );
         assert_eq!(still_running(true, true, &counts(0, 0)), None);
         assert_eq!(still_running(false, true, &counts(2, 0)), None);

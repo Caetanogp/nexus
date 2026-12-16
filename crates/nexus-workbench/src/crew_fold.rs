@@ -136,8 +136,10 @@ pub struct AgentNode {
 pub struct CrewCounts {
     /// Sub-agents alive (running, needing the person, or waiting); never the lead.
     pub agents_running: u64,
-    /// Background commands still running.
+    /// Background commands still running that the agent waits on.
     pub shells_running: u64,
+    /// Commands the agent keeps running past its turn (`keep_running`), such as a dev server: nobody waits on them.
+    pub kept_running: u64,
     /// Nodes whose status is `Needs`, the lead included.
     pub needs: u64,
     pub done: u64,
@@ -397,8 +399,13 @@ const TERMINAL_READ: &str = "mcp__nexus_app__terminal_read";
 /// A `terminal_run` call whose command outlives the call: one kept running (`keep_running`), a service as a background
 /// Bash is, or one watched (`watch`), whose exit notice the agent waits for.
 fn serves(name: &str, input: &Value) -> bool {
-    let set = |key: &str| input.get(key) == Some(&Value::Bool(true));
-    name == TERMINAL_RUN && (set("keep_running") || set("watch"))
+    name == TERMINAL_RUN && (kept(input) || input.get("watch") == Some(&Value::Bool(true)))
+}
+
+/// Whether a `terminal_run` call keeps its command running past the turn: the agent does not wait on it, also when it
+/// watches it to hear of a crash.
+fn kept(input: &Value) -> bool {
+    input.get("keep_running") == Some(&Value::Bool(true))
 }
 
 /// How a `terminal_read` answer says its command ended: None while it still runs, or when the answer is not one.
@@ -644,6 +651,8 @@ struct Node {
     announced: bool,
     /// Its call asked to run in the background (`run_in_background`).
     background_call: bool,
+    /// A command its call keeps running ([`kept`]).
+    kept: bool,
     /// Its call's `description`: what Claude Code's task list names it, before a report links the two.
     call_description: Option<String>,
     /// Merged into another node: out of the tree.
@@ -763,6 +772,7 @@ impl FoldState {
             run_id: None,
             announced: false,
             background_call: false,
+            kept: false,
             call_description: None,
             gone: false,
         }
@@ -795,7 +805,9 @@ impl FoldState {
             return;
         }
         if status.is_live() {
-            if kind == AgentKind::Shell {
+            if self.arena[node].kept {
+                add(&mut counts.kept_running);
+            } else if kind == AgentKind::Shell {
                 add(&mut counts.shells_running);
             } else {
                 add(&mut counts.agents_running);
@@ -1463,6 +1475,10 @@ impl FoldState {
                     owner,
                     at,
                 );
+                // Counted again under its own counter.
+                self.count(node, -1);
+                self.arena[node].kept = kept(input);
+                self.count(node, 1);
                 let n = &mut self.arena[node];
                 n.call_id = Some(id.to_string());
                 n.background_call = true;

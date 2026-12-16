@@ -17,8 +17,9 @@ use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{Icon, h_flex, v_flex};
 use gpui_kit::prelude::*;
 
-/// What the top bar's pill shows. None unless the session's sub-agents or background commands run: once they end, the
-/// Agents tab keeps them and the bar lets the pill go.
+/// What the top bar's pill shows. None unless the session's sub-agents run, or background commands that the agent
+/// waits on: once they end, the Agents tab keeps them and the bar lets the pill go. A command that is only kept running,
+/// such as a dev server, shows no pill.
 #[derive(Debug, PartialEq)]
 pub(super) struct Pill {
     /// "2 agents running", or "3 tasks" once all have ended.
@@ -817,6 +818,9 @@ mod tests {
         // Once all have ended, the bar lets the pill go: the Agents tab keeps them.
         assert_eq!(label(&mut crew, 0, 0, 3), None);
         assert_eq!(label(&mut crew, 0, 0, 1), None);
+        // Only a dev server runs: nobody waits on it.
+        crew.counts.kept_running = 1;
+        assert_eq!(pill(&crew), None);
     }
 
     #[test]
