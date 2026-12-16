@@ -13,13 +13,15 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 
 use super::super::glyph;
+use super::super::projects_mode::{GITHUB_CONNECTION_WHERE, GITHUB_CONNECTION_WHY};
 use super::general::{section, section_head};
 use super::setup_parts::{DEFAULT_SCRIPT, folder_of, one_line, tip, which_runs, which_script, why, write_prompt};
 use super::view::{
     actions, body, empty_box, failure, info_line, list, note, or_list, primary_small, rich, small_button, when,
 };
-use super::{ProjectPage, Tab, Target};
+use super::{PageEvent, ProjectPage, Tab, Target};
 use crate::models::project_parts::SetupRead;
+use crate::models::project_parts_parse::SetupFailure;
 use crate::models::project_store::SetupStatus;
 use crate::palette::Palette;
 
@@ -272,7 +274,32 @@ impl ProjectPage {
                 edit.on_click(cx.listener(move |this, _, window, cx| this.edit_setup(script.clone(), window, cx)))
             })
         };
-        if status == SetupStatus::Failed {
+        let github = setup.failure() == Some(SetupFailure::GithubConnection);
+        if github {
+            // Nexus's own GitHub connection failed the check, not the script: a secret or a session cannot fix it.
+            let mut buttons = vec![
+                small_button(
+                    "project-setup-connect-github",
+                    Some(Lucide::Github),
+                    "Connect GitHub",
+                    false,
+                    true,
+                    palette,
+                )
+                .on_click(cx.listener(|_, _, _, cx| cx.emit(PageEvent::ConnectGithub)))
+                .into_any_element(),
+            ];
+            if admin {
+                buttons.push(check_again("project-setup-check").into_any_element());
+            }
+            column = column.child(failure(
+                "project-setup-failed-github",
+                format!("Version {current} wasn't checked."),
+                format!("{GITHUB_CONNECTION_WHY} {GITHUB_CONNECTION_WHERE}"),
+                Some(actions(buttons)),
+                palette,
+            ));
+        } else if status == SetupStatus::Failed {
             let step = setup.failed_step.clone();
             let bold = match &step {
                 Some(step) => format!("Version {current} failed at {step}."),
@@ -394,7 +421,11 @@ impl ProjectPage {
         column = column.child(script_box(
             "project-setup-script",
             setup.script.as_deref().unwrap_or(""),
-            setup.failed_step.as_deref().filter(|_| status == SetupStatus::Failed),
+            // Gateway's GitHub line is no line of the script: nothing to mark.
+            setup
+                .failed_step
+                .as_deref()
+                .filter(|_| status == SetupStatus::Failed && !github),
             palette,
         ));
         if status == SetupStatus::Verifying {

@@ -260,6 +260,45 @@ fn every_part_builds_in_both_modes(cx: &mut TestAppContext) {
     workspace.update(cx, |workspace, cx| assert!(workspace.project_link("p", cx).is_none()));
 }
 
+/// A check that Nexus's own GitHub connection failed names that connection, not the machine's `gh`, and its click
+/// opens Settings instead of Setup.
+#[test]
+fn a_missing_github_connection_names_nexuss_connection_and_opens_settings() {
+    use super::{chip_opens_github, chip_tip};
+    use crate::models::project_parts_parse::Setup;
+    use crate::models::project_store::SetupStatus;
+    let failed = |step: &str, code: Option<&str>| Setup {
+        status: Some(SetupStatus::Failed),
+        current_version: Some(3),
+        failed_step: Some(step.into()),
+        failed_code: code.map(str::to_string),
+        ..Default::default()
+    };
+    let gateway = failed(
+        "Connect your GitHub account so Nexus can read this project's repositories",
+        None,
+    );
+    assert!(chip_opens_github(&gateway));
+    assert!(chip_opens_github(&failed("x", Some("github_connection_required"))));
+    let tip = chip_tip(&gateway);
+    assert!(
+        tip.starts_with("Setup version 3 wasn't checked. Nexus's GitHub connection"),
+        "{tip}"
+    );
+    assert!(tip.contains("Settings › Cloud"), "{tip}");
+    assert!(
+        tip.contains("gh sign-in on your machines is a separate connection"),
+        "{tip}"
+    );
+    assert!(tip.ends_with("Click to open Settings."), "{tip}");
+    assert!(
+        !tip.contains("New cloud sessions run it"),
+        "the script did not fail: {tip}"
+    );
+    // A failed step of the script still opens Setup.
+    assert!(!chip_opens_github(&failed("make db-up", None)));
+}
+
 /// Only a saved script shows a chip, and only while it is checked or after it failed.
 #[test]
 fn the_chip_shows_only_a_saved_script_being_checked_or_failed() {

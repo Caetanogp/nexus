@@ -16,7 +16,7 @@ use gpui_kit::*;
 use super::cloud_default::{Why, why_line};
 use super::project_page::Tab;
 use crate::gateway::Account;
-use crate::models::project_parts_parse::Setup;
+use crate::models::project_parts_parse::{Setup, SetupFailure};
 use crate::models::project_store::SetupStatus;
 use crate::models::projects_mode::{Mode, unavailable_line};
 use crate::palette::Palette;
@@ -74,6 +74,8 @@ pub(super) struct CloudLink {
     /// The row's id, for the chip's element id.
     pub row: String,
     pub open: Rc<dyn Fn(Tab, &mut Window, &mut App)>,
+    /// Opens Settings › Cloud at its GitHub step: the chip's click when Nexus's GitHub connection failed the check.
+    pub connect_github: Rc<dyn Fn(&mut Window, &mut App)>,
 }
 
 /// A project's menu: "Project settings…" after a divider (design `pag_8x0WthVvlrT8`, board S1). It opens the
@@ -179,6 +181,7 @@ pub(super) fn status_slot(link: Option<CloudLink>, palette: Palette) -> Option<A
     let setup = link.setup?;
     let status = chip_of(&setup)?;
     let tip = chip_tip(&setup);
+    let to_github = chip_opens_github(&setup);
     let mark_id = format!("project-setup-{}", link.row);
     let chip = h_flex()
         .id(id)
@@ -206,7 +209,11 @@ pub(super) fn status_slot(link: Option<CloudLink>, palette: Palette) -> Option<A
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .on_click(move |_, window, cx| {
             cx.stop_propagation();
-            (link.open)(Tab::Setup, window, cx);
+            if to_github {
+                (link.connect_github)(window, cx);
+            } else {
+                (link.open)(Tab::Setup, window, cx);
+            }
         })
         .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx));
     Some(chip.into_any_element())
@@ -240,12 +247,29 @@ fn chip_key(chip: Chip) -> &'static str {
     }
 }
 
+/// Why a check failed when Nexus's own GitHub connection could not clone the project ([`SetupFailure::GithubConnection`]).
+pub(super) const GITHUB_CONNECTION_WHY: &str = "Nexus's GitHub connection is missing or can't read this project's repositories, so the check could not clone them.";
+/// Which connection that is: the one in Settings, not the `gh` sign-in on a machine, which may work fine.
+pub(super) const GITHUB_CONNECTION_WHERE: &str =
+    "Connect GitHub in Settings › Cloud. The gh sign-in on your machines is a separate connection.";
+
+/// What a click on a Failed chip opens: Settings › Cloud when Nexus's GitHub connection failed the check, else Setup.
+pub(super) fn chip_opens_github(setup: &Setup) -> bool {
+    setup.failure() == Some(SetupFailure::GithubConnection)
+}
+
 /// What a chip's hover says. New cloud sessions run the latest saved version, so a failed one fails their setup too.
 pub(super) fn chip_tip(setup: &Setup) -> SharedString {
     let current = setup.current_version.map_or_else(
         || "The setup script".to_string(),
         |version| format!("Setup version {version}"),
     );
+    if chip_opens_github(setup) {
+        return format!(
+            "{current} wasn't checked. {GITHUB_CONNECTION_WHY} {GITHUB_CONNECTION_WHERE} Click to open Settings."
+        )
+        .into();
+    }
     let line = match setup.status {
         Some(SetupStatus::Failed) => {
             let step = setup

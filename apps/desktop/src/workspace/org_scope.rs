@@ -689,12 +689,18 @@ impl Workspace {
         };
         let workspace = cx.entity().downgrade();
         let target = row.to_string();
+        let github = workspace.clone();
         Some(CloudLink {
             cloud,
             setup,
             row: row.to_string(),
             open: Rc::new(move |tab, window, cx| {
                 let _ = workspace.update(cx, |this, cx| this.open_project_page(&target, tab, window, cx));
+            }),
+            connect_github: Rc::new(move |window, cx| {
+                if let Err(error) = github.update(cx, |this, cx| this.open_github_connection(window, cx)) {
+                    eprintln!("nexus-desktop-gpui: open the GitHub connection: {error}");
+                }
             }),
         })
     }
@@ -732,6 +738,7 @@ impl Workspace {
         let page = cx.new(|cx| ProjectPage::new(row, target, tab, org, person, mode, under, host, window, cx));
         let subscription = cx.subscribe_in(&page, window, |this, _, event: &PageEvent, window, cx| match event {
             PageEvent::Closed => this.close_project_page(cx),
+            PageEvent::ConnectGithub => this.open_github_connection(window, cx),
             PageEvent::Session { row, prompt } => {
                 this.close_project_page(cx);
                 this.open_new_code_in(row.clone(), window, cx);

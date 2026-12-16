@@ -62,6 +62,9 @@ impl Tab {
 #[derive(Clone, Debug, PartialEq)]
 pub(super) enum PageEvent {
     Closed,
+    /// Open Settings › Cloud at its GitHub step: Setup's Connect GitHub, when Nexus's own GitHub connection failed the
+    /// check.
+    ConnectGithub,
     /// A new session in the project (`row`, the sidebar's id), with `prompt` in its composer.
     Session {
         row: String,

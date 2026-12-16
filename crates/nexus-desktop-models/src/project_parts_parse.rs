@@ -34,8 +34,45 @@ pub struct Setup {
     pub verified_commit: Option<String>,
     pub verified_at: Option<String>,
     pub failed_step: Option<String>,
+    /// Gateway's code for why the check failed, when it sends one (`failedCode`).
+    pub failed_code: Option<String>,
     /// When the current version was saved or checked: a running check's start.
     pub updated_at: Option<String>,
+}
+
+/// Why a setup check failed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SetupFailure {
+    /// Nexus's own GitHub connection (Settings › Cloud) is missing or cannot read the project's repositories, so the
+    /// check never cloned them. The `gh` sign-in on a machine is a different connection.
+    GithubConnection,
+    /// A step of the script, or of the machine's start, failed.
+    Step,
+}
+
+/// Gateway's code for [`SetupFailure::GithubConnection`].
+pub const GITHUB_CONNECTION_CODE: &str = "github_connection_required";
+
+/// The start of the step Gateway writes for [`SetupFailure::GithubConnection`] when it sends no code.
+const GITHUB_CONNECTION_STEP: &str = "connect your github account so nexus can read";
+
+impl Setup {
+    /// Why the check failed, or None when it did not fail. Gateway's code wins; an older Gateway sends only its step.
+    pub fn failure(&self) -> Option<SetupFailure> {
+        if self.status != Some(SetupStatus::Failed) {
+            return None;
+        }
+        let by_code = self.failed_code.as_deref() == Some(GITHUB_CONNECTION_CODE);
+        let by_step = self
+            .failed_step
+            .as_deref()
+            .is_some_and(|step| step.to_lowercase().starts_with(GITHUB_CONNECTION_STEP));
+        Some(if by_code || by_step {
+            SetupFailure::GithubConnection
+        } else {
+            SetupFailure::Step
+        })
+    }
 }
 
 /// One saved setup version (`GET /v1/projects/{id}/setup/versions`).
@@ -120,6 +157,7 @@ pub fn parse_setup(value: &Value) -> Setup {
         verified_commit: text(value, "verifiedCommit"),
         verified_at: text(value, "verifiedAt"),
         failed_step: text(value, "failedStep"),
+        failed_code: text(value, "failedCode"),
         updated_at: text(value, "updatedAt"),
     }
 }
@@ -181,6 +219,24 @@ mod tests {
         ] {
             assert_eq!(parse_setup(&json!({ "status": word })).status, Some(status));
         }
+    }
+
+    #[test]
+    fn a_missing_github_connection_is_its_own_failure_by_code_or_by_gateways_step() {
+        let by_code = parse_setup(&json!({"status": "failed", "failedCode": "github_connection_required",
+            "failedStep": "Anything"}));
+        assert_eq!(by_code.failure(), Some(SetupFailure::GithubConnection));
+        let by_step = parse_setup(&json!({"status": "failed",
+            "failedStep": "Connect your GitHub account so Nexus can read this project's repositories"}));
+        assert_eq!(by_step.failure(), Some(SetupFailure::GithubConnection));
+        let step = parse_setup(&json!({"status": "failed", "failedStep": "pnpm db:migrate"}));
+        assert_eq!(step.failure(), Some(SetupFailure::Step));
+        assert_eq!(
+            parse_setup(&json!({"status": "failed"})).failure(),
+            Some(SetupFailure::Step)
+        );
+        let passed = parse_setup(&json!({"status": "ok", "failedCode": "github_connection_required"}));
+        assert_eq!(passed.failure(), None, "only a failed check has a failure");
     }
 
     #[test]
