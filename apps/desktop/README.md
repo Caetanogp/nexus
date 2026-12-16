@@ -118,14 +118,19 @@ An explicit navigation choice cancels an automatic return route while the pages 
 Signing out, changing identity or credentials, or quitting releases these owners. Full Workbench detachment,
 Home/cloud browsers, Servo, sign-in popups and process restart remain outside this slice. Native CEF acceptance is pending.
 
-Local Code Files can also move into a separate window and return.
+Code Files can also move into a separate window and return, and so can Commands.
+Both work for a session on this computer, on a server or on a cloud machine.
+A machine session's window closes when the sign-in changes, or when the session or its machine is removed.
+While the machine sleeps or its connection is down, the window says so and stays open.
+It reads again when the machine answers. Opening or showing the window does not wake the machine.
+Saving a file or typing in a command does, as in the main window. Unsaved edits move with the window.
 Transfers preserve filters, expanded folders, Show all, file/line selection, preview mode, image zoom and PDF page.
 Fresh views reread the original session folder. Open in editor keeps that folder/path/line and uses the current saved editor.
 Agent completion refreshes detached file lists, including after the source window closes.
 Files and Browser return independently, including when their shared destination waits for Account or local store readiness.
 Identity or source changes retire pending reads and controls. Quit releases both tools without reopening source windows.
 HTML/video previews rebuild; playback position and embedded navigation continuity remain separate gaps.
-Home/cloud/remote/new-session Files, Commands, whole Workbench and process restart remain excluded. Native and media acceptance remain pending.
+Home and new-session Files, whole Workbench and process restart remain excluded. Native and media acceptance remain pending.
 
 Local Code browser tools and approvals stay with the authenticated local store and session that issued the call.
 Another store cannot take over a browser or answer its request, even when session IDs match.

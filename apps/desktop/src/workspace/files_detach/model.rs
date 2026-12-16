@@ -1,6 +1,6 @@
 //! Plain source authority and replaceable Files presentations.
 use super::super::runs::{Runs, Source};
-use crate::workspace::gateway_access::AccountApp;
+use crate::workspace::{gateway_access::AccountApp, machine_detach::Link};
 use crate::{
     backend::ExecutionAuthority,
     code::{CodeStore, SessionFolder},
@@ -37,8 +37,10 @@ pub(in crate::workspace) struct Origin {
     pub baseline: i64,
     pub completion: Arc<dyn Fn(i64) -> Option<nexus_workbench::store::TurnEndPage> + Send + Sync>,
     // The command/source owner keeps its original managed store and generation alive, not a Workspace.
-    pub _runs: Runs,
-    pub folder: SessionFolder,
+    pub _runs: Option<Runs>,
+    pub place: Place,
+    /// A machine's session: why its machine does not answer now.
+    pub link: Option<Link>,
     pub title: String,
     pub preferred: WindowId,
 }
@@ -47,7 +49,10 @@ impl Origin {
         (self.guard)()
     }
     pub fn place(&self) -> Place {
-        Place::Here(Ok(self.folder.clone()))
+        self.place.clone()
+    }
+    pub fn away(&self) -> Option<String> {
+        self.link.as_ref().and_then(|link| link())
     }
 }
 pub(super) struct SourceProof {
@@ -148,6 +153,8 @@ pub(super) struct Entry {
     pub live: Arc<AtomicBool>,
     pub presentation: Presentation,
     pub problem: Option<String>,
+    /// [`Origin::away`] as the watch last read it.
+    pub away: Option<String>,
     pub was_running: bool,
     pub pending_refresh: bool,
     pub scanned: i64,

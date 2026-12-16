@@ -14,6 +14,7 @@ use std::{path::PathBuf, rc::Rc, sync::Arc};
 const THREAD: &str = "commands-original-session";
 const OTHER: &str = "commands-other-session";
 mod frames;
+mod machine;
 mod memo;
 mod source;
 struct SourceStore {

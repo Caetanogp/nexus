@@ -263,7 +263,8 @@ impl FileView {
     ) -> Self {
         let mut view = Self::unread(place, saved.view, guard);
         match saved.draft {
-            Some(draft) if view.is_current() && view.saves() => {
+            // A machine's file moves with its unsaved edits while the machine sleeps too.
+            Some(draft) if view.is_current() && (view.saves() || view.remote()) => {
                 view.restore_draft(*draft, window, cx);
             }
             _ => view.read(window, cx),
@@ -743,6 +744,19 @@ impl FileView {
             });
         }));
         cx.notify();
+    }
+
+    /// The file's machine answers again: read what failed meanwhile, and check an open editor against its file.
+    pub(super) fn recover(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        match &self.state {
+            State::Failed(_) | State::Video(Clip::Failed(_)) => self.read(window, cx),
+            State::Ready {
+                body: Body::Code { local: None, .. },
+                ..
+            } => self.watch_source(window, cx),
+            State::Ready { .. } => self.check_disk(cx),
+            _ => {}
+        }
     }
 
     fn preview_read(

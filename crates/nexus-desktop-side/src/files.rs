@@ -356,6 +356,15 @@ impl Files {
         }));
     }
 
+    /// The session's machine answers again after it slept or its connection dropped: list the files again, and read
+    /// what could not be read meanwhile. Unsaved edits stay.
+    pub fn recover(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.refresh(cx);
+        for view in self.tabs.views() {
+            view.update(cx, |view, cx| view.recover(window, cx));
+        }
+    }
+
     fn list_read(&mut self, valid: Guard, cx: &mut Context<Self>) -> Task<Read> {
         #[cfg(test)]
         if let Some(read) = self.pending_list.take() {

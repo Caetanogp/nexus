@@ -30,6 +30,7 @@ pub struct RetainedSharedTerminals {
     expanded: bool,
     busy: bool,
     error: Option<String>,
+    list_error: Option<String>,
     monitor: bool,
     read_only: bool,
     registry_revision: u64,
@@ -147,6 +148,7 @@ impl SharedTerminals {
             expanded: std::mem::take(&mut self.expanded),
             busy: std::mem::take(&mut self.busy),
             error: std::mem::take(&mut self.error),
+            list_error: std::mem::take(&mut self.list_error),
             monitor: std::mem::take(&mut self.monitor),
             read_only: std::mem::take(&mut self.read_only),
             registry_revision: std::mem::take(&mut self.registry_revision),
@@ -197,6 +199,7 @@ impl SharedTerminals {
         view.expanded = saved.expanded;
         view.busy = saved.busy;
         view.error = saved.error;
+        view.list_error = saved.list_error;
         view.monitor = saved.monitor;
         view.read_only = saved.read_only;
         view.registry_revision = saved.registry_revision;

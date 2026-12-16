@@ -38,8 +38,8 @@ impl Render for DetachedFiles {
         let metadata = cx
             .try_global::<Registry>()
             .and_then(|registry| registry.id(id))
-            .map(|entry| (entry.origin.title.clone(), entry.problem.clone()));
-        let (title, problem) = metadata.unwrap_or_else(|| ("Session unavailable".into(), None));
+            .map(|entry| (entry.origin.title.clone(), entry.problem.clone(), entry.away.clone()));
+        let (title, problem, away) = metadata.unwrap_or_else(|| ("Session unavailable".into(), None, None));
         v_flex()
             .id("detached-session-files")
             .size_full()
@@ -90,6 +90,7 @@ impl Render for DetachedFiles {
                     ),
             )
             .children(problem.map(|problem| crate::side::note(problem, palette)))
+            .children(away.map(|away| crate::side::note(away, palette)))
             .when(!available, |body| {
                 body.child(crate::side::note(
                     "The original session source is unavailable.",

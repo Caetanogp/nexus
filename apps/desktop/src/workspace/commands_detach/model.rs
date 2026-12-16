@@ -1,6 +1,6 @@
 //! Plain source authority and replaceable SharedTerminals presentations.
 use super::super::runs::Source;
-use crate::workspace::gateway_access::AccountApp;
+use crate::workspace::{gateway_access::AccountApp, machine_detach::Link};
 use crate::{
     backend::ExecutionAuthority,
     code::{CodeReader, SessionFolder},
@@ -33,10 +33,15 @@ pub(in crate::workspace) struct Origin {
     pub live: Arc<AtomicBool>,
     // The command/source owner keeps its original managed store and generation alive, not a Workspace.
     pub runner: Rc<crate::code_run::CodeRunner>,
+    /// A machine's session: why its machine does not answer now.
+    pub link: Option<Link>,
     pub title: String,
     pub preferred: WindowId,
 }
 impl Origin {
+    pub fn away(&self) -> Option<String> {
+        self.link.as_ref().and_then(|link| link())
+    }
     pub fn current(&self) -> bool {
         (self.guard)()
     }
@@ -133,6 +138,8 @@ pub(super) struct Entry {
     pub live: Arc<AtomicBool>,
     pub presentation: Presentation,
     pub problem: Option<String>,
+    /// [`Origin::away`] as the watch last read it.
+    pub away: Option<String>,
 }
 impl Entry {
     pub fn live(&self) -> bool {

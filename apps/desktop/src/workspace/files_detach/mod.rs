@@ -1,5 +1,5 @@
-//! Local Code Files owners retain plain snapshots across replaceable native windows.
-use super::{Workspace, runs::Source};
+//! Code Files owners, of a session here or on a machine, retain plain snapshots across replaceable native windows.
+use super::{Workspace, machine_detach::MachineSession, runs::Source};
 use crate::{
     code::CodeStore,
     side::files::{Files, FilesGuard, FilesState},
@@ -24,16 +24,21 @@ pub(in crate::workspace) use returning::Ticket;
 pub(crate) use returning::{closed, source_closed};
 
 impl Workspace {
-    /// Only a verified concrete local reader can name this resource. A pending/remote session has no fallback.
+    /// Only a verified concrete local reader, or the machine that holds the session, can name this resource.
+    /// A pending session has no fallback.
     pub(in crate::workspace) fn files_key(&self, session: &str, cx: &App) -> Option<Key> {
         if !self.navigation_allowed()
             || self
                 .gateway_account_authority
                 .as_ref()
                 .is_none_or(|proof| !proof.current())
-            || self.machine_source.machine_of(session).is_some()
-            || crate::machines::get().machine_of(session).is_some()
-            || self.cloud_machine_of_session(session).is_some()
+        {
+            return None;
+        }
+        let machine = self.machine_source.machine_of(session);
+        if machine.is_none()
+            && (crate::machines::get().machine_of(session).is_some()
+                || self.cloud_machine_of_session(session).is_some())
         {
             return None;
         }
@@ -44,6 +49,16 @@ impl Workspace {
         let account = self.org_scope.account(cx)?;
         if self.current_identity(account).as_ref() != Some(identity) {
             return None;
+        }
+        if let Some(machine) = machine {
+            // The machine keeps the folder: the machine and the session name this resource.
+            return Some(Key {
+                identity: identity.clone(),
+                source: Source::Machine(machine),
+                session: session.into(),
+                folder: Default::default(),
+                base: None,
+            });
         }
         let code = self.code.as_ref()?;
         let (data, scope) = code.store_source();
@@ -137,6 +152,14 @@ impl Workspace {
         window: WindowId,
         cx: &App,
     ) -> Result<Origin, String> {
+        if let Some(Key {
+            identity,
+            source: Source::Machine(machine),
+            ..
+        }) = self.files_key(session, cx)
+        {
+            return self.machine_files_origin(session, machine, identity, window);
+        }
         let (key, folder, guard, runs, title) = self.files_source(session, cx)?;
         let runs = runs.ok_or("This local session's runner is not ready; Files can still read in this window.")?;
         // Observe the same scoped indexed session as the attached Code pane, even after its Workspace closes.
@@ -188,9 +211,53 @@ impl Workspace {
             running,
             baseline,
             completion,
-            _runs: runs,
-            folder,
+            _runs: Some(runs),
+            place: crate::side::Place::Here(Ok(folder)),
+            link: None,
             title,
+            preferred: window,
+        })
+    }
+    /// The Files of `session` on `machine`: read and saved through its host, never from this computer's store.
+    fn machine_files_origin(
+        &self,
+        session: &str,
+        machine: String,
+        identity: Identity,
+        window: WindowId,
+    ) -> Result<Origin, String> {
+        let source = MachineSession {
+            machines: self.machine_source.clone(),
+            machine,
+            session: session.into(),
+        };
+        let account = self
+            .gateway_account_authority
+            .clone()
+            .ok_or("The account is not verified.")?;
+        let backend = self.session_account_gateway().ok_or("The account is not verified.")?;
+        let guard = source.guard(&identity, account, backend);
+        if !guard() {
+            return Err("This session is no longer on its machine.".into());
+        }
+        let (watched, valid) = (source.clone(), guard.clone());
+        Ok(Origin {
+            key: Key {
+                identity,
+                source: Source::Machine(source.machine.clone()),
+                session: session.into(),
+                folder: Default::default(),
+                base: None,
+            },
+            guard,
+            running: Arc::new(move || valid().then(|| watched.running()).flatten()),
+            // The session's log is on its machine: the end of its work (`running`) alone lists the files again.
+            baseline: 0,
+            completion: Arc::new(|_| None),
+            _runs: None,
+            place: crate::side::Place::Server(source.place()),
+            link: Some(source.link()),
+            title: source.title(),
             preferred: window,
         })
     }
@@ -206,6 +273,7 @@ fn init(cx: &mut App) {
             cx.background_executor().timer(Duration::from_secs(1)).await;
             cx.update(|cx| {
                 revoke_stale(cx);
+                follow_links(cx);
                 probe_completed(true, cx);
             });
         }
@@ -300,6 +368,7 @@ pub(super) fn begin(origin: Origin, files: &Entity<Files>, state: FilesState, cx
             return Err("This Files tool is already owned by another window.".into());
         }
         entry.origin.preferred = origin.preferred;
+        entry.away = entry.origin.away();
         entry.presentation = Presentation::Opening {
             saved: Rc::new(RefCell::new(Some(state))),
         };
@@ -311,6 +380,7 @@ pub(super) fn begin(origin: Origin, files: &Entity<Files>, state: FilesState, cx
     let id = registry.allocate();
     registry.entries.push(Entry {
         id,
+        away: origin.away(),
         origin,
         live: Arc::new(AtomicBool::new(true)),
         presentation: Presentation::Opening {
@@ -500,6 +570,40 @@ pub(crate) fn revoke_stale(cx: &mut App) {
     retired(removed, cx);
     refresh_completed(cx);
     probe_completed(false, cx);
+}
+/// A window whose machine fell asleep or lost its connection says so. Once the machine answers again, the window reads
+/// again what it could not read. Nothing here wakes a machine.
+fn follow_links(cx: &mut App) {
+    let changed = cx
+        .global::<Registry>()
+        .entries
+        .iter()
+        .filter_map(|entry| {
+            let away = entry.origin.away();
+            (away != entry.away).then_some((entry.id, away))
+        })
+        .collect::<Vec<_>>();
+    if changed.is_empty() {
+        return;
+    }
+    for (id, away) in changed {
+        let Some(entry) = cx.global_mut::<Registry>().id_mut(id) else {
+            continue;
+        };
+        let back = away.is_none();
+        entry.away = away;
+        let shown = match &entry.presentation {
+            Presentation::Detached { window, files } => Some((*window, files.clone())),
+            Presentation::Attached { window, files } => files.upgrade().map(|files| (*window, files)),
+            _ => None,
+        };
+        if back && let Some((window, files)) = shown {
+            let _ = window.update(cx, |_, window, cx| {
+                files.update(cx, |files, cx| files.recover(window, cx));
+            });
+        }
+    }
+    cx.refresh_windows();
 }
 /// Status edges retain attached-pane behavior for approval, error and process exit.
 fn refresh_completed(cx: &mut App) {

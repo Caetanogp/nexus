@@ -212,8 +212,14 @@ impl DiskFile {
             }),
             Keeper::Machine(_) => None,
         };
-        // Read once after the directory watch starts to catch a change during the initial open.
-        let mut next = Some(Request::Read);
+        // Read once after the directory watch starts to catch a change during the initial open. A machine out of reach
+        // is read when it is back (`FileView::recover`): until then a save goes out with the text last read, and the
+        // host refuses it when the file changed.
+        let mut next = if self.reachable() {
+            Some(Request::Read)
+        } else {
+            pending.next().await
+        };
         while let Some(request) = next {
             if !valid() {
                 break;
@@ -234,6 +240,13 @@ impl DiskFile {
             } else {
                 pending.next().await
             };
+        }
+    }
+
+    fn reachable(&self) -> bool {
+        match &self.keeper {
+            Keeper::Disk { .. } => true,
+            Keeper::Machine(server) => server.machines.connected_as(&server.machine).is_some(),
         }
     }
 
@@ -365,7 +378,8 @@ impl FileView {
             preview: draft.preview,
             body: Body::Code { editor, local: None },
         };
-        self.watch_source(window, cx);
+        // The file was open for editing, so its machine saves it, even when it sleeps and cannot say so now.
+        self.attach_source(window, cx);
         if let State::Ready {
             body: Body::Code { local: Some(local), .. },
             ..
@@ -386,11 +400,17 @@ impl FileView {
     }
 
     pub(super) fn watch_source(&mut self, window: &Window, cx: &mut Context<Self>) {
+        if self.saves() {
+            self.attach_source(window, cx);
+        }
+    }
+
+    fn attach_source(&mut self, window: &Window, cx: &mut Context<Self>) {
         let keeper = match &self.place {
             Place::Here(Ok(folder)) => Keeper::Disk {
                 root: folder.path.clone(),
             },
-            Place::Server(server) if server.writes() => Keeper::Machine(server.clone()),
+            Place::Server(server) => Keeper::Machine(server.clone()),
             _ => return,
         };
         let State::Ready {

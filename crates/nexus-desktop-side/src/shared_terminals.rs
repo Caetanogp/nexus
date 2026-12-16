@@ -217,6 +217,8 @@ pub struct SharedTerminals {
     expanded: bool,
     busy: bool,
     error: Option<String>,
+    /// The list's last failed read (a machine asleep or out of reach): the next good one clears it from `error`.
+    list_error: Option<String>,
     last_draw: Instant,
     /// When a read last redrew the view. A read that changed nothing redraws only after `AGES_REFRESH`, so the rows'
     /// ages stay current without a redraw every 50ms.
@@ -347,6 +349,7 @@ impl SharedTerminals {
             expanded: true,
             busy: false,
             error: None,
+            list_error: None,
             last_draw: Instant::now(),
             last_poll_draw: Instant::now(),
             poll: None,
@@ -527,6 +530,11 @@ impl SharedTerminals {
                                                 && e.status != "declined"))
                                 })
                                 .collect();
+                            let failed = this.list_error.take();
+                            if failed.is_some() && this.error == failed {
+                                this.error = None;
+                                cx.notify();
+                            }
                             let changed = this.entries != entries;
                             if changed {
                                 this.registry_revision += 1;
@@ -600,6 +608,7 @@ impl SharedTerminals {
                             }
                         }
                         Err(error) => {
+                            this.list_error = Some(error.clone());
                             this.error = Some(error);
                             cx.notify();
                         }
