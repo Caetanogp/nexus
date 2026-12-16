@@ -2,7 +2,6 @@ use core::prelude::v1::test;
 use gpui_kit::*;
 use nexus_desktop_code_view::nav::NavView as _;
 
-use super::pinned_prompt;
 use crate::workspace::code_nav::prompt_stops;
 use crate::workspace::code_nav::tests::{draw, fixture, place, prompts, view};
 use crate::workspace::code_view::CodeView;
@@ -14,9 +13,9 @@ fn top(item_ix: usize, offset: f32) -> ListOffset {
     }
 }
 
-/// Scrolled into an answer, its prompt pins under the header; a click on it goes back to the prompt.
+/// Scrolled into an answer, no prompt floats over the transcript: the minimap's dots say where the prompts are.
 #[gpui_kit::test]
-fn the_prompt_pins_while_its_answer_scrolls_and_a_click_goes_back_to_it(cx: &mut TestAppContext) {
+fn no_prompt_floats_over_the_transcript_while_scrolled_up(cx: &mut TestAppContext) {
     let (workspace, cx) = fixture(cx);
     workspace.update(cx, |workspace, cx| {
         view(workspace).set(prompts(5), cx);
@@ -24,11 +23,6 @@ fn the_prompt_pins_while_its_answer_scrolls_and_a_click_goes_back_to_it(cx: &mut
     });
     draw(cx);
     let stops = workspace.update(cx, |workspace, _| prompt_stops(view(workspace)));
-    assert!(
-        cx.debug_bounds("code-pinned-prompt").is_some(),
-        "at the end, the last answer's prompt is pinned"
-    );
-
     workspace.update(cx, |workspace, cx| {
         let view = view(workspace);
         view.list.pause_following_tail();
@@ -37,19 +31,7 @@ fn the_prompt_pins_while_its_answer_scrolls_and_a_click_goes_back_to_it(cx: &mut
         cx.notify();
     });
     draw(cx);
-    let pinned = workspace.update(cx, |workspace, _| pinned_prompt(view(workspace)));
-    assert_eq!(pinned, Some((stops[1], "Prompt 1".to_string())));
-    let pin = cx.debug_bounds("code-pinned-prompt").expect("the prompt is pinned");
-
-    cx.simulate_click(pin.center(), Modifiers::none());
-    draw(cx);
-    assert_eq!(
-        place(&workspace, cx),
-        (stops[1], false),
-        "the click goes back to the prompt"
-    );
-    let pinned = workspace.update(cx, |workspace, _| pinned_prompt(view(workspace)));
-    assert_eq!(pinned, None, "the prompt shows, so it is no longer pinned");
+    assert!(cx.debug_bounds("code-pinned-prompt").is_none(), "no prompt is pinned");
 }
 
 /// Blocks that arrive while the reader is scrolled up are counted on the jump button, until the reader is back.
