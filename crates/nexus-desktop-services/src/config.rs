@@ -22,6 +22,7 @@ const DESKTOP_BOTTOM_PANEL: &str = "NEXUS_DESKTOP_BOTTOM_PANEL";
 const DESKTOP_GUEST: &str = "NEXUS_DESKTOP_GUEST";
 const DESKTOP_GUEST_TURNSTILE_TOKEN: &str = "NEXUS_DESKTOP_GUEST_TURNSTILE_TOKEN";
 const DESKTOP_IDE_BETA: &str = "NEXUS_DESKTOP_IDE_BETA";
+const DESKTOP_LOCAL_ACP: &str = "NEXUS_DESKTOP_LOCAL_ACP";
 const DESKTOP_KEYCHAIN_SERVICE: &str = "NEXUS_DESKTOP_KEYCHAIN_SERVICE";
 const DESKTOP_RECORD: &str = "NEXUS_DESKTOP_RECORD";
 const FROST_PREVIEW: &str = "NEXUS_FROST_PREVIEW";
@@ -81,6 +82,7 @@ pub const NAMES: &[&str] = &[
     DESKTOP_GUEST_TURNSTILE_TOKEN,
     DESKTOP_IDE_BETA,
     DESKTOP_KEYCHAIN_SERVICE,
+    DESKTOP_LOCAL_ACP,
     DESKTOP_RECORD,
     FROST_PREVIEW,
     GPUI_UPDATE,
@@ -429,6 +431,11 @@ pub fn measure_page_dwell_ms() -> Option<u64> {
 /// Milliseconds the pointer rests on a page's card before the click, if set to a number.
 pub fn measure_page_hover_ms() -> Option<u64> {
     std::env::var(MEASURE_PAGE_HOVER_MS).ok().and_then(|ms| ms.parse().ok())
+}
+
+/// The Desktop-only local ACP entry point. Kept off unless explicitly enabled.
+pub fn local_acp_enabled() -> bool {
+    cfg!(target_os = "linux") && std::env::var(DESKTOP_LOCAL_ACP).is_ok_and(|value| value == "1")
 }
 
 // Addresses and launch

@@ -6,6 +6,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 fn host(gateway: &str, client: crate::backend::SessionClient) -> GpuiHost {
     let (events, _) = unbounded();
     GpuiHost {
+        local_acp: None,
         local_providers_opt_in: LocalProvidersOptIn::Disabled,
         sign_in: Arc::new(RwLock::new(SignIn {
             gateway: gateway.into(),

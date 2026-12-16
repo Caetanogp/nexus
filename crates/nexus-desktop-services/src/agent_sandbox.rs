@@ -22,6 +22,8 @@ use nexus_desktop_mcp::secret_request::FOLDER;
 use nexus_workbench::event::SessionAgent;
 use nexus_workbench::process::Spawn;
 
+pub mod local_acp;
+
 /// The Windows launcher's first argument: close the folders and start [`INNER`] on a restricted token.
 pub const OUTER: &str = "--nexus-agent-sandbox";
 /// The restricted launcher's first argument: start the agent, wait for it, exit with its code.

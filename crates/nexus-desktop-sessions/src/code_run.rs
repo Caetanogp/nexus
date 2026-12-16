@@ -29,6 +29,8 @@
 //! and the sweep asks it to sweep. Outside access and the pull request watch reach its sessions through it too.
 //! Quitting closes the connection; the service and its agents go on.
 
+mod local_acp;
+
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock, RwLock};
@@ -754,6 +756,7 @@ impl CodeRunner {
         let runtime = runtime();
         let (events, receiver) = unbounded();
         let host = Arc::new(GpuiHost {
+            local_acp: local_acp::Owner::enabled(&data, loops.local_cache),
             local_providers_opt_in: loops.local_providers_opt_in.clone(),
             sign_in: Arc::new(RwLock::new(SignIn {
                 gateway: gateway.to_string(),
@@ -948,6 +951,7 @@ impl CodeRunner {
         let runtime = runtime();
         let (events, receiver) = unbounded();
         let host = Arc::new(GpuiHost {
+            local_acp: None,
             local_providers_opt_in: loops.local_providers_opt_in.clone(),
             sign_in: Arc::new(RwLock::new(SignIn {
                 gateway: gateway.to_string(),
@@ -1131,6 +1135,7 @@ impl CodeRunner {
     /// The person signed out: the service stops with its agents, which ran on the sign-in that is gone. The next
     /// sign-in starts it again.
     pub fn signed_out(&self) {
+        self.clear_local_acp_account();
         if self.host.local_providers_opt_in.enabled() {
             if self.host.launch_client().1 {
                 self.retire_service_after_sign_out();
@@ -1200,6 +1205,7 @@ impl CodeRunner {
 
     /// Settings' Gateway switch: agents use the new Gateway's active sign-in from now on.
     pub fn set_gateway(&self, gateway: &str, client: crate::backend::SessionClient) {
+        self.clear_local_acp_account();
         *self
             .host
             .sign_in
@@ -1343,6 +1349,9 @@ impl CodeRunner {
     }
 
     fn apply_scope(&self, scope: &str) {
+        if self.host.local_acp.is_some() && self.host.scope() != scope {
+            self.clear_local_acp_account();
+        }
         if let Ok(mut current) = self.host.scope.write()
             && current.as_str() != scope
         {
@@ -2025,6 +2034,7 @@ impl CodeRunner {
     /// Stop every agent (each gets a few seconds to end its turn) and end its Nexus session. Blocks: called as the
     /// app quits, so the agents are not cut off.
     pub fn shutdown(&self) {
+        self.drain_local_acp_at_shutdown();
         // Revoke attached as well as detached continuations before any shutdown wait.
         // Admitted Commands may still hold this runner while their receipts finish.
         self.host
@@ -2174,6 +2184,7 @@ struct SignIn {
 
 /// Starts agents through Gateway with the app's active sign-in, and tells the UI what changed.
 pub struct GpuiHost {
+    local_acp: Option<local_acp::Owner>,
     local_providers_opt_in: LocalProvidersOptIn,
     /// The Gateway agents start through; Settings' Gateway switch moves it (`CodeRunner::set_gateway`).
     sign_in: Arc<RwLock<SignIn>>,
@@ -2422,6 +2433,27 @@ fn with_saved_owner(
 }
 
 impl Host for GpuiHost {
+    fn with_local_acp_owner(
+        &self,
+        action: &mut dyn FnMut(&str, nexus_workbench::acp_profile::LocalScope),
+    ) -> Result<(), String> {
+        self.local_acp_owner(action)
+    }
+
+    fn with_local_acp_publication(
+        &self,
+        publish: &mut dyn FnMut(&str, nexus_workbench::acp_profile::LocalScope),
+    ) -> Result<(), String> {
+        self.local_acp_publication(publish)
+    }
+
+    fn protect_local_acp(
+        &self,
+        spawn: &nexus_workbench::process::Spawn,
+    ) -> Result<nexus_workbench::process::Spawn, String> {
+        crate::services::agent_sandbox::local_acp::protect(spawn)
+    }
+
     /// This app's own windows (`windows/agent.rs`).
     fn window(
         &self,
@@ -3007,6 +3039,7 @@ pub fn push_thread_for_test(thread: nexus_workbench::event::ThreadSummary) {
 fn fixture_host(client: crate::backend::SessionClient) -> GpuiHost {
     let (events, _) = unbounded();
     GpuiHost {
+        local_acp: None,
         local_providers_opt_in: LocalProvidersOptIn::Disabled,
         sign_in: Arc::new(RwLock::new(SignIn {
             gateway: String::new(),

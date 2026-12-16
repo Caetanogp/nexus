@@ -210,6 +210,9 @@ impl Workspace {
     /// screen. Navigation and the open view stay: each way out decides where the window goes. A delete question at the
     /// foot of the window is its own view: this takes it away first.
     pub(super) fn leave_org(&mut self, cx: &mut Context<Self>) {
+        if let Some(runner) = &self.runner {
+            runner.clear_local_acp_account();
+        }
         self.dismiss_delete_notice(cx);
         self.cancel_live_chats(cx);
         self.chat_share = None;

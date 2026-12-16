@@ -208,14 +208,21 @@ pub struct LocalProfile {
 
 impl LocalProfile {
     pub fn new(profile: Profile, values: BTreeMap<String, String>) -> Result<Self, &'static str> {
-        let names = profile.environment_names();
+        let local = Self { profile, values };
+        local.check_values()?;
+        Ok(local)
+    }
+
+    fn check_values(&self) -> Result<(), &'static str> {
+        let names = self.profile.environment_names();
+        let values = &self.values;
         if values.values().map(String::len).sum::<usize>() > 64 * 1024 {
             return Err("Limit local environment values to 64 KiB.");
         }
         if names.len() != values.len() || names.iter().any(|key| values.get(key).is_none_or(|s| s.contains('\0'))) {
             return Err("Supply exactly the requested env values locally.");
         }
-        Ok(Self { profile, values })
+        Ok(())
     }
 
     pub fn profile(&self) -> &Profile {
@@ -223,6 +230,7 @@ impl LocalProfile {
     }
 
     fn declaration(&self) -> Result<Declaration, &'static str> {
+        self.check_values()?;
         let Request {
             version: _,
             name: _,

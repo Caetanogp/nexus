@@ -943,7 +943,7 @@ impl Driver {
         json!({ "sessionId": session, "prompt": prompt })
     }
 
-    fn end_text(&mut self) -> Vec<Out> {
+    pub(crate) fn end_text(&mut self) -> Vec<Out> {
         let mut out = Vec::new();
         if let Some((id, text)) = self.thought.take().filter(|(_, text)| !text.trim().is_empty()) {
             out.push(Out::Event(WbEvent::Thinking { id, text, parent: None }));
@@ -1831,6 +1831,78 @@ impl Driver {
     }
 }
 
+impl Driver {
+    #[cfg(target_os = "linux")]
+    pub(crate) fn read_after_exit(&mut self, line: &str) -> Vec<Out> {
+        self.read_frame(line, true)
+    }
+
+    fn read_frame(&mut self, line: &str, draining: bool) -> Vec<Out> {
+        if self.closed {
+            return Vec::new();
+        }
+        let Ok(message) = serde_json::from_str::<Value>(line) else {
+            return if !draining && self.profile.is_generic() && !self.asked.is_empty() {
+                self.reject_generic_run("The agent sent invalid JSON.")
+            } else {
+                Vec::new()
+            };
+        };
+        let method = field(&message, "method");
+        if draining && method == Some(wire::PERMISSION_METHOD) {
+            return Vec::new();
+        }
+        if self.profile.is_generic()
+            && let Some(out) = self.reject_generic_frame(&message)
+        {
+            return out;
+        }
+        #[cfg(feature = "grok")]
+        if self.profile.plan_usage().is_some()
+            && method.is_none()
+            && let Some(id) = message
+                .get("id")
+                .and_then(Value::as_str)
+                .and_then(|id| id.strip_prefix("nexus-billing-"))
+                .and_then(|id| id.parse().ok())
+        {
+            return vec![self.billing_answer(id, &message)];
+        }
+        let rpc = message.get("id").cloned();
+        match (method, rpc) {
+            // the agent's own request: an approval, or something this client does not offer.
+            (Some(wire::PERMISSION_METHOD), Some(rpc)) => {
+                let params = message.get("params").cloned().unwrap_or(Value::Null);
+                self.approve(rpc, &params, true)
+            }
+            (Some(_), Some(rpc)) => vec![Out::Reply(
+                json!({ "jsonrpc": "2.0", "id": rpc, "error": { "code": NO_SUCH_METHOD, "message": format!("Nexus does not offer this to {}.", self.profile.name) } })
+                    .to_string(),
+            )],
+            (Some("session/update"), None) => {
+                if self.profile.is_generic() && !self.matches_session(&message["params"]) {
+                    return Vec::new();
+                }
+                let Some(update) = message.pointer("/params/update") else {
+                    return Vec::new();
+                };
+                if field(update, "sessionUpdate") == Some("config_option_update") {
+                    self.config_updated(update);
+                    return Vec::new();
+                }
+                // A load replays the conversation the session's log already holds.
+                if self.loading || (self.profile.is_generic() && self.prompt_state == PromptState::Idle) {
+                    return Vec::new();
+                }
+                self.update(update)
+            }
+            (Some(method), None) => self.app_discovery_update(method, &message["params"]).into_iter().collect(),
+            (None, Some(rpc)) => rpc.as_u64().map(|id| self.answered(id, &message)).unwrap_or_default(),
+            (None, None) => Vec::new(),
+        }
+    }
+}
+
 impl Protocol for Driver {
     fn require_launch_model(&mut self, model: &str) {
         if !self.profile.is_generic() {
@@ -2072,65 +2144,7 @@ impl Protocol for Driver {
     }
 
     fn read(&mut self, line: &str) -> Vec<Out> {
-        if self.closed {
-            return Vec::new();
-        }
-        let Ok(message) = serde_json::from_str::<Value>(line) else {
-            return if self.profile.is_generic() && !self.asked.is_empty() {
-                self.reject_generic_run("The agent sent invalid JSON.")
-            } else {
-                Vec::new()
-            };
-        };
-        let method = field(&message, "method");
-        if self.profile.is_generic()
-            && let Some(out) = self.reject_generic_frame(&message)
-        {
-            return out;
-        }
-        #[cfg(feature = "grok")]
-        if self.profile.plan_usage().is_some()
-            && method.is_none()
-            && let Some(id) = message
-                .get("id")
-                .and_then(Value::as_str)
-                .and_then(|id| id.strip_prefix("nexus-billing-"))
-                .and_then(|id| id.parse().ok())
-        {
-            return vec![self.billing_answer(id, &message)];
-        }
-        let rpc = message.get("id").cloned();
-        match (method, rpc) {
-            // the agent's own request: an approval, or something this client does not offer.
-            (Some(wire::PERMISSION_METHOD), Some(rpc)) => {
-                let params = message.get("params").cloned().unwrap_or(Value::Null);
-                self.approve(rpc, &params, true)
-            }
-            (Some(_), Some(rpc)) => vec![Out::Reply(
-                json!({ "jsonrpc": "2.0", "id": rpc, "error": { "code": NO_SUCH_METHOD, "message": format!("Nexus does not offer this to {}.", self.profile.name) } })
-                    .to_string(),
-            )],
-            (Some("session/update"), None) => {
-                if self.profile.is_generic() && !self.matches_session(&message["params"]) {
-                    return Vec::new();
-                }
-                let Some(update) = message.pointer("/params/update") else {
-                    return Vec::new();
-                };
-                if field(update, "sessionUpdate") == Some("config_option_update") {
-                    self.config_updated(update);
-                    return Vec::new();
-                }
-                // A load replays the conversation the session's log already holds.
-                if self.loading || (self.profile.is_generic() && self.prompt_state == PromptState::Idle) {
-                    return Vec::new();
-                }
-                self.update(update)
-            }
-            (Some(method), None) => self.app_discovery_update(method, &message["params"]).into_iter().collect(),
-            (None, Some(rpc)) => rpc.as_u64().map(|id| self.answered(id, &message)).unwrap_or_default(),
-            (None, None) => Vec::new(),
-        }
+        self.read_frame(line, false)
     }
 
     fn live_steering(&self) -> Option<bool> {

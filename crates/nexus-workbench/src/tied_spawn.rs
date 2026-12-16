@@ -29,6 +29,12 @@ pub fn spawn_tied(spec: &Spawn) -> std::io::Result<Child> {
 }
 
 #[cfg(target_os = "linux")]
+pub(crate) fn spawn_protected(spec: &Spawn, command: std::process::Command) -> std::io::Result<Child> {
+    linux::fork_tied(spec, command)
+        .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::BrokenPipe, "agent spawner unavailable"))?
+}
+
+#[cfg(target_os = "linux")]
 mod linux {
     use std::sync::mpsc::{Sender, channel};
     use std::sync::{Mutex, OnceLock};
@@ -41,7 +47,10 @@ mod linux {
 
     /// Forks `spec` on the spawner thread, inside the caller's tokio runtime, which reaps the child.
     pub(super) fn on_spawner(spec: &Spawn) -> std::io::Result<Child> {
-        let mut command = prepare(spec)?;
+        fork_tied(spec, prepare(spec)?).unwrap_or_else(|| crate::process::spawn(spec))
+    }
+
+    pub(super) fn fork_tied(spec: &Spawn, mut command: std::process::Command) -> Option<std::io::Result<Child>> {
         nexus_process_tree::term_on_parent_death(&mut command);
         let runtime = tokio::runtime::Handle::try_current().ok();
         let owned = spec.clone();
@@ -51,11 +60,7 @@ mod linux {
             let _ = answer.send(start(&owned, command));
         });
         let sent = spawner().lock().ok().is_some_and(|jobs| jobs.send(job).is_ok());
-        match answered.recv() {
-            Ok(started) if sent => started,
-            // No spawner thread: the agent starts untied, as before, and the launch sweep still ends what it leaves.
-            _ => crate::process::spawn(spec),
-        }
+        sent.then(|| answered.recv().ok()).flatten()
     }
 
     /// The thread every tied agent is forked on. It never ends, so no agent gets SIGTERM while this process runs.

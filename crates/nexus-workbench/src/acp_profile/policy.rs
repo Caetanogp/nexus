@@ -158,24 +158,14 @@ fn check_program(path: &Path) -> Result<(), &'static str> {
 }
 
 pub(super) fn resolve(path: &Path) -> Result<PathBuf, &'static str> {
-    let error = "Cannot resolve command.";
-    // Reject existing junctions before descending. This cannot prevent concurrent replacement
-    // or detect mapped network drives. Windows launch still needs a local volume check.
+    // A path with a drive prefix can still name a mapped network drive.
     #[cfg(windows)]
     {
-        use std::os::windows::fs::MetadataExt;
-        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
-        let mut prefix = PathBuf::new();
-        for part in path.components() {
-            prefix.push(part);
-            if matches!(part, std::path::Component::Normal(_))
-                && prefix.symlink_metadata().map_err(|_| error)?.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
-            {
-                return Err("Choose a command without Windows reparse points.");
-            }
-        }
+        let _ = path;
+        Err("Local ACP command review is unavailable on Windows.")
     }
-    path.canonicalize().map_err(|_| error)
+    #[cfg(not(windows))]
+    path.canonicalize().map_err(|_| "Cannot resolve command.")
 }
 
 // Android's access check uses real credentials. Only use it if they match effective credentials.

@@ -1668,6 +1668,9 @@ impl Workspace {
                 self.open_code_store(&account.org.clone(), window, cx);
                 // A handle rename leaves the organization's sessions and sidebar under the old handle: move them.
                 self.follow_org_rename(&account, window, cx);
+                if let Some(runner) = &self.runner {
+                    runner.set_local_acp_account(&account, self.gateway.url(), self.gateway_account_authority.clone());
+                }
                 let before = self.org_scope.account(cx).map(|account| account.org.clone());
                 self.account_read(before.as_deref(), &account.org);
                 // Projects on or off for this organization: its saved mode now, the probe's answer later.

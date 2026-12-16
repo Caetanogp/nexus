@@ -2073,6 +2073,42 @@ mod tests {
     }
 
     #[test]
+    fn turn_footer_preserves_missing_and_zero_cost() {
+        for cost_usd in [None, Some(0.0)] {
+            let transcript = Transcript::of(vec![
+                (1, 0, WbEvent::TurnStart { turn_id: "t".into() }),
+                (
+                    2,
+                    0,
+                    WbEvent::Text {
+                        id: "answer".into(),
+                        text: "Done.".into(),
+                        parent: None,
+                    },
+                ),
+                (
+                    3,
+                    0,
+                    WbEvent::TurnEnd {
+                        turn_id: "t".into(),
+                        status: TurnStatus::Completed,
+                        cost_usd,
+                        duration_ms: 1,
+                        error: None,
+                        cursor: None,
+                    },
+                ),
+            ]);
+            assert!(
+                transcript
+                    .blocks
+                    .iter()
+                    .any(|block| { matches!(block, Block::Turn { cost_usd: shown, .. } if *shown == cost_usd) })
+            );
+        }
+    }
+
+    #[test]
     fn empty_turn_after_an_answer_draws_no_second_footer() {
         let end = |status, cost: f64, duration_ms| WbEvent::TurnEnd {
             turn_id: "t".into(),

@@ -1778,6 +1778,49 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn custom_acp_refuses_both_host_roles_with_and_without_a_credential() {
+        nexus_client::install_tls();
+        let credentials = crate::files::Credentials {
+            gateway: "http://127.0.0.1:1".into(),
+            token: "fake-credential".into(),
+            org: Some("offline".into()),
+            label: "Offline host".into(),
+        };
+        let dir = tempfile::tempdir().expect("offline host directory");
+        for credentials in [None, Some(&credentials)] {
+            for on_server in [true, false] {
+                let scope = credentials.map_or("|".to_string(), |c| format!("{}|offline", c.gateway));
+                let host = HeadlessHost::new(
+                    credentials,
+                    dir.path().to_path_buf(),
+                    Hub::new(),
+                    Shell::sh(),
+                    on_server,
+                    LocalProvidersOptIn::Disabled,
+                );
+                let error = host
+                    .launch(LaunchRequest {
+                        thread_id: "offline".into(),
+                        agent: SessionAgent::Acp,
+                        cwd: dir.path().to_path_buf(),
+                        model: None,
+                        via: Via::Subscription,
+                        required_payer: None,
+                        provider: None,
+                        account_dir: None,
+                        args: Vec::new(),
+                        scope: scope.into(),
+                        prompt_counts: None,
+                        memory_sharing: Default::default(),
+                    })
+                    .await
+                    .expect_err("deny before reading launch credentials or spawning");
+                assert_eq!(error, nexus_workbench::local_acp::LOCAL_ONLY);
+            }
+        }
+    }
+
+    #[tokio::test]
     async fn uncredentialed_standalone_host_has_the_local_key_and_requires_sign_in() {
         let host = HeadlessHost::new(
             None,

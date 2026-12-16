@@ -6,7 +6,7 @@
 //! handle. [`remember`] records the organization's id with its handle, so the next rename is found without Gateway.
 //!
 //! What moves, from the old handle to the new one:
-//! - the Code sessions store (`workbench.sqlite3`): every row whose `scope` is `<gateway>|<old>`, in one transaction;
+//! - the Code sessions store (`workbench.sqlite3`): built-in rows whose `scope` is `<gateway>|<old>`, in one transaction;
 //! - the sidebar's projects and sections (`project-groups.json`);
 //! - Projects mode and the account last read (`projects-mode.json`, `projects-accounts.json`);
 //! - the inbox's seen marks (`inbox-sessions-<digest>.json`) and the composer's drafts (`composer-drafts/<digest>`);

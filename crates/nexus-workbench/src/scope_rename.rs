@@ -2,7 +2,7 @@
 //!
 //! Desktop keys its sessions by `<gateway>|<org handle>` ([`crate::session_scope`]). A handle can change. Without a
 //! move, the sessions of the old key stay on disk but no longer show. [`rename`] moves every row of the old key in one
-//! transaction, in every table that has a `scope` column, so a table added later moves too.
+//! transaction, in every built-in table that has a `scope` column. Local ACP moves with its approvals.
 
 use std::collections::BTreeSet;
 use std::path::Path;
@@ -20,7 +20,7 @@ pub struct Moved {
     pub kept: usize,
 }
 
-/// Move every row of scope `from` to scope `to` in the store at `path`, in one transaction.
+/// Move built-in rows of scope `from` to scope `to` in the store at `path`, in one transaction.
 ///
 /// A row whose key already exists under `to` stays under `from` (`kept`): the new key's row wins. A second run moves
 /// nothing more. A store that does not exist yet has nothing to move.
@@ -75,7 +75,8 @@ pub fn scopes_with_prefix(path: &Path, prefix: &str) -> rusqlite::Result<BTreeSe
 fn scoped_tables(db: &Connection) -> rusqlite::Result<Vec<String>> {
     let mut statement = db.prepare(
         "select m.name from sqlite_master m join pragma_table_info(m.name) c
-         where m.type = 'table' and m.sql not like 'create virtual%' and c.name = 'scope'",
+         where m.type = 'table' and m.sql not like 'create virtual%' and c.name = 'scope'
+           and m.name <> 'custom_threads'",
     )?;
     let tables = statement.query_map([], |row| row.get::<_, String>(0))?;
     tables.collect()

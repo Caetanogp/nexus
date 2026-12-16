@@ -180,6 +180,9 @@ impl Workspace {
         if let Some(scope) = self.code_scope.clone() {
             self.open_code_scope(scope.into(), window, cx);
         }
+        if let Some((runner, account)) = self.runner.as_ref().zip(self.org_scope.account(cx)) {
+            runner.set_local_acp_account(account, self.gateway.url(), self.gateway_account_authority.clone());
+        }
         // The new session form asked for this before the runner was here (`open_new_code_form`).
         self.refresh_auto_route(cx);
         self.update_code_blocker();

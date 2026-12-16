@@ -10,6 +10,7 @@ pub struct Acp;
 
 pub const LOCAL_ONLY: &str = "Custom ACP sessions require an approved local profile in Nexus Desktop.";
 pub const UNAVAILABLE: &str = "Custom ACP sessions are unavailable in this build.";
+const SELECTION_OWNER_CHANGED: &str = "The active account changed after selecting the local ACP profile.";
 
 /// Refuse custom identities before using any built-in launch services or storage.
 pub fn require_builtin(agent: SessionAgent) -> Result<(), String> {
@@ -111,7 +112,7 @@ impl LaunchRequest {
         native_id: Option<String>,
     ) -> crate::Result<Start<'a>> {
         if self.scope != scope {
-            return Err("The active account changed after selecting the local ACP profile.".into());
+            return Err(SELECTION_OWNER_CHANGED.into());
         }
         let profile = approved(profiles, self.profile, owner)?;
         if profile.revision() != self.revision {
@@ -126,6 +127,15 @@ impl LaunchRequest {
 }
 
 mod history;
+mod runtime;
+#[cfg(target_os = "linux")]
+pub(crate) use runtime::DispatchedApproval;
+pub(crate) use runtime::Processes;
+pub use runtime::{LocalEvent, LocalProcess, StartLocal};
+#[cfg(target_os = "linux")]
+mod spawn;
+#[cfg(target_os = "linux")]
+use history::AccessError;
 pub(crate) use history::Recovery;
 pub use history::{History, Run};
 

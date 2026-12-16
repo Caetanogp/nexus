@@ -15,6 +15,12 @@ pub struct Lines<R> {
     label: String,
     /// In a line over `max`: its bytes are dropped up to its newline.
     skipping: bool,
+    reject_oversized: bool,
+}
+
+pub(crate) enum LineEnding {
+    Newline,
+    Eof,
 }
 
 impl<R: AsyncBufRead + Unpin> Lines<R> {
@@ -24,6 +30,15 @@ impl<R: AsyncBufRead + Unpin> Lines<R> {
             max,
             label: label.into(),
             skipping: false,
+            reject_oversized: false,
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn strict(reader: R, max: usize, label: impl Into<String>) -> Self {
+        Self {
+            reject_oversized: true,
+            ..Self::new(reader, max, label)
         }
     }
 
@@ -31,6 +46,12 @@ impl<R: AsyncBufRead + Unpin> Lines<R> {
     /// Cancel-safe, like `read_until`: it only waits in `fill_buf`, and a line cut off stays in `buffer` (or, when
     /// being dropped, in `skipping`), so the next call goes on with it.
     pub async fn next(&mut self, buffer: &mut Vec<u8>) -> std::io::Result<usize> {
+        self.next_ending(buffer).await?;
+        Ok(buffer.len())
+    }
+
+    /// At EOF the buffer may contain an unterminated final frame.
+    pub(crate) async fn next_ending(&mut self, buffer: &mut Vec<u8>) -> std::io::Result<LineEnding> {
         loop {
             let available = self.reader.fill_buf().await?;
             if available.is_empty() {
@@ -38,7 +59,7 @@ impl<R: AsyncBufRead + Unpin> Lines<R> {
                 if std::mem::take(&mut self.skipping) {
                     buffer.clear();
                 }
-                return Ok(buffer.len());
+                return Ok(LineEnding::Eof);
             }
             let (used, ends) = match available.iter().position(|&byte| byte == b'\n') {
                 Some(newline) => (newline + 1, true),
@@ -46,6 +67,12 @@ impl<R: AsyncBufRead + Unpin> Lines<R> {
             };
             if !self.skipping {
                 if buffer.len() + used > self.max {
+                    if self.reject_oversized {
+                        return Err(std::io::Error::new(
+                            std::io::ErrorKind::InvalidData,
+                            format!("{} sent a line longer than {} bytes.", self.label, self.max),
+                        ));
+                    }
                     eprintln!(
                         "nexus-workbench: {}: dropped an output line longer than {} bytes",
                         self.label, self.max
@@ -62,7 +89,7 @@ impl<R: AsyncBufRead + Unpin> Lines<R> {
                 if std::mem::take(&mut self.skipping) {
                     continue;
                 }
-                return Ok(buffer.len());
+                return Ok(LineEnding::Newline);
             }
         }
     }

@@ -100,25 +100,42 @@ impl Driver {
             return Vec::new();
         };
         let generic = self.profile.is_generic();
-        let option = if generic {
-            let kind = if allow { ALLOW_ONCE } else { REJECT_ONCE };
-            option_of_kind(&asking, kind).filter(|id| picked.is_none_or(|picked| picked == *id))
-        } else {
-            legacy_option(&asking, allow, picked)
-        };
+        let option = approval_option(&asking, allow, picked, generic);
         if (!allow || generic && option.is_none())
             && let Some(call) = &asking.call
         {
             self.open_calls.remove(call);
         }
-        let reply = match option {
-            Some(id) => Self::answer(
-                &asking.rpc,
-                json!({ "outcome": { "outcome": "selected", "optionId": id } }),
-            ),
-            None => Self::cancelled_approval(&asking.rpc),
-        };
-        vec![reply]
+        vec![approval_reply(&asking, option)]
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn local_approval_reply(&self, request_id: &str, allow: bool) -> Option<String> {
+        let asking = self.asking.get(request_id).filter(|_| self.profile.is_generic())?;
+        let option = approval_option(asking, allow, None, true)?;
+        match approval_reply(asking, Some(option)) {
+            Out::Reply(line) => Some(line),
+            _ => None,
+        }
+    }
+}
+
+fn approval_option<'a>(asking: &'a Asking, allow: bool, picked: Option<&Value>, generic: bool) -> Option<&'a Value> {
+    if generic {
+        let kind = if allow { ALLOW_ONCE } else { REJECT_ONCE };
+        option_of_kind(asking, kind).filter(|id| picked.is_none_or(|picked| picked == *id))
+    } else {
+        legacy_option(asking, allow, picked)
+    }
+}
+
+fn approval_reply(asking: &Asking, option: Option<&Value>) -> Out {
+    match option {
+        Some(id) => Driver::answer(
+            &asking.rpc,
+            json!({ "outcome": { "outcome": "selected", "optionId": id } }),
+        ),
+        None => Driver::cancelled_approval(&asking.rpc),
     }
 }
 
