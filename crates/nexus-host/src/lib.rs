@@ -122,19 +122,9 @@ pub async fn serve(
     serve_as(Mode::Server, paths, home, listen, stop, shell, ready).await
 }
 
-/// The limits on a standalone host's subsessions. It reads no Settings and often runs unattended, so it keeps a
-/// ceiling of its own: the limits hosts had before limits became optional in the app, its $20 spend cap included. The
-/// app's Settings can tighten them when it connects, never loosen them (`subsession_settings.rs`).
-pub const SERVER_LIMITS: nexus_workbench::Limits = nexus_workbench::Limits {
-    max_depth: Some(1),
-    max_live_children: Some(4),
-    max_live_linked: Some(8),
-    max_child_worktrees: Some(16),
-    max_starts: Some(8),
-    max_auto_turns: Some(12),
-    max_idle_waits: Some(30),
-    crew_spend_usd: Some(20.0),
-};
+/// The limits on a standalone host's subsessions: the loop guard only, as in the app (#1516). A cloud machine runs a
+/// person's own sessions, so it caps no spend, starts, turns or children.
+pub const SERVER_LIMITS: nexus_workbench::Limits = nexus_workbench::Limits::loop_guard();
 
 /// The subsession settings a host runs with: the app's on its service (the defaults until the app hands them), and
 /// subsessions on with [`SERVER_LIMITS`] on a standalone host.
@@ -861,7 +851,7 @@ mod tests {
         });
         assert_eq!(
             subsession_config(&local, None).orchestration,
-            nexus_workbench::Limits::default()
+            nexus_workbench::Limits::loop_guard()
         );
         let saved: nexus_desktop_core::settings::Settings =
             serde_json::from_str(r#"{"subsessionAgents":{"antigravity":false,"codex":false}}"#)
@@ -884,8 +874,6 @@ mod tests {
         let server = subsession_config(&Mode::Server, Some(set));
         assert!(server.subsessions);
         assert_eq!(server.orchestration, SERVER_LIMITS);
-        assert_eq!(server.orchestration.crew_spend_usd, Some(20.0));
-        assert_eq!(server.orchestration.max_auto_turns, Some(12));
         assert_eq!(server.watch_notice_limit.cap(), Some(10));
         assert_eq!(server.subsession_agents, nexus_workbench::SubsessionAgents::default());
     }

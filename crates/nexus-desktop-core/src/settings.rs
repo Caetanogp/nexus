@@ -880,12 +880,10 @@ fn read_watch_notice_limit<'de, D: serde::Deserializer<'de>>(deserializer: D) ->
 }
 
 impl Settings {
-    /// The limits Nexus enforces: none unless the person turned limits on ([`OrchestrationLimits::limits`]).
+    /// The limits Nexus enforces: the loop guard only ([`Limits::loop_guard`], #1516). Limits saved by an older app
+    /// are read and ignored.
     pub fn linked_limits(&self) -> Limits {
-        self.orchestration
-            .as_ref()
-            .map(OrchestrationLimits::limits)
-            .unwrap_or_default()
+        Limits::loop_guard()
     }
 
     /// Subsessions for new sessions: on unless the person turned them off.
@@ -1291,62 +1289,24 @@ mod tests {
         );
     }
 
-    /// Limits are off unless turned on; a file written before the switch is on only when it sets a limit. While on,
-    /// each limit left out or null is no limit, and a set one is kept as set, with no ceiling. Every form survives a save and a load.
+    /// Only the loop guard applies (#1516). Limits an older app saved, on or off, with a spend cap or without, still
+    /// read, survive a save, and change nothing.
     #[test]
-    fn limits_are_off_unless_turned_on_and_each_is_optional_with_no_ceiling() {
-        let none = Limits::default();
-        for (text, expected) in [
-            ("{}", none),
-            (r#"{"orchestration": {}}"#, none),
-            (r#"{"orchestration": {"maxStarts": null}}"#, none),
-            (
-                r#"{"orchestration": {"maxDepth": 2, "maxStarts": 4}}"#,
-                Limits {
-                    max_depth: Some(2),
-                    max_starts: Some(4),
-                    ..none
-                },
-            ),
-            (
-                r#"{"orchestration": {"limitsOn": false, "maxStarts": 4, "crewSpendUsd": 20}}"#,
-                none,
-            ),
-            (r#"{"orchestration": {"limitsOn": true}}"#, none),
-            (
-                r#"{"orchestration": {"limitsOn": true, "maxStarts": null, "maxAutoTurns": 12}}"#,
-                Limits {
-                    max_auto_turns: Some(12),
-                    ..none
-                },
-            ),
-            (
-                r#"{"orchestration": {"limitsOn": true, "maxDepth": 9, "maxLiveChildren": 500, "maxStarts": 4000,
-                    "crewSpendUsd": 5000}}"#,
-                Limits {
-                    max_depth: Some(9),
-                    max_live_children: Some(500),
-                    max_starts: Some(4000),
-                    crew_spend_usd: Some(5000.0),
-                    ..none
-                },
-            ),
+    fn saved_limits_are_read_and_only_the_loop_guard_applies() {
+        for text in [
+            "{}",
+            r#"{"orchestration": {}}"#,
+            r#"{"orchestration": {"maxDepth": 2, "maxStarts": 4}}"#,
+            r#"{"orchestration": {"limitsOn": false, "maxStarts": 4, "crewSpendUsd": 20}}"#,
+            r#"{"orchestration": {"limitsOn": true, "maxAutoTurns": 12, "crewSpendUsd": 0}}"#,
         ] {
             let settings: Settings = serde_json::from_str(text).unwrap_or_else(|e| panic!("{text}: {e}"));
-            assert_eq!(settings.linked_limits(), expected, "{text}");
-            assert_eq!(settings.subsessions().limits, expected, "{text}");
+            assert_eq!(settings.linked_limits(), Limits::loop_guard(), "{text}");
+            assert_eq!(settings.subsessions().limits, Limits::loop_guard(), "{text}");
             let saved = serde_json::to_string(&settings).expect("save");
             let again: Settings = serde_json::from_str(&saved).expect("load");
             assert_eq!(again, settings, "{text} round-trips");
-            assert_eq!(again.linked_limits(), expected, "{text} after a save");
         }
-        let off_with_values: Settings =
-            serde_json::from_str(r#"{"orchestration": {"limitsOn": false, "maxStarts": 4}}"#).expect("json");
-        assert_eq!(
-            serde_json::to_value(&off_with_values).expect("json"),
-            serde_json::json!({ "orchestration": { "limitsOn": false, "maxStarts": 4 } }),
-            "limits turned off are written off, so they do not read as an old file's caps"
-        );
     }
 
     /// "Enable cross-agent subsessions" is on in a file written before it, and turned off it reaches the engine. The
@@ -1563,53 +1523,6 @@ mod tests {
             serde_json::to_value(&off).expect("the settings serialize"),
             serde_json::json!({ "subsessions": false })
         );
-    }
-
-    /// A file written before `limitsOn`, with a spend cap and other numbers in it, keeps enforcing them after the
-    /// upgrade, and still does after a save. Turned off, the values stay in the file, dormant, and stay off.
-    #[test]
-    fn an_old_file_with_a_cap_and_no_limits_on_still_enforces_it() {
-        let old = r#"{"org": "acme", "orchestration": {"maxDepth": 1, "maxStarts": 8, "crewSpendUsd": 20}}"#;
-        let caps = Limits {
-            max_depth: Some(1),
-            max_starts: Some(8),
-            crew_spend_usd: Some(20.0),
-            ..Limits::default()
-        };
-        let settings: Settings = serde_json::from_str(old).expect("an old file reads");
-        assert_eq!(settings.linked_limits(), caps);
-        assert_eq!(settings.subsessions().limits, caps);
-        let saved: Settings = serde_json::from_str(&serde_json::to_string(&settings).expect("save")).expect("load");
-        assert_eq!(saved, settings, "the caps survive a save");
-        let mut off = saved;
-        off.orchestration.as_mut().expect("the block").limits_on = false;
-        let off: Settings = serde_json::from_str(&serde_json::to_string(&off).expect("save")).expect("load");
-        assert_eq!(off.linked_limits(), Limits::default(), "turned off stays off");
-        assert_eq!(off.orchestration.expect("the block").crew_spend_usd, Some(20.0));
-    }
-
-    #[test]
-    fn crew_spend_cap_round_trips_off_zero_and_positive_amounts() {
-        for (fields, expected) in [
-            (r#"{"limitsOn":true}"#, None),
-            (r#"{"limitsOn":true,"crewSpendUsd":null}"#, None),
-            (r#"{"limitsOn":true,"crewSpendUsd":0}"#, Some(0.0)),
-            (r#"{"limitsOn":true,"crewSpendUsd":20.4}"#, Some(20.4)),
-            (r#"{"crewSpendUsd":20.4}"#, Some(20.4)),
-            (r#"{"crewSpendUsd":null}"#, None),
-            (r#"{"limitsOn":false,"crewSpendUsd":20.4}"#, None),
-        ] {
-            let json = format!(r#"{{"orchestration":{fields}}}"#);
-            let settings: Settings = serde_json::from_str(&json).expect("read crew spend settings");
-            let saved = serde_json::to_string(&settings).expect("save crew spend settings");
-            assert_eq!(
-                serde_json::from_str::<Settings>(&saved)
-                    .expect("reload crew spend settings")
-                    .linked_limits()
-                    .crew_spend_usd,
-                expected
-            );
-        }
     }
 
     #[test]

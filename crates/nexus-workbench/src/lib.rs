@@ -648,7 +648,7 @@ impl Default for Config {
             branch_prefix: git::BRANCH_PREFIX.to_string(),
             accounts: None,
             attachments: None,
-            orchestration: Limits::default(),
+            orchestration: Limits::loop_guard(),
             inbox_nudge: false,
             subsessions: Subsessions::default().on,
             subsessions_first_start: Subsessions::default().first_start,

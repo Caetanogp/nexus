@@ -22,7 +22,7 @@ pub struct HandedSubsessions {
     pub on: bool,
     #[serde(default)]
     pub first_start: Preference,
-    #[serde(default)]
+    #[serde(default = "loop_guard")]
     pub limits: HandedLimits,
     #[serde(default)]
     pub watch_notice_limit: WatchNoticeLimit,
@@ -37,6 +37,10 @@ pub struct HandedSubsessions {
 
 fn on() -> bool {
     true
+}
+
+fn loop_guard() -> HandedLimits {
+    Limits::loop_guard().into()
 }
 
 /// [`Limits`] on the wire: each `None` is no limit.
