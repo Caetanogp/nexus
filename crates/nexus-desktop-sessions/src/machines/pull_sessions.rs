@@ -72,9 +72,8 @@ impl Machines {
     }
 
     /// The watch's change to session `thread` on machine `machine`: one of the calls the background service takes
-    /// too (`wb_settle_merged`, `wb_check_failed`, `wb_link_pull_request`, `wb_attach_pull_requests`,
-    /// `wb_detach_pull_requests`, `wb_thread_update`, `wb_send`). It waits on a sleeping cloud machine
-    /// ([`change_waits`]).
+    /// too (`wb_settle_merged`, `wb_link_pull_request`, `wb_attach_pull_requests`, `wb_detach_pull_requests`,
+    /// `wb_thread_update`, `wb_send`). It waits on a sleeping cloud machine ([`change_waits`]).
     pub fn pull_change(&self, machine: &str, call: &'static str, args: Value) -> Changed {
         if change_waits(self.is_cloud(machine), self.connected_as(machine).is_some(), call) {
             return Box::pin(async { Err(WAITS.to_string()) });
@@ -166,12 +165,7 @@ mod tests {
 
     #[test]
     fn a_sleeping_cloud_machine_wakes_only_to_tell_its_agent() {
-        for call in [
-            "wb_settle_merged",
-            "wb_check_failed",
-            "wb_link_pull_request",
-            "wb_thread_update",
-        ] {
+        for call in ["wb_settle_merged", "wb_link_pull_request", "wb_thread_update"] {
             assert!(change_waits(true, false, call), "{call}");
             assert!(!change_waits(true, true, call), "an awake cloud machine takes {call}");
             assert!(!change_waits(false, false, call), "a server takes {call}");

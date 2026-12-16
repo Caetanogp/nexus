@@ -323,7 +323,8 @@ pub async fn serve_as(
     });
     let api = Api::open(store, host.clone(), config, machine.clone())?;
     let workbench = api.workbench().clone();
-    // The app's service runs the app's hooks, which only the app's binary hands it. A server runs none.
+    // The app's service runs the app's hooks, which only the app's binary hands it. A server runs none: the
+    // app that is connected to it runs them, on the person's computer.
     if let Some(source) = local.as_ref().and_then(|_| local::hooks()) {
         workbench.set_hooks(source);
     }

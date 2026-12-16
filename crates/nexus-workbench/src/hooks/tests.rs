@@ -254,7 +254,7 @@ impl Source for Fixed {
     fn hooks(&self) -> Hooks {
         self.hooks.clone()
     }
-    fn failed(&self, _: &str, _: &str, body: &str) {
+    fn failed(&self, _: Option<&str>, _: &str, _: &str, body: &str) {
         self.failed.lock().expect("failed").push(body.into());
     }
 }

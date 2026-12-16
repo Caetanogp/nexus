@@ -2,6 +2,8 @@
 //! the [`Source`] the app that owns the store hands its workbench, and what Settings › Hooks shows. The rules (which
 //! hook runs, once, how, with what variables) are nexus-workbench's `hooks`; the apps add no copy of them.
 //!
+//! The same [`Source`] serves the cloud and server sessions' hooks, which the app runs on this computer.
+//!
 //! Only the person's own settings.json sets a hook. Session sync, remote machines and Gateway never write one, and a
 //! policy can only turn them all off.
 
@@ -102,10 +104,10 @@ impl Source for FromSettings {
         in_effect(&settings, &settings::managed().0)
     }
 
-    fn failed(&self, thread_id: &str, title: &str, body: &str) {
+    fn failed(&self, machine: Option<&str>, thread_id: &str, title: &str, body: &str) {
         // The notifier checks the person's notification settings: a failed hook is an error.
         if let Some(notifier) = &self.notifier {
-            notifier.show_as(crate::notify::Moment::Error, None, thread_id, title, body);
+            notifier.show_as(crate::notify::Moment::Error, machine, thread_id, title, body);
         }
     }
 }

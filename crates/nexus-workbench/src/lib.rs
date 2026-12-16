@@ -2673,7 +2673,7 @@ impl Workbench {
             .map(|summary| summary.aside.settled_at.is_some().then_some(summary))?;
         // Keyed by when it settled: a settle seen again runs nothing (`hooks::Fire`'s claim).
         if let Some(at) = settled.as_ref().and_then(|summary| summary.aside.settled_at) {
-            self.fire_hooks(hooks::Fire::plain(hooks::HookEvent::Settled, thread_id, at.to_string()));
+            self.fire_hooks(hooks::Fire::settled(thread_id, at));
         }
         Ok(settled)
     }
@@ -8736,14 +8736,10 @@ impl Workbench {
         }
         // Keyed by when it settled, as a merge's settle (`settle_merged_at`).
         if let Some(at) = summary.aside.settled_at.filter(|_| settling) {
-            self.fire_hooks(hooks::Fire::plain(hooks::HookEvent::Settled, thread_id, at.to_string()));
+            self.fire_hooks(hooks::Fire::settled(thread_id, at));
         }
         if let Some(until) = summary.aside.snoozed_until.filter(|_| snoozing) {
-            self.fire_hooks(hooks::Fire::plain(
-                hooks::HookEvent::Snoozed,
-                thread_id,
-                until.to_string(),
-            ));
+            self.fire_hooks(hooks::Fire::snoozed(thread_id, until));
         }
         // Every descendant comes down with it: stored at once, a running one's through its agent.
         if lowered.is_some() || effort.is_some() {
@@ -8804,11 +8800,7 @@ impl Workbench {
         self.expire_inbox_of(&summary.id);
         self.drop_checkpoints(summary);
         self.forget_transcripts(&summary.id);
-        self.fire_hooks(hooks::Fire::plain(
-            hooks::HookEvent::Archived,
-            &summary.id,
-            summary.updated_at.to_string(),
-        ));
+        self.fire_hooks(hooks::Fire::archived(summary));
     }
 
     /// Deletes an archived session's checkpoint refs from its project's repository (a worktree shares them), so they

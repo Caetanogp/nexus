@@ -134,7 +134,8 @@ pub(super) fn cloud_delete(machine: String) -> Answer {
     let (answer, answered) = oneshot::channel();
     crate::code_run::runtime().spawn(async move {
         let machines = crate::machines::get();
-        let _ = answer.send(crate::cloud::end_session(&machines, &cloud, &machine, true).await);
+        let _ = answer
+            .send(crate::cloud::end_session(&machines, &cloud, &machine, crate::cloud::words::End::Delete, true).await);
     });
     async move {
         match answered.await {

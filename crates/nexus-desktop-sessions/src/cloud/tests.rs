@@ -638,7 +638,7 @@ async fn the_list_follows_gateway_and_a_session_ends_with_its_machine() {
     assert_eq!(listed.info.session_id.as_deref(), Some(session.as_str()));
 
     // Archiving it there (forced: nothing to check on a machine in memory) deletes the machine everywhere.
-    let ended = end_session(&desktop, &desktop_cloud, &listed.id, true).await;
+    let ended = end_session(&desktop, &desktop_cloud, &listed.id, words::End::Archive, true).await;
     assert_eq!(ended, Ok(Ended::Gone));
     assert!(desktop.cloud().is_empty());
     laptop_cloud.sync().await.expect("listed");
@@ -671,7 +671,7 @@ async fn ending_a_queued_session_deletes_its_machine_without_waking_it() {
 
     let ended = tokio::time::timeout(
         Duration::from_secs(10),
-        end_session(&machines, &cloud, &made.machine.id, false),
+        end_session(&machines, &cloud, &made.machine.id, words::End::Delete, false),
     )
     .await
     .expect("End does not wait for the machine to wake");

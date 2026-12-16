@@ -184,8 +184,9 @@ impl Shell for GpuiShell {
 
     fn check_failed(&self, thread_id: &str, name: &str, url: Option<&str>) -> Changed {
         if let Some(machine) = server_of(thread_id) {
-            let args = json!({ "threadId": thread_id, "name": name, "url": url });
-            return crate::machines::get().pull_change(&machine, "wb_check_failed", args);
+            // Only the person's hooks want it, and a machine has none: they run here (`machines/hooks.rs`).
+            crate::machines::get().check_failed(&machine, thread_id, name, url);
+            return Box::pin(async { Ok(()) });
         }
         match service() {
             Some(service) => service.check_failed(thread_id, name, url),

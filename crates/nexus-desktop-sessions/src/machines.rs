@@ -9,7 +9,7 @@
 //! keeps what the windows show of each: its projects and sessions (`wb_overview`, then `wb:projects` and `wb:thread`)
 //! and the events of each session a window opened (`wb_thread_page`, then `wb:event`). A window reads them as it reads
 //! the store (`code.rs`), and sends its commands with [`Machines::call`]. Moments that need the person notify as this
-//! computer's do (`notify.rs`).
+//! computer's do (`notify.rs`), and run the person's hooks here (`machines/hooks.rs`).
 //!
 //! Cloud machines (kind `cloud`) are one more machine here: their sessions, calls and events go
 //! the same way, but their relay is the cloud machines' (`cloud.rs`, `nexus_cloud::desktop`), which wake them for a
@@ -36,8 +36,10 @@ use serde_json::{Value, json};
 use crate::cloud::{Cloud, CloudInfo, CloudProgress};
 
 mod cloud_memory;
+mod hooks;
 mod machine_browser;
 mod server_tools;
+pub use hooks::{MachineHooks, Told};
 pub use machine_browser::machine_tabs;
 pub use server_tools::ServerTools;
 mod subsession_settings;
@@ -134,6 +136,8 @@ pub struct Machines {
     subsessions: Mutex<Option<Value>>,
     /// The features each host named at its last connect, for a sleeping cloud machine's controls (`features.rs`).
     known_features: features::KnownFeatures,
+    /// What runs the person's hooks for the machines' sessions (`machines/hooks.rs`); unset: none runs.
+    hooks: OnceLock<Arc<MachineHooks>>,
     me: Weak<Machines>,
 }
 
@@ -190,11 +194,14 @@ struct SinceRead {
     projects_pushed: bool,
     projects: HashSet<String>,
     threads: HashSet<String>,
+    /// Events for the hooks whose session the read brings.
+    waiting: Vec<nexus_workbench::hooks::Fire>,
 }
 
 impl Server {
     /// Keep the connect's read of the projects and sessions, under what changed since it was asked for.
-    fn read_overview(&mut self, projects: Vec<Project>, threads: Vec<ThreadSummary>) {
+    /// Answers what the hooks are told of it.
+    fn read_overview(&mut self, projects: Vec<Project>, threads: Vec<ThreadSummary>) -> Vec<Told> {
         let since = self.since_read.take().unwrap_or_default();
         if !since.projects_pushed {
             let mut read = projects;
@@ -212,8 +219,14 @@ impl Server {
                 read.insert(id.clone(), thread.clone());
             }
         }
+        let mut told: Vec<Told> = read
+            .values()
+            .flat_map(|thread| self.told_changed(thread, false))
+            .collect();
         self.threads = read;
         self.read = true;
+        told.extend(self.told_waiting(since.waiting));
+        told
     }
 }
 
@@ -270,7 +283,12 @@ pub fn get() -> Arc<Machines> {
                     installer: installer(&machine.ssh),
                 }) as Arc<dyn Link>
             });
-            Machines::new(links, Backoff::default(), crate::code_run::runtime())
+            let machines = Machines::new(links, Backoff::default(), crate::code_run::runtime());
+            #[cfg(not(any(test, feature = "test-support")))]
+            if let Some(hooks) = MachineHooks::of_this_app() {
+                machines.set_hooks(hooks);
+            }
+            machines
         })
         .clone()
 }
@@ -343,6 +361,7 @@ impl Machines {
             server_tools: Mutex::default(),
             subsessions: Mutex::new(None),
             known_features: Default::default(),
+            hooks: OnceLock::new(),
             me: me.clone(),
         })
     }
@@ -884,7 +903,8 @@ impl Machines {
             };
             let projects = serde_json::from_value::<Vec<Project>>(overview["projects"].clone()).unwrap_or_default();
             let threads = serde_json::from_value::<Vec<ThreadSummary>>(overview["threads"].clone()).unwrap_or_default();
-            machines.with_server(&machine, |server| server.read_overview(projects, threads));
+            let told = machines.with_server(&machine, |server| server.read_overview(projects, threads));
+            machines.run_hooks(told.into_iter().flatten());
             machines.changed(&machine);
             if machines.is_cloud(&machine) {
                 machines.refresh_memory(&machine).await;
@@ -895,6 +915,7 @@ impl Machines {
     /// What server `machine` pushed: its projects, a session's summary, or a followed session's event.
     fn heard(&self, machine: &str, push: &Pushed, agents: &AgentNames) {
         let mut notify = None;
+        let mut told = Vec::new();
         let mut streamed = false;
         let known = self.with_server(machine, |server| match push.event.as_str() {
             "wb:projects" => {
@@ -908,10 +929,7 @@ impl Machines {
             }
             "wb:thread" => {
                 if let Ok(thread) = serde_json::from_value::<ThreadSummary>(push.payload.clone()) {
-                    if let Some(since) = &mut server.since_read {
-                        since.threads.insert(thread.id.clone());
-                    }
-                    server.threads.insert(thread.id.clone(), thread);
+                    told = server.keep_thread(thread);
                 }
                 true
             }
@@ -927,6 +945,7 @@ impl Machines {
                     let buttons = crate::notify::buttons(&stored.event);
                     notify = Some((moment, stored.thread_id.clone(), title, body, buttons));
                 }
+                told.extend(server.told_event(&stored));
                 crate::stream::event(&stored.thread_id, &stored.event);
                 match server.followed.get_mut(&stored.thread_id) {
                     Some(followed) => {
@@ -949,6 +968,7 @@ impl Machines {
         if streamed {
             self.tell(machine, true);
         }
+        self.run_hooks(told);
         if let Some((moment, thread, title, body, buttons)) = notify {
             crate::notify::show_moment(moment, Some(machine), &thread, &title, &body, buttons);
         }
@@ -1132,6 +1152,7 @@ impl Machines {
 
     /// Keeps what a call's answer says about the server's sessions.
     fn answered(&self, machine: &str, call: &str, thread: Option<&str>, value: &Value) {
+        let mut told = Vec::new();
         let kept = self.with_server(machine, |server| {
             // A project added or changed there joins its list at once; the server's `wb:projects` brings the same.
             if call.starts_with("wb_project_")
@@ -1158,15 +1179,13 @@ impl Machines {
             }
             match serde_json::from_value::<ThreadSummary>(value.clone()) {
                 Ok(summary) => {
-                    if let Some(since) = &mut server.since_read {
-                        since.threads.insert(summary.id.clone());
-                    }
-                    server.threads.insert(summary.id.clone(), summary);
+                    told = server.keep_thread(summary);
                     true
                 }
                 Err(_) => false,
             }
         });
+        self.run_hooks(told);
         if kept == Some(true) {
             self.changed(machine);
         }
