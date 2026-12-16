@@ -463,7 +463,7 @@ actions!(workspace, [OpenSettings]);
 actions!(workspace, [OpenAssistant, AskAboutNexus]);
 // A new conversation with Nexus from anywhere in the window (Cmd+Shift+J, or Ctrl+Shift+J).
 actions!(workspace, [NewConversation]);
-/// ⌃⌘O: the account switcher.
+// ⌃⌘O: the account switcher.
 actions!(workspace, [SwitchAccount]);
 pub use page_panel::TogglePageCommentMode;
 pub(crate) use side_pane::ide_selection::AddSelectionToChat;
