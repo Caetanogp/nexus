@@ -177,13 +177,30 @@ impl PlanUsage {
     }
 }
 
+/// Whether a plan probe also updates the tier used on a subsequent session open.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum TierUpdate {
+    Remember,
+    Skip,
+}
+
 /// Claude Code's limits for the login in `config_dir` (None: its own login). `env` must hold nothing that bills
 /// elsewhere (an API key, another base URL).
 pub async fn claude(
     program: PathBuf,
+    env: HashMap<String, String>,
+    account: Option<String>,
+    config_dir: Option<PathBuf>,
+) -> PlanUsage {
+    claude_with_tier(program, env, account, config_dir, TierUpdate::Remember).await
+}
+
+pub(crate) async fn claude_with_tier(
+    program: PathBuf,
     mut env: HashMap<String, String>,
     account: Option<String>,
     config_dir: Option<PathBuf>,
+    tier: TierUpdate,
 ) -> PlanUsage {
     if let Some(dir) = &config_dir {
         env.insert("CLAUDE_CONFIG_DIR".into(), dir.to_string_lossy().into_owned());
@@ -213,7 +230,9 @@ pub async fn claude(
     {
         usage.fetched_at = claude_fetched_at(&state, &usage);
     }
-    crate::plan_tier::after_read(config_dir.as_deref(), &usage);
+    if tier == TierUpdate::Remember {
+        crate::plan_tier::after_read(config_dir.as_deref(), &usage);
+    }
     usage
 }
 
@@ -308,6 +327,16 @@ pub async fn codex(
     account: Option<String>,
     home: Option<PathBuf>,
 ) -> PlanUsage {
+    codex_with_tier(program, env, account, home, TierUpdate::Remember).await
+}
+
+pub(crate) async fn codex_with_tier(
+    program: PathBuf,
+    env: HashMap<String, String>,
+    account: Option<String>,
+    home: Option<PathBuf>,
+    tier: TierUpdate,
+) -> PlanUsage {
     let (spawn, lines) = codex_server(
         program,
         env,
@@ -324,7 +353,9 @@ pub async fn codex(
         },
         Err(error) => PlanUsage::failed(SessionAgent::Codex, account, error),
     };
-    crate::plan_tier::after_read(home.as_deref(), &usage);
+    if tier == TierUpdate::Remember {
+        crate::plan_tier::after_read(home.as_deref(), &usage);
+    }
     usage
 }
 
@@ -375,17 +406,27 @@ pub const CLOUD_USAGE_NOTE: &str = "Antigravity doesn't report usage for a Googl
 /// browser opened. `env` must hold nothing that bills elsewhere; it runs in the home folder, which a sandboxed `agy`
 /// sees, unlike the temporary folder.
 pub async fn antigravity(program: PathBuf, env: HashMap<String, String>) -> PlanUsage {
+    antigravity_with_tier(program, env, TierUpdate::Remember).await
+}
+
+pub(crate) async fn antigravity_with_tier(
+    program: PathBuf,
+    env: HashMap<String, String>,
+    tier: TierUpdate,
+) -> PlanUsage {
     use nexus_client::local_agents::{
         AntigravityUsageSkip, Login, antigravity_cloud_project, antigravity_usage_with_skip,
+        antigravity_usage_without_lookup,
     };
     let folder = crate::plan_tier::agy_home(&env);
     let home = folder.as_deref().and_then(|path| path.to_str()).map(str::to_owned);
     let cwd = folder.clone().unwrap_or_else(std::env::temp_dir);
-    let read = tokio::task::spawn_blocking(move || {
-        (
+    let read = tokio::task::spawn_blocking(move || match tier {
+        TierUpdate::Remember => (
             antigravity_usage_with_skip(&program, &env, &cwd),
             antigravity_cloud_project(home.as_deref()),
-        )
+        ),
+        TierUpdate::Skip => (antigravity_usage_without_lookup(&program, &env, &cwd), None),
     })
     .await;
     let (read, cloud_project) = match read {
@@ -422,6 +463,7 @@ pub async fn antigravity(program: PathBuf, env: HashMap<String, String>) -> Plan
         Ok(Ok((Login::Unknown, _))) => usage = usage.with_read_error("Antigravity did not report its quota.".into()),
         // Windows: the check never runs there (`local_agents::no_browser_dir`). The desktop says so; it is no failure.
         Ok(Err(_)) if cfg!(windows) => usage.no_reading = Some(NoReading::Unsupported),
+        Ok(Err(AntigravityUsageSkip::Failed)) if tier == TierUpdate::Skip => usage.unavailable = true,
         Ok(Err(skip)) => {
             usage = usage.with_read_error(
                 "Nexus could not run agy's quota check. It needs agy 1.1.11 or later, and a home folder it can \
@@ -435,7 +477,9 @@ pub async fn antigravity(program: PathBuf, env: HashMap<String, String>) -> Plan
         }
         Err(_) => usage = usage.with_read_error("The quota check stopped before it answered.".into()),
     }
-    crate::plan_tier::after_read(folder.as_deref(), &usage);
+    if tier == TierUpdate::Remember {
+        crate::plan_tier::after_read(folder.as_deref(), &usage);
+    }
     usage
 }
 

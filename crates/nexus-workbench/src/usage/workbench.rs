@@ -8,15 +8,14 @@ use futures::FutureExt;
 use tokio::sync::watch;
 use tokio::time::Instant;
 
-use super::PlanLogin;
 use super::report::{ReportOptions, Stops, UsageReport, report};
 use super::stops::Stop;
+use super::{PlanLogin, REPORT_COOLDOWN};
 use crate::event::{SessionAgent, ThreadSummary, Via};
 use crate::plan_book::{PlanBook, PlanReport, ResetBoundary};
 use crate::plans::PlanUsage;
 use crate::{Emit, Result, Workbench};
 
-const REPORT_COOLDOWN: Duration = Duration::from_secs(60);
 const REPORT_TIMEOUT: Duration = Duration::from_secs(30);
 
 #[derive(Clone, Copy)]
@@ -168,12 +167,7 @@ impl Workbench {
             },
         );
         if let Some(failure) = timeout.or(state.refresh_failure) {
-            for row in &mut report.agents {
-                row.note = Some(match row.note.take() {
-                    Some(note) => format!("{} {note}", failure.note()),
-                    None => failure.note().into(),
-                });
-            }
+            report.add_note(failure.note());
         }
         Ok(report)
     }

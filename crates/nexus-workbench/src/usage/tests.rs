@@ -21,7 +21,9 @@ fn prepares_own_login_then_extra_accounts_in_creation_order() {
         |_, _| {},
         |_| env.clone(),
         Some(root.path()),
-        false,
+        ReadMode::Host {
+            allow_live_probe: false,
+        },
         |agent, probe, depth| {
             assert_eq!(probe.program, program);
             assert_eq!(probe.env, env);
@@ -61,7 +63,9 @@ fn on_demand_reads_use_cached_depth_until_live_reads_are_allowed() {
             |_, _| {},
             |_| HashMap::new(),
             None,
-            allow_live,
+            ReadMode::Host {
+                allow_live_probe: allow_live,
+            },
             |agent, probe, depth| {
                 assert!(matches!(
                     (allow_live, depth),
@@ -85,7 +89,9 @@ fn skips_an_agent_without_a_program() {
             HashMap::new()
         },
         None,
-        false,
+        ReadMode::Host {
+            allow_live_probe: false,
+        },
         |agent, probe, _| {
             assert_eq!(agent, SessionAgent::Codex);
             Some(Box::pin(async move { PlanUsage::signed_out(agent, probe.account) }))
@@ -104,7 +110,9 @@ async fn yields_fast_login_while_an_earlier_login_is_pending() {
         |_, _| {},
         |_| HashMap::new(),
         None,
-        false,
+        ReadMode::Host {
+            allow_live_probe: false,
+        },
         |agent, probe, _| {
             let wait = wait.take();
             Some(Box::pin(async move {
@@ -141,7 +149,9 @@ fn lists_an_account_created_by_the_hook() {
         },
         |_| HashMap::new(),
         Some(root.path()),
-        false,
+        ReadMode::Host {
+            allow_live_probe: false,
+        },
         |agent, probe, _| Some(Box::pin(async move { PlanUsage::signed_out(agent, probe.account) })),
     );
 
@@ -156,7 +166,9 @@ fn skips_a_login_when_the_harness_has_no_reader() {
         |_, _| {},
         |_| HashMap::new(),
         None,
-        false,
+        ReadMode::Host {
+            allow_live_probe: false,
+        },
         |agent, probe, _| {
             (agent == SessionAgent::Codex).then(|| {
                 let read: PlanFuture = Box::pin(async move { PlanUsage::signed_out(agent, probe.account) });
@@ -181,7 +193,9 @@ fn probes_a_dangling_link_without_a_directory_and_keeps_its_account() {
         |_, _| {},
         |_| HashMap::new(),
         Some(root.path()),
-        false,
+        ReadMode::Host {
+            allow_live_probe: false,
+        },
         |agent, probe, _| {
             assert_eq!(probe.dir, None);
             probed_accounts.push(probe.account.clone());
@@ -191,4 +205,26 @@ fn probes_a_dangling_link_without_a_directory_and_keeps_its_account() {
 
     assert_eq!(probed_accounts, [None, Some(account.clone())]);
     assert_eq!(reads.logins(), &[(agent, None), (agent, Some(account))]);
+}
+
+#[test]
+fn host_usage_lists_profiles_discovered_by_the_hook() {
+    let root = tempfile::tempdir().expect("accounts folder");
+    let profile = root.path().join("claude/a_2");
+    let agent = SessionAgent::Claude;
+    let reads = prepare_with(
+        [agent],
+        |_| Some("fake-claude".into()),
+        |_, _| std::fs::create_dir_all(&profile).expect("adopt the profile"),
+        |_| {
+            assert!(profile.is_dir(), "the hook runs before building the environment");
+            HashMap::new()
+        },
+        Some(root.path()),
+        ReadMode::Host {
+            allow_live_probe: false,
+        },
+        |agent, probe, _| Some(Box::pin(async move { PlanUsage::signed_out(agent, probe.account) })),
+    );
+    assert_eq!(reads.logins(), &[(agent, None), (agent, Some("a_2".into()))]);
 }

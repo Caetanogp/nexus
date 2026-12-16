@@ -95,6 +95,17 @@ impl Cmd<'_> {
     }
 }
 
+/// Whether this invocation is the standalone, read-only usage command.
+pub fn is_usage_command(argv: &[String]) -> bool {
+    is_usage(&parse_argv(argv))
+}
+
+fn is_usage(args: &Args) -> bool {
+    args.positionals
+        .first()
+        .is_some_and(|word| word == crate::usage::COMMAND)
+}
+
 pub fn run_cli(argv: &[String], ctx: &Context) -> i32 {
     // Hidden: the shell-completion helper `nexus completion <shell>` installs the glue that calls this.
     // It walks the local command catalog only — no config, no Gateway, no sign-in — so it runs first.
@@ -128,7 +139,11 @@ pub fn run_cli(argv: &[String], ctx: &Context) -> i32 {
         (Some(_), Some(at)) => argv[..at].iter().any(|arg| arg == "--json") || launcher_wants_json(&argv[at + 1..]),
         _ => args.has("json"),
     };
-    let saved = load_config(&ctx.config_path, &ctx.env_fn());
+    let saved = if is_usage(&args) {
+        Config::with_url(DEFAULT_URL)
+    } else {
+        load_config(&ctx.config_path, &ctx.env_fn())
+    };
     let mut config = saved.clone();
     config.ui_url = Some(ui_url(
         if saved.url.is_empty() { DEFAULT_URL } else { &saved.url },
@@ -287,6 +302,10 @@ fn dispatch(args: &Args, json: bool, style: &Style, ctx: &Context, saved: &Confi
         return Ok(0);
     }
     let command = command.unwrap_or_default();
+
+    if command == crate::usage::COMMAND {
+        return crate::usage::command(&rest, args, json, ctx);
+    }
 
     // Update this CLI from the Gateway it talks to; needs no sign-in.
     if command == "update" {

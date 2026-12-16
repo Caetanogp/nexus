@@ -3811,6 +3811,26 @@
       ]
     },
     {
+      "name": "usage",
+      "usage": "nexus usage [agent] [--model M] [--json]",
+      "description": "Show quota for local agent subscriptions without a Nexus sign-in. Antigravity needs a launcher that runs without PATH lookup.",
+      "examples": [
+        "nexus usage",
+        "nexus usage agy --model 'Gemini 4 Neon' --json"
+      ],
+      "flags": [
+        {
+          "name": "--model",
+          "value": "<M>",
+          "description": "Show quota for this model"
+        },
+        {
+          "name": "--json",
+          "description": "Print only JSON on stdout"
+        }
+      ]
+    },
+    {
       "name": "memory",
       "usage": "nexus memory [status|enable|disable|list|add|edit|forget|move|copy|sharing|import|export]",
       "description": "Manage the local shared memory that coding agents use across sessions, worktrees and projects",

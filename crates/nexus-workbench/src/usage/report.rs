@@ -3,6 +3,7 @@ use std::collections::{HashMap, HashSet};
 use chrono::{DateTime, SecondsFormat, Utc};
 use serde::{Serialize, Serializer};
 
+use super::model_scope::{Query, Scope};
 use super::stops::{self, Effect};
 use crate::allowance::{LOW_ALLOWANCE, left};
 use crate::event::{SessionAgent, Via};
@@ -25,6 +26,37 @@ pub struct UsageReport {
     #[serde(serialize_with = "time")]
     pub checked_at: DateTime<Utc>,
     pub agents: Vec<AgentUsage>,
+    #[serde(skip)]
+    shared_notes: Vec<String>,
+}
+
+impl UsageReport {
+    /// Shared notes are also included in each row's JSON note.
+    pub fn shared_notes(&self) -> &[String] {
+        &self.shared_notes
+    }
+
+    /// A note for this login alone, for text output.
+    pub fn login_note<'a>(&self, row: &'a AgentUsage) -> Option<&'a str> {
+        let mut note = row.note.as_deref()?;
+        for shared in self.shared_notes.iter().rev() {
+            note = note.strip_suffix(shared)?.trim_end();
+        }
+        (!note.is_empty()).then_some(note)
+    }
+
+    pub(super) fn add_note(&mut self, note: &str) {
+        self.shared_notes.push(note.to_owned());
+        for row in &mut self.agents {
+            match &mut row.note {
+                Some(previous) => {
+                    previous.push(' ');
+                    previous.push_str(note);
+                }
+                None => row.note = Some(note.into()),
+            }
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -131,21 +163,36 @@ pub struct ReportOptions<'a> {
 
 /// Report the known logins and explain missing reads for agents without a login in the last host result.
 pub fn report(readings: &[LoginReading<'_>], now: DateTime<Utc>, options: ReportOptions<'_>) -> UsageReport {
+    report_with_scopes(readings, None, now, options)
+}
+
+pub(super) fn report_with_scopes(
+    readings: &[LoginReading<'_>],
+    scopes: Option<&[Vec<Scope>]>,
+    now: DateTime<Utc>,
+    options: ReportOptions<'_>,
+) -> UsageReport {
     let mut agents = Vec::new();
     let mut seen = HashSet::new();
     let mut logins = HashSet::new();
-    for reading in readings {
+    for (index, reading) in readings.iter().enumerate() {
         let plan = &reading.plan;
         if options.agent.is_none_or(|agent| agent == plan.agent) {
             seen.insert(plan.agent);
             let login = (plan.agent, plan.account.clone());
-            agents.push(entry(&login, Some(reading), now, &options));
+            agents.push(entry(
+                &login,
+                Some(reading),
+                scopes.map(|scopes| scopes[index].as_slice()),
+                now,
+                &options,
+            ));
             logins.insert(login);
         }
     }
     for login in options.stops.logins(now) {
         if options.agent.is_none_or(|agent| agent == login.0) && logins.insert(login.clone()) {
-            let row = entry(login, None, now, &options);
+            let row = entry(login, None, None, now, &options);
             if row.status == Status::Exhausted {
                 seen.insert(login.0);
                 agents.push(row);
@@ -158,18 +205,20 @@ pub fn report(readings: &[LoginReading<'_>], now: DateTime<Utc>, options: Report
     };
     for agent in candidates {
         if !seen.contains(&agent) {
-            agents.push(entry(&(agent, None), None, now, &options));
+            agents.push(entry(&(agent, None), None, None, now, &options));
         }
     }
     UsageReport {
         checked_at: now,
         agents,
+        shared_notes: vec![],
     }
 }
 
 fn entry(
     login: &super::PlanLogin,
     reading: Option<&LoginReading<'_>>,
+    scopes: Option<&[Scope]>,
     now: DateTime<Utc>,
     options: &ReportOptions<'_>,
 ) -> AgentUsage {
@@ -184,14 +233,21 @@ fn entry(
     } else {
         Payer::Plan
     };
-    let unmatched = agent == SessionAgent::Antigravity
-        && options.model.is_some_and(|model| {
-            raw_limits.iter().any(|read| !read.limit.models.is_empty())
-                && !raw_limits.iter().any(|read| names_model(read.limit, model))
+    let query = options.model.map(Query::Named);
+    let has_models = |(index, read): (usize, &LimitReading<'_>)| {
+        scopes.map_or(!read.limit.models.is_empty(), |scopes| {
+            !scopes[index].models().is_empty()
+        })
+    };
+    let has_groups = agent == SessionAgent::Antigravity && raw_limits.iter().enumerate().any(has_models);
+    let unmatched = has_groups
+        && query.is_some_and(|model| {
+            !raw_limits.iter().enumerate().any(|(index, read)| match scopes {
+                Some(scopes) => scopes[index].matches(model),
+                None => model.named().is_some_and(|name| names_model(read.limit, name)),
+            })
         });
-    let best_group = agent == SessionAgent::Antigravity
-        && options.model.is_none()
-        && raw_limits.iter().any(|read| !read.limit.models.is_empty());
+    let best_group = has_groups && query.is_none();
     let effects = |model| {
         options
             .stops
@@ -200,27 +256,37 @@ fn entry(
             .filter_map(move |stop| stops::effect(stop, agent, raw_limits, model, now))
     };
     let models: Vec<_> = if best_group {
-        let mut seen = HashSet::new();
-        raw_limits
-            .iter()
-            .flat_map(|read| &read.limit.models)
-            .map(String::as_str)
-            .filter(|model| seen.insert(*model))
-            .map(Some)
-            .collect()
+        if let Some(scopes) = scopes {
+            scopes
+                .iter()
+                .flat_map(Scope::models)
+                .map(Query::Opaque)
+                .map(Some)
+                .collect()
+        } else {
+            let mut seen = HashSet::new();
+            raw_limits
+                .iter()
+                .flat_map(|read| &read.limit.models)
+                .map(String::as_str)
+                .filter(|model| seen.insert(*model))
+                .map(Query::Named)
+                .map(Some)
+                .collect()
+        }
     } else if unmatched {
         Vec::new()
     } else {
-        vec![options.model]
+        vec![query]
     };
 
     let by_model: Vec<_> = models
         .into_iter()
-        .map(|model| (model, effects(model).collect::<Vec<_>>()))
+        .map(|model| (model, effects(model.and_then(Query::named)).collect::<Vec<_>>()))
         .collect();
     let limiting = by_model
         .iter()
-        .filter_map(|(model, effects)| limiting_window(agent, raw_limits, *model, effects, now))
+        .filter_map(|(model, effects)| limiting_window(agent, raw_limits, scopes, *model, effects, now))
         .fold(None, |best, group| {
             if best.is_none_or(|best: Remaining| group.percent > best.percent) {
                 Some(group)
@@ -230,8 +296,9 @@ fn entry(
         });
     let limits: Vec<_> = raw_limits
         .iter()
-        .filter(|read| !unmatched && applies(agent, read.limit, options.model))
-        .filter_map(|read| {
+        .enumerate()
+        .filter(|(index, read)| !unmatched && applies_in_report(agent, read.limit, scopes.map(|s| &s[*index]), query))
+        .filter_map(|(_, read)| {
             let mut limit = usage_limit(read, now)?;
             if by_model
                 .iter()
@@ -290,8 +357,9 @@ fn entry(
     } else if unmatched {
         let mut groups: Vec<_> = raw_limits
             .iter()
-            .filter(|read| !read.limit.models.is_empty())
-            .filter_map(|read| public_label(&read.limit.label))
+            .enumerate()
+            .filter(|(index, read)| has_models((*index, read)))
+            .filter_map(|(_, read)| public_label(&read.limit.label))
             .collect();
         groups.sort_unstable();
         groups.dedup();
@@ -339,7 +407,8 @@ struct Remaining {
 fn limiting_window(
     agent: SessionAgent,
     readings: &[LimitReading<'_>],
-    model: Option<&str>,
+    scopes: Option<&[Scope]>,
+    model: Option<Query<'_>>,
     effects: &[Effect<'_>],
     now: DateTime<Utc>,
 ) -> Option<Remaining> {
@@ -356,8 +425,9 @@ fn limiting_window(
 
     readings
         .iter()
-        .filter(|read| applies(agent, read.limit, model))
-        .filter_map(|read| {
+        .enumerate()
+        .filter(|(index, read)| applies_in_report(agent, read.limit, scopes.map(|s| &s[*index]), model))
+        .filter_map(|(_, read)| {
             let refusal = refused_until(read.limit, effects);
             let resets_at = refusal.or_else(|| read.limit.resets_at.and_then(DateTime::from_timestamp_millis));
             if resets_at.is_some_and(|at| at <= now) {
@@ -367,6 +437,13 @@ fn limiting_window(
             Some(Remaining { percent, resets_at })
         })
         .min_by_key(|window| window.percent)
+}
+
+fn applies_in_report(agent: SessionAgent, limit: &Limit, scope: Option<&Scope>, model: Option<Query<'_>>) -> bool {
+    scope.map_or_else(
+        || applies(agent, limit, model.and_then(Query::named)),
+        |scope| scope.applies(agent, model),
+    )
 }
 
 fn refused_until(limit: &Limit, effects: &[Effect<'_>]) -> Option<DateTime<Utc>> {
@@ -379,7 +456,7 @@ fn refused_until(limit: &Limit, effects: &[Effect<'_>]) -> Option<DateTime<Utc>>
         .max()
 }
 
-fn public_tier(plan: &crate::plans::PlanUsage) -> Option<&'static str> {
+pub(super) fn public_tier(plan: &crate::plans::PlanUsage) -> Option<&'static str> {
     let raw = plan.plan.as_deref();
     if plan.google_cloud {
         Some("Google Cloud")
@@ -442,7 +519,7 @@ fn public_account(account: Option<String>) -> String {
 }
 
 /// Model and window names may contain spaces and punctuation. Exclude paths, addresses and control characters.
-fn public_label(label: &str) -> Option<&str> {
+pub(super) fn public_label(label: &str) -> Option<&str> {
     (!label.is_empty() && label.len() <= 100 && label.chars().all(|c| c.is_alphanumeric() || " .·_-()+".contains(c)))
         .then_some(label)
 }

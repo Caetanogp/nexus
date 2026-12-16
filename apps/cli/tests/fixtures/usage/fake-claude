@@ -1,0 +1,33 @@
+#!/bin/sh
+[ "$1" = "-p" ] || exit 11
+[ "${ANTHROPIC_API_KEY+x}" != x ] || exit 12
+[ "${ANTHROPIC_BASE_URL+x}" != x ] || exit 13
+[ "${CLAUDE_CODE_OAUTH_TOKEN+x}" != x ] || exit 14
+IFS= read -r init || exit 15
+IFS= read -r usage || exit 16
+case "$init:$usage" in
+  *initialize*:*get_usage*) ;;
+  *) exit 17 ;;
+esac
+printf 'claude\n' >> "$USAGE_TEST_CALLS"
+if [ -n "$USAGE_TEST_DELAY" ]; then
+  sleep "$USAGE_TEST_DELAY"
+fi
+if [ "$USAGE_TEST_CLAUDE" = "signed-out" ]; then
+  printf '%s\n' '{"type":"control_response","response":{"request_id":"init","response":{"account":{"authMethod":"none"}}}}'
+else
+  printf '%s\n' '{"type":"control_response","response":{"request_id":"init","response":{"account":{"email":"usage-person@example.invalid","subscriptionType":"Claude Max private-tier-suffix"}}}}'
+fi
+if [ "$USAGE_TEST_CLAUDE" = "failure" ]; then
+  printf '%s\n' '{"type":"control_response","response":{"request_id":"usage","subtype":"error","error":"private-diagnostic /private/probe/path sk-test-placeholder"}}'
+else
+  used=25
+  case "${CLAUDE_CONFIG_DIR-}" in
+    */a_123|*/linked-profile) used=90 ;;
+  esac
+  scopes=
+  if [ -n "$USAGE_TEST_CLAUDE_SCOPES" ]; then
+    scopes=',"limits":[{"kind":"weekly_scoped","percent":95,"scope":{"model":{"display_name":"Fable"}}},{"kind":"weekly_scoped","percent":99,"scope":{"model":{"display_name":"project-test-placeholder"}}}]'
+  fi
+  printf '{"type":"control_response","response":{"request_id":"usage","response":{"rate_limits_available":true,"rate_limits":{"five_hour":{"utilization":%s,"resets_at":"2099-01-02T03:04:05Z"}%s}}}}\n' "$used" "$scopes"
+fi

@@ -1096,6 +1096,7 @@ pub fn help_groups() -> Vec<HelpGroup> {
                 "agents setup <agent>",
                 "How to run an agent through Gateway, from its recipe: the limits first, then each step",
             ),
+            ("usage [agent] [--model M]", "Show quota for local agent subscriptions"),
             ("memory <command>", "Manage local shared memory for coding agents"),
             (
                 "recordings [list|show|path|frames]",
@@ -1544,6 +1545,7 @@ const FLAG_TEXT: &[(&str, &str)] = &[
         "spend --person",
         "With calls, --csv or --jsonl: only this person's calls (a user id)",
     ),
+    ("usage --model", "Show quota for this model"),
     (
         "spend --model",
         "With calls, --csv or --jsonl: only this model; - for calls with none",
@@ -3133,6 +3135,12 @@ pub fn command_catalog(version: &str) -> Value {
             "NEXUS_RUNNER_TOKEN=nxr_… nexus runner ./dispatch.sh --name aws-production --concurrency 4",
             "nexus runner help",
         ],
+    )));
+    commands.push(command(lit(
+        crate::usage::COMMAND,
+        crate::usage::SYNOPSIS,
+        "Show quota for local agent subscriptions without a Nexus sign-in. Antigravity needs a launcher that runs without PATH lookup.",
+        &["nexus usage", "nexus usage agy --model 'Gemini 4 Neon' --json"],
     )));
     commands.push(command(Literal {
         after: vec![(

@@ -12,6 +12,7 @@ fn main() {
     // Keep the version marker in the binary: Gateway and `nexus update --rollback` read it (`update::binary_version`).
     std::hint::black_box(nexus_cli::update::VERSION_MARKER);
     let argv: Vec<String> = std::env::args().skip(1).collect();
+    let usage = nexus_cli::cli::is_usage_command(&argv);
     let env: std::collections::HashMap<String, String> = std::env::vars().collect();
     let get = |name: &str| env.get(name).cloned();
     let stdout_tty = std::io::stdout().is_terminal();
@@ -32,7 +33,7 @@ fn main() {
         color,
         env: env.clone(),
         poll_ms: None,
-        hostname: hostname(),
+        hostname: (!usage).then(hostname).flatten(),
         cwd: std::env::current_dir().unwrap_or_default(),
         interactive: stdin_tty,
         exe_path: std::env::current_exe().ok(),
@@ -46,7 +47,7 @@ fn main() {
     // The usage signals go from the binary only, each on its own thread; no command waits for one.
     nexus_cli::usage_signals::enable();
     // Completion, the agent protocol and flags alone stay local and instant: they read no config and send nothing.
-    if !nexus_cli::usage_signals::local_only(&argv) {
+    if !usage && !nexus_cli::usage_signals::local_only(&argv) {
         let saved = load_config(&config_path, &get);
         if let Some(key) = saved.api_key.as_deref().filter(|key| !key.is_empty()) {
             let _ = nexus_cli::usage_signals::flush_errors(&config_path, &saved.url, key);
@@ -58,7 +59,7 @@ fn main() {
     let code = run_cli(&argv, &context);
 
     // After the command's output, at most once a day, one line when the Gateway publishes a newer CLI.
-    if !notice_suppressed(&argv, &get, stdout_tty) {
+    if !usage && !notice_suppressed(&argv, &get, stdout_tty) {
         let saved = load_config(&config_path, &get);
         let core = if saved.url.is_empty() {
             DEFAULT_URL.to_string()

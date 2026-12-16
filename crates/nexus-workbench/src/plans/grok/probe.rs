@@ -14,7 +14,7 @@ use super::{from_acp, profile, read_verified_log};
 use crate::driver::{Out, Protocol};
 use crate::event::SessionAgent;
 use crate::harness::PlanProbe;
-use crate::plans::{NoReading, PlanUsage};
+use crate::plans::{NoReading, PlanUsage, TierUpdate};
 use crate::process::{self, Spawn};
 
 pub(crate) const METHOD: &str = "_x.ai/billing";
@@ -279,7 +279,7 @@ fn explain_empty_reading(plan: &mut PlanUsage, reason: NoReading) {
     }
 }
 
-pub(crate) async fn read_live(probe: PlanProbe) -> PlanUsage {
+pub(crate) async fn read_live(probe: PlanProbe, tier: TierUpdate) -> PlanUsage {
     let end = Instant::now() + DEADLINE;
     let checked_at = crate::now_ms();
     let path = profile(&probe.env);
@@ -316,7 +316,9 @@ pub(crate) async fn read_live(probe: PlanProbe) -> PlanUsage {
     let missing = matches!(&result, Some(ProbeReply::Billing(BillingReply::Missing(_))));
     let unsupported = match result {
         Some(ProbeReply::Billing(BillingReply::Usage(plan))) => {
-            crate::plan_tier::after_read(path.as_deref(), &plan);
+            if tier == TierUpdate::Remember {
+                crate::plan_tier::after_read(path.as_deref(), &plan);
+            }
             let mut cache = cache();
             if plan.signed_in {
                 cache.last_live_at = Some(Instant::now());
@@ -332,10 +334,16 @@ pub(crate) async fn read_live(probe: PlanProbe) -> PlanUsage {
         None if !attempt && !recent && !unsupported && last.is_some() => return prefer(last, None),
         Some(ProbeReply::Failed) | None => unsupported,
     };
-    let log = if let Some(path) = path.as_deref() {
-        cached_log(path, end, read_verified_log).await
-    } else {
-        None
+    let log = match (path.as_deref(), tier) {
+        (Some(path), TierUpdate::Remember) => cached_log(path, end, read_verified_log).await,
+        (Some(path), TierUpdate::Skip) => {
+            let path = path.to_path_buf();
+            tokio::time::timeout_at(end, tokio::task::spawn_blocking(move || read_verified_log(&path)))
+                .await
+                .ok()
+                .and_then(Result::ok)
+        }
+        (None, _) => None,
     };
     // Only an actual newer log entry replaces a live reading after a temporary failure.
     let last = (!unsupported)
@@ -358,7 +366,9 @@ pub(crate) async fn read_live(probe: PlanProbe) -> PlanUsage {
     } else if failed {
         explain_empty_reading(&mut plan, NoReading::Failed);
     }
-    crate::plan_tier::after_read(path.as_deref(), &plan);
+    if tier == TierUpdate::Remember {
+        crate::plan_tier::after_read(path.as_deref(), &plan);
+    }
     plan
 }
 

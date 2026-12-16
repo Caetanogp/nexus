@@ -174,7 +174,7 @@ impl super::Known {
 }
 
 impl<'a> LoginReading<'a> {
-    fn direct(plan: &'a PlanUsage, active: bool, session: bool) -> Self {
+    pub(crate) fn direct(plan: &'a PlanUsage, active: bool, session: bool) -> Self {
         let cached = matches!(plan.source, PlanSource::Cached { .. });
         let limits = plan
             .limits

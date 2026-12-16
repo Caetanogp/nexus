@@ -91,6 +91,7 @@ pub mod tokens;
 mod tui;
 pub mod unanswered;
 pub mod update;
+mod usage;
 pub mod usage_signals;
 
 use std::cell::RefCell;

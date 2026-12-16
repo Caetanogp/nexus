@@ -89,6 +89,8 @@ pub enum PlanDepth {
     Limits,
     /// Use the agent's cached reading if it normally starts an on-demand check.
     CachedOnly,
+    /// Read limits for a standalone report, with no tier update.
+    Report,
     /// The plan tier, as the CLI sends it on a session open.
     TierOnly,
 }
