@@ -20,7 +20,7 @@ use nexus_workbench::clone::{Source, github_key};
 use serde_json::{Value, json};
 
 use super::history::{HistoryPage, Page};
-use super::{CloudRepo, MACHINE_ONLY_FOR_A_SESSION};
+use super::{CloudRepo, MACHINE_ONLY_FOR_A_SESSION, bot_plan};
 
 /// Gateway's machine (`{id, name, sessionId, title, provider, size, state, error, createdAt, sleepingSince, queuedUntil,
 /// stopReason, hostOnline}`).
@@ -402,6 +402,18 @@ impl GatewayCloud {
             .await
             .map_err(start_error)?;
         OwnRepos::from_json(&answer)
+    }
+
+    /// The next of the person's bot runs that waits for their plan, started now; None when none can start.
+    pub(super) async fn claim_bot_run(&self, body: &Value) -> Result<Option<bot_plan::Claimed>> {
+        let answer = self.client.post(bot_plan::CLAIM, body.clone()).await.map_err(error)?;
+        // The client reads an empty answer (204) as an empty object.
+        if answer.get("run").is_none() {
+            return Ok(None);
+        }
+        serde_json::from_value(answer)
+            .map(Some)
+            .map_err(|_| Error::Other("Nexus's answer about the bot run did not read.".into()))
     }
 
     pub async fn machine(&self, id: &str) -> Result<GatewayMachine> {

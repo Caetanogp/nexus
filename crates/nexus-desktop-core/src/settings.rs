@@ -664,6 +664,9 @@ pub struct CloudSetting {
     /// removed from the machine on its next connect.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub claude_accounts: Vec<String>,
+    /// The account (`CloudClaudeAccount::id`) it runs on instead of the one every machine gets. None: that one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub claude_primary: Option<String>,
 }
 
 /// One more Claude account for cloud sessions, beside the one every machine gets. No secret: its setup token is in the
@@ -694,6 +697,9 @@ pub struct CloudAccountSetting {
     /// The Claude accounts a cloud session can fork onto or switch to, beside the one above.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub claude_accounts: Vec<CloudClaudeAccount>,
+    /// The account each of the person's bots runs on, by bot id, where they picked one of those above.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub bot_accounts: BTreeMap<String, String>,
     /// The GitHub login the saved token belongs to, and when it was saved.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub github_user: Option<String>,

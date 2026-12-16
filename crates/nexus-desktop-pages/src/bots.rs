@@ -25,6 +25,7 @@ mod closed_line;
 mod composer;
 #[cfg(test)]
 mod fixture;
+mod plan_claim;
 mod queue;
 mod run_blocks;
 mod transcript;
@@ -57,6 +58,7 @@ pub struct BotPage {
     transcript: BotChat,
     /// The waiting message under the pointer, which shows whole.
     queue_hovered: Option<String>,
+    plan_asks: plan_claim::Asks,
     /// Overview's When it runs, made on its first draw (`bots_overview.rs`).
     schedules: Option<Entity<overview::BotSchedules>>,
     _watch: Subscription,
@@ -70,6 +72,7 @@ impl BotPage {
                 // What each run did: the newest runs and the live ones, read while the page shows.
                 let id = id.clone();
                 this.bots.update(cx, |bots, cx| bots.follow_runs(&id, cx));
+                this.ask_for_plan_runs(cx);
                 cx.notify();
             }
             BotsEvent::TakenBack { id, text } if *id == this.id => {
@@ -95,6 +98,7 @@ impl BotPage {
             dock_height: DockHeight::default(),
             transcript: BotChat::default(),
             queue_hovered: None,
+            plan_asks: plan_claim::Asks::default(),
             schedules: None,
             _watch: watch,
         }

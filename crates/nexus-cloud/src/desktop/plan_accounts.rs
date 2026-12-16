@@ -116,7 +116,7 @@ impl Cloud {
 
 impl Inner {
     /// Account `id`'s token, when sign-in `owner` saved it here. The caller holds [`Inner::while_owner`].
-    fn saved_token(&self, owner: Owner, id: &str) -> Option<String> {
+    pub(super) fn saved_token(&self, owner: Owner, id: &str) -> Option<String> {
         let tag = owner_tag(&self.client_of(owner)?);
         let account = self.env.settings().cloud?;
         let known = account.owner.as_deref() == Some(tag.as_str())
@@ -163,4 +163,4 @@ impl Inner {
 
 #[cfg(test)]
 #[path = "plan_accounts_tests.rs"]
-mod tests;
+pub(super) mod tests;

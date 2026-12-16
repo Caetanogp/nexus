@@ -52,6 +52,7 @@
 //! Nothing here takes a UI toolkit ([`CloudEnv`]), so the tests drive the same code against the fake Gateway (over the
 //! fake boat server) and a local sshd (desktop-gpui's src/cloud/tests.rs).
 
+mod bot_plan;
 pub mod files;
 pub mod gateway;
 pub mod history;
@@ -677,6 +678,7 @@ struct Inner {
     /// The last successful read of the person's GitHub connection for this sign-in.
     github: Mutex<GithubCache>,
     loops: Mutex<Vec<tokio::task::AbortHandle>>,
+    bot_runs: bot_plan::BotRuns,
     /// [`HOST_ONLINE_WAIT`], in milliseconds; shorter in tests ([`Cloud::set_host_online_wait`]).
     host_wait: AtomicU64,
     me: Weak<Inner>,
@@ -977,6 +979,7 @@ impl Cloud {
                 unavailable: Mutex::new(None),
                 github: Mutex::default(),
                 loops: Mutex::new(Vec::new()),
+                bot_runs: bot_plan::BotRuns::default(),
                 host_wait: AtomicU64::new(millis(HOST_ONLINE_WAIT)),
                 me: me.clone(),
             }),
@@ -1009,6 +1012,9 @@ impl Cloud {
                 loop {
                     if let Some(inner) = weak.upgrade() {
                         let _ = inner.sync().await;
+                        if let Err(error) = inner.claim_bot_runs().await {
+                            eprintln!("nexus-desktop: bot runs on the plan: {error}");
+                        }
                     } else {
                         return;
                     }
@@ -2249,6 +2255,7 @@ impl Inner {
                 sleeping_since: machine.sleeping_since.filter(|_| state == CloudState::Sleeping),
                 created_at: machine.created_at.unwrap_or_else(now_ms),
                 claude_accounts: Vec::new(),
+                claude_primary: self.bot_runs.take_account(&machine.id),
             }),
         };
         let mut saved = None;
@@ -2612,7 +2619,7 @@ impl Inner {
         let personal = personal_files(self.env.settings().cloud_personal_files_on()).await;
         self.still(owner)?;
         Ok(Provision {
-            agent_env: agent_env(secrets.claude),
+            agent_env: agent_env(self.machine_sign_in(owner, id, secrets.claude)),
             keep_agent_env: !secrets.account.claude_cleared,
             mcp_json: Some(playwright_config()),
             git_name: git("user.name").await,
@@ -3166,6 +3173,10 @@ impl Owned {
 
     async fn machine(&self, id: &str) -> Result<GatewayMachine, CloudError> {
         self.gateway()?.machine(id).await
+    }
+
+    async fn claim_bot_run(&self, body: &Value) -> Result<Option<bot_plan::Claimed>, CloudError> {
+        self.gateway()?.claim_bot_run(body).await
     }
 }
 
