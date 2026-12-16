@@ -27,7 +27,7 @@ pub(super) enum BindingScope {
     Repository,
 }
 
-pub(in crate::local_acp) struct ProjectMemory {
+pub(in crate::local_acp) struct ProjectBinding {
     id: String,
     registered_root: PathBuf,
     pub(super) cwd: PathBuf,
@@ -37,17 +37,16 @@ pub(in crate::local_acp) struct ProjectMemory {
     root_pin: PinnedDirectory,
     repository: Option<GitIdentity>,
     checkout: Option<GitIdentity>,
-    pub(super) sharing: Sharing,
-    generation: Option<i64>,
+    memory_policy: Option<(Sharing, Option<i64>)>,
     scope: BindingScope,
 }
 
-impl ProjectMemory {
+impl ProjectBinding {
     pub(super) fn bind(
         paths: &Registrations,
         id: &str,
         cwd: &Path,
-        policy: (Sharing, Option<i64>),
+        memory_policy: Option<(Sharing, Option<i64>)>,
         scope: BindingScope,
     ) -> Result<Self> {
         let canonical = cwd
@@ -71,7 +70,6 @@ impl ProjectMemory {
         if project.id != id {
             return Err("The local ACP folder belongs to a different registered Desktop project.".into());
         }
-        let (sharing, generation) = policy;
         Ok(Self {
             id: id.into(),
             registered_root: project.registered_root.clone(),
@@ -82,10 +80,13 @@ impl ProjectMemory {
             root_pin: project.directory,
             repository: project.repository,
             checkout,
-            sharing,
-            generation,
+            memory_policy,
             scope,
         })
+    }
+
+    pub(super) fn id(&self) -> &str {
+        &self.id
     }
 
     pub(super) fn repository(&self) -> Option<Repository> {
@@ -93,7 +94,10 @@ impl ProjectMemory {
     }
 
     pub(super) fn current(&self, store: &Store) -> Result<bool> {
-        Ok(store.memory_sharing_generation(&self.id)? == (self.sharing, self.generation))
+        match self.memory_policy {
+            Some(policy) => Ok(store.memory_sharing_generation(&self.id)? == policy),
+            None => Ok(true),
+        }
     }
 
     pub(super) fn matches_paths(&self, paths: &Registrations) -> ProjectCheck {
@@ -280,11 +284,11 @@ mod tests {
         let root = tmp.path().canonicalize().expect("fixture root").join("checkout");
         origin(&root, "a");
         let paths = vec![("approved".into(), root.clone())];
-        let binding = ProjectMemory::bind(
+        let binding = ProjectBinding::bind(
             &paths,
             "approved",
             &root,
-            (Sharing::Shared, None),
+            Some((Sharing::Shared, None)),
             BindingScope::Repository,
         )
         .expect("bind project A");
@@ -322,11 +326,11 @@ mod tests {
         };
         write_origin("one");
         let paths = vec![("approved".into(), root.clone())];
-        let binding = ProjectMemory::bind(
+        let binding = ProjectBinding::bind(
             &paths,
             "approved",
             &root,
-            (Sharing::Shared, None),
+            Some((Sharing::Shared, None)),
             BindingScope::Repository,
         )
         .expect("bind repository with a late origin");
@@ -347,7 +351,7 @@ mod tests {
         let root = fixture.path().canonicalize().expect("fixture root");
         fs::create_dir(root.join(".git")).expect("create fixture Git directory");
         let paths = vec![("approved".into(), root.clone())];
-        let bind = |scope| ProjectMemory::bind(&paths, "approved", &root, (Sharing::Shared, None), scope);
+        let bind = |scope| ProjectBinding::bind(&paths, "approved", &root, Some((Sharing::Shared, None)), scope);
         for config in [
             "[remote \"origin\"]\nurl = https://example.invalid/one\nurl = https://example.invalid/two\n",
             "[remote \"origin\"]\nurl =\n",
@@ -409,7 +413,7 @@ mod tests {
         git(&worktree, &["sparse-checkout", "set", "--cone", "src"]);
 
         let paths = vec![("approved".into(), checkout.clone())];
-        let bind = |cwd, scope| ProjectMemory::bind(&paths, "approved", cwd, (Sharing::Shared, None), scope);
+        let bind = |cwd, scope| ProjectBinding::bind(&paths, "approved", cwd, Some((Sharing::Shared, None)), scope);
         let linked = bind(&worktree, BindingScope::Repository).expect("bind safe sparse checkout");
         assert_eq!(linked.repository(), Repository::discover(&worktree));
         assert!(linked.matches_paths(&paths) == ProjectCheck::Current);
@@ -446,11 +450,11 @@ mod tests {
         fs::create_dir(&nested).expect("create project subfolder");
         let paths = vec![("approved".into(), root.clone())];
         let bind = || {
-            ProjectMemory::bind(
+            ProjectBinding::bind(
                 &paths,
                 "approved",
                 &nested,
-                (Sharing::Shared, None),
+                Some((Sharing::Shared, None)),
                 BindingScope::Repository,
             )
         };
@@ -511,11 +515,11 @@ mod tests {
         for cwd in [&checkout, &linked] {
             let builtin = Repository::discover(cwd).expect("built-in memory identity");
             assert_eq!(builtin.key(), expected_key);
-            let grant = ProjectMemory::bind(
+            let grant = ProjectBinding::bind(
                 &paths,
                 "approved",
                 cwd,
-                (Sharing::Shared, None),
+                Some((Sharing::Shared, None)),
                 BindingScope::Repository,
             )
             .expect("bind the registered checkout or its verified worktree");
@@ -541,11 +545,11 @@ mod tests {
         fs::write(control.join("commondir"), "../..\n").expect("write common directory");
 
         let paths = vec![("approved".into(), primary)];
-        let binding = ProjectMemory::bind(
+        let binding = ProjectBinding::bind(
             &paths,
             "approved",
             &linked,
-            (Sharing::Shared, None),
+            Some((Sharing::Shared, None)),
             BindingScope::Repository,
         )
         .expect("verify linked checkout");
@@ -577,11 +581,11 @@ mod tests {
         fs::create_dir(&missing).expect("create unrelated fixture directory");
         symlink(&missing, &alias).expect("register unrelated symlink");
         let paths = vec![("approved".into(), root.clone()), ("other".into(), alias.clone())];
-        let binding = ProjectMemory::bind(
+        let binding = ProjectBinding::bind(
             &paths,
             "approved",
             &root,
-            (Sharing::Shared, None),
+            Some((Sharing::Shared, None)),
             BindingScope::Repository,
         )
         .expect("bind unique project");

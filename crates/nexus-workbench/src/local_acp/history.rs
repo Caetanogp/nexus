@@ -88,6 +88,11 @@ impl Run {
             && HistoryScope::new(scope, owner.installation, owner.user).as_ref() == Ok(&self.scope)
     }
 
+    #[cfg(target_os = "linux")]
+    pub(super) fn scoped_title(&self, store: &Store, project: &str) -> Result<Option<String>> {
+        store.custom_claim_title(&self.scope, &self.id, self.token, project)
+    }
+
     pub fn id(&self) -> &str {
         &self.id
     }

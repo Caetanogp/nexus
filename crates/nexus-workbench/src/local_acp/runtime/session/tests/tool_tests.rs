@@ -1,6 +1,7 @@
 use super::*;
 use nexus_agent_memory::{Sharing, tools as memory};
 
+mod actions;
 mod binding;
 mod policy;
 mod rename;
@@ -203,11 +204,7 @@ async fn opposite_profiles_keep_off_empty_while_the_approved_peer_uses_memory() 
 
 #[tokio::test]
 async fn unsupported_groups_and_http_capability_fail_closed() {
-    for (group, reason) in [
-        ("terminal", "Desktop terminal"),
-        ("subsessions", "inherited grants"),
-        ("app", "action policy"),
-    ] {
+    for (group, reason) in [("terminal", "Desktop terminal"), ("subsessions", "inherited grants")] {
         let fixture = fixture(true);
         fixture.approve_profile(false, request(true, &[group]));
         let (wb, project) = desktop(&fixture);
@@ -218,22 +215,19 @@ async fn unsupported_groups_and_http_capability_fail_closed() {
         assert!(error.contains(reason), "{error}");
         assert!(fixture.trace().is_empty());
     }
-    let fixture = fixture(false);
-    fixture.approve_profile(false, request(true, &["memory"]));
-    let (wb, project) = desktop(&fixture);
-    let process = launch(&fixture, &wb, &project);
-    assert!(process.wait().await.is_err());
-    let saved = format!(
-        "{:?}",
-        wb.custom_acp_history()
+    for group in ["memory", "app"] {
+        let fixture = fixture(false);
+        fixture.approve_profile(false, request(true, &[group]));
+        let (wb, project) = desktop(&fixture);
+        let process = launch(&fixture, &wb, &project);
+        assert!(process.wait().await.is_err());
+        let saved = wb
+            .custom_acp_history()
             .events(process.id())
-            .expect("startup failure saved")
-    );
-    assert!(
-        saved.contains("does not advertise authenticated ACP HTTP MCP support"),
-        "{saved}"
-    );
-    assert!(!fixture.trace().iter().any(|record| record["method"] == "session/new"));
+            .expect("startup failure saved");
+        assert!(format!("{saved:?}").contains("does not advertise authenticated ACP HTTP MCP support"));
+        assert!(!fixture.trace().iter().any(|record| record["method"] == "session/new"));
+    }
 }
 
 #[tokio::test]

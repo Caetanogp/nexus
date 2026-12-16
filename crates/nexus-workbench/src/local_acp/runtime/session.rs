@@ -92,12 +92,18 @@ pub(super) fn launch(
                 })
                 .map_err(AccessError::message)?
         })?;
+        let run = Arc::new(run);
         let mut tool_notice = None;
         match setup {
             tool_grant::Setup::Off => (),
             tool_grant::Setup::Disabled { reason, .. } => tool_notice = Some(reason),
-            tool_grant::Setup::Granted { mut pending, .. } => {
-                pending.bind_run(run.id());
+            tool_grant::Setup::Granted {
+                mut pending,
+                memory_notice,
+                ..
+            } => {
+                tool_notice = memory_notice;
+                pending.bind_run(run.clone());
                 driver.local_tools(pending);
             }
         }

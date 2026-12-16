@@ -310,6 +310,32 @@ impl Store {
             .ok_or_else(|| "Unknown custom session.".into())
     }
 
+    #[cfg(target_os = "linux")]
+    pub(crate) fn custom_claim_title(
+        &self,
+        scope: &HistoryScope,
+        id: &str,
+        token: Uuid,
+        project: &str,
+    ) -> Result<Option<String>> {
+        self.db
+            .query_row(
+                "select title from custom_threads
+                 where scope=?1 and installation=?2 and owner=?3 and id=?4 and run_token=?5 and project_id=?6",
+                params![
+                    scope.workbench,
+                    scope.installation.as_bytes(),
+                    scope.user.as_bytes(),
+                    id,
+                    token.as_bytes(),
+                    project
+                ],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(sql)
+    }
+
     pub(crate) fn bind_custom_native(
         &self,
         scope: &HistoryScope,

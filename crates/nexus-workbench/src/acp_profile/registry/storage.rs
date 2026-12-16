@@ -305,6 +305,10 @@ pub(super) fn fingerprint(local: &LocalProfile, declaration: &Declaration) -> [u
         // Earlier approvals for these requests never permitted a live tool grant.
         add(b"local ACP tool grant v1");
     }
+    if declaration.tools.contains(&crate::acp_profile::ToolGroup::App) {
+        // A stored request for previously unavailable app actions does not authorize scoped reads.
+        add(b"local ACP scoped app actions v1");
+    }
     add(declaration.resolved.as_os_str().as_encoded_bytes());
     for (key, value) in &declaration.environment {
         add(key.as_bytes());
@@ -315,7 +319,14 @@ pub(super) fn fingerprint(local: &LocalProfile, declaration: &Declaration) -> [u
 
 #[cfg(all(test, target_os = "linux"))]
 #[test]
-fn a_pre_grant_approval_requires_review_before_memory_can_be_enabled() {
+fn a_pre_grant_approval_requires_review_before_tools_can_be_enabled() {
+    for group in ["memory", "app"] {
+        require_current_grant_approval(group);
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+fn require_current_grant_approval(group: &str) {
     use std::os::unix::fs::PermissionsExt;
 
     let dir = tempfile::tempdir().expect("approval test folder");
@@ -331,14 +342,18 @@ fn a_pre_grant_approval_requires_review_before_memory_can_be_enabled() {
     let profile = Profile::parse(
         &serde_json::json!({
             "version": 1, "protocol": "acp", "name": "Offline peer", "command": executable,
-            "nexusTools": {"enabled": true, "groups": ["memory"]},
+            "nexusTools": {"enabled": true, "groups": [group]},
         })
         .to_string(),
     )
-    .expect("decode a portable memory request");
+    .expect("decode a portable tool request");
     let local = LocalProfile::new(profile, BTreeMap::new()).expect("no local values");
     let mut old_declaration = local.declaration().expect("resolve test peer");
     old_declaration.tools.clear();
+    if group == "app" {
+        // The old fingerprint included the v1 tool marker even for an unavailable app request.
+        old_declaration.tools.insert(crate::acp_profile::ToolGroup::Memory);
+    }
     let old_fingerprint = fingerprint(&local, &old_declaration);
     let open = || Profiles::open(&db, "offline", owner, |_, _| BTreeMap::new()).expect("open fixture approvals");
     let mut profiles = open();
@@ -353,7 +368,7 @@ fn a_pre_grant_approval_requires_review_before_memory_can_be_enabled() {
         .expect("seed the pre-grant approval");
     let mut profiles = open();
     assert!(profiles.resolve(id, owner).is_none());
-    let review = profiles.review(id, owner).expect("review the current memory request");
+    let review = profiles.review(id, owner).expect("review the current tool request");
     profiles.approve(id, owner, review).expect("approve explicitly");
     assert!(open().resolve(id, owner).is_some());
 }

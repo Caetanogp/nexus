@@ -14,12 +14,13 @@ use serde_json::{Map, Value, json};
 use tokio::sync::watch;
 use uuid::Uuid;
 
+mod actions;
 mod project;
 mod redaction;
-use project::{BindingScope, ProjectCheck, ProjectMemory, Registrations};
+use project::{BindingScope, ProjectBinding, ProjectCheck, Registrations};
 pub(crate) use redaction::Stream;
 
-use super::{GrantOwnerError, Start};
+use super::{GrantOwnerError, Run, Start};
 use crate::{
     Inner, Result, Store, Workbench,
     acp_profile::{ApprovalCheck, RunApproval, ToolGroup},
@@ -62,7 +63,7 @@ fn resolve(tools: &std::collections::BTreeSet<ToolGroup>) -> Result<Toolsets> {
             ToolGroup::Terminal => {
                 unavailable.push("Terminal tools require a Desktop terminal bound to this local ACP run.")
             }
-            ToolGroup::App => unavailable.push("App actions require a local ACP action policy and run identity."),
+            ToolGroup::App => selected.app = true,
         }
     }
     if unavailable.is_empty() {
@@ -72,14 +73,37 @@ fn resolve(tools: &std::collections::BTreeSet<ToolGroup>) -> Result<Toolsets> {
     }
 }
 
+enum AppGrant {
+    Off,
+    AwaitingRun,
+    Bound(Arc<Run>),
+}
+
+struct MemoryGrant {
+    session: memory::Session,
+    generation: Uuid,
+}
+
+impl MemoryGrant {
+    fn matches_store(&self, config: &crate::Config) -> bool {
+        config
+            .memory
+            .as_ref()
+            .is_some_and(|store| store.root() == self.session.store.root())
+    }
+
+    fn current_interval(&self) -> std::io::Result<bool> {
+        Ok(self.session.store.enable_generation()? == Some(self.generation))
+    }
+}
+
 pub(crate) struct Pending {
     workbench: Weak<Inner>,
     approval: RunApproval,
     owner_epoch: u64,
-    toolsets: Toolsets,
-    project: ProjectMemory,
-    memory: memory::Session,
-    generation: Uuid,
+    project: ProjectBinding,
+    app: AppGrant,
+    memory: Option<MemoryGrant>,
     third_party: ThirdPartyMcp,
     stopping: watch::Receiver<bool>,
 }
@@ -88,12 +112,13 @@ pub(super) enum Setup {
     Off,
     Disabled {
         paths: Registrations,
-        project: Box<ProjectMemory>,
+        project: Box<ProjectBinding>,
         reason: &'static str,
     },
     Granted {
         paths: Registrations,
         pending: Box<Pending>,
+        memory_notice: Option<&'static str>,
     },
 }
 
@@ -106,11 +131,11 @@ impl Setup {
         self.binding().map(|(_, project)| &project.cwd_pin)
     }
 
-    fn binding(&self) -> Option<(&Registrations, &ProjectMemory)> {
+    fn binding(&self) -> Option<(&Registrations, &ProjectBinding)> {
         match self {
             Self::Off => None,
             Self::Disabled { paths, project, .. } => Some((paths, project)),
-            Self::Granted { paths, pending } => Some((paths, &pending.project)),
+            Self::Granted { paths, pending, .. } => Some((paths, &pending.project)),
         }
     }
 
@@ -118,9 +143,11 @@ impl Setup {
         let Some((paths, project)) = self.binding() else {
             return Ok(());
         };
-        if let Self::Granted { pending, .. } = self {
+        if let Self::Granted { pending, .. } = self
+            && let Some(memory) = &pending.memory
+        {
             let config = wb.inner.config.try_lock().map_err(|_| MEMORY_UNAVAILABLE)?;
-            if !pending.matches_memory(&config) {
+            if !memory.matches_store(&config) {
                 return Err(MEMORY_UNAVAILABLE.into());
             }
         }
@@ -143,12 +170,8 @@ impl Setup {
             ProjectCheck::Unsupported(reason) => return Err(reason.into()),
         }
         if let Self::Granted { pending, .. } = self
-            && pending
-                .memory
-                .store
-                .enable_generation()
-                .map_err(|_| MEMORY_UNAVAILABLE)?
-                != Some(pending.generation)
+            && let Some(memory) = &pending.memory
+            && !memory.current_interval().map_err(|_| MEMORY_UNAVAILABLE)?
         {
             return Err("Shared memory changed before launch. Start the session again.".into());
         }
@@ -165,90 +188,112 @@ impl Pending {
         stopping: watch::Receiver<bool>,
     ) -> Result<Setup> {
         let toolsets = resolve(&start.profile.declaration().tools)?;
-        if !toolsets.allows(ToolGroup::Memory) {
+        if !toolsets.memory && !toolsets.app {
             return Ok(Setup::Off);
         }
         let (paths, policy) = {
             let store = wb.store();
-            (
-                store.custom_project_paths()?,
-                store.memory_sharing_generation(project_id)?,
-            )
+            let policy = toolsets
+                .memory
+                .then(|| store.memory_sharing_generation(project_id))
+                .transpose()?;
+            (store.custom_project_paths()?, policy)
         };
-        let memory = if policy.0 == Sharing::Off {
-            Err(memory::PROJECT_OFF)
-        } else {
-            let store = wb.config().memory.ok_or(MEMORY_UNAVAILABLE)?;
-            match store.enable_generation().map_err(|_| MEMORY_UNAVAILABLE)? {
-                Some(generation) => Ok((store, generation)),
-                None if store.off_by_choice().map_err(|_| MEMORY_UNAVAILABLE)? => {
-                    Err("Shared memory is off on this Desktop. Turn it on in Shared memory settings.")
-                }
-                None => return Err(MEMORY_UNAVAILABLE.into()),
-            }
-        };
-        let scope = if memory.is_ok() {
+        let memory = policy.map(|(sharing, _)| Self::memory_store(wb, sharing)).transpose()?;
+        let scope = if toolsets.app || matches!(memory, Some(Ok(_))) {
             BindingScope::Repository
         } else {
             BindingScope::Folder
         };
-        let project = ProjectMemory::bind(&paths, project_id, cwd, policy, scope)?;
-        let (store, generation) = match memory {
-            Ok(memory) => memory,
-            Err(reason) => {
+        let project = ProjectBinding::bind(&paths, project_id, cwd, policy, scope)?;
+        let (memory, memory_notice) = match memory {
+            Some(Ok((store, generation))) => {
+                let store = store.for_enable_generation(generation);
+                if !store.enabled().map_err(|_| MEMORY_UNAVAILABLE)? || store.copy_mark().is_some() {
+                    return Err(MEMORY_UNAVAILABLE.into());
+                }
+                let session = memory::Session {
+                    store,
+                    repository: project.repository(),
+                    source: nexus_agent_memory::Source::Session {
+                        agent: start.profile.id().to_string(),
+                        session: String::new(),
+                    },
+                    sharing: policy.expect("memory grant has a sharing policy").0,
+                    copy: false,
+                };
+                (Some(MemoryGrant { session, generation }), None)
+            }
+            Some(Err(reason)) if !toolsets.app => {
                 return Ok(Setup::Disabled {
                     paths,
                     project: Box::new(project),
                     reason,
                 });
             }
-        };
-        let approval = start.profile.run_approval()?;
-        let store = store.for_enable_generation(generation);
-        if !store.enabled().map_err(|_| MEMORY_UNAVAILABLE)? || store.copy_mark().is_some() {
-            return Err(MEMORY_UNAVAILABLE.into());
-        }
-        let memory = memory::Session {
-            store,
-            repository: project.repository(),
-            source: nexus_agent_memory::Source::Session {
-                agent: start.profile.id().to_string(),
-                session: String::new(),
-            },
-            sharing: project.sharing,
-            copy: false,
+            Some(Err(reason)) => (None, Some(reason)),
+            None => (None, None),
         };
         Ok(Setup::Granted {
             paths,
+            memory_notice,
             pending: Box::new(Self {
                 workbench: Arc::downgrade(&wb.inner),
-                approval,
+                approval: start.profile.run_approval()?,
                 owner_epoch: start.owner_epoch,
-                toolsets,
                 project,
+                app: if toolsets.app {
+                    AppGrant::AwaitingRun
+                } else {
+                    AppGrant::Off
+                },
                 memory,
-                generation,
                 third_party: ThirdPartyMcp::Disabled,
                 stopping,
             }),
         })
     }
 
-    fn matches_memory(&self, config: &crate::Config) -> bool {
-        config
-            .memory
-            .as_ref()
-            .is_some_and(|store| store.root() == self.memory.store.root())
+    fn memory_store(
+        wb: &Workbench,
+        sharing: Sharing,
+    ) -> Result<std::result::Result<(nexus_agent_memory::Store, Uuid), &'static str>> {
+        if sharing == Sharing::Off {
+            return Ok(Err(memory::PROJECT_OFF));
+        }
+        let store = wb.config().memory.ok_or(MEMORY_UNAVAILABLE)?;
+        match store.enable_generation().map_err(|_| MEMORY_UNAVAILABLE)? {
+            Some(generation) => Ok(Ok((store, generation))),
+            None if store.off_by_choice().map_err(|_| MEMORY_UNAVAILABLE)? => Ok(Err(
+                "Shared memory is off on this Desktop. Turn it on in Shared memory settings.",
+            )),
+            None => Err(MEMORY_UNAVAILABLE.into()),
+        }
     }
 
-    pub(super) fn bind_run(&mut self, id: &str) {
-        if let nexus_agent_memory::Source::Session { session, .. } = &mut self.memory.source {
-            *session = id.into();
+    fn caller(&self) -> Option<actions::Caller<'_>> {
+        match &self.app {
+            AppGrant::Bound(run) => Some(actions::Caller {
+                run,
+                project: self.project.id(),
+            }),
+            AppGrant::Off | AppGrant::AwaitingRun => None,
+        }
+    }
+
+    pub(super) fn bind_run(&mut self, run: Arc<Run>) {
+        if let Some(memory) = &mut self.memory
+            && let nexus_agent_memory::Source::Session { session, .. } = &mut memory.session.source
+        {
+            *session = run.id().into();
+        }
+        if matches!(self.app, AppGrant::AwaitingRun) {
+            self.app = AppGrant::Bound(run);
         }
     }
 
     pub(crate) fn activate(self) -> Result<(Bound, Vec<Value>)> {
-        if *self.stopping.borrow() {
+        if *self.stopping.borrow() || matches!(self.app, AppGrant::AwaitingRun) {
             return Err(RESTART.into());
         }
         let inner = self.workbench.upgrade().ok_or("Nexus is closing.")?;
@@ -386,7 +431,7 @@ impl Capability {
         self.check_access_with(|project, paths| project.matches_paths(paths))
     }
 
-    fn check_access_with(&self, lookup: impl FnOnce(&ProjectMemory, &Registrations) -> ProjectCheck) -> Access {
+    fn check_access_with(&self, lookup: impl FnOnce(&ProjectBinding, &Registrations) -> ProjectCheck) -> Access {
         if !self.active() {
             return Access::Revoked;
         }
@@ -429,6 +474,13 @@ impl Capability {
                 Ok(false) => Access::Revoked,
                 Err(_) => Access::Busy,
             };
+            if let Some(caller) = self.run.caller() {
+                match caller.title(&store) {
+                    Ok(Some(_)) => (),
+                    Ok(None) => return Access::Revoked,
+                    Err(_) => return Access::Busy,
+                }
+            }
             // The project checks can outlast a disable and re-enable. Read the marker again
             // before the final owner check, outside the global account locks.
             if let Err(access) = self.check_memory_interval() {
@@ -443,10 +495,10 @@ impl Capability {
     }
 
     fn check_memory_interval(&self) -> std::result::Result<(), Access> {
-        match self.run.memory.store.enable_generation() {
-            Ok(Some(generation)) if generation == self.run.generation => Ok(()),
-            Ok(_) => Err(Access::Revoked),
-            Err(_) => Err(Access::Busy),
+        match self.run.memory.as_ref().map(MemoryGrant::current_interval) {
+            None | Some(Ok(true)) => Ok(()),
+            Some(Ok(false)) => Err(Access::Revoked),
+            Some(Err(_)) => Err(Access::Busy),
         }
     }
 
@@ -460,7 +512,13 @@ impl Capability {
                 access = Access::Busy;
                 return;
             };
-            if scope == config.scope && self.run.matches_memory(&config) {
+            if scope == config.scope
+                && self
+                    .run
+                    .memory
+                    .as_ref()
+                    .is_none_or(|memory| memory.matches_store(&config))
+            {
                 access = decision;
             }
         });
@@ -516,23 +574,47 @@ impl Capability {
             return Answer::Notification;
         };
         let result = match method {
-            "initialize" => http::initialized(
-                params["protocolVersion"].as_str(),
-                "Use the approved memory tools for explicit requests. The profile's other tools and memory are managed by the agent.",
-            ),
+            "initialize" => {
+                let mut instructions = Vec::new();
+                if self.run.memory.is_some() {
+                    instructions.push("Use the approved memory tools for explicit requests. The profile's other tools and memory are managed by the agent.");
+                }
+                if self.run.caller().is_some() {
+                    instructions.push(actions::INSTRUCTIONS);
+                }
+                http::initialized(params["protocolVersion"].as_str(), &instructions.join(" "))
+            }
             "ping" => json!({}),
             "tools/list" => {
-                json!({"tools": orchestra::definitions(self.run.toolsets, false, crate::linked::SubsessionAgents::all())})
+                let mut tools = Vec::new();
+                if self.run.memory.is_some() {
+                    tools.extend(memory::definitions());
+                }
+                if self.run.caller().is_some() {
+                    tools.extend(actions::definitions());
+                }
+                json!({"tools": tools})
             }
             "tools/call" => {
                 let name = params["name"].as_str().unwrap_or_default();
-                if !self.run.toolsets.allows(ToolGroup::Memory) || !memory::NAMES.contains(&name) {
-                    return Answer::Rpc(http::rpc_error(id, -32602, "This tool is outside the local ACP grant."));
+                if let (Some(caller), Some(tool)) = (self.run.caller(), actions::Tool::parse(name)) {
+                    let Some(inner) = self.run.workbench.upgrade() else {
+                        return Answer::Revoked;
+                    };
+                    let result = orchestra::tools::result(
+                        caller
+                            .call(&Workbench { inner }, tool, &params["arguments"])
+                            .map_err(crate::linked::OrchError::from),
+                    );
+                    return Answer::Rpc(http::rpc_result(id, result));
                 }
+                let Some(memory) = self.run.memory.as_ref().filter(|_| memory::NAMES.contains(&name)) else {
+                    return Answer::Rpc(http::rpc_error(id, -32602, "This tool is outside the local ACP grant."));
+                };
                 let capability = self.clone();
                 orchestra::tools::result(
-                    self.run
-                        .memory
+                    memory
+                        .session
                         .call_bounded(name, &params["arguments"], MEMORY_BUDGET, move || {
                             match capability.access() {
                                 Access::Current => Ok(()),
