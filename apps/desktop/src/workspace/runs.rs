@@ -85,7 +85,11 @@ impl Workspace {
         inbox_marks::ensure(self.session_notice_scope(cx).as_deref(), cx);
         self.load_diff_comments(cx);
         match &self.runner {
-            Some(runner) => runner.set_scope(scope.as_str()),
+            Some(runner) => {
+                runner.set_scope(scope.as_str());
+                self.set_mcp_setup_target(runner, scope.as_str(), cx);
+            }
+
             None => self.try_run_code(window, cx),
         }
         // While the runner's start opens the store, the start brings the schema up to date. A second writer here
@@ -145,6 +149,7 @@ impl Workspace {
             self.read_agents_here(cx);
             return;
         };
+        self.set_mcp_setup_target(&runner, &scope, cx);
         self.runner = Some(runner);
         self._take_over = None;
         // This computer's sessions can be asked who controlled them now (`controlled_from.rs`), and a tool request
@@ -156,6 +161,17 @@ impl Workspace {
             account.update_workspace_services(true);
         }
         read_only::took_over(window, cx);
+    }
+
+    pub(super) fn set_mcp_setup_target(&self, runner: &CodeRunner, scope: &str, cx: &App) {
+        let target = self
+            .account_gateway()
+            .zip(self.org_scope.account(cx))
+            .and_then(|(gateway, account)| {
+                let matches_scope = scope == format!("{}|{}", gateway.url(), account.org);
+                (matches_scope && !account.org_name.is_empty()).then(|| (gateway, account.org_name.clone()))
+            });
+        runner.set_mcp_setup_target(scope, target);
     }
 
     /// Another window started the runner (`windows.rs`): this one runs the sessions too, no longer read-only.

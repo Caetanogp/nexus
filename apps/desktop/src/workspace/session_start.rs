@@ -110,25 +110,32 @@ impl Workspace {
     /// The person's answer on the app action card: Approve runs the action, Decline refuses it.
     pub(super) fn answer_action_request(&mut self, target: &Rc<ActionTarget>, approve: bool, cx: &mut Context<Self>) {
         let Some(session) = self.code_session() else { return };
-        if session.id != target.session
-            || !session.start_choices.is_empty()
-            || session
-                .action_requests
-                .first()
-                .is_none_or(|request| request.id != target.request)
-        {
+        let Some(request) = session.action_requests.first() else {
+            return;
+        };
+        if session.id != target.session || !session.start_choices.is_empty() || request.id != target.request {
             return;
         }
         let Some(runs) = self.runs(&target.session) else { return };
+        let mcp_request = (request.action == nexus_workbench::app_actions::mcp::ADD).then(|| request.clone());
         let View::Code(view) = &mut self.view else { return };
         if !view.action_card.send(target) {
             return;
         }
         let target = target.clone();
-        let read = runs.call(
-            "wb_app_action_answer",
-            serde_json::json!({ "threadId": target.session, "requestId": target.request, "approve": approve }),
-        );
+        let read = match (mcp_request, runs) {
+            (Some(request), super::runs::Runs::Here(runner)) => {
+                runner.answer_mcp_setup(target.session.clone(), request, approve)
+            }
+            (Some(_), super::runs::Runs::There(_)) => {
+                view.action_card.sent(&target);
+                return;
+            }
+            (None, runs) => runs.call(
+                "wb_app_action_answer",
+                serde_json::json!({ "threadId": target.session, "requestId": target.request, "approve": approve }),
+            ),
+        };
         cx.notify();
         cx.spawn(async move |this, cx| {
             let result = read

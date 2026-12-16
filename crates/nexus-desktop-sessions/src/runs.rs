@@ -504,6 +504,31 @@ impl Runs {
         }
     }
 
+    pub async fn queue_edit_attached(
+        &self,
+        thread_id: String,
+        seq: i64,
+        text: String,
+        images: Vec<nexus_workbench::event::Image>,
+        files: Vec<nexus_workbench::attachments::FileInput>,
+    ) -> Result<(), String> {
+        let lost = || "The rewrite's answer was lost. Read the queue before you try again.".to_string();
+        match self {
+            Runs::Here(runner) => runner
+                .queue_edit_attached(thread_id, seq, text, images, files)
+                .await
+                .map_err(|_| lost())?,
+            Runs::There(_) => self
+                .call(
+                    "wb_queue_edit",
+                    json!({"threadId": thread_id, "seq": seq, "text": text, "images": images, "files": files}),
+                )
+                .await
+                .map_err(|_| lost())?
+                .map(drop),
+        }
+    }
+
     pub fn queue_move(&self, thread_id: String, seq: i64, before: Option<i64>) {
         match self {
             Runs::Here(runner) => runner.queue_move(thread_id, seq, before),

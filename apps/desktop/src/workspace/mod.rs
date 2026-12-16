@@ -1692,6 +1692,10 @@ impl Workspace {
                     self.enter_org_accounts(&account.org, cx);
                 }
                 self.org_scope.entity.update(cx, |scope, cx| scope.enter(account, cx));
+                if let (Some(runner), Some(scope)) = (&self.runner, &self.code_scope) {
+                    self.set_mcp_setup_target(runner, scope, cx);
+                }
+
                 // Who may fix what, for the setup lines (`setup_fix.rs`).
                 self.read_setup_access(cx);
                 self.open_onboarding_plan(window, cx);

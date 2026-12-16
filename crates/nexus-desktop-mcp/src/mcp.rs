@@ -41,6 +41,37 @@ pub fn values(vault: &Vault) -> Values {
         .unwrap_or_default()
 }
 
+/// Read credentials conservatively before a settings write.
+pub fn read_values_strict(vault: &Vault) -> Result<(Option<String>, Values), String> {
+    const UNREADABLE: &str = "Nexus could not read the saved MCP credentials. It stopped the save to preserve them.";
+    let original = vault.try_get(VAULT_ACCOUNT).map_err(|_| UNREADABLE)?;
+    let values = original
+        .as_deref()
+        .map(|text| serde_json::from_str(text).map_err(|_| UNREADABLE))
+        .transpose()?
+        .unwrap_or_default();
+    Ok((original, values))
+}
+
+/// An orphaned credential row belongs to neither the existing Settings servers nor a new server.
+pub fn owns_credentials(servers: &[McpServer], name: &str) -> bool {
+    servers
+        .iter()
+        .any(|server| server.plugin.is_none() && server.name == name)
+}
+
+pub fn check_credential_claim(servers: &[McpServer], saved: &Values, name: &str) -> Result<(), String> {
+    if saved
+        .keys()
+        .any(|key| key.eq_ignore_ascii_case(name) && !owns_credentials(servers, key))
+    {
+        return Err(
+            "Saved credentials already use this name. Restore your settings or choose another server name.".into(),
+        );
+    }
+    Ok(())
+}
+
 /// Settings' `servers` as the app hands them to the background service (nexus-host's `local`), in each sign-in and
 /// after each save: the enabled ones, with their values from the keychain. The keychain is read only when an enabled
 /// server has a secret, as at an agent's start.
