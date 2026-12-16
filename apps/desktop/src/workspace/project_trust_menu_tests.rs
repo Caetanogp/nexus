@@ -6,7 +6,7 @@ use crate::workspace::runs::{Runs, Source};
 use crate::workspace::{Auth, View};
 use core::prelude::v1::test;
 use futures::channel::oneshot;
-use nexus_workbench::claude_trust::Found;
+use nexus_workbench::claude_trust::{ClaudeTrust, Found};
 use serde_json::Value;
 use std::sync::{Arc, Mutex};
 
@@ -345,26 +345,6 @@ fn a_partial_write_reports_the_total_and_place_after_all_replies(cx: &mut TestAp
         assert_eq!(workspace.claude_trust.read["local"].trusted, Some(true));
         assert_eq!(workspace.claude_trust.read["remote"].trusted, None);
     });
-}
-
-#[test]
-fn the_label_reflects_the_answers() {
-    let trusts = |trusted| ClaudeTrust {
-        trusted,
-        ..Default::default()
-    };
-    assert_eq!(
-        trust_action([trusts(Some(true)), trusts(Some(true))].iter()),
-        Some((false, "Untrust project"))
-    );
-    for answer in [None, Some(false)] {
-        assert_eq!(trust_action([trusts(answer)].iter()), Some((true, "Trust project")));
-        assert_eq!(
-            trust_action([trusts(Some(true)), trusts(answer)].iter()),
-            Some((true, "Trust project"))
-        );
-    }
-    assert_eq!(trust_action(std::iter::empty()), None);
 }
 
 #[gpui_kit::test]

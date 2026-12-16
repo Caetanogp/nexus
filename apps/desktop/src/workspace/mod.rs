@@ -282,6 +282,7 @@ mod project_menu;
 mod project_menu_github;
 mod project_settings_here;
 mod project_trust_menu;
+mod project_trust_row;
 mod prompt_history;
 mod pull_card;
 mod pull_stack;

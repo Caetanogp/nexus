@@ -3,12 +3,12 @@ use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use nexus_agent_memory::Sharing;
-use nexus_workbench::claude_trust::ClaudeTrust;
 use serde_json::json;
 
 use super::claude_trust::trust_reply;
 use super::overlay::OverlaySlot;
 use super::project_memory_menu::{CHOICES, radio, selected, sharing_reply, value_label};
+use super::project_trust_row::{TrustRow, trust_row};
 use super::sidebar::{hint, menu_row_with_icon_color};
 use super::{Workspace, glyph, menu_item_hover};
 use crate::i18n::tr;
@@ -84,29 +84,33 @@ impl Workspace {
         palette: Palette,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> Option<impl IntoElement + use<>> {
-        if self.project_trust_saving(ids) {
-            return Some(
-                trust_row(Lucide::Shield, tr("Saving…"), palette.icon)
-                    .debug_selector(|| "project-trust".into())
-                    .cursor_default()
-                    .opacity(0.6)
-                    .on_click(|_, _, cx| cx.stop_propagation()),
-            );
-        }
+    ) -> Option<AnyElement> {
         let answered: Vec<_> = ids
             .iter()
             .filter(|id| self.claude_trust.menu_answers.contains(*id))
             .cloned()
             .collect();
-        let answers = answered.iter().filter_map(|id| self.claude_trust.read.get(id));
-        let (trusted, label) = trust_action(answers)?;
-        let ids = ids.to_vec();
-        let (icon, color) = if trusted {
-            (Lucide::ShieldAlert, palette.warning)
-        } else {
-            (Lucide::ShieldOff, palette.icon)
+        let answers = answered
+            .iter()
+            .filter_map(|id| self.claude_trust.read.get(id))
+            .map(|answer| answer.trusted);
+        let action = trust_row(self.project_trust_saving(ids), answers)?;
+        let (icon, color) = match action {
+            TrustRow::Saving => {
+                return Some(
+                    trust_row_element(Lucide::Shield, tr(action.label()), palette.icon)
+                        .debug_selector(|| "project-trust".into())
+                        .cursor_default()
+                        .opacity(0.6)
+                        .on_click(|_, _, cx| cx.stop_propagation())
+                        .into_any_element(),
+                );
+            }
+            TrustRow::Trust => (Lucide::ShieldAlert, palette.warning),
+            TrustRow::Untrust => (Lucide::ShieldOff, palette.icon),
         };
+        let trusted = action.writes()?;
+        let ids = ids.to_vec();
 
         let state = window.use_keyed_state(
             SharedString::from(format!("project-trust-focus-{lead}")),
@@ -124,7 +128,7 @@ impl Workspace {
         let row = state.read(cx);
         let focused = row.handle.is_focused(window);
         Some(
-            trust_row(icon, tr(label), color)
+            trust_row_element(icon, tr(action.label()), color)
                 .cursor_pointer()
                 .hover(|style| menu_item_hover(style, palette))
                 .debug_selector(move || {
@@ -141,7 +145,8 @@ impl Workspace {
                 .on_click(cx.listener(move |this, _, _, cx| {
                     cx.stop_propagation();
                     this.set_menu_project_trust(&ids, &answered, trusted, cx);
-                })),
+                }))
+                .into_any_element(),
         )
     }
 
@@ -349,19 +354,9 @@ impl Workspace {
     }
 }
 
-fn trust_row(icon: Lucide, label: SharedString, color: Hsla) -> Stateful<Div> {
+fn trust_row_element(icon: Lucide, label: SharedString, color: Hsla) -> Stateful<Div> {
     let text = div().debug_selector(|| label.to_string()).child(label);
     menu_row_with_icon_color("project-trust", icon, text, color)
-}
-
-fn trust_action<'a>(answers: impl Iterator<Item = &'a ClaudeTrust>) -> Option<(bool, &'static str)> {
-    let mut answers = answers.peekable();
-    answers.peek()?;
-    if answers.any(|answer| answer.trusted != Some(true)) {
-        Some((true, "Trust project"))
-    } else {
-        Some((false, "Untrust project"))
-    }
 }
 
 #[cfg(test)]

@@ -229,11 +229,13 @@ pub struct MenuActions {
     pub close: OnMouseDown,
 }
 
-/// A Gateway project's menu: Pin, Hide on this computer and Rename, then its cloud parts (`cloud`). Rename and the
-/// parts go to the Gateway, so they are off while `offline`, with the reason.
+/// A Gateway project's menu: Pin, Hide on this computer and Rename, then its folders' trust row (`trust`, the app's
+/// `project_trust_menu.rs`) over a line, then its cloud parts (`cloud`). Rename and the parts go to the Gateway, so
+/// they are off while `offline`, with the reason. Trust is this computer's, so it works offline too.
 pub fn project_actions(
     lead: &CodeProject,
     offline: bool,
+    trust: Option<AnyElement>,
     cloud: Option<AnyElement>,
     actions: MenuActions,
     palette: Palette,
@@ -297,6 +299,8 @@ pub fn project_actions(
                         .child(pin)
                         .child(hide)
                         .child(rename)
+                        .when(trust.is_some(), |menu| menu.child(menu_divider(palette)))
+                        .children(trust)
                         .children(cloud)
                         .child(menu_divider(palette))
                         .child(delete),

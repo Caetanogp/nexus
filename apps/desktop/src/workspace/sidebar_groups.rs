@@ -213,10 +213,13 @@ impl Workspace {
     }
 
     /// A Gateway project's menu (`gateway_rows::project_actions`), with its rows' listeners.
+    /// `ids` are its folders, one per computer that has it: the trust row reads and writes them.
     pub(super) fn render_gateway_menu(
         &self,
         lead: &code::CodeProject,
+        ids: &[String],
         palette: Palette,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let id = super::gateway_groups::gateway_id(&lead.id)
@@ -245,8 +248,9 @@ impl Workspace {
             })),
         };
         let offline = self.projects_offline(cx);
+        let trust = self.render_project_trust(&lead.id, ids, palette, window, cx);
         let cloud = super::projects_mode::cloud_parts(self.project_link(&lead.id, cx), palette);
-        super::gateway_rows::project_actions(lead, offline, cloud, actions, palette)
+        super::gateway_rows::project_actions(lead, offline, trust, cloud, actions, palette)
     }
 
     /// Edit Gateway project `lead`'s name in its row (`gateway_rows::name`): Enter saves it, a click away or Escape keeps

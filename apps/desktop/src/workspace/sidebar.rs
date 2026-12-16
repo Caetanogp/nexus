@@ -1190,7 +1190,7 @@ impl Workspace {
                 })
                 .when(menu_open, |head| {
                     if gateway {
-                        head.child(self.render_gateway_menu(project, palette, cx))
+                        head.child(self.render_gateway_menu(project, &ids, palette, window, cx))
                     } else {
                         head.child(self.render_project_actions(
                             project,

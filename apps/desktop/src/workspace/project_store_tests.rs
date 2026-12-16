@@ -790,3 +790,63 @@ fn the_notice_says_what_stayed() {
         "Checkout was deleted from Acme."
     );
 }
+
+/// A Gateway project's menu has the trust row too: a folder never answered offers Trust project, which writes to it.
+/// Without it, a session there is refused with `project_untrusted` and nothing in the app fixes it.
+#[gpui_kit::test]
+fn a_gateway_project_s_menu_offers_trust_for_a_never_answered_folder(cx: &mut TestAppContext) {
+    use crate::workspace::runs::{Runs, Source};
+    use nexus_workbench::claude_trust::ClaudeTrust;
+    use std::sync::Mutex;
+
+    let (workspace, backend, cx) = fixture(cx);
+    crate::projects_mode::save(&scope("trust", "p1"), Mode::Gateway).unwrap();
+    read(&workspace, account("trust", "p1"), cx);
+    answer(&backend, Ok(seeded()), cx);
+    let writes: Arc<Mutex<Vec<Value>>> = Arc::default();
+    let runs = {
+        let writes = writes.clone();
+        Runs::deferred_source(
+            Source::Local {
+                data: "fixture-store".into(),
+                scope: "fixture-org".into(),
+            },
+            Arc::new(move |name, args| {
+                let (reply, receive) = futures::channel::oneshot::channel();
+                let answer = match name {
+                    "wb_project_claude_trust" => json!(ClaudeTrust::default()),
+                    "wb_project_claude_trust_set" => {
+                        writes.lock().unwrap().push(args.clone());
+                        json!(ClaudeTrust {
+                            trusted: args["trusted"].as_bool(),
+                            ..Default::default()
+                        })
+                    }
+                    _ => json!("shared"),
+                };
+                reply.send(Ok(answer)).ok();
+                receive
+            }),
+        )
+    };
+    workspace.update_in(cx, |workspace, _, cx| {
+        workspace.projects = vec![folder("l-pay", Some("https://github.com/acme/payments"), false)];
+        workspace.groups.groups.set_gateway_link("l-pay", "pay");
+        workspace.code_state.run_fixtures.insert("l-pay".into(), runs);
+        workspace.toggle_project_menu("gw:pay", &["l-pay".into()], cx);
+    });
+    cx.run_until_parked();
+    assert!(drawn(cx, "project-delete-gateway"), "the Gateway menu is open");
+    assert!(drawn(cx, "Trust project"));
+
+    let row = cx.debug_bounds("project-trust").expect("the trust row");
+    cx.simulate_click(row.center(), gpui_kit::Modifiers::none());
+    cx.run_until_parked();
+    assert_eq!(
+        *writes.lock().unwrap(),
+        [json!({ "projectId": "l-pay", "trusted": true })]
+    );
+    workspace.read_with(cx, |workspace, _| {
+        assert_eq!(workspace.claude_trust.read["l-pay"].trusted, Some(true));
+    });
+}
