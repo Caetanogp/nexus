@@ -28,6 +28,7 @@ fn account(claude: bool, github: bool) -> CloudAccount {
             hint: None,
             saved_at: None,
         },
+        claude_accounts: Vec::new(),
         github: GithubAccount {
             connected: github,
             user: None,

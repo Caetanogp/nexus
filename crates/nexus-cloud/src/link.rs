@@ -29,7 +29,7 @@ use nexus_remote::install::{Fetch, Installer, Source, parse};
 use nexus_remote::machine::{Link, Opened, SshLink};
 use nexus_remote::ssh::{Target, ssh_error, write_known_hosts};
 use nexus_workbench::cloud_agent::{FirstRun, InstructionsFile, first_run_files, instructions_files};
-use nexus_workbench::provision::{Github, HostProvision};
+use nexus_workbench::provision::{Github, HostProvision, PlanAccount};
 use serde::Serialize;
 
 use crate::keys::KeyPair;
@@ -90,6 +90,9 @@ pub struct Provision {
     /// The person's own instructions and skills from this computer (`nexus_workbench::personal_files`), for a machine
     /// reached through Gateway only: the SSH setup does not carry them. None leaves the machine's copy as it is.
     pub personal: Option<nexus_workbench::personal_files::PersonalFiles>,
+    /// The extra plan accounts picked for sessions on the machine, or removed since. They go only through the host
+    /// ([`Provision::host_provision`]): the SSH script writes none.
+    pub plan_accounts: Vec<PlanAccount>,
 }
 
 impl Provision {
@@ -114,7 +117,7 @@ impl Provision {
             instructions: self.claude_md.clone(),
             git_credential: self.git_credential,
             personal: self.personal.clone(),
-            plan_accounts: Vec::new(),
+            plan_accounts: self.plan_accounts.clone(),
         }
     }
 }
@@ -760,6 +763,11 @@ mod tests {
             git_credential: false,
             claude_md: Some("# Hi".into()),
             personal: None,
+            plan_accounts: vec![PlanAccount {
+                agent: nexus_workbench::event::SessionAgent::Claude,
+                id: "c_1".into(),
+                token: None,
+            }],
         }
         .host_provision();
         assert_eq!(
@@ -769,6 +777,7 @@ mod tests {
                 "agentEnv": "A=1\n",
                 "mcp": "{}",
                 "instructions": "# Hi",
+                "planAccounts": [{ "agent": "claude", "id": "c_1", "token": null }],
             })
         );
         let helper = Provision {

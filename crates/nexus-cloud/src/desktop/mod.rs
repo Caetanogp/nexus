@@ -18,7 +18,7 @@
 //!   person's GitHub token (`cloud-github`, from this computer's `gh` or read back after a sign-in on a machine).
 //!   Settings keep only when each was saved, a hint or the GitHub login, and the sign-in they belong to. A
 //!   sign-out or another sign-in forgets them, hints included ([`Inner::claim`]), so its machines, Settings and
-//!   repository list never get them. Each is saved, read and written onto a machine for one sign-in, under its check.
+//!   repository list never get them. More Claude accounts follow the same rule ([`plan_accounts`]). Each is saved, read and written onto a machine for one sign-in, under its check.
 //! - **One machine per session**. A cloud start goes through Gateway's sessions (`POST /v1/sessions`): Gateway makes
 //!   the session's machine (`cs_<hash>`, its title), and this saves it and starts the relay
 //!   (`nexus_remote::machine::Remote`) over [`MachineLink`]. Each connect wakes it only when someone acted
@@ -55,6 +55,7 @@
 pub mod files;
 pub mod gateway;
 pub mod history;
+mod plan_accounts;
 mod repos;
 pub mod sessions;
 
@@ -187,7 +188,7 @@ fn owner_tag(client: &nexus_client::Client) -> String {
 
 /// A cloud machine's state and setting, and the cloud setup, as settings.json keeps them; in
 /// `nexus_desktop_core::settings` with the rest of the file.
-pub use nexus_desktop_core::settings::{CloudAccountSetting, CloudSetting, CloudState};
+pub use nexus_desktop_core::settings::{CloudAccountSetting, CloudClaudeAccount, CloudSetting, CloudState};
 
 /// Gateway's state as ours, with its error: [`from_provider`], and `queued`.
 fn gateway_state(machine: &GatewayMachine) -> (CloudState, Option<String>) {
@@ -293,6 +294,8 @@ pub struct MachineView {
 pub struct CloudAccount {
     pub availability: CloudAvailability,
     pub claude: ClaudeAccount,
+    /// The Claude accounts a cloud session can fork onto or switch to, beside `claude`.
+    pub claude_accounts: Vec<CloudClaudeAccount>,
     pub github: GithubAccount,
 }
 
@@ -1189,6 +1192,7 @@ impl Cloud {
         let saved = secrets.account;
         let claude = secrets.claude.is_some();
         let github = secrets.github.is_some();
+        let claude_accounts = inner.claude_accounts(&saved);
         CloudAccount {
             availability: CloudAvailability::of(self.inner.unavailable()),
             claude: ClaudeAccount {
@@ -1196,6 +1200,7 @@ impl Cloud {
                 hint: saved.claude_hint.filter(|_| claude),
                 saved_at: saved.claude_saved_at.filter(|_| claude),
             },
+            claude_accounts,
             github: github_account(
                 github,
                 saved.github_user.filter(|_| github),
@@ -1998,13 +2003,14 @@ impl Inner {
         }
     }
 
-    /// Deletes both tokens from the keychain, then what settings keep of them. While an entry is still there, the
+    /// Deletes every token from the keychain, then what settings keep of them. While an entry is still there, the
     /// settings stay, so its owner stays known: no other sign-in reads it, and the next change tries again.
     fn forget_secrets(&self) -> Result<(), String> {
         let vault = self.env.vault();
         for account in [CLAUDE_ACCOUNT, GITHUB_ACCOUNT] {
             vault.delete(account)?;
         }
+        plan_accounts::forget(&vault, &self.env.settings().cloud.unwrap_or_default())?;
         if self.env.settings().cloud.is_some() {
             self.env.update_settings(&mut |settings| settings.cloud = None)?;
         }
@@ -2242,6 +2248,7 @@ impl Inner {
                 stop_reason: machine.stop_reason.clone(),
                 sleeping_since: machine.sleeping_since.filter(|_| state == CloudState::Sleeping),
                 created_at: machine.created_at.unwrap_or_else(now_ms),
+                claude_accounts: Vec::new(),
             }),
         };
         let mut saved = None;
@@ -2581,9 +2588,11 @@ impl Inner {
 
     /// What goes on sign-in `owner`'s machine at this connect: the Claude token (when it saved one here; else the
     /// machine's stays, unless it cleared it here), the browser, git's identity, its GitHub token, and what the agents
-    /// are told about the machine. Another sign-in's tokens never go.
-    async fn provision_for(&self, owner: Owner) -> Result<Provision, String> {
+    /// are told about the machine. Of the extra Claude accounts, only those picked on this machine go
+    /// ([`Inner::plan_accounts`]). Another sign-in's tokens never go.
+    async fn provision_for(&self, owner: Owner, id: &str) -> Result<Provision, String> {
         let secrets = self.secrets(owner)?;
+        let plan_accounts = self.plan_accounts(owner, id)?;
         let git = |key: &'static str| async move {
             let mut git = async_command("git");
             git.args(["config", "--global", key])
@@ -2610,6 +2619,7 @@ impl Inner {
             git_credential: crate::link::git_credential_on(),
             claude_md: Some(AGENT_INSTRUCTIONS.into()),
             personal,
+            plan_accounts,
         })
     }
 
@@ -2778,7 +2788,7 @@ impl Inner {
         // instructions stay off it.
         let setup = match machine.provider.as_str() {
             "own" => None,
-            _ => Some(self.provision_for(owner).await?.host_provision()),
+            _ => Some(self.provision_for(owner, id).await?.host_provision()),
         };
         self.still(owner)?;
         let link = provider
@@ -2890,7 +2900,7 @@ impl Inner {
         })
         .ok_or_else(|| CHANGED.to_string())?;
         self.progress(id, CloudStep::Setup, Some("Preparing the machine"), None);
-        let prepare = self.provision_for(owner).await?;
+        let prepare = self.provision_for(owner, id).await?;
         self.still(owner)?;
         let fields = self
             .env

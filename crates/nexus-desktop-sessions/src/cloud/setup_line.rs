@@ -126,6 +126,7 @@ mod tests {
                 hint: None,
                 saved_at: None,
             },
+            claude_accounts: Vec::new(),
             github: GithubAccount {
                 connected: false,
                 user: None,

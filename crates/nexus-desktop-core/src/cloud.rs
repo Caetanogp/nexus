@@ -1,7 +1,7 @@
 //! Desktop keeps the cloud GitHub and Claude sign-ins in the keychain.
 //! `settings.json` keeps their hints and save times.
 
-use crate::settings::{CloudAccountSetting, Settings};
+use crate::settings::{CloudAccountSetting, CloudClaudeAccount, Settings};
 
 /// A hint of a secret for the webview: its first `head` characters and its last four, never enough to use.
 pub fn hint(secret: &str, head: usize) -> String {
@@ -43,6 +43,30 @@ pub fn claude_cleared(account: &mut CloudAccountSetting) {
     account.claude_cleared = true;
 }
 
+/// The id for an account saved at `at` (unix ms): that time, or the first free one after it.
+pub fn next_claude_account(account: &CloudAccountSetting, at: i64) -> String {
+    let taken = |id: &String| account.claude_accounts.iter().any(|extra| extra.id == *id);
+    (at.max(0)..)
+        .map(|at| format!("c_{at}"))
+        .find(|id| !taken(id))
+        .unwrap_or_default()
+}
+
+/// One more Claude account was saved at `at` (unix ms): keep its name and hint, never the token.
+pub fn claude_account_added(account: &mut CloudAccountSetting, id: &str, label: &str, token: &str, at: i64) {
+    account.claude_accounts.push(CloudClaudeAccount {
+        id: id.into(),
+        label: label.into(),
+        hint: hint(token, 10),
+        saved_at: at,
+    });
+}
+
+/// Account `id` was removed here.
+pub fn claude_account_removed(account: &mut CloudAccountSetting, id: &str) {
+    account.claude_accounts.retain(|extra| extra.id != id);
+}
+
 /// The GitHub token was saved at `at` (unix ms), for `user`.
 pub fn github_saved(account: &mut CloudAccountSetting, user: String, at: i64) {
     account.github_user = Some(user);
@@ -78,6 +102,29 @@ mod tests {
         assert!(!looks_like_setup_token("sk-ant-oat01-short"));
         assert!(!looks_like_setup_token("sk-ant-oatxx-abcdefghijklmnopqrstuvwxyz"));
         assert!(!looks_like_setup_token("sk-ant-oat01-abcdefghijklmnopqrst uvwxyz"));
+    }
+
+    #[test]
+    fn more_accounts_keep_a_name_and_a_hint_only() {
+        let token = "a-made-up-token-of-the-first-account";
+        let mut settings = Settings::default();
+        for label in ["Work", "Personal"] {
+            change_account(&mut settings, |account| {
+                let id = next_claude_account(account, 7);
+                assert!(nexus_workbench::accounts::token_id(&id), "{id}");
+                claude_account_added(account, &id, label, token, 7);
+            });
+        }
+        let ids = |settings: &Settings| -> Vec<String> {
+            let account = settings.cloud.clone().unwrap_or_default();
+            account.claude_accounts.into_iter().map(|extra| extra.id).collect()
+        };
+        assert_eq!(ids(&settings), ["c_7", "c_8"], "two saved in one millisecond");
+        assert!(!serde_json::to_string(&settings).expect("json").contains(token));
+        change_account(&mut settings, |account| claude_account_removed(account, "c_7"));
+        assert_eq!(ids(&settings), ["c_8"]);
+        change_account(&mut settings, |account| claude_account_removed(account, "c_8"));
+        assert_eq!(settings.cloud, None);
     }
 
     #[test]

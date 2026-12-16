@@ -129,6 +129,8 @@ struct Shared {
     hosts_online: Mutex<HashSet<String>>,
     /// Each call a host took through `/connect`: the machine, the call and its arguments.
     host_calls: Mutex<Vec<(String, String, Value)>>,
+    /// What a host answers to every call.
+    host_answer: Mutex<Value>,
 }
 
 /// One session the fake started: its machine, what it was started from, and its thread.
@@ -209,6 +211,7 @@ impl FakeGateway {
             own_repos: Mutex::new(Vec::new()),
             hosts_online: Mutex::new(HashSet::new()),
             host_calls: Mutex::new(Vec::new()),
+            host_answer: Mutex::new(json!({})),
         });
         let serving = shared.clone();
         let task = tokio::spawn(async move {
@@ -348,6 +351,13 @@ impl FakeGateway {
         }
     }
 
+    /// What every host answers to a call from now on (`{}` before).
+    pub fn set_host_answer(&self, answer: Value) {
+        if let Ok(mut kept) = self.shared.host_answer.lock() {
+            *kept = answer;
+        }
+    }
+
     /// The calls machine `id`'s host took through `/connect`, in order.
     pub fn host_calls(&self, id: &str) -> Vec<(String, Value)> {
         let calls = self.shared.host_calls.lock();
@@ -413,7 +423,12 @@ fn connect(shared: &Arc<Shared>, mut request: Request<Incoming>) -> Response<Ful
                 if let Ok(mut calls) = shared.host_calls.lock() {
                     calls.push((id.clone(), call, asked["args"].clone()));
                 }
-                json!({ "id": asked["id"], "ok": {} })
+                let ok = shared
+                    .host_answer
+                    .lock()
+                    .map(|answer| answer.clone())
+                    .unwrap_or_default();
+                json!({ "id": asked["id"], "ok": ok })
             } else {
                 greeted = true;
                 json!({ "hello": HostInfo {

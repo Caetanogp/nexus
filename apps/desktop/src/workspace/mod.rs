@@ -36,6 +36,7 @@ mod cite_selection;
 mod claude_trust;
 mod clone_form;
 mod clones;
+mod cloud_accounts;
 mod cloud_default;
 #[cfg(test)]
 #[path = "cloud_default_view_tests.rs"]

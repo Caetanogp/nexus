@@ -1369,9 +1369,17 @@ impl Workspace {
                 // The probes describe this computer, never a remote server's accounts. A note that has a way on shows
                 // it (`place_links.rs`).
                 let mut way_on = None;
-                let message = if !forkable {
+                let refused = self
+                    .code_form
+                    .access
+                    .as_ref()
+                    .is_some_and(|access| !access.subscriptions);
+                let cloud = (forkable && !refused)
+                    .then(|| super::cloud_accounts::render_fork(self, &id, palette, cx))
+                    .flatten();
+                let message = if !forkable || cloud.is_some() {
                     None
-                } else if session.machine.is_some() {
+                } else if session.machine.is_some() && !refused {
                     Some("Other subscriptions are available for local sessions.")
                 } else if self.code_form.access.is_none() {
                     Some("Checking subscriptions…")
@@ -1432,7 +1440,7 @@ impl Workspace {
                 if let Some(message) = message {
                     body = body.child(div().px(px(8.)).py(px(6.)).text_color(palette.muted).child(message));
                 }
-                body = body.children(way_on);
+                body = body.children(way_on).children(cloud);
             }
             MenuPage::Snooze => {
                 body = body
