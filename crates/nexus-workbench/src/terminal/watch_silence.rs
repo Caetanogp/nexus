@@ -4,6 +4,7 @@
 
 use std::time::Duration;
 
+use super::super::leftover::named_command;
 use super::{Terminals, notice_name};
 use crate::steered_notices::NoticeKind;
 use crate::{WatchNoticeLimit, Workbench};
@@ -20,7 +21,12 @@ pub(crate) struct Silent {
     pub(crate) name: String,
 }
 
-/// The notice for a silent watched command.
+/// What the notice says between the command and its minutes.
+const SILENT_FOR: &str = " has printed nothing for ";
+/// What ends the notice, after its minutes.
+const MAY_BE_HUNG: &str = " min; it may be hung. Check it with terminal_read, or stop it with terminal_stop.";
+
+/// The notice for a silent watched command. [`silent_notice`] reads it back.
 pub(crate) fn silence_notice(silent: &Silent, silent_for: Duration) -> String {
     let minutes = silent_for.as_secs() / 60;
     let name = if silent.name == silent.id {
@@ -28,10 +34,38 @@ pub(crate) fn silence_notice(silent: &Silent, silent_for: Duration) -> String {
     } else {
         format!("\"{}\" ({})", silent.name, silent.id)
     };
-    format!(
-        "The watched command {name} has printed nothing for {minutes} min; it may be hung. Check it with \
-         terminal_read, or stop it with terminal_stop."
-    )
+    format!("The watched command {name}{SILENT_FOR}{minutes}{MAY_BE_HUNG}")
+}
+
+/// What follows the notice in the row for one the agent could not take.
+const NOT_TOLD: &str = " The agent was not told: ";
+
+/// A silent watched command's notice, read back from the transcript's `Notice` row, as [`super::WatchNotice`] is.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SilentNotice {
+    /// The command's execution id.
+    pub id: String,
+    /// The name the agent saw; empty when it had none.
+    pub name: String,
+    /// How long it had printed nothing.
+    pub minutes: u64,
+    /// False for the row that says the agent was not told.
+    pub delivered: bool,
+}
+
+/// Reads a notice written by [`silence_notice`], or its row when the agent was not told; None for any other text.
+pub fn silent_notice(text: &str) -> Option<SilentNotice> {
+    let (name, id, after) = named_command(text.trim().strip_prefix("The watched command ")?)?;
+    let (minutes, end) = after.strip_prefix(SILENT_FOR)?.split_once(MAY_BE_HUNG)?;
+    if !end.is_empty() && !end.starts_with(NOT_TOLD) {
+        return None;
+    }
+    Some(SilentNotice {
+        id: id.to_string(),
+        name: name.to_string(),
+        minutes: minutes.parse().ok()?,
+        delivered: end.is_empty(),
+    })
 }
 
 impl Terminals {
@@ -94,8 +128,54 @@ impl Workbench {
                     "nexus-workbench: {}: the silence notice of watched command {} was not sent: {error}",
                     silent.thread, silent.id
                 );
-                self.note_watch(&silent.thread, format!("{text} The agent was not told: {error}"));
+                self.note_watch(&silent.thread, format!("{text}{NOT_TOLD}{error}"));
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_app_reads_the_notice_back() {
+        let notice = |id: &str, name: &str| {
+            let silent = Silent {
+                thread: "t".into(),
+                id: id.into(),
+                name: name.into(),
+            };
+            silence_notice(&silent, WATCH_SILENCE)
+        };
+        let read = |name: &str, delivered| SilentNotice {
+            id: "cmd-1".into(),
+            name: name.into(),
+            minutes: 15,
+            delivered,
+        };
+        assert_eq!(
+            notice("cmd-1", "cargo test"),
+            "The watched command \"cargo test\" (cmd-1) has printed nothing for 15 min; it may be hung. Check it with \
+             terminal_read, or stop it with terminal_stop."
+        );
+        assert_eq!(
+            silent_notice(&notice("cmd-1", "cargo test")),
+            Some(read("cargo test", true))
+        );
+        assert_eq!(
+            silent_notice(&notice("cmd-1", "cmd-1")),
+            Some(read("", true)),
+            "no name"
+        );
+        let untold = format!("{}{NOT_TOLD}the session is halted", notice("cmd-1", "cargo test"));
+        assert_eq!(silent_notice(&untold), Some(read("cargo test", false)));
+        assert_eq!(
+            silent_notice(
+                "The watched command \"cargo test\" (cmd-1) was stopped. Read its output with terminal_read."
+            ),
+            None
+        );
+        assert_eq!(silent_notice("Compacted the conversation."), None);
     }
 }

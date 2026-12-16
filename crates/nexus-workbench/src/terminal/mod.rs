@@ -33,7 +33,9 @@ use serde_json::{Value, json};
 
 use crate::event::PermissionMode;
 
+pub use leftover::{LeftoverCommand, LeftoverNotice, leftover_notice};
 pub(crate) use tools::{NAMES, definitions};
+pub use watch::silence::{SilentNotice, silent_notice};
 pub use watch::{WatchEnd, WatchNotice, watch_notice};
 pub const FEATURE: &str = "shared-terminal";
 

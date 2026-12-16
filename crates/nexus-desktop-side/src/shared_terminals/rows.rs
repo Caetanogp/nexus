@@ -546,7 +546,7 @@ pub(crate) fn folder_slot(cwd: &str, words: &[String], palette: Palette) -> Div 
 
 /// A 24px text button at a row's end. `strong` is the main action, filled as the app's primary button; the others
 /// are quiet until hovered. One that cannot act now is dimmed; the caller leaves out its click.
-pub(crate) fn row_button(
+pub fn row_button(
     id: &str,
     op: &'static str,
     label: &'static str,
@@ -680,7 +680,7 @@ fn word(entry: &Entry, tone: Tone, changed_at: Option<Instant>, motion: bool, pa
 
 /// Whether a stop that began at `since` has waited out `HOLD_OFF` at `now`. A stop the pane found already under way
 /// (no `since`) has.
-fn held_off(since: Option<Instant>, now: Instant) -> bool {
+pub(super) fn held_off(since: Option<Instant>, now: Instant) -> bool {
     since.is_none_or(|at| now.saturating_duration_since(at) >= crate::motion::HOLD_OFF)
 }
 

@@ -1198,6 +1198,17 @@ impl Workspace {
             Some(Block::Notice(text)) if let Some(watch) = nexus_workbench::terminal::watch_notice(text) => {
                 column.pt(top).child(self.render_watched(ix, &watch, palette, cx))
             }
+            // The commands the agent left running, and a watched one that went silent: steps too, with their state now
+            // (`leftover_row.rs`).
+            Some(Block::Notice(text)) if let Some(left) = nexus_workbench::terminal::leftover_notice(text) => {
+                let open = view.open_leftovers.contains(left.key());
+                column.pt(top).child(super::leftover_row::left_running(
+                    self, ix, &left, open, palette, window, cx,
+                ))
+            }
+            Some(Block::Notice(text)) if let Some(silent) = nexus_workbench::terminal::silent_notice(text) => column
+                .pt(top)
+                .child(super::leftover_row::silent(self, ix, &silent, palette, window, cx)),
             // A project nobody trusted yet: the notice with its answer, Trust project or Keep off (`trust_notice_row.rs`).
             Some(Block::Notice(text)) if let Some(notice) = nexus_workbench::claude_trust::trust_notice(text) => {
                 column.pt(top).child(self.render_trust_notice(ix, &notice, palette, cx))

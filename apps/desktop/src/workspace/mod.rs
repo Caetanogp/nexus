@@ -74,6 +74,7 @@ mod ide;
 mod kept_chats;
 pub(crate) mod key_bindings;
 mod launch_motion;
+mod leftover_row;
 mod live_chat;
 #[cfg(test)]
 mod local_mode_tests;

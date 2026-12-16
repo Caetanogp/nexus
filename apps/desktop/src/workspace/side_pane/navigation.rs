@@ -205,6 +205,22 @@ impl Workspace {
         self.show_workbench_target(Target::Terminal(execution), false, window, cx);
     }
 
+    /// How command `execution` of the session on screen is doing, when its list knows.
+    pub(in crate::workspace) fn command_now(
+        &self,
+        execution: &str,
+        cx: &App,
+    ) -> Option<crate::side::shared_terminals::CommandNow> {
+        self.side.shared_terminal()?.read(cx).command_now(execution)
+    }
+
+    /// Stop command `execution` of the session on screen, as its Stop in the Commands list does.
+    pub(in crate::workspace) fn stop_command(&mut self, execution: &str, cx: &mut Context<Self>) {
+        if let Some(commands) = self.side.shared_terminal().cloned() {
+            commands.update(cx, |commands, cx| commands.stop_command(execution, cx));
+        }
+    }
+
     pub(in crate::workspace) fn show_workbench_target(
         &mut self,
         target: Target,

@@ -9,6 +9,7 @@ mod dispatch;
 mod finished;
 mod inline;
 mod list;
+mod now;
 mod pane;
 #[cfg(test)]
 mod pane_tests;
@@ -32,8 +33,10 @@ use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 pub use nexus_desktop_services::browser_calls::Guard;
+pub use now::{CommandNow, CommandState};
 pub(crate) use pane::{frame as pane_frame, item as pane_item};
-pub(crate) use rows::{ROW, ROW_RADIUS, folder_slot, row_button};
+pub use rows::row_button;
+pub(crate) use rows::{ROW, ROW_RADIUS, folder_slot};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
@@ -79,6 +82,9 @@ struct Entry {
 }
 /// How often a read that changed nothing still redraws the view, so a row's age ("now", "2m") moves on.
 const AGES_REFRESH: Duration = Duration::from_secs(10);
+/// How often a running command's age moves on where the pane is not what shows it: the transcript's "Left running" row
+/// draws with the window, so it follows once a minute.
+const WINDOW_AGES_REFRESH: Duration = Duration::from_secs(60);
 
 fn workbench_route() -> String {
     "workbench".into()
@@ -162,7 +168,8 @@ fn valid_decision(entries: &[Entry], op: &str, args: &Value) -> bool {
 
 pub enum SharedTerminalsEvent {
     OpenCommands,
-    /// What the tray above the composer shows changed while it may not be drawn: a finished card came or went.
+    /// What the window shows of the commands outside this pane changed: a finished card came or went above the
+    /// composer, or the transcript's row of a running command has a new age or starts to shimmer.
     Activity,
     /// The commands' list changed (`registry_revision`): the Workbench's navigation reads it again.
     Registry,
@@ -223,6 +230,8 @@ pub struct SharedTerminals {
     /// When a read last redrew the view. A read that changed nothing redraws only after `AGES_REFRESH`, so the rows'
     /// ages stay current without a redraw every 50ms.
     last_poll_draw: Instant,
+    /// When the window last drew the running commands' ages (`WINDOW_AGES_REFRESH`).
+    last_window_ages: Instant,
     poll: Option<Task<()>>,
     polling: bool,
     monitor: bool,
@@ -352,6 +361,7 @@ impl SharedTerminals {
             list_error: None,
             last_draw: Instant::now(),
             last_poll_draw: Instant::now(),
+            last_window_ages: Instant::now(),
             poll: None,
             polling: false,
             monitor: false,
@@ -566,7 +576,11 @@ impl SharedTerminals {
                                 this.stop_wake = Some(cx.spawn(async move |this, cx| {
                                     cx.background_executor().timer(crate::motion::HOLD_OFF).await;
                                     // A pane closed meanwhile has nothing to redraw.
-                                    this.update(cx, |_, cx| cx.notify()).ok();
+                                    this.update(cx, |_, cx| {
+                                        cx.emit(SharedTerminalsEvent::Activity);
+                                        cx.notify();
+                                    })
+                                    .ok();
                                 }));
                             }
                             let finished = this.note_finished(&entries);
@@ -577,6 +591,12 @@ impl SharedTerminals {
                                 cx.emit(ended);
                             }
                             this.entries = entries;
+                            if this.last_window_ages.elapsed() >= WINDOW_AGES_REFRESH
+                                && this.entries.iter().any(|entry| entry.status == "running")
+                            {
+                                this.last_window_ages = Instant::now();
+                                cx.emit(SharedTerminalsEvent::Activity);
+                            }
                             if changed {
                                 let ids: HashMap<&str, bool> = this
                                     .entries

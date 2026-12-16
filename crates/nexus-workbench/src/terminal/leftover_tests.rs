@@ -264,6 +264,54 @@ fn the_notice_names_a_subagents_command_in_the_singular_and_the_plural() {
 }
 
 #[test]
+fn the_app_reads_every_notice_back() {
+    let read = |id: &str, name: &str, subagent: Option<&str>| LeftoverCommand {
+        id: id.into(),
+        name: name.into(),
+        subagent: subagent.map(str::to_string),
+    };
+    let back = |leftovers: &[Leftover]| leftover_notice(&format_notice(leftovers)).expect("its own notice");
+    // A command may hold what separates the notice's parts.
+    let tricky = "cd ~/a; b, (c). Stop it, 2 more";
+    for (leftovers, commands) in [
+        (
+            vec![leftover("cmd-1", "npm run dev")],
+            vec![read("cmd-1", "npm run dev", None)],
+        ),
+        (vec![leftover("cmd-1", "")], vec![read("cmd-1", "", None)]),
+        (
+            vec![leftover("cmd-1", tricky), leftover("cmd-2", "")],
+            vec![read("cmd-1", tricky, None), read("cmd-2", "", None)],
+        ),
+        (
+            vec![
+                started_by("cmd-1", "", Subagent::Unknown),
+                started_by("cmd-2", "cargo test", Subagent::Named("Review PR, then merge".into())),
+                leftover("cmd-3", "sleep 5"),
+            ],
+            vec![
+                read("cmd-1", "", Some("")),
+                read("cmd-2", "cargo test", Some("Review PR, then merge")),
+                read("cmd-3", "sleep 5", None),
+            ],
+        ),
+    ] {
+        assert_eq!(back(&leftovers), LeftoverNotice { commands, more: 0 });
+    }
+    let many: Vec<_> = (1..=7).map(|n| leftover(&format!("cmd-{n}"), "sleep")).collect();
+    let many = back(&many);
+    assert_eq!((many.commands.len(), many.more, many.key()), (5, 2, "cmd-1"));
+    for other in [
+        "",
+        "Compacted the conversation.",
+        "The watched command \"npm run dev\" (cmd-1) was stopped. Read its output with terminal_read.",
+        "This command you started is still running after your turn ended: ",
+    ] {
+        assert_eq!(leftover_notice(other), None, "{other}");
+    }
+}
+
+#[test]
 fn an_unknown_parent_is_called_a_subagent_and_not_its_tool_id() {
     let terminals = test_terminals("", &["t"]);
     let book = TaskBook::default();

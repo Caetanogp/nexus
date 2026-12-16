@@ -455,6 +455,12 @@ impl SidePane {
         self.scope = Some(Scope::Session(id.into()));
     }
 
+    /// Session `id`'s command list, for tests that answer it.
+    #[cfg(test)]
+    pub(super) fn fixture_commands(&mut self, id: &str, commands: Entity<SharedTerminals>) {
+        self.shared.insert(id.into(), commands);
+    }
+
     /// The pane's saved width, for tests that draw it narrow.
     #[cfg(test)]
     pub(super) fn fixture_width(&mut self, width: f32) {

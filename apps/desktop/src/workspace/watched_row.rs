@@ -50,6 +50,14 @@ pub(super) fn words(notice: &WatchNotice) -> Words {
 /// Under the row of a notice the agent could not take.
 const NOT_TOLD: &str = "The agent was not told. Send a message to tell it.";
 
+pub(super) fn not_told(palette: Palette) -> Div {
+    div()
+        .pl(px(22.))
+        .text_size(px(12.))
+        .text_color(palette.muted)
+        .child(NOT_TOLD)
+}
+
 impl Workspace {
     /// A watched command's row: as any step's, with its hover fill; a click opens the command when it can.
     pub(super) fn render_watched(
@@ -90,15 +98,7 @@ impl Workspace {
         v_flex()
             .w_full()
             .child(row)
-            .when(!notice.delivered, |column| {
-                column.child(
-                    div()
-                        .pl(px(22.))
-                        .text_size(px(12.))
-                        .text_color(palette.muted)
-                        .child(NOT_TOLD),
-                )
-            })
+            .when(!notice.delivered, |column| column.child(not_told(palette)))
             .into_any_element()
     }
 }

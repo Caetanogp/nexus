@@ -629,7 +629,7 @@ impl SharedTerminals {
 }
 
 /// Now, in the milliseconds the registry writes `created_at` in.
-fn now_ms() -> i64 {
+pub(super) fn now_ms() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |since| since.as_millis() as i64)

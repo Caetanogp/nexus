@@ -101,6 +101,8 @@ pub struct CodeView {
     pub agent_switch: Option<crate::agent_switch::PendingSwitch>,
     /// Failed tool rows opened to show their error, by call.
     pub open_errors: HashSet<String>,
+    /// Rows of several commands left running the person opened (`leftover_row.rs`), by the first command's id.
+    pub open_leftovers: HashSet<String>,
     /// Sub-agent rows the person opened (true) or folded (false), by call. The rest start collapsed.
     pub open_agents: HashMap<String, bool>,
     /// The sub-agent whose own view shows (`agent_view.rs`), by call: the transcript draws only its part.
@@ -226,6 +228,7 @@ impl CodeView {
             restoring: None,
             agent_switch: None,
             open_errors: HashSet::new(),
+            open_leftovers: HashSet::new(),
             open_agents: HashMap::new(),
             focus: None,
             agents: HashMap::new(),
