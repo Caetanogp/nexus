@@ -88,6 +88,9 @@ pub struct Session {
     pub parent_session_id: Option<String>,
     pub root_session_id: Option<String>,
     pub depth: Option<u32>,
+    /// On a start's answer only: the creation id Gateway keeps for the session's thread while it waits for the app to
+    /// start the thread itself with the first message's attachments. None: Gateway starts it, so the app must not.
+    pub app_creation_id: Option<String>,
 }
 
 impl Session {

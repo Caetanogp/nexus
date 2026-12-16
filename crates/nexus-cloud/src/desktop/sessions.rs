@@ -39,6 +39,10 @@ pub struct SessionStart {
     pub key: String,
     /// `nexus` (Nexus credits) or `plan` (the person's own plan).
     pub payer: &'static str,
+    /// The creation id (a UUID) the app starts the session's thread with, to send the first message itself with its
+    /// attachments. Gateway then waits for that thread before it starts one, and its answer names the id it keeps
+    /// ([`CloudSession::app_creation_id`]). None: Gateway starts the thread with the prompt alone.
+    pub app_creation_id: Option<String>,
 }
 
 impl SessionStart {
@@ -66,6 +70,9 @@ impl SessionStart {
             "idempotencyKey": self.key,
             "payer": self.payer,
         });
+        if let Some(id) = &self.app_creation_id {
+            body["appCreationId"] = json!(id);
+        }
         match &self.target {
             Target::Project(project) => body["projectId"] = json!(project),
             Target::Repo(repo) => body["repo"] = json!(repo),
@@ -200,7 +207,22 @@ mod tests {
             title: "Fix the login".into(),
             key: "req-1".into(),
             payer: "nexus",
+            app_creation_id: None,
         }
+    }
+
+    #[test]
+    fn a_start_names_the_apps_creation_id_only_when_it_sends_the_first_message() {
+        assert!(
+            start().body().get("appCreationId").is_none(),
+            "Gateway starts the thread itself"
+        );
+        let body = SessionStart {
+            app_creation_id: Some("b35e7566-fd2d-41d7-8206-0eb4e82b4e01".into()),
+            ..start()
+        }
+        .body();
+        assert_eq!(body["appCreationId"], "b35e7566-fd2d-41d7-8206-0eb4e82b4e01");
     }
 
     #[test]

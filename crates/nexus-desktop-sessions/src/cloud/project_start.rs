@@ -189,6 +189,7 @@ pub fn ask(start: &CloudStart, run: &ProjectRun) -> SessionStart {
         title: words::session_title(&start.new.text),
         key: run.key(&start.request_id),
         payer: payer(start.new.via),
+        app_creation_id: super::first_message::creation_id(&start.new.attachments),
     }
 }
 
@@ -245,6 +246,17 @@ pub async fn start(
     clock.step("running", running(machines, &machine, failed, &start.waiting).await)?;
     // Gateway may have started the agent already: its `recall` reads the copy once it lands.
     send_memory(cloud, &machine, start).await;
+    // Gateway waits for the app's first message, with its attachments: the app starts the thread itself.
+    let prompt = first_prompt(&start.new.text, &start.new.attachments);
+    let creation = started.session.app_creation_id.as_deref();
+    if let (Some(creation), None) = (creation, &started.session.thread_id)
+        && let Err(error) =
+            super::first_message::start_thread(machines, &machine, start, &run.target, &prompt, (&session, creation))
+                .await
+    {
+        // Gateway starts the thread with the prompt alone once its wait ends; the attachments go after it.
+        eprintln!("nexus-desktop-gpui: the cloud session's first message goes without its attachments: {error}");
+    }
     let thread = match started.session.thread_id {
         Some(thread) => {
             clock.lap("session");
@@ -260,6 +272,10 @@ pub async fn start(
     // threads are read.
     cloud.remember_thread(&machine, &thread);
     let files = run.files(&start.new.attachments);
+    if creation.is_some() && super::first_message::carried(machines, &machine, &thread, start, &prompt).await {
+        // They went with the first message: nothing is left to send of them.
+        let _ = files.next();
+    }
     let sent = async {
         send_first(machines, &machine, &thread, &files).await?;
         send_waiting(machines, &machine, &thread, &start.waiting).await
