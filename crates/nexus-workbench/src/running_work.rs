@@ -9,13 +9,15 @@
 use std::collections::HashSet;
 
 use crate::Workbench;
+use crate::agents::TaskBook;
 use crate::event::{BACKGROUND_LISTED, BackgroundKind, BackgroundWork};
 use crate::linked::results::OWED_GRACE;
 
 /// What a session left running, while no turn runs.
 #[derive(Debug, Default, PartialEq)]
 pub(crate) struct RunningWork {
-    /// Oldest first per source, terminal commands first; at most [`BACKGROUND_LISTED`].
+    /// What the agent waits on first; then oldest first per source, terminal commands first; at most
+    /// [`BACKGROUND_LISTED`].
     pub listed: Vec<BackgroundWork>,
     /// How many in all, past the cap too.
     pub total: usize,
@@ -26,16 +28,20 @@ pub(crate) struct RunningWork {
 impl Workbench {
     /// What session `thread_id` left running past its turn. Empty while a turn runs: that work is the turn's.
     pub(crate) fn running_work(&self, thread_id: &str) -> RunningWork {
-        let terminals = self.inner.terminals.running(&self.config().scope, thread_id);
+        let scope = self.config().scope;
+        let terminals = &self.inner.terminals;
         let Some(live) = self.live(thread_id) else {
             // The agent process ended, or never ran: its terminal commands may still run.
-            return list(terminals, Vec::new(), false);
+            terminals.turn_over(&scope, thread_id, &TaskBook::default());
+            return list(terminals.running(&scope, thread_id), Vec::new(), false);
         };
         let state = live.state();
         let idle = !state.done && state.turns.is_empty() && state.unsent.is_empty();
         if !idle && !state.done {
             return RunningWork::default();
         }
+        terminals.turn_over(&scope, thread_id, &state.book);
+        let terminals = terminals.running(&scope, thread_id);
         let agent = if idle { agent_running(&state) } else { Vec::new() };
         let owed = state.owed > 0 && state.owed_since.elapsed() < OWED_GRACE;
         list(terminals, agent, idle && (state.agents_running() || owed))
@@ -61,8 +67,12 @@ pub(super) fn agent_running(state: &crate::LiveState) -> Vec<BackgroundWork> {
 
 fn list(terminals: Vec<BackgroundWork>, agent: Vec<BackgroundWork>, agent_holds: bool) -> RunningWork {
     let total = terminals.len() + agent.len();
+    let mut listed: Vec<BackgroundWork> = terminals.into_iter().chain(agent).collect();
+    // What the agent waits on first, so the cap never drops it behind servers that only run.
+    listed.sort_by_key(|work| !work.waits);
+    listed.truncate(BACKGROUND_LISTED);
     RunningWork {
-        listed: terminals.into_iter().chain(agent).take(BACKGROUND_LISTED).collect(),
+        listed,
         total,
         agent_holds,
     }
@@ -85,17 +95,20 @@ fn agent_work<'a>(
             kind: kind_of(kind),
             title: (*title).to_string(),
             started_at: Some(*at),
+            waits: true,
         })
         .chain(others.into_iter().map(|id| match known(id) {
             Some((kind, title, at)) => BackgroundWork {
                 kind: kind_of(kind),
                 title: title.to_string(),
                 started_at: Some(at),
+                waits: true,
             },
             None => BackgroundWork {
                 kind: BackgroundKind::Shell,
                 title: String::new(),
                 started_at: None,
+                waits: true,
             },
         }))
         .collect()
@@ -117,6 +130,7 @@ mod tests {
             kind: BackgroundKind::Shell,
             title: title.into(),
             started_at: Some(at),
+            waits: true,
         }
     }
 
@@ -160,6 +174,19 @@ mod tests {
         assert_eq!(running.listed[0].title, "sleep 60");
         assert_eq!(running.total, 31);
         assert!(running.agent_holds);
+    }
+
+    #[test]
+    fn the_cap_never_drops_work_the_agent_waits_on_behind_servers() {
+        let server = |i| BackgroundWork {
+            waits: false,
+            ..shell("serve", i)
+        };
+        let mut terminals: Vec<_> = (0..25).map(server).collect();
+        terminals.push(shell("cargo test", 99));
+        let running = list(terminals, Vec::new(), false);
+        assert_eq!(running.listed[0].title, "cargo test");
+        assert_eq!((running.listed.len(), running.total), (BACKGROUND_LISTED, 26));
     }
 }
 
@@ -264,6 +291,10 @@ mod terminal_tests {
         assert_eq!(started.background[0].kind, BackgroundKind::Shell);
         assert_eq!(started.background[0].title, "sleep 1");
         assert!(started.background[0].started_at.is_some());
+        assert!(
+            !started.background[0].waits,
+            "no turn runs and no notice will come: the agent does not wait on it"
+        );
         assert_eq!(started.background_total, 1);
         assert!(wb.has_active_work(), "only a terminal command runs");
         let holds = wb.holds();

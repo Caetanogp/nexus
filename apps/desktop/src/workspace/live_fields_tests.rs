@@ -73,6 +73,7 @@ fn a_pushed_background_command_shows_on_the_stored_row_until_an_empty_push() {
         kind: BackgroundKind::Shell,
         title: "sleep 60".into(),
         started_at: Some(1),
+        waits: true,
     }];
     crate::code_run::push_thread_for_test(pushed);
 

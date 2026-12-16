@@ -121,6 +121,7 @@ mod tests {
             kind: BackgroundKind::Shell,
             title: "sleep 60".into(),
             started_at: Some(1),
+            waits: true,
         }];
         thread
     }

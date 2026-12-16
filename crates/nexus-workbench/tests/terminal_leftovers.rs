@@ -141,6 +141,51 @@ async fn a_turn_end_names_each_command_left_running_once_and_terminal_stop_ends_
     let _ = std::fs::remove_dir_all(&s.root);
 }
 
+/// A kept command is not waited on, also when it is watched; only the person can say otherwise (`move`).
+#[tokio::test]
+async fn a_kept_command_is_not_waited_on_until_the_person_moves_it() {
+    let s = setup_terminal("leftovers-waits");
+    let thread = idle_session(&s).await;
+    let wb = &s.workbench;
+    let kept = run(
+        &s,
+        &thread.id,
+        "kept",
+        json!({"command": "sleep 600", "keep_running": true, "watch": true}),
+    )
+    .await;
+    let listed = wb
+        .terminal(&thread.id, "list", json!({}), true)
+        .await
+        .expect("list terminals");
+    let entry = listed
+        .as_array()
+        .expect("command list")
+        .iter()
+        .find(|entry| entry["id"] == kept.as_str())
+        .expect("the kept command")
+        .clone();
+    assert_eq!(entry["waits"], false, "{entry}");
+
+    let refused = wb
+        .terminal(&thread.id, "move", json!({"id": kept, "waits": true}), false)
+        .await
+        .expect_err("the agent cannot move it");
+    assert_eq!(refused, "terminal_user_action_required");
+    let moved = wb
+        .terminal(&thread.id, "move", json!({"id": kept, "waits": true}), true)
+        .await
+        .expect("the person moves it");
+    assert!(moved.get("waits").is_none(), "waited on, so not sent: {moved}");
+
+    wb.terminal(&thread.id, "stop", json!({"id": kept}), false)
+        .await
+        .expect("agent terminal_stop");
+    wait_command_ended(wb, &thread.id, &kept).await;
+    s.workbench.shutdown().await;
+    let _ = std::fs::remove_dir_all(&s.root);
+}
+
 /// The agent cannot stop a command the person took over, and `keep_running` belongs to `terminal_run` alone.
 #[tokio::test]
 async fn terminal_stop_needs_agent_control_and_keep_running_needs_terminal_run() {

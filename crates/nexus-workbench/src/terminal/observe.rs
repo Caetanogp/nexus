@@ -124,6 +124,7 @@ impl Workbench {
             deleted: false,
             watched: false,
             nexus_closed: false,
+            waits: true,
             route: "externalObserved".into(),
             provider_call_id: Some(call.clone()),
             parent_agent_id: parent.clone(),

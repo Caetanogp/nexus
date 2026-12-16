@@ -15,7 +15,7 @@ use crate::{Live, Workbench, agents::TaskBook, event::TaskStatus};
 
 #[cfg(test)]
 #[path = "leftover_tests.rs"]
-mod tests;
+pub(super) mod tests;
 
 /// How many commands the notice names. The rest are counted.
 const NAMED: usize = 5;

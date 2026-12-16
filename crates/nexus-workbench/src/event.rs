@@ -597,8 +597,9 @@ pub struct ThreadSummary {
     /// Its turn is over and a background sub-agent (or a turn its agent owes) still holds it. Never stored.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub in_background: bool,
-    /// What its agent left running past its turn: background sub-agents and commands, oldest first, at most
-    /// [`BACKGROUND_LISTED`]. Filled only while no turn runs. Never stored. An older host omits it.
+    /// What its agent left running past its turn: background sub-agents and commands, at most [`BACKGROUND_LISTED`].
+    /// What the agent waits on ([`BackgroundWork::waits`]) comes first, then oldest first. Filled only while no turn
+    /// runs. Never stored. An older host omits it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub background: Vec<BackgroundWork>,
     /// How many things it left running in all: more than `background` lists past [`BACKGROUND_LISTED`]. Never stored.
@@ -719,6 +720,11 @@ pub struct LimitStop {
     pub resets_at: Option<i64>,
     /// The session continues by itself at `resets_at`: the person chose "Continue at reset".
     pub scheduled: bool,
+}
+
+/// A flag an older host does not send, whose absence means true.
+pub(crate) fn yes() -> bool {
+    true
 }
 
 fn is_zero(n: &u32) -> bool {
@@ -946,6 +952,10 @@ pub struct BackgroundWork {
     /// When this agent process saw it start (ms since 1970). None when it started before the process knew of it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub started_at: Option<i64>,
+    /// The agent waits on it: its end wakes the agent. False for a command that only runs, such as a dev server
+    /// (`terminal/waits.rs`). An older host sends none: true.
+    #[serde(default = "yes", skip_serializing_if = "Clone::clone")]
+    pub waits: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -1567,6 +1577,7 @@ mod tests {
             kind: BackgroundKind::Agent,
             title: "Explore the repo".into(),
             started_at: Some(5),
+            waits: true,
         }];
         pushed.background_total = 31;
         pushed.at_depth_limit = true;
@@ -1885,6 +1896,7 @@ mod tests {
             kind: BackgroundKind::Shell,
             title: "npm run dev".into(),
             started_at: Some(5),
+            waits: true,
         }];
         let busy = serde_json::to_value(&summary).unwrap_or_default();
         assert_eq!(

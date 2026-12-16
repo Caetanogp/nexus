@@ -497,6 +497,7 @@ mod tests {
             kind: crate::event::BackgroundKind::Shell,
             title: "cargo test".into(),
             started_at: None,
+            waits: true,
         }];
         assert!(busy_in_background(&thread));
     }

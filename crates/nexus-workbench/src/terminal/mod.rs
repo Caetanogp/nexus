@@ -12,6 +12,7 @@ pub(crate) mod process;
 #[cfg(test)]
 mod tests;
 pub(crate) mod tools;
+mod waits;
 pub(crate) mod watch;
 mod watch_limit;
 
@@ -101,6 +102,9 @@ pub struct Info {
     /// Nexus closed while this watched command ran, so no notice came. The next start tells the session and clears it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub nexus_closed: bool,
+    /// The agent waits on it, while it runs ([`waits`]). An older record has none: true.
+    #[serde(default = "crate::event::yes", skip_serializing_if = "Clone::clone")]
+    pub waits: bool,
 }
 
 fn workbench_route() -> String {
@@ -170,6 +174,8 @@ struct State {
     /// A turn-end reminder already named it, so no later one does: an agent that keeps it running on purpose is asked
     /// once.
     reminded: bool,
+    /// The person said whether the agent waits on it: no later rule changes that ([`waits`]). In memory only.
+    moved: bool,
 }
 
 impl State {
@@ -357,6 +363,7 @@ impl Terminals {
                 .unwrap_or_default()
                 .to_string(),
                 started_at: info.started_at,
+                waits: info.waits,
             })
             .collect()
     }
@@ -421,6 +428,7 @@ impl Terminals {
                 watch: watch::Watch::default(),
                 keep_running: false,
                 reminded: false,
+                moved: false,
             }),
         })
     }
@@ -627,6 +635,7 @@ impl Terminals {
                     deleted: false,
                     watched: false,
                     nexus_closed: false,
+                    waits: true,
                 },
                 output: Output::default(),
                 reviewed: Output::default(),
@@ -636,6 +645,7 @@ impl Terminals {
                 watch: watch::Watch::default(),
                 keep_running: false,
                 reminded: false,
+                moved: false,
             }),
         });
         store

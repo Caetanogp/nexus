@@ -249,6 +249,7 @@ mod tests {
                     kind: crate::event::BackgroundKind::Agent,
                     title: "CI".into(),
                     started_at: None,
+                    waits: true,
                 }]
             }),
             ("a wake-up", |t| {

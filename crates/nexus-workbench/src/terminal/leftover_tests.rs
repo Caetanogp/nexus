@@ -148,7 +148,7 @@ fn a_call_that_never_reaches_stage_does_not_lend_its_parent_to_a_later_command()
     assert_eq!(inherited.info().parent_agent_id.as_deref(), Some("toolu_sub"));
 }
 
-fn subagent_task(task_id: &str, call: &str, status: TaskStatus) -> WbEvent {
+pub(in crate::terminal) fn subagent_task(task_id: &str, call: &str, status: TaskStatus) -> WbEvent {
     WbEvent::Task {
         task_id: task_id.into(),
         tool_use_id: Some(call.into()),

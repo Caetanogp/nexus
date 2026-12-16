@@ -137,6 +137,7 @@ mod tests {
             kind,
             title: title.into(),
             started_at,
+            waits: true,
         }
     }
 
