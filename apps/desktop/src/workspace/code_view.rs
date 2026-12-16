@@ -249,7 +249,7 @@ impl Workspace {
                             // The context row still reads No project.
                             this.code_form.project = None;
                         }
-                        Err(error) => this.composer.set_note(Some(error.into()), cx),
+                        Err(error) => this.composer.pass_note(error, cx),
                     }
                     cx.notify();
                 })

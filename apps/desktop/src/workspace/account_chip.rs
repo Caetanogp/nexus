@@ -253,7 +253,7 @@ impl Workspace {
                         this.recheck_readiness(cx);
                     }
                     Err(error) => {
-                        this.composer.edit(cx, |composer, _| composer.note = Some(error.into()));
+                        this.composer.pass_note(error, cx);
                         this.plan_probe.forget();
                         this.probe_plans(cx);
                     }
@@ -280,7 +280,7 @@ impl Workspace {
                     Ok(settings) => this.settings_saved(&settings),
                     Err(error) => {
                         subscriptions::note_switching(agent, !on);
-                        this.composer.edit(cx, |composer, _| composer.note = Some(error.into()));
+                        this.composer.pass_note(error, cx);
                     }
                 }
                 cx.notify();

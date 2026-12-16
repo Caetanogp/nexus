@@ -607,7 +607,7 @@ impl Workspace {
                             Err(error) => {
                                 let note: SharedString = crate::machine_view::plain_error(error).into();
                                 view.dock.update_refusal = Some(note.clone());
-                                this.composer.set_note(Some(note), cx);
+                                this.composer.pass_note(note, cx);
                             }
                         }
                     }

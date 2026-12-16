@@ -679,7 +679,7 @@ impl Workspace {
             }
             Fix::Retry(machine) => {
                 if let Err(error) = crate::machines::get().reconnect(&machine) {
-                    self.composer.edit(cx, |composer, _| composer.note = Some(error.into()));
+                    self.composer.pass_note(error, cx);
                 }
             }
             Fix::Here => self.run_on(None, window, cx),
@@ -694,8 +694,7 @@ impl Workspace {
             }
             Fix::Copy(text) => {
                 cx.write_to_clipboard(ClipboardItem::new_string(text));
-                self.composer
-                    .edit(cx, |composer, _| composer.note = Some("Copied".into()));
+                self.composer.pass_note("Copied", cx);
             }
             Fix::OtherAccount => {
                 self.open_settings(super::SettingsSection::Page(crate::pages::PageId::Agents), window, cx);
@@ -712,7 +711,7 @@ impl Workspace {
                                 this.probe_plans(cx);
                                 this.recheck_readiness(cx);
                             }
-                            Err(error) => this.composer.set_note(Some(error.into()), cx),
+                            Err(error) => this.composer.pass_note(error, cx),
                         }
                         cx.notify();
                     });

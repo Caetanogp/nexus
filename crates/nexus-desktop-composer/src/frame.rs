@@ -37,6 +37,8 @@ pub struct ComposerState {
     pub focused: bool,
     /// A line over the text: a failed send, a budget, a bad attachment, or what this build lacks.
     pub note: Option<SharedString>,
+    /// How many passing notes it showed (`passing_note.rs`): a passing note goes only while it is the last one.
+    pub passing: u64,
     pub layout: ComposerLayout,
     /// The one-line composer has stacked: its text wrapped, so the text takes the whole box and the buttons a row
     /// under it, until the text is empty again (`composer_parts::line_stacks`).
@@ -92,6 +94,7 @@ impl ComposerState {
             empty: true,
             focused: false,
             note: None,
+            passing: 0,
             layout: ComposerLayout::default(),
             stacked: false,
             owner: 0,

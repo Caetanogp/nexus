@@ -285,7 +285,7 @@ impl Workspace {
     /// The first failure, over the composer.
     fn note_failure(&mut self, failed: Option<String>, cx: &mut Context<Self>) {
         if let Some(error) = failed {
-            self.composer.edit(cx, |composer, _| composer.note = Some(error.into()));
+            self.composer.pass_note(error, cx);
         }
     }
 

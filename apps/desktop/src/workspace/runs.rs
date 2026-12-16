@@ -460,12 +460,13 @@ impl Workspace {
                     }
                 }
                 // Another command's failure (approve, stop, rename, the agents' list): a note. A start goes on.
+                // Its note passes: it answers one action, not what the person writes.
                 CodeEvent::Failed(error) => {
                     // A queued chip's Send now or take back that failed can be pressed again.
                     if let View::Code(view) = &mut self.view {
                         view.dock.acting.clear();
                     }
-                    self.composer.edit(cx, |composer, _| composer.note = Some(error.into()));
+                    self.composer.pass_note(error, cx);
                 }
             }
         }
@@ -507,7 +508,7 @@ impl Workspace {
                 {
                     this.code_state.stops.failed(&answered);
                     if matches!(&this.view, View::Code(view) if view.id == answered) {
-                        this.composer.set_note(Some(error.into()), cx);
+                        this.composer.pass_note(error, cx);
                     }
                     cx.notify();
                 }

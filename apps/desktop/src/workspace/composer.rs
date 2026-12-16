@@ -176,7 +176,7 @@ impl Workspace {
                         .child("Try now")
                         .on_click(cx.listener(move |this, _, _, cx| {
                             if let Err(error) = this.machine_source.reconnect(&machine) {
-                                this.composer.edit(cx, |composer, _| composer.note = Some(error.into()));
+                                this.composer.pass_note(error, cx);
                             }
                             cx.notify();
                         })),
@@ -1053,9 +1053,8 @@ impl Workspace {
             .map(|item| attachments::pasted(&item).files)
             .unwrap_or_default();
         if files.is_empty() {
-            self.composer.edit(cx, |composer, _| {
-                composer.note = Some(tr("The clipboard has no images or files to attach"))
-            });
+            self.composer
+                .pass_note(tr("The clipboard has no images or files to attach"), cx);
             cx.notify();
         } else {
             self.attach(files, cx);

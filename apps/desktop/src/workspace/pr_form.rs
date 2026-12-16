@@ -332,7 +332,7 @@ impl Workspace {
                                 form.problem = Some(problem);
                             }
                         }
-                        _ => this.composer.set_note(Some(error.into()), cx),
+                        _ => this.composer.pass_note(error, cx),
                     },
                 }
                 cx.notify();

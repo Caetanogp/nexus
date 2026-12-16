@@ -222,14 +222,14 @@ impl Workspace {
                         Ok(saved) => {
                             this.claude_trust.memory.read.insert(id, saved);
                             // Notes never move on their own: say so, and where to move them.
-                            this.composer.set_note(
-                                Some(tr("Move existing notes in Settings › This computer › Shared memory.")),
+                            this.composer.pass_note(
+                                tr("Move existing notes in Settings › This computer › Shared memory."),
                                 cx,
                             );
                         }
                         Err(error) => {
                             let note = tr("Memory did not change: {error}").replace("{error}", &error);
-                            this.composer.edit(cx, |composer, _| composer.note = Some(note.into()));
+                            this.composer.pass_note(note, cx);
                         }
                     }
                 }

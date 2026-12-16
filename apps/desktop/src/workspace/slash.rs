@@ -520,8 +520,10 @@ impl Workspace {
                     result.err()
                 };
                 if this.code_session().is_some_and(|session| session.id == id) {
-                    let note = error.map(Into::into);
-                    this.composer.edit(cx, |composer, _| composer.note = note);
+                    match error {
+                        Some(error) => this.composer.pass_note(error, cx),
+                        None => this.composer.set_note(None, cx),
+                    }
                     cx.notify();
                 }
             });

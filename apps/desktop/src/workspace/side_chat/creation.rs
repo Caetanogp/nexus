@@ -182,7 +182,7 @@ impl Workspace {
         match created.result {
             Err(error) => {
                 self.side.side_chat_error = Some(error.clone());
-                self.composer.edit(cx, |composer, _| composer.note = Some(error.into()));
+                self.composer.pass_note(error, cx);
             }
             Ok((summary, error)) => {
                 let parent = created.parent;

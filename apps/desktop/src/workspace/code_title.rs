@@ -662,12 +662,8 @@ impl Workspace {
                         }
                     }
                     Err(error) => {
-                        this.composer.set_note(
-                            Some(
-                                tr("Couldn't turn subsessions on or off: {error}")
-                                    .replace("{error}", &error.to_string())
-                                    .into(),
-                            ),
+                        this.composer.pass_note(
+                            tr("Couldn't turn subsessions on or off: {error}").replace("{error}", &error.to_string()),
                             cx,
                         );
                     }

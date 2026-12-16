@@ -331,8 +331,7 @@ impl Workspace {
         self.close_mic_menu();
         self.close_side_mic_menu(cx);
         if let Err(problem) = crate::paths::save_dictation_microphone(choice.as_ref()) {
-            self.composer
-                .edit(cx, |composer, _| composer.note = Some(problem.into()));
+            self.composer.pass_note(problem, cx);
         }
         self.dictation.choice = choice;
         // A note that asked for a microphone has its answer.
@@ -351,9 +350,7 @@ impl Workspace {
         self.close_mic_menu();
         self.close_side_mic_menu(cx);
         if !crate::microphones::open_sound_settings() {
-            self.composer.edit(cx, |composer, _| {
-                composer.note = Some("Nexus couldn't open the sound settings.".into())
-            });
+            self.composer.pass_note("Nexus couldn't open the sound settings.", cx);
         }
         cx.notify();
     }
@@ -368,9 +365,7 @@ impl Workspace {
             },
             NoteLink::Privacy => {
                 if !crate::microphones::open_privacy_settings() {
-                    self.composer.edit(cx, |composer, _| {
-                        composer.note = Some("Nexus couldn't open the system settings.".into())
-                    });
+                    self.composer.pass_note("Nexus couldn't open the system settings.", cx);
                 }
                 cx.notify();
             }
