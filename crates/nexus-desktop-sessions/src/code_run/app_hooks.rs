@@ -14,32 +14,48 @@ use serde_json::Value;
 /// Runs an agent's window command in a window and waits for its answer. Never on the GPUI thread.
 pub type RunWindow = fn(WindowCall) -> Result<Value, OrchError>;
 /// Every login's plan limits, once all have answered. Blocks: call it off the GPUI thread.
-pub type ReadPlans = fn() -> Result<Vec<PlanUsage>, String>;
+pub use nexus_workbench::usage::PlanReader as ReadPlans;
 
-static RUN_WINDOW: OnceLock<RunWindow> = OnceLock::new();
-static READ_PLANS: OnceLock<ReadPlans> = OnceLock::new();
+struct Hooks {
+    run_window: RunWindow,
+    read_plans: ReadPlans,
+    read_usage_report_plans: ReadPlans,
+}
 
-/// Sets both, once at start. A later call keeps the first ones.
-pub fn install(run_window: RunWindow, read_plans: ReadPlans) {
-    if RUN_WINDOW.set(run_window).is_err() || READ_PLANS.set(read_plans).is_err() {
+static HOOKS: OnceLock<Hooks> = OnceLock::new();
+
+/// Sets the hooks once at start. A later call keeps the first ones.
+pub fn install(run_window: RunWindow, read_plans: ReadPlans, read_usage_report_plans: ReadPlans) {
+    if HOOKS
+        .set(Hooks {
+            run_window,
+            read_plans,
+            read_usage_report_plans,
+        })
+        .is_err()
+    {
         log::warn!("the session runner's app hooks were already set");
     }
 }
 
 /// [`RunWindow`], or `ui_unavailable` before the app set it.
 pub fn run_window(call: WindowCall) -> Result<Value, OrchError> {
-    match RUN_WINDOW.get() {
-        Some(run) => run(call),
+    match HOOKS.get() {
+        Some(hooks) => (hooks.run_window)(call),
         None => Err(window::unavailable()),
     }
 }
 
 /// [`ReadPlans`], or none before the app set it.
 pub fn read_plans() -> Result<Vec<PlanUsage>, String> {
-    match READ_PLANS.get() {
-        Some(read) => read(),
-        None => Ok(Vec::new()),
-    }
+    HOOKS.get().map_or_else(|| Ok(Vec::new()), |hooks| (hooks.read_plans)())
+}
+
+/// Plan readings from existing logins, or none before the app set the hooks.
+pub fn read_usage_report_plans() -> Result<Vec<PlanUsage>, String> {
+    HOOKS
+        .get()
+        .map_or_else(|| Ok(Vec::new()), |hooks| (hooks.read_usage_report_plans)())
 }
 
 #[cfg(test)]
@@ -57,5 +73,6 @@ mod tests {
         };
         assert_eq!(run_window(call).unwrap_err().code, window::unavailable().code);
         assert_eq!(read_plans(), Ok(Vec::new()));
+        assert_eq!(read_usage_report_plans(), Ok(Vec::new()));
     }
 }

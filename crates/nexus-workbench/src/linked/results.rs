@@ -2663,8 +2663,30 @@ impl Workbench {
 
     /// The session `parent_id` when it is in this organization (else `org_mismatch`) with orchestration on (else
     /// `off`).
-    pub(super) fn orchestrating_parent(&self, parent_id: &str) -> Result<ThreadRecord, OrchError> {
-        let Some(parent) = self.reader().thread(parent_id)?.filter(|p| self.in_scope(&p.scope)) else {
+    pub(crate) fn orchestrating_parent(&self, parent_id: &str) -> Result<ThreadRecord, OrchError> {
+        self.orchestrating_parent_matching(parent_id, |scope| self.in_scope(scope))
+    }
+
+    /// Authorize the caller against the same config snapshot a usage report uses.
+    pub(crate) fn orchestrating_parent_with_config(
+        &self,
+        parent_id: &str,
+    ) -> Result<(ThreadRecord, crate::Config), OrchError> {
+        let config = self.config();
+        let parent = self.orchestrating_parent_matching(parent_id, |scope| config.scope == scope)?;
+        Ok((parent, config))
+    }
+
+    fn orchestrating_parent_matching(
+        &self,
+        parent_id: &str,
+        in_scope: impl FnOnce(&str) -> bool,
+    ) -> Result<ThreadRecord, OrchError> {
+        let Some(parent) = self
+            .reader()
+            .thread(parent_id)?
+            .filter(|parent| in_scope(&parent.scope))
+        else {
             return refuse(
                 OrchCode::OrgMismatch,
                 "That session is not in the organization Nexus is signed in to.",

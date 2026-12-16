@@ -116,6 +116,7 @@ pub fn serve() -> Option<i32> {
         nexus_host::local::set_plans(std::sync::Arc::new(|| {
             crate::code_run::app_hooks::read_plans().unwrap_or_default()
         }));
+        nexus_workbench::usage::install_service_usage_reader(crate::code_run::app_hooks::read_usage_report_plans);
         Some(nexus_host::local::main(&args))
     }
     #[cfg(not(unix))]

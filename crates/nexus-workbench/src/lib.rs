@@ -383,6 +383,11 @@ pub trait Host: Send + Sync + 'static {
     fn plans(&self) -> BoxFuture<'static, Vec<PlanUsage>> {
         Box::pin(async { Vec::new() })
     }
+    /// Reads plan limits for an informational report. Hosts with account discovery can skip it here.
+    fn plans_for_usage_report(&self) -> BoxFuture<'static, Vec<PlanUsage>> {
+        self.plans()
+    }
+
     /// Whether a commit the person makes from the workbench names Nexus as a co-author, as a session's own commits do.
     /// The desktop hosts answer yes for every signed-in person who left it on
     /// ([`nexus_client::commit_trailer::enabled`]). False by default.

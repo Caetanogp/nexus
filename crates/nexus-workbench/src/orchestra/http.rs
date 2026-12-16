@@ -507,7 +507,7 @@ async fn answer(checked: Checked) -> Response<Body> {
             match call {
                 None => json_response(&rpc_error(&id, -32602, &format!("Unknown tool: {name}"))),
                 Some(Call::Now(_))
-                    if name == tools::READ_SESSION_RESULT
+                    if matches!(name, tools::CHECK_USAGE | tools::READ_SESSION_RESULT)
                         && (!still_granted(&workbench, &caller, &grant)
                             || grant.choice_identity != workbench.inner.host.session_choice_identity()) =>
                 {

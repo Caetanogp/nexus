@@ -119,14 +119,17 @@ impl Stops {
         self.0.push((login, stop));
     }
 
-    pub(super) fn prefer_recorded(&mut self, recorded: &Self) {
+    pub(super) fn prefer_recorded(&mut self, recorded: &Self, scope_threads: &std::collections::HashSet<&str>) {
+        let recorded = recorded
+            .0
+            .iter()
+            .filter(|(_, stop)| stop.thread.as_deref().is_some_and(|id| scope_threads.contains(id)));
         self.0.retain(|(_, saved)| {
             !recorded
-                .0
-                .iter()
+                .clone()
                 .any(|(_, live)| live.thread == saved.thread && live.resets_at == saved.resets_at)
         });
-        self.0.extend(recorded.0.iter().cloned());
+        self.0.extend(recorded.cloned());
     }
 
     pub(super) fn clear_fetched(&mut self, book: &PlanBook, plans: &[PlanUsage]) {

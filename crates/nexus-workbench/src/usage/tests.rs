@@ -228,3 +228,23 @@ fn host_usage_lists_profiles_discovered_by_the_hook() {
     );
     assert_eq!(reads.logins(), &[(agent, None), (agent, Some("a_2".into()))]);
 }
+
+#[test]
+fn desktop_usage_changes_only_the_antigravity_probe_depth() {
+    let host = ReadMode::Host {
+        allow_live_probe: false,
+    };
+    for agent in SessionAgent::ALL {
+        let desktop_depth = ReadMode::DesktopReport.depth(agent);
+        if agent == SessionAgent::Antigravity {
+            assert!(matches!(desktop_depth, PlanDepth::Report));
+            assert!(matches!(host.depth(agent), PlanDepth::Limits));
+        } else {
+            assert_eq!(
+                std::mem::discriminant(&desktop_depth),
+                std::mem::discriminant(&host.depth(agent)),
+                "{agent:?}",
+            );
+        }
+    }
+}

@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::panic::AssertUnwindSafe;
 use std::sync::{Mutex, MutexGuard};
 use std::time::Duration;
@@ -12,9 +12,11 @@ use super::report::{ReportOptions, Stops, UsageReport, report};
 use super::stops::Stop;
 use super::{PlanLogin, REPORT_COOLDOWN};
 use crate::event::{SessionAgent, ThreadSummary, Via};
+use crate::linked::{OrchCode, OrchError};
 use crate::plan_book::{PlanBook, PlanReport, ResetBoundary};
 use crate::plans::PlanUsage;
-use crate::{Emit, Result, Workbench};
+use crate::store::ThreadRecord;
+use crate::{Config, Emit, Result, Workbench};
 
 const REPORT_TIMEOUT: Duration = Duration::from_secs(30);
 
@@ -134,9 +136,37 @@ impl Workbench {
         via: Option<Via>,
     ) -> Result<UsageReport> {
         let timeout = self.refresh_usage().await;
+        self.build_usage_report(agent, model, via, &self.config(), timeout)
+    }
+
+    pub(crate) async fn usage_report_for_caller(
+        &self,
+        caller: &str,
+        agent: Option<SessionAgent>,
+        model: Option<&str>,
+    ) -> std::result::Result<UsageReport, OrchError> {
+        self.orchestrating_parent(caller)?;
+        let timeout = self.refresh_usage().await;
+        let (parent, config) = self.orchestrating_parent_with_config(caller)?;
+        let report = self
+            .build_usage_report(agent, model, Some(parent.summary.via), &config, timeout)
+            .map_err(|_| OrchError::new(OrchCode::Failed, "Could not read plan usage."))?;
+        self.orchestrating_parent(caller)?;
+        Ok(report)
+    }
+
+    fn build_usage_report(
+        &self,
+        agent: Option<SessionAgent>,
+        model: Option<&str>,
+        via: Option<Via>,
+        config: &Config,
+        timeout: Option<RefreshFailure>,
+    ) -> Result<UsageReport> {
         let now = Utc::now();
-        let config = self.config();
-        let mut stops = self.plan_stops(&config.scope, now)?;
+        let threads = self.reader().threads(&config.scope)?;
+        let scope_threads: HashSet<_> = threads.iter().map(|thread| thread.summary.id.as_str()).collect();
+        let mut stops = self.plan_stops(&threads, now)?;
         let active: Vec<_> = SessionAgent::ALL
             .into_iter()
             .filter(|agent| crate::harness::harness(*agent).accounts().is_some())
@@ -147,7 +177,7 @@ impl Workbench {
             .collect();
         let state = self.inner.usage.state();
         stops.forget_older_evidence(&state.book);
-        stops.prefer_recorded(&state.stops);
+        stops.prefer_recorded(&state.stops, &scope_threads);
         let mut readings = state.book.readings(&state.plans);
         for reading in &mut readings {
             if let Some((_, account)) = active.iter().find(|(agent, _)| *agent == reading.plan.agent) {
@@ -172,10 +202,10 @@ impl Workbench {
         Ok(report)
     }
 
-    fn plan_stops(&self, scope: &str, now: DateTime<Utc>) -> Result<Stops> {
+    fn plan_stops(&self, threads: &[ThreadRecord], now: DateTime<Utc>) -> Result<Stops> {
         let mut stops = Stops::new();
-        for thread in self.reader().threads(scope)? {
-            let summary = thread.summary;
+        for thread in threads {
+            let summary = &thread.summary;
             if summary.via != Via::Subscription || summary.provider.is_some() {
                 continue;
             }
@@ -185,15 +215,15 @@ impl Workbench {
             let Some(resets_at) = saved.resets_at.and_then(DateTime::from_timestamp_millis) else {
                 continue;
             };
-            let login = (summary.agent, summary.account);
+            let login = (summary.agent, summary.account.clone());
             let ended = self.reader().last_turn_ends(&summary.id)?;
             let at = ended.first().map(|turn| turn.at);
             let stop = Stop {
                 at: at.and_then(DateTime::from_timestamp_millis),
                 resets_at: Some(resets_at),
-                model: specific_model(summary.model),
+                model: specific_model(summary.model.clone()),
                 window_label: None,
-                thread: Some(summary.id),
+                thread: Some(summary.id.clone()),
                 cleared: false,
             };
             if stop.live(now) {
@@ -274,10 +304,6 @@ impl Workbench {
 
     /// Rotation still receives each host read at its existing call sites.
     pub(crate) async fn read_plans_for_rotation(&self) -> Vec<PlanUsage> {
-        self.read_plans().await
-    }
-
-    async fn read_plans(&self) -> Vec<PlanUsage> {
         let started = std::time::Instant::now();
         let plans = self.inner.host.plans().await;
         self.inner.usage.accept(&plans, started);
@@ -317,7 +343,12 @@ impl Workbench {
 
     async fn complete_report_read(&self, deadline: Instant) {
         // The host can start blocking work. Keep polling it after callers run out of time.
-        let mut read = std::pin::pin!(AssertUnwindSafe(self.read_plans()).catch_unwind());
+        let refresh = async {
+            let started = std::time::Instant::now();
+            let plans = super::host_reader::read_usage_plans(|| self.inner.host.plans_for_usage_report()).await;
+            self.inner.usage.accept(&plans, started);
+        };
+        let mut read = std::pin::pin!(AssertUnwindSafe(refresh).catch_unwind());
         let result = tokio::select! {
             biased;
             _ = tokio::time::sleep_until(deadline) => {

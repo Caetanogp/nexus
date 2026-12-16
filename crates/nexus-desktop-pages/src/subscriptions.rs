@@ -339,9 +339,40 @@ pub fn probe_each(
     progress: futures::channel::mpsc::UnboundedSender<Progress>,
     allow_live_probe: bool,
 ) -> Result<(), String> {
+    probe_each_with(progress, allow_live_probe, Profiles::Discover)
+}
+
+#[derive(Clone, Copy)]
+enum Profiles {
+    Discover,
+    Existing,
+}
+
+impl Profiles {
+    fn prepare(
+        self,
+        agents: impl IntoIterator<Item = SessionAgent>,
+        find: impl FnMut(SessionAgent) -> Option<PathBuf>,
+        adopt: impl FnMut(&Path, SessionAgent),
+        env: impl FnMut(SessionAgent) -> HashMap<String, String>,
+        root: Option<&Path>,
+        allow_live_probe: bool,
+    ) -> usage::PlanReads {
+        match self {
+            Self::Discover => usage::prepare(agents, find, adopt, env, root, allow_live_probe),
+            Self::Existing => usage::prepare_desktop_report(agents, find, env, root),
+        }
+    }
+}
+
+fn probe_each_with(
+    progress: futures::channel::mpsc::UnboundedSender<Progress>,
+    allow_live_probe: bool,
+    profiles: Profiles,
+) -> Result<(), String> {
     use futures::StreamExt;
     let root = accounts_root();
-    let reads = usage::prepare(
+    let reads = profiles.prepare(
         nexus_desktop_agents::plan_agents(),
         find,
         adopt_profiles,
@@ -549,8 +580,17 @@ pub fn chosen_by_person(agent: SessionAgent) -> bool {
 /// Every login's reading once all have answered: [`probe_each`] without its progress. The workbench's `rotate` reads
 /// it (`code_run.rs`).
 pub fn probe_all() -> Result<Vec<PlanUsage>, String> {
+    probe_all_with(Profiles::Discover)
+}
+
+/// Plan readings for the agent report, using the logins Nexus already knows.
+pub fn probe_usage_report() -> Result<Vec<PlanUsage>, String> {
+    probe_all_with(Profiles::Existing)
+}
+
+fn probe_all_with(profiles: Profiles) -> Result<Vec<PlanUsage>, String> {
     let (send, progress) = futures::channel::mpsc::unbounded();
-    probe_each(send, false)?;
+    probe_each_with(send, false, profiles)?;
     // `probe_each` dropped its sender, so the stream ends after the last reading it sent.
     Ok(futures::executor::block_on_stream(progress)
         .last()
@@ -1327,6 +1367,10 @@ pub fn starts_open(plan: &PlanUsage) -> bool {
 pub fn tightest(plan: &PlanUsage) -> Option<&Limit> {
     plan.limits.iter().max_by_key(|limit| used_pct(limit))
 }
+
+#[cfg(test)]
+#[path = "subscriptions/probe_tests.rs"]
+mod probe_tests;
 
 #[cfg(test)]
 mod tests {

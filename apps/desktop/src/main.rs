@@ -210,7 +210,11 @@ fn main() {
     // The interface keeps its choices (zoom, theme, language, ...) in this app's settings files (`ui/saved.rs`).
     services::ui_saved::install();
     // Code sessions reach the app's windows and plans through hooks, set before the service path below runs.
-    code_run::app_hooks::install(windows::agent::run, pages::subscriptions::probe_all);
+    code_run::app_hooks::install(
+        windows::agent::run,
+        pages::subscriptions::probe_all,
+        pages::subscriptions::probe_usage_report,
+    );
     // Code sessions drop the browser permission requests of ended runs through this hook (`side/browser/agent.rs`).
     side::browser::agent::install_prune();
     // Settings pages label account links with the Settings navigation's resolver (`workspace/settings_registry.rs`).

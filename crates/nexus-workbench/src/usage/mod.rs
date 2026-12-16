@@ -86,30 +86,60 @@ pub fn prepare(
     )
 }
 
+/// Prepare the Desktop usage report for its existing logins. Antigravity uses the nonwriting report probe.
+pub fn prepare_desktop_report(
+    agents: impl IntoIterator<Item = SessionAgent>,
+    find_program: impl FnMut(SessionAgent) -> Option<PathBuf>,
+    build_env: impl FnMut(SessionAgent) -> HashMap<String, String>,
+    root: Option<&Path>,
+) -> PlanReads {
+    prepare_with(
+        agents,
+        find_program,
+        |_, _| {},
+        build_env,
+        root,
+        ReadMode::DesktopReport,
+        |agent, probe, depth| harness(agent).read_plan(probe, depth),
+    )
+}
+
 #[derive(Clone, Copy)]
 enum ReadMode {
     Host { allow_live_probe: bool },
     Report,
+    DesktopReport,
 }
 
 impl ReadMode {
     fn depth(self, agent: SessionAgent) -> PlanDepth {
         match self {
+            Self::Report => PlanDepth::Report,
+            Self::DesktopReport if agent == SessionAgent::Antigravity => PlanDepth::Report,
             Self::Host {
                 allow_live_probe: false,
-            } if harness(agent).reads_plan_on_demand() => PlanDepth::CachedOnly,
-            Self::Host { .. } => PlanDepth::Limits,
-            Self::Report => PlanDepth::Report,
+            }
+            | Self::DesktopReport
+                if harness(agent).reads_plan_on_demand() =>
+            {
+                PlanDepth::CachedOnly
+            }
+            Self::Host { .. } | Self::DesktopReport => PlanDepth::Limits,
         }
     }
 
     fn profiles(self, root: Option<&Path>, agent: SessionAgent) -> Vec<(Option<String>, Option<PathBuf>)> {
         let mut profiles = vec![(None, None)];
-        if let Some(root) = root.filter(|_| matches!(self, Self::Host { .. }) || harness(agent).accounts().is_some()) {
+        let host_profiles = match self {
+            Self::Host { .. } => true,
+            Self::DesktopReport => agent != SessionAgent::Antigravity,
+            Self::Report => false,
+        };
+        if let Some(root) = root.filter(|_| host_profiles || harness(agent).accounts().is_some()) {
             profiles.extend(accounts::list(root, agent).into_iter().filter_map(|id| {
                 let dir = accounts::dir(root, agent, &id).ok();
                 // An extra profile that disappears must never be probed as the agent's own login.
-                (dir.is_some() || matches!(self, Self::Host { .. })).then_some((Some(id), dir))
+                (dir.is_some() || host_profiles).then_some((Some(id), dir))
             }));
         }
         profiles
@@ -150,3 +180,6 @@ fn prepare_with(
     }
     PlanReads { logins, probes }
 }
+
+mod host_reader;
+pub use host_reader::{PlanReader, install_service_usage_reader, run_plan_reader};

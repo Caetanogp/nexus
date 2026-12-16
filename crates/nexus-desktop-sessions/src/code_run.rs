@@ -2554,13 +2554,11 @@ impl Host for GpuiHost {
     /// Every account's limits, for the workbench's `rotate`. Without them it knows only the session's own account, so
     /// auto-rotation has nowhere to move.
     fn plans(&self) -> BoxFuture<'static, Vec<nexus_workbench::plans::PlanUsage>> {
-        Box::pin(async {
-            tokio::task::spawn_blocking(app_hooks::read_plans)
-                .await
-                .ok()
-                .and_then(Result::ok)
-                .unwrap_or_default()
-        })
+        nexus_workbench::usage::run_plan_reader(app_hooks::read_plans)
+    }
+
+    fn plans_for_usage_report(&self) -> BoxFuture<'static, Vec<nexus_workbench::plans::PlanUsage>> {
+        nexus_workbench::usage::run_plan_reader(app_hooks::read_usage_report_plans)
     }
 
     fn ensure_prices(&self) -> BoxFuture<'static, ()> {
