@@ -34,6 +34,9 @@ export interface SessionServer {
   proof(): Promise<Record<string, string>>;
 }
 
+/** Sessions per page of `GET /v1/computers/sessions`. */
+const LIST_PAGE = 100;
+
 const owners = new WeakMap<CoreClient, { server: SessionServer; close: () => void }>();
 
 /** The session server of this signed-in client (`core`). */
@@ -55,6 +58,7 @@ export function sessionServer(core: CoreClient, gateway: string): SessionServer 
     open: async () => core.computersLiveConnect(await proof(), openServerSocket),
     // Gateway has no record of the consent this phone keeps: record it, and try once more.
     recordConsent,
+    listSessions: async (cursor) => core.serverSessions(await proof(), { ...(cursor ? { cursor } : {}), limit: LIST_PAGE }),
   });
   // Gateway's record follows this phone's consent: sent again once per sign-in while it is yes (it is idempotent).
   let recorded = false;
@@ -114,10 +118,16 @@ export function useSessionServer(): SessionServer | undefined {
 /** The session server, when it serves sessions now, and the computer that runs `sessionId` there. */
 export function useServedSession(sessionId: string): { server: SessionServer; computerId: string } | undefined {
   const server = useSessionServer();
+  const subscribe = (listener: () => void) => (server ? server.connection.subscribe(listener) : () => {});
+  const serves = useSyncExternalStore(subscribe, () => !!server?.connection.serves, () => false);
   const computerId = useSyncExternalStore(
-    (listener) => (server ? server.connection.subscribe(listener) : () => {}),
+    subscribe,
     () => (server?.connection.serves ? server.connection.computerOf(sessionId) : undefined),
     () => undefined,
   );
+  // A session the list does not name yet (a link, a notification): read the list once more.
+  useEffect(() => {
+    if (server && serves && !computerId) void server.connection.refreshSessions().catch(() => undefined);
+  }, [server, serves, computerId, sessionId]);
   return server && computerId ? { server, computerId } : undefined;
 }

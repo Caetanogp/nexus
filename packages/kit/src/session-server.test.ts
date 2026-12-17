@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { LinkError, LinkReplyError } from "./link/device-link";
 import { classifyServerEnd, serverBackoffMs, SessionServerClient, type ServerSocket } from "./session-server";
+import type { ServerSessionPage } from "./session-server-protocol";
 
 class FakeSocket implements ServerSocket {
   readyState = 0;
@@ -31,7 +32,7 @@ class FakeSocket implements ServerSocket {
   of(type: string) { return this.sent.filter((message) => message.type === type); }
 }
 
-function setup(options: { requestMs?: number; recordConsent?: () => Promise<void> } = {}) {
+function setup(options: { requestMs?: number; recordConsent?: () => Promise<void>; listSessions?: (cursor?: string) => Promise<ServerSessionPage> } = {}) {
   const sockets: FakeSocket[] = [];
   const client = new SessionServerClient({
     open: () => {
@@ -66,6 +67,46 @@ describe("the session server client", () => {
     last().receive({ type: "thread", computerId: "mac", sessionId: "s2", lastSeq: -1, updatedAt: 9 });
     expect(client.threads().map((thread) => thread.sessionId)).toEqual(["s2", "s1"]);
     expect(client.computerOf("s1")).toBe("mac");
+  });
+
+  it("connects when the app says it is in the foreground, with no start", async () => {
+    const { client, sockets } = setup();
+    client.setForeground(true);
+    await flush();
+    expect(sockets).toHaveLength(1);
+    expect(client.state.kind).toBe("connecting");
+    // Said again while it connects: still one socket.
+    client.setForeground(true);
+    await flush();
+    expect(sockets).toHaveLength(1);
+  });
+
+  it("lists the sessions on each connect, every page, and drops one a full listing no longer has", async () => {
+    const pages: Record<string, ServerSessionPage> = {
+      first: { sessions: [{ computerId: "mac", sessionId: "s1", lastSeq: 3, updatedAt: 5 }], nextCursor: "c2" },
+      c2: { sessions: [{ computerId: "mac", sessionId: "s2", lastSeq: 1, updatedAt: 4 }], nextCursor: null },
+    };
+    const listSessions = vi.fn(async (cursor?: string) => pages[cursor ?? "first"]!);
+    const { client, last } = setup({ listSessions });
+    client.start();
+    await flush();
+    last().accept();
+    await flush();
+    expect(listSessions.mock.calls.map(([cursor]) => cursor)).toEqual([undefined, "c2"]);
+    expect(client.threads().map((thread) => thread.sessionId)).toEqual(["s1", "s2"]);
+    expect(client.computerOf("s2")).toBe("mac");
+
+    // s2 was deleted while the phone was away; s1 changed live while the list was read, and keeps the live word.
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => { release = resolve; });
+    pages.first = { sessions: [{ computerId: "mac", sessionId: "s1", lastSeq: 3, updatedAt: 5 }], nextCursor: null };
+    listSessions.mockImplementationOnce(async () => { await held; return pages.first!; });
+    const refreshed = client.refreshSessions();
+    expect(client.refreshSessions()).toBe(refreshed);
+    last().receive({ type: "thread", computerId: "mac", sessionId: "s1", lastSeq: 9, updatedAt: 8 });
+    release();
+    await refreshed;
+    expect(client.threads().map((thread) => [thread.sessionId, thread.lastSeq])).toEqual([["s1", 9]]);
   });
 
   it("resumes every watch after a drop from the last event it delivered, and keeps serving meanwhile", async () => {

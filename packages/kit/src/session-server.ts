@@ -27,6 +27,7 @@ import {
   type ServerComputer,
   type ServerControl,
   type ServerHello,
+  type ServerSessionPage,
   type ServerThread,
   REMOTE_CONTROL_NOT_ENABLED,
   SESSION_SERVER_UNAVAILABLE,
@@ -71,6 +72,12 @@ export interface SessionServerOptions {
    * with 403 or `remote_control_not_enabled`; the socket is then tried once more. Without it, a 403 stops the client.
    */
   recordConsent?: () => Promise<void>;
+  /**
+   * One page of the person's sessions (`GET /v1/computers/sessions`). The socket's `hello` names no sessions, so the
+   * list is read on each connect and on {@link SessionServerClient.refreshSessions}. Without it, only `thread`
+   * messages fill the list.
+   */
+  listSessions?: (cursor?: string) => Promise<ServerSessionPage>;
   /** How long a request waits for its reply. */
   requestMs?: number;
   /** Tests: time, randomness and timers. */
@@ -95,6 +102,8 @@ export const SERVER_STABLE_MS = 60_000;
 /** After a network change, the old socket must answer a ping this soon, or it closes. */
 export const SERVER_PROBE_MS = 3000;
 const DEFAULT_RETRY_AFTER_MS = 30_000;
+/** At most this many pages of sessions are read in one listing. */
+export const SERVER_LIST_PAGES = 20;
 
 /** The wait before attempt `failures` (0-based): 1 s × 2ⁿ up to 30 s, times a jitter in [0.5, 1.0]. */
 export function serverBackoffMs(failures: number, random: () => number = Math.random): number {
@@ -153,6 +162,8 @@ export class SessionServerClient {
   private readonly waiters = new Map<string, Waiter>();
   private readonly presence = new Map<string, ServerComputer>();
   private readonly summaries = new Map<string, ServerThread>();
+  /** The listing under way, and the sessions a `thread` message changed since it began: those keep the live word. */
+  private listing?: { done: Promise<void>; changed: Set<string> };
   private readonly listeners = new Set<() => void>();
   private readonly now: () => number;
   private readonly random: () => number;
@@ -191,21 +202,59 @@ export class SessionServerClient {
     return undefined;
   }
 
+  /**
+   * Reads the person's sessions again, every page: on connect, on pull-to-refresh, and for a session the list does not
+   * name. A session missing from a full listing is gone (deleted while no socket was open). A call while one runs
+   * shares it. Rejects with the read's error; the list then stays as it was.
+   */
+  refreshSessions(): Promise<void> {
+    const list = this.options.listSessions;
+    if (!list || this.closed) return Promise.resolve();
+    if (this.listing) return this.listing.done;
+    const changed = new Set<string>();
+    const done = (async () => {
+      const listed = new Map<string, ServerThread>();
+      let cursor: string | undefined;
+      let complete = false;
+      for (let page = 0; page < SERVER_LIST_PAGES; page++) {
+        const read = await list(cursor);
+        for (const entry of read.sessions ?? []) {
+          const thread = readServerThread(entry as Record<string, unknown>);
+          if (thread) listed.set(watchKey(thread.computerId, thread.sessionId), thread);
+        }
+        if (!read.nextCursor) { complete = true; break; }
+        cursor = read.nextCursor;
+      }
+      if (this.closed) return;
+      if (complete) for (const key of [...this.summaries.keys()]) if (!listed.has(key) && !changed.has(key)) this.summaries.delete(key);
+      for (const [key, thread] of listed) if (!changed.has(key)) this.summaries.set(key, thread);
+      this.changed();
+    })().finally(() => { this.listing = undefined; });
+    this.listing = { done, changed };
+    return done;
+  }
+
   /** Hears every change: the state, presence, and the sessions list. */
   subscribe(listener: () => void): () => void {
     this.listeners.add(listener);
     return () => this.listeners.delete(listener);
   }
 
-  /** Opens the socket (in the foreground). */
+  /** Opens the socket (in the foreground) when none is open or waiting to open. */
   start() {
-    if (this.closed || this.current || this.currentState.kind === "connecting") return;
+    if (this.closed || this.current || this.currentState.kind !== "idle") return;
     this.connect();
   }
 
-  /** The app came to the foreground (connect, and try again after a fallback) or left it (close, keep watches). */
+  /**
+   * The app came to the foreground (connect, and try again after a fallback) or left it (close, keep watches). The
+   * client starts in the foreground, so the first call with `true` opens the socket.
+   */
   setForeground(active: boolean) {
-    if (this.foreground === active) return;
+    if (this.foreground === active) {
+      if (active) this.start();
+      return;
+    }
     this.foreground = active;
     if (!active) {
       this.generation++;
@@ -479,6 +528,8 @@ export class SessionServerClient {
     for (const watch of this.watches.values()) this.sendOn(current, { type: "watch", computerId: watch.computerId, sessionId: watch.sessionId, after: watch.delivered });
     for (const waiter of this.waiters.values()) this.sendOn(current, waiter.message);
     this.setState({ kind: "live" });
+    // `hello` names computers only: the sessions come from the list, and `thread` messages keep it current.
+    void this.refreshSessions().catch(() => undefined);
   }
 
   private ended(detail: LinkEndDetail & { error?: string }, stable = false) {
@@ -552,6 +603,7 @@ export class SessionServerClient {
         const thread = readServerThread(message);
         if (!thread) return;
         const key = watchKey(thread.computerId, thread.sessionId);
+        this.listing?.changed.add(key);
         this.summaries.set(key, thread);
         for (const listener of [...(this.watches.get(key)?.listeners ?? [])]) listener.thread?.(thread);
         this.changed();

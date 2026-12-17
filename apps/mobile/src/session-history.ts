@@ -93,20 +93,22 @@ export function useSessionHistory(core: Core, limit = 50, includeTeam = false, k
   const remove = (session: Pick<UnifiedSession, "source" | "id">) => setState((previous) => previous.owner === pager ? { ...previous, sessions: previous.sessions.filter((row) => sessionKey(row) !== sessionKey(session)) } : previous);
   // `approver`: only while a computer session the server does not hold is listed, since only those lock.
   const locked = sessions.some((session) => session.source === "synced" && !served.titles[session.id]) ? approver : undefined;
-  return { ...active, sessions, loading, titles, approver: locked, recoveryCode, remove, refresh: useCallback(() => { void load(true); }, [load]), refreshQuiet: useCallback((readAhead = false) => { void load(true, true, readAhead); }, [load]), loadMore: () => active.more && void load(false) };
+  return { ...active, sessions, loading, titles, approver: locked, recoveryCode, remove, refresh: useCallback(() => { served.refresh(); void load(true); }, [load, served.refresh]), refreshQuiet: useCallback((readAhead = false) => { void load(true, true, readAhead); }, [load]), loadMore: () => active.more && void load(false) };
 }
 
 /** The sessions Gateway's session server holds, as list rows and their titles; none while it does not serve. */
-function useServedThreads(): { rows: UnifiedSession[]; titles: Record<string, TitleState> } {
+function useServedThreads(): { rows: UnifiedSession[]; titles: Record<string, TitleState>; refresh: () => void } {
   const server = useSessionServer();
   const [revision, setRevision] = useState(0);
   useEffect(() => server?.connection.subscribe(() => setRevision((n) => n + 1)), [server]);
+  // Pull-to-refresh reads the server's list again too: a session deleted while the socket was closed leaves it.
+  const refresh = useCallback(() => { if (server?.connection.serves) void server.connection.refreshSessions().catch(() => undefined); }, [server]);
   return useMemo(() => {
     const threads = server?.connection.serves ? server.connection.threads() : [];
-    return { rows: serverRows(threads, ""), titles: Object.fromEntries(threads.map((thread) => [thread.sessionId, serverTitle(thread)])) };
+    return { rows: serverRows(threads, ""), titles: Object.fromEntries(threads.map((thread) => [thread.sessionId, serverTitle(thread)])), refresh };
     // `revision` says when the server's list changed.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [server, revision]);
+  }, [server, revision, refresh]);
 }
 
 /** Opens titles through the current account’s existing key cache. */
