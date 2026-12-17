@@ -30,6 +30,18 @@ pub(super) struct Uploading {
     run: Arc<UploadRun>,
 }
 
+/// A refused send's reason for the person. The session's computer names a session it does not have by its id
+/// ("No session cs_….", nexus-workbench), which says nothing to them.
+fn in_words(error: String) -> String {
+    let id = error.strip_prefix("No session ").map(|rest| rest.trim_end_matches('.'));
+    match id {
+        Some(id) if !id.is_empty() && !id.contains(' ') => {
+            crate::i18n::tr("This session is no longer on its machine.").to_string()
+        }
+        _ => error,
+    }
+}
+
 impl Workspace {
     /// Give `draft` an upload the chips follow when a file goes in pieces. Call [`Workspace::upload_view`] once the
     /// view that sent it is open.
@@ -156,6 +168,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let error = in_words(error);
         let upload = attachments.upload.as_ref().and_then(|run| run.outcome());
         if let Some(outcome) = upload
             && outcome != Outcome::Uploaded

@@ -471,7 +471,14 @@ pub fn composer_note_line(note: SharedString, link: Option<impl IntoElement>, pa
         .px(px(16.))
         .text_size(px(13.5))
         .text_color(palette.muted)
-        .child(crate::message_text::MessageText::new("composer-note", note))
+        // It wraps at the composer's edge: text alone in a row keeps its whole length.
+        .child(
+            div()
+                .min_w(px(0.))
+                .max_w_full()
+                .debug_selector(|| "composer-note-text".into())
+                .child(crate::message_text::MessageText::new("composer-note", note)),
+        )
         .children(link)
 }
 

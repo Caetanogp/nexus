@@ -386,6 +386,7 @@ impl Workspace {
             }
             View::Code(view) => {
                 let id = view.id.clone();
+                let after = super::cloud_outgoing::last_logged(view.loaded, &view.blocks);
                 if let Some(runs) = self.runs(&id) {
                     // To a sleeping cloud machine, the send wakes it and waits: the session shows as working.
                     self.sending_to_cloud(&id);
@@ -395,7 +396,7 @@ impl Workspace {
                     self.begin_upload(&mut draft, &prompt, window, cx);
                     // On a server or cloud machine, the message shows in the queue until the machine takes it.
                     if matches!(runs, super::runs::Runs::There(_)) {
-                        self.cloud_ui.outgoing.sent(&id, prompt.clone());
+                        self.cloud_ui.outgoing.sent(&id, prompt.clone(), after);
                     }
                     runs.send(id.clone(), prompt, draft, queued);
                     self.code_state.diff_comments.remove(&id);

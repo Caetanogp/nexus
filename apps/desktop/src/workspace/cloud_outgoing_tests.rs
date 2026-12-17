@@ -55,7 +55,7 @@ fn a_message_to_a_starting_machine_waits_in_the_queue(cx: &mut TestAppContext) {
         workspace
             .cloud_ui
             .outgoing
-            .sent("cs_1", "Pick this up after the restart".into());
+            .sent("cs_1", "Pick this up after the restart".into(), None);
         cx.notify();
     });
     assert!(outgoing_row_drawn(cx), "the message waits in the queue");
@@ -64,4 +64,29 @@ fn a_message_to_a_starting_machine_waits_in_the_queue(cx: &mut TestAppContext) {
         cx.notify();
     });
     assert!(!outgoing_row_drawn(cx), "taken by the machine, it leaves the queue");
+}
+
+#[gpui_kit::test]
+fn a_message_for_a_session_its_machine_lost_comes_back_in_words_inside_the_composer(cx: &mut TestAppContext) {
+    let (workspace, cx) = starting_machine(cx);
+    cx.update(|_, cx| cx.set_reduce_motion(true));
+    cx.simulate_resize(gpui_kit::size(gpui_kit::px(760.), gpui_kit::px(700.)));
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.unsent(
+            "cs_1",
+            "And the tests".into(),
+            Default::default(),
+            "No session cs_1.".into(),
+            window,
+            cx,
+        );
+        let note = workspace.composer.state(cx).note.clone().expect("the reason");
+        assert!(!note.contains("cs_1"), "{note}");
+        assert_eq!(workspace.composer.text.read(cx).value().to_string(), "And the tests");
+    });
+    cx.run_until_parked();
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    let line = cx.debug_bounds("composer-note-line").expect("the note");
+    let text = cx.debug_bounds("composer-note-text").expect("its words");
+    assert!(text.right() <= line.right(), "{text:?} in {line:?}");
 }

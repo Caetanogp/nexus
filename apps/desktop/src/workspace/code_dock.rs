@@ -826,7 +826,7 @@ impl Workspace {
         // Messages on their way to the session's machine while it is asleep, starting or reconnecting
         // (`cloud_outgoing.rs`): first, as the oldest of what waits.
         let outgoing: Vec<&str> = if self.cloud_delivering(&view.id) {
-            self.cloud_ui.outgoing.waiting(&view.id).collect()
+            self.cloud_ui.outgoing.unseen(&view.id, &view.blocks)
         } else {
             Vec::new()
         };
