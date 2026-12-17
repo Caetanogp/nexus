@@ -517,24 +517,30 @@ impl Workspace {
         if session.map_or(self.code_form.provider.is_some(), |session| session.saved_provider) {
             return None;
         }
+        let pick = super::cloud_account_chip::picked(self);
         let (agent, via, connection, login, limited) = match session {
-            Some(session) => (
-                session.agent,
-                session.via,
-                session.connection.as_deref(),
-                Login::Of(
-                    session
-                        .connection
-                        .as_ref()
-                        .map_or(session.account.as_deref(), |c| c.selected_account.as_deref()),
-                ),
-                session.limited.is_some(),
-            ),
+            Some(session) => {
+                let selected = session
+                    .connection
+                    .as_ref()
+                    .map_or(session.account.as_deref(), |c| c.selected_account.as_deref());
+                let cloud = session.machine.as_deref().filter(|id| self.machine_source.is_cloud(id));
+                (
+                    session.agent,
+                    session.via,
+                    session.connection.as_deref(),
+                    match cloud {
+                        Some(machine) => super::cloud_plan_login::session_login(self, machine, selected),
+                        None => Login::Of(selected),
+                    },
+                    session.limited.is_some(),
+                )
+            }
             None => (
                 self.code_form.agent,
                 self.code_form.effective_via(),
                 None,
-                Login::NewSession,
+                super::cloud_account_chip::login(pick.as_deref()),
                 false,
             ),
         };

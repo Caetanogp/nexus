@@ -48,6 +48,7 @@ mod cloud_default;
 mod cloud_default_view_tests;
 mod cloud_ending;
 mod cloud_memory;
+mod cloud_plan_login;
 mod cloud_questions;
 mod cloud_row_state;
 mod cloud_saved;
