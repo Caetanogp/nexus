@@ -23,9 +23,11 @@
 //! older host reads them. The host clones the others beside the primary, each with its own token.
 //!
 //! A machine made for a session that started from a project also names the project and its saved setup script:
-//! `"project": { "projectId", "version", "script" }`. The script runs in the project's folder once every repository
-//! is cloned, as a setup check's does. `script` is null when the project has no saved script: the Nexus default runs.
-//! A repository's own `.agents/setup` never runs.
+//! `"project": { "projectId", "version", "script", "folder" }`. The script runs in the project's folder once every
+//! repository is cloned, as a setup check's does. `script` is null when the project has no saved script: the Nexus
+//! default runs. A repository's own `.agents/setup` never runs. `folder` names the project's folder under the home
+//! folder: every repository is cloned into it, and the session starts there, as in the desktop's own copy of a
+//! project. Missing (an older Gateway), the repositories go side by side in the home folder.
 //!
 //! Start timing. The host also tells Gateway when the clone is done (`POST /v1/cloud/machines/{machineId}/clone-done`,
 //! not for a saved copy) and when an agent first acts on a thread (`POST .../first-action`), each with no body and
@@ -91,6 +93,10 @@ pub struct ProjectFile {
     pub version: Option<i32>,
     #[serde(default)]
     pub script: Option<String>,
+    /// The project's folder under the home folder, named for the project: every repository is cloned into it, and the
+    /// session starts there. Missing or null (an older Gateway): the repositories go in the home folder.
+    #[serde(default)]
+    pub folder: Option<String>,
 }
 
 /// `cloud.json`'s `push`: Gateway's sealed grant for the session's repositories. It is no credential: it opens only
@@ -361,6 +367,10 @@ pub async fn begin_setup(
     // A setup check, or a session started from a project, runs the project's saved script when it has one, else the
     // Nexus default. A check also reports how it went.
     server.api.set_cloud_setup_script(file.setup_script());
+    // A session started from a project clones every repository into the project's folder, and starts there.
+    server
+        .api
+        .set_cloud_project_folder(file.project.as_ref().and_then(|project| project.folder.clone()));
     let repo = primary.repo.clone();
     server
         .api
@@ -637,7 +647,7 @@ mod tests {
     fn a_project_session_runs_its_project_saved_script() {
         let file = cloud_file(
             r#"{"machineId":"m1","setup":{"repo":"acme/web","grant":"g"},
-                "project":{"projectId":"prj_abcdefghijkl","version":4,"script":"make deps"}}"#,
+                "project":{"projectId":"prj_abcdefghijkl","version":4,"script":"make deps","folder":"Web app"}}"#,
         );
         assert_eq!(
             file.project,
@@ -645,8 +655,12 @@ mod tests {
                 project_id: "prj_abcdefghijkl".into(),
                 version: Some(4),
                 script: Some("make deps".into()),
+                folder: Some("Web app".into()),
             })
         );
+        // An older Gateway names no folder: the repositories go in the home folder.
+        let older = cloud_file(r#"{"machineId":"m1","project":{"projectId":"prj_abcdefghijkl"}}"#);
+        assert_eq!(older.project.and_then(|project| project.folder), None);
         assert_eq!(file.setup_script(), Some("make deps".into()));
         // No saved script, or a blank one: the Nexus default runs.
         for project in [

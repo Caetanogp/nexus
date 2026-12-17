@@ -7768,3 +7768,33 @@ async fn a_wait_after_a_send_reads_the_new_turn_and_a_crashed_turn_ends() {
     s.workbench.shutdown().await;
     let _ = std::fs::remove_dir_all(&s.root);
 }
+
+/// A cloud machine's project is its folder holding every repository (`cloud_setup::Setup::project_path`), not a git
+/// repository itself: a session started there with no worktree runs its agent in that folder, where it reaches each
+/// repository by name.
+#[tokio::test]
+async fn a_session_in_a_project_folder_of_repositories_runs_in_that_folder() {
+    let s = setup("project-folder-cwd");
+    let folder = s.root.join("Web app");
+    for repo in ["web", "api"] {
+        let at = folder.join(repo);
+        std::fs::create_dir_all(&at).unwrap_or_else(|e| panic!("{e}"));
+        git(&at, &["init", "--quiet", "--initial-branch", "main"]);
+    }
+    let project = s
+        .workbench
+        .add_project(&folder)
+        .map(|p| p.id)
+        .unwrap_or_else(|e| panic!("{e}"));
+    let session = s
+        .workbench
+        .create_thread(new_thread(&project, "look around"))
+        .await
+        .unwrap_or_else(|e| panic!("{e}"));
+    wait_for(&s.workbench, &session.id, |e| turn_ends(e).len() == 1).await;
+    assert_eq!(session.worktree, None);
+    assert_eq!(s.workbench.folder(&session.id).ok(), Some(folder.clone()));
+    assert_eq!(launch_cwd(&s), Some(folder), "the agent runs in the project's folder");
+    s.workbench.shutdown().await;
+    let _ = std::fs::remove_dir_all(&s.root);
+}

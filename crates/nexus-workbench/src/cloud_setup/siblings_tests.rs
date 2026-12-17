@@ -79,7 +79,7 @@ fn siblings_clone_at_the_same_time_and_a_failed_one_is_left_out() {
         ok("acme/docs"),
         sibling("acme/secret", Checkout::default(), Err("No access: refused".into())),
     ];
-    clone_siblings(&setup, &siblings, &home, "", &fetch);
+    clone_siblings(&setup, &siblings, "~", &home, "", &fetch);
 
     assert!(overlap.most() >= 2, "two clones ran at the same time");
     assert!(home.join("api/.git").is_dir() && home.join("docs/.git").is_dir());
@@ -115,7 +115,7 @@ fn no_more_than_four_clone_at_the_same_time() {
         Ok(())
     };
     let siblings: Vec<_> = (0..AT_ONCE + 2).map(|n| ok(&format!("acme/r{n}"))).collect();
-    clone_siblings(&setup, &siblings, &home, "", &fetch);
+    clone_siblings(&setup, &siblings, "~", &home, "", &fetch);
 
     assert_eq!(overlap.most(), AT_ONCE);
     assert!(setup.left_out().is_empty());
@@ -134,7 +134,7 @@ fn the_left_out_keep_the_siblings_order() {
         }
         Err(format!("could not clone {}", plan.name))
     };
-    clone_siblings(&setup, &[ok("acme/slow"), ok("acme/fast")], &home, "", &fetch);
+    clone_siblings(&setup, &[ok("acme/slow"), ok("acme/fast")], "~", &home, "", &fetch);
     let left: Vec<_> = setup.left_out().into_iter().map(|out| out.repo).collect();
     assert_eq!(left, ["acme/slow", "acme/fast"]);
     let _ = std::fs::remove_dir_all(&home);
@@ -156,7 +156,7 @@ fn one_clone_shows_gits_progress() {
         assert_eq!(setup.stage(), Some(at));
         std::fs::create_dir_all(dest.join(".git")).map_err(|e| e.to_string())
     };
-    clone_siblings(&setup, &[ok("acme/api")], &home, "", &fetch);
+    clone_siblings(&setup, &[ok("acme/api")], "~", &home, "", &fetch);
     assert_eq!(lock(&seen).clone(), Some(Progress::stage("Cloning acme/api")));
 
     let running = Running::new(&setup);
@@ -182,7 +182,7 @@ fn siblings_with_one_folder_clone_in_turn() {
     let fetch = |_: &clone::Plan, dest: &Path, _: &str, _: &GithubAuth, _: &dyn Fn(Progress)| {
         std::fs::create_dir_all(dest.join(".git")).map_err(|e| e.to_string())
     };
-    clone_siblings(&setup, &[ok("acme/api"), ok("other/api")], &home, "", &fetch);
+    clone_siblings(&setup, &[ok("acme/api"), ok("other/api")], "~", &home, "", &fetch);
     let left: Vec<_> = setup.left_out().into_iter().map(|out| out.repo).collect();
     assert_eq!(left, ["other/api"]);
     assert_eq!(setup.sibling_folders(), [home.join("api")]);
@@ -197,7 +197,7 @@ fn siblings_with_one_folder_clone_in_turn() {
         std::fs::write(home.join("first-tried"), "").map_err(|e| e.to_string())?;
         Err("could not clone".to_string())
     };
-    clone_siblings(&setup, &[ok("acme/api"), ok("other/api")], &home, "", &fetch);
+    clone_siblings(&setup, &[ok("acme/api"), ok("other/api")], "~", &home, "", &fetch);
     let left: Vec<_> = setup.left_out().into_iter().map(|out| out.repo).collect();
     assert_eq!(left, ["acme/api"]);
     assert!(home.join("api/.git").is_dir(), "the second clones into the free folder");

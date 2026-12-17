@@ -1883,6 +1883,13 @@ impl Api {
         self.setup.set_script(script);
     }
 
+    /// The project's folder under the home folder, as Gateway's `cloud.json` names it: every repository is cloned into
+    /// it, and it is the session's project. None keeps them in the home folder, the primary as the project.
+    /// nexus-host sets it before [`Api::begin_cloud_setup`].
+    pub fn set_cloud_project_folder(&self, folder: Option<String>) {
+        self.setup.set_project_folder(folder);
+    }
+
     /// The primary's folder and base branch, as Gateway's `cloud.json` names them. nexus-host sets it before
     /// [`Api::begin_cloud_setup`]; unset, the primary is cloned as before.
     pub fn set_cloud_setup_checkout(&self, checkout: cloud_setup::Checkout) {
@@ -2023,7 +2030,8 @@ impl Api {
                 &known,
                 &secrets,
             )?;
-            wb.add_project(&dest)
+            // The project's folder holds every repository: it is the project, and sessions start there.
+            wb.add_project(&setup.project_path(&home, &dest))
         })
         .await;
         match done {
