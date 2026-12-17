@@ -73,7 +73,8 @@ impl crate::Workbench {
     /// ([`crate::store::Kept::confirmed`]). While Gateway's store is full, only a session whose sealed copy is gone
     /// counts: the rest go on sealed sync, so none is left on neither. While this computer may not serve them (the
     /// person's answer or Remote control is off, or Gateway refused the socket, as for an end-to-end org), every one
-    /// goes back to sealed sync first ([`crate::store::Store::release_served`]), and the set is empty.
+    /// goes back to sealed sync first ([`crate::store::Store::release_served`]), and the set is empty. While sealed
+    /// copies stay ([`plan::SEALED_COPIES_GO`]), the set is empty too: sealed sync goes on beside the session server.
     pub(crate) fn held_sessions(&self, backend: &dyn crate::session_sync::Backend) -> HashSet<String> {
         let identity = backend.identity();
         let state = self.session_server_state(identity);
@@ -84,6 +85,15 @@ impl crate::Workbench {
                 && released > 0
             {
                 eprintln!("nexus-workbench: session server: {released} sessions go back to sealed sync");
+            }
+            return HashSet::new();
+        }
+        if !plan::SEALED_COPIES_GO {
+            // Both paths: a session whose sealed copy went before seals again, whole, under a new id.
+            if let Ok(resealed) = self.store().reseal_served(identity)
+                && resealed > 0
+            {
+                eprintln!("nexus-workbench: session server: {resealed} sessions seal again");
             }
             return HashSet::new();
         }
