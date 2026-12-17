@@ -4177,6 +4177,7 @@ fn golden_claude_code_through_gateway() {
                 ("ANTHROPIC_AUTH_TOKEN", KEY.into()),
                 ("ANTHROPIC_CUSTOM_HEADERS", "x-nexus-session: ags_claude_nexus".into()),
                 ("CLAUDE_CODE_SKIP_FAST_MODE_ORG_CHECK", "1".into()),
+                ("ENABLE_PROMPT_CACHING_1H", "1".into()),
                 ("ANTHROPIC_MODEL", "claude-sonnet-5-5".into()),
                 ("CLAUDE_CODE_DISABLE_ARTIFACT", "1".into()),
             ]
