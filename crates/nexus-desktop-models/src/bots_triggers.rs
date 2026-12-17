@@ -1,10 +1,12 @@
-//! The New bot form's "When it runs": a trigger as the person sets it in its small sheet, the request it saves
+//! The New bot form's "When it runs": a trigger as the person sets it in its small sheet, the requests it saves
 //! (`POST /v1/bots/{id}/triggers`), and the two lines its row shows. Messaging a bot always works, so a bot may have
-//! no trigger at all.
+//! no trigger at all. A GitHub trigger on several repositories saves one request per repository ([`crate::bot_github`]).
 
 use nexus_client::bot_triggers::{BotTriggerRequest, TriggerKind};
 use serde_json::json;
 
+pub use crate::bot_github::GithubEvent;
+use crate::bot_github::{filter, repos_line};
 use crate::bot_schedule::{RUNS_PER_HOUR, ScheduleDraft};
 
 /// The kinds the Add menu offers, in its order.
@@ -39,44 +41,6 @@ impl AddKind {
     }
 }
 
-/// The GitHub events the sheet offers.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum GithubEvent {
-    #[default]
-    CheckFails,
-    PullRequest,
-    Issue,
-    Push,
-}
-
-impl GithubEvent {
-    pub const ALL: [GithubEvent; 4] = [
-        GithubEvent::CheckFails,
-        GithubEvent::PullRequest,
-        GithubEvent::Issue,
-        GithubEvent::Push,
-    ];
-
-    pub fn label(self) -> &'static str {
-        match self {
-            GithubEvent::CheckFails => "A check fails",
-            GithubEvent::PullRequest => "A PR opens",
-            GithubEvent::Issue => "An issue opens",
-            GithubEvent::Push => "A push",
-        }
-    }
-
-    /// GitHub's webhook event and action.
-    fn wire(self) -> (&'static str, Option<&'static str>) {
-        match self {
-            GithubEvent::CheckFails => ("check_run", Some("failure")),
-            GithubEvent::PullRequest => ("pull_request", Some("opened")),
-            GithubEvent::Issue => ("issues", Some("opened")),
-            GithubEvent::Push => ("push", None),
-        }
-    }
-}
-
 /// One trigger as set in its sheet.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TriggerDraft {
@@ -87,10 +51,10 @@ pub enum TriggerDraft {
     },
     Github {
         event: GithubEvent,
-        /// Empty: any branch.
+        /// Empty: any branch. Only an event that has a branch uses it.
         branch: String,
-        /// Comma-separated; empty: every repository the bot works in.
-        repos: String,
+        /// The repositories picked, as `owner/name`. Empty: every repository the bot works in.
+        repos: Vec<String>,
         prompt: String,
     },
     Slack {
@@ -129,14 +93,6 @@ pub fn parse_time(text: &str) -> Option<(u8, u8)> {
     (hours < 24 && minutes < 60 && text.trim().len() <= 5).then_some((hours, minutes))
 }
 
-fn list(text: &str) -> Vec<String> {
-    text.split(',')
-        .map(str::trim)
-        .filter(|item| !item.is_empty())
-        .map(String::from)
-        .collect()
-}
-
 impl TriggerDraft {
     pub fn empty(kind: AddKind) -> Self {
         match kind {
@@ -147,7 +103,7 @@ impl TriggerDraft {
             AddKind::Github => TriggerDraft::Github {
                 event: GithubEvent::default(),
                 branch: "main".into(),
-                repos: String::new(),
+                repos: Vec::new(),
                 prompt: String::new(),
             },
             AddKind::Slack => TriggerDraft::Slack {
@@ -176,8 +132,10 @@ impl TriggerDraft {
         }
     }
 
-    /// The request to save, or the one thing to fix. A schedule carries its own time zone.
-    pub fn request(&self) -> Result<BotTriggerRequest, TriggerError> {
+    /// The requests to save, or the one thing to fix. A schedule carries its own time zone. A GitHub trigger saves
+    /// one request per repository: the ones picked, else `every` (the repositories of the projects the bot works in),
+    /// else one for any repository.
+    pub fn requests(&self, every: &[String]) -> Result<Vec<BotTriggerRequest>, TriggerError> {
         let prompt = self.prompt().trim();
         if prompt.is_empty() {
             return Err(TriggerError::NoPrompt);
@@ -188,32 +146,26 @@ impl TriggerDraft {
             ..Default::default()
         };
         Ok(match self {
-            TriggerDraft::Schedule { schedule, .. } => BotTriggerRequest {
+            TriggerDraft::Schedule { schedule, .. } => vec![BotTriggerRequest {
                 schedule: Some(
                     schedule
                         .schedule(RUNS_PER_HOUR)
                         .map_err(|_| TriggerError::BadSchedule)?,
                 ),
                 ..base(TriggerKind::Time)
-            },
+            }],
             TriggerDraft::Github {
                 event, branch, repos, ..
             } => {
-                let (name, action) = event.wire();
-                let mut filter = json!({ "event": name });
-                if let Some(action) = action {
-                    filter["action"] = json!(action);
-                }
-                if !branch.trim().is_empty() {
-                    filter["branch"] = json!(branch.trim());
-                }
-                let repos = list(repos);
-                if !repos.is_empty() {
-                    filter["repositories"] = json!(repos);
-                }
-                BotTriggerRequest {
-                    filter: Some(filter),
+                let repos = if repos.is_empty() { every } else { repos };
+                let one = |repo: Option<&str>| BotTriggerRequest {
+                    filter: Some(filter(*event, branch, repo)),
                     ..base(TriggerKind::Github)
+                };
+                if repos.is_empty() {
+                    vec![one(None)]
+                } else {
+                    repos.iter().map(|repo| one(Some(repo))).collect()
                 }
             }
             TriggerDraft::Slack { channel, .. } => {
@@ -221,12 +173,12 @@ impl TriggerDraft {
                 if channel.is_empty() {
                     return Err(TriggerError::NoChannel);
                 }
-                BotTriggerRequest {
+                vec![BotTriggerRequest {
                     filter: Some(json!({ "channel": channel })),
                     ..base(TriggerKind::Slack)
-                }
+                }]
             }
-            TriggerDraft::Webhook { .. } => base(TriggerKind::Webhook),
+            TriggerDraft::Webhook { .. } => vec![base(TriggerKind::Webhook)],
         })
     }
 
@@ -237,7 +189,9 @@ impl TriggerDraft {
                 .check(RUNS_PER_HOUR)
                 .map(|cron| cron.words())
                 .unwrap_or_else(|_| schedule.line().unwrap_or_default()),
-            TriggerDraft::Github { event, branch, .. } if branch.trim().is_empty() => event.label().into(),
+            TriggerDraft::Github { event, branch, .. } if branch.trim().is_empty() || !event.has_branch() => {
+                event.label().into()
+            }
             TriggerDraft::Github { event, branch, .. } => format!("{} on {}", event.label(), branch.trim()),
             TriggerDraft::Slack { channel, .. } => {
                 format!("A message in #{}", channel.trim().trim_start_matches('#'))
@@ -250,8 +204,8 @@ impl TriggerDraft {
     pub fn detail(&self) -> String {
         let what = self.prompt().trim();
         match self {
-            TriggerDraft::Github { repos, .. } if !list(repos).is_empty() => {
-                format!("GitHub · {} · {what}", list(repos).join(", "))
+            TriggerDraft::Github { repos, .. } if !repos.is_empty() => {
+                format!("GitHub · {} · {what}", repos_line(repos))
             }
             TriggerDraft::Schedule { schedule, .. } => format!("Schedule · {} · {what}", schedule.timezone),
             // Gateway's trigger answer has no URL or secret yet, so promise none (`bot_new.rs` says so too).

@@ -243,6 +243,9 @@ pub enum Event {
     MonthReport(Result<crate::settings::MonthReport, String>),
     /// The switch after a change (`PUT /v1/notifications/settings/month-report`), or why it was not saved.
     MonthReportSaved(Result<crate::settings::MonthReport, String>),
+    /// The colour theme on the person's account (`GET /v1/theme`) as Gateway sent it, or why it could not be read.
+    /// The app checks every colour again (`nexus_desktop_ui::colour_theme`).
+    ColourTheme(Result<Value, String>),
     /// The person's API keys and sign-ins (`GET /v1/auth/tokens`).
     Tokens(Result<Vec<crate::settings::ApiToken>, String>),
     /// A key just made, with the key itself, shown once; or why it was not.
@@ -2243,6 +2246,13 @@ impl Gateway {
             write.finish();
             let (epoch, expected) = write.scope();
             gateway.send_read(epoch, expected, Event::MonthReportSaved(saved));
+        });
+    }
+
+    /// The colour theme on the person's account, the one web wears.
+    pub fn load_colour_theme(&self) {
+        self.read_event(nexus_client::account::THEME, |answer, _| {
+            vec![Event::ColourTheme(answer)]
         });
     }
 

@@ -10,8 +10,11 @@ use nexus_desktop_models::bot_schedule::ScheduleDraft;
 use nexus_desktop_models::bots_triggers::{AddKind, GithubEvent, TriggerDraft};
 use nexus_desktop_ui::menu::{MenuTrigger as _, menu_box, menu_item_hover};
 
-use super::select::{drop_layer, field_frame};
+use super::select::{Choice, Select, drop_layer, field_frame};
 use super::{Adding, NewBotForm};
+
+/// The Repositories select's first row, and its label while no repository is picked.
+const EVERY_REPO: &str = "Every repository it works in";
 use crate::palette::Palette;
 use crate::{tokens, ui};
 
@@ -184,8 +187,10 @@ impl NewBotForm {
                         })),
                     palette,
                 ))
-                .child(ui::field("Branch", input(&fields.branch), palette))
-                .child(ui::field("Repositories", input(&fields.repos), palette)),
+                .when(self.event.has_branch(), |body| {
+                    body.child(ui::field("Branch", input(&fields.branch), palette))
+                })
+                .child(ui::field("Repositories", self.render_repos(palette, cx), palette)),
             AddKind::Slack => v_flex().child(ui::field("Channel", input(&fields.channel), palette)),
             AddKind::Webhook => v_flex().child(ui::footnote(
                 "Nexus saves it, but does not give webhook URLs yet. Nothing can call it until it does.",
@@ -239,6 +244,61 @@ impl NewBotForm {
         crate::motion::fade_in(sheet, "new-bot-sheet-in")
     }
 
+    /// The GitHub trigger's Repositories: "Every repository it works in", then each repository of the projects picked
+    /// in Works in (of every project when none is), with its project's name. Picks stay open, as Works in's do.
+    fn render_repos(&self, palette: Palette, cx: &mut Context<Self>) -> Div {
+        let every = self.every_repo();
+        let picked_projects: Vec<_> = self
+            .setup
+            .projects
+            .iter()
+            .filter(|project| self.projects.contains(&project.id))
+            .collect();
+        let projects = if picked_projects.is_empty() {
+            self.setup.projects.iter().collect()
+        } else {
+            picked_projects
+        };
+        let mut choices = vec![Choice {
+            label: EVERY_REPO.into(),
+            hint: (!every.is_empty()).then(|| every.len().to_string().into()),
+            picked: self.repos.is_empty(),
+            pick: Box::new(|this: &mut Self, _| this.repos.clear()),
+        }];
+        let mut listed: Vec<&str> = Vec::new();
+        for project in projects {
+            for repo in &project.repos {
+                if listed.contains(&repo.as_str()) {
+                    continue;
+                }
+                listed.push(repo);
+                let name = repo.clone();
+                choices.push(Choice {
+                    label: repo.clone().into(),
+                    hint: Some(project.name.clone().into()),
+                    picked: self.repos.contains(repo),
+                    pick: Box::new(move |this: &mut Self, _| this.toggle_repo(&name)),
+                });
+            }
+        }
+        let label = if self.repos.is_empty() {
+            EVERY_REPO.to_string()
+        } else {
+            self.repos.join(", ")
+        };
+        self.render_select(Select::Repos, label, choices, true, palette, cx)
+    }
+
+    /// Pick `repo`, or take it back. Taking back the last one is "Every repository it works in" again.
+    fn toggle_repo(&mut self, repo: &str) {
+        match self.repos.iter().position(|picked| picked == repo) {
+            Some(at) => {
+                self.repos.remove(at);
+            }
+            None => self.repos.push(repo.to_string()),
+        }
+    }
+
     fn open_sheet(&mut self, kind: AddKind, window: &mut Window, cx: &mut Context<Self>) {
         let blank = match TriggerDraft::empty(kind) {
             TriggerDraft::Schedule { prompt, .. } => TriggerDraft::Schedule {
@@ -278,13 +338,14 @@ impl NewBotForm {
             } => {
                 self.event = *event;
                 set(&self.sheet.branch, branch, window, cx);
-                set(&self.sheet.repos, repos, window, cx);
+                self.repos = repos.clone();
             }
             TriggerDraft::Slack { channel, .. } => set(&self.sheet.channel, channel, window, cx),
             TriggerDraft::Webhook { .. } => {}
         }
         if !matches!(draft, TriggerDraft::Github { .. }) {
             self.event = GithubEvent::default();
+            self.repos.clear();
         }
         set(&self.sheet.prompt, draft.prompt(), window, cx);
         self.sheet_error = None;
@@ -307,7 +368,7 @@ impl NewBotForm {
             AddKind::Github => TriggerDraft::Github {
                 event: self.event,
                 branch: text(&self.sheet.branch),
-                repos: text(&self.sheet.repos),
+                repos: self.repos.clone(),
                 prompt,
             },
             AddKind::Slack => TriggerDraft::Slack {
@@ -320,7 +381,7 @@ impl NewBotForm {
 
     fn add_trigger(&mut self, kind: AddKind, cx: &mut Context<Self>) {
         let draft = self.sheet_draft(kind, cx);
-        match draft.request() {
+        match draft.requests(&[]) {
             Ok(_) => {
                 match self.editing.take() {
                     Some(at) if at < self.triggers.len() => self.triggers[at] = draft,

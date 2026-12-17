@@ -151,30 +151,20 @@ impl Workbench {
             if !should_resume(&events, crate::linked::Halt::of(&record).is_some(), now) {
                 continue;
             }
+            if let Err(error) = self.append(
+                &id,
+                WbEvent::Notice {
+                    text: RESUME_NOTICE.into(),
+                },
+            ) {
+                eprintln!("nexus-workbench: {id}: {error}");
+                continue;
+            }
             let this = self.clone();
             runtime.spawn(async move {
-                // The person's Stop can land after `should_resume` read the halt and before the agent registers: a
-                // root's start does not check a halt, and `interrupt` finds no turn to stop. Look again before the
-                // notice and the send, and after the send. A skipped resume leaves no notice.
-                let halted = |this: &Workbench| this.halt(&id).ok().flatten().is_some();
-                if halted(&this) {
-                    return;
-                }
-                if let Err(error) = this.append(
-                    &id,
-                    WbEvent::Notice {
-                        text: RESUME_NOTICE.into(),
-                    },
-                ) {
-                    eprintln!("nexus-workbench: {id}: {error}");
-                    return;
-                }
                 let sent = this
                     .send_with(&id, CONTINUE, vec![], None, false, SendContext::default())
                     .await;
-                if sent.is_ok() && halted(&this) {
-                    let _ = this.stop_turn(&id, crate::InterruptSource::Halt);
-                }
                 if let Err(error) = sent {
                     eprintln!("nexus-workbench: {id}: the cut turn could not resume: {error}");
                     let _ = this.append(

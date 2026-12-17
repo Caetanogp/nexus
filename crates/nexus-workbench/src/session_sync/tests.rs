@@ -2007,6 +2007,7 @@ async fn remote_creation_rechecks_scope_after_the_creation_gate() {
             worktree: None,
             parent: None,
             orchestration: false,
+            fast: false,
         };
         f.backend.controls.store(true, Ordering::SeqCst);
         f.wb.set_code_control(true).expect("enabled by actual setter");

@@ -26,6 +26,8 @@ impl ProjectPage {
         let gateway = self.gateway_id().is_some();
         let now = std::time::Instant::now();
         self.arrival.see(here.folder.is_some(), now);
+        // The set-up ended with no folder (Cancel, here or in the dialog): the choices come back (board M2).
+        self.choices_back.see(here.setting_up.is_none(), now);
         // A folder linked just now: the parts that need it rise into place (board M1).
         let (rising, seq) = (self.arrival.rising(now), self.arrival.seq);
         let arrive = |element: Div, part: &'static str| -> AnyElement {
@@ -61,6 +63,9 @@ impl ProjectPage {
             let Some(id) = gateway else {
                 return div();
             };
+            if let Some(setting_up) = &here.setting_up {
+                return self.render_setting_up(setting_up, palette, cx);
+            }
             return self.render_folder_choices(here, id, palette, cx);
         };
         let shown = crate::paths::shown(&folder);

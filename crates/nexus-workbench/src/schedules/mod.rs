@@ -580,6 +580,7 @@ impl Workbench {
                 worktree: schedule.worktree.then(NewWorktree::default),
                 parent: None,
                 orchestration: self.config().subsessions,
+                fast: false,
             };
             self.create_thread_once(new, &request_id).await
         }

@@ -295,6 +295,7 @@ account_events! {
     fn set_notification_setting(group: String, channel: String, on: bool);
     fn load_month_report();
     fn set_month_report(on: bool);
+    fn load_colour_theme();
     fn list_tokens();
     fn create_token(label: String);
     fn revoke_tokens(ids: Vec<String>);

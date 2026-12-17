@@ -31,6 +31,18 @@ fn a_schedule_reads_in_plain_words_and_another_trigger_by_its_kind() {
         ..Default::default()
     };
     assert_eq!(title(&github), "A GitHub event");
+    let check = BotTrigger {
+        kind: TriggerKind::Github,
+        filter: Some(serde_json::json!({ "kind": "ci_failed", "branch": "main", "repo": "acme/web" })),
+        ..Default::default()
+    };
+    assert_eq!(title(&check), "A check fails on main");
+    let comment = BotTrigger {
+        kind: TriggerKind::Github,
+        filter: Some(serde_json::json!({ "kind": "comment" })),
+        ..Default::default()
+    };
+    assert_eq!(title(&comment), "A comment");
 }
 
 #[test]
