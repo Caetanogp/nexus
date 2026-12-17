@@ -18,6 +18,8 @@ pub(super) enum Delivery {
     Sending,
     /// The session itself: until it is listed. It can take minutes.
     Starting,
+    /// It started before Nexus closed, and its machine is not reached again yet.
+    Reconnecting,
     /// The session did not start, and why.
     StartFailed(String),
 }
@@ -41,6 +43,19 @@ pub(super) struct RowState {
 
 /// The line under "Starting the session": it is the long step, and the app knows no more about it.
 const SESSION_TAKES: &str = "This can take a few minutes.";
+
+/// A start that goes on after a restart: the line over its composer, in two.
+fn reconnecting(
+    machine: Option<&CloudView>,
+    now: i64,
+    working: impl Fn(String, Option<String>) -> RowState,
+) -> RowState {
+    let (StartLine::Busy(text) | StartLine::Failed(text)) = words::start_line(machine, None, true, now);
+    match text.split_once(" · ") {
+        Some((label, detail)) => working(label.into(), Some(detail.into())),
+        None => working(text, None),
+    }
+}
 
 /// What the row of `machine`'s session shows; no machine yet while Gateway makes it. `own`: the session's own mark.
 /// The first match wins: the person is needed, a failure, what they sent, the machine on its way, its sleep, its lost
@@ -69,9 +84,10 @@ pub(super) fn row_state(machine: Option<&CloudView>, delivery: &Delivery, own: S
             },
             Delivery::Sending => working("Sending".into(), None),
             Delivery::Starting => {
-                let (StartLine::Busy(text) | StartLine::Failed(text)) = words::start_line(None, None, now);
+                let (StartLine::Busy(text) | StartLine::Failed(text)) = words::start_line(None, None, false, now);
                 working(text, None)
             }
+            Delivery::Reconnecting => reconnecting(None, now, working),
         };
     };
     let view = words::cloud_view(&machine.info, &machine.status, now);
@@ -120,9 +136,10 @@ pub(super) fn row_state(machine: Option<&CloudView>, delivery: &Delivery, own: S
             );
         }
         Delivery::Starting => {
-            let (StartLine::Busy(text) | StartLine::Failed(text)) = words::start_line(Some(machine), None, now);
+            let (StartLine::Busy(text) | StartLine::Failed(text)) = words::start_line(Some(machine), None, false, now);
             return working(text, connected.then(|| SESSION_TAKES.into()));
         }
+        Delivery::Reconnecting => return reconnecting(Some(machine), now, working),
         Delivery::None | Delivery::StartFailed(_) => {}
     }
     if let Some(text) = coming {

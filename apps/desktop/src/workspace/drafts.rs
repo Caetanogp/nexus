@@ -19,7 +19,7 @@ pub(super) use slot::DraftSlot;
 mod storage;
 use model::ScopeStore;
 pub(super) use model::{DraftOwner, ParkedDraft};
-use storage::{Change, DiskStore};
+pub(super) use storage::{Change, DiskStore};
 
 #[derive(Default)]
 pub(super) struct ComposerDrafts {

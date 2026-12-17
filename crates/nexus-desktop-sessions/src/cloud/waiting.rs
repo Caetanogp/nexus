@@ -18,6 +18,8 @@ pub struct Message {
     pub id: u64,
     pub text: String,
     pub attachments: Draft,
+    /// It waits for the running turn to end (`wb_send`'s `queued`). Send now clears it ([`Waiting::send_now`]).
+    pub queued: bool,
 }
 
 /// The queue of one start, shared by the session's view and the start itself. Cloned, it is the same queue.
@@ -29,6 +31,19 @@ struct Queue {
     messages: VecDeque<Message>,
     state: State,
     last_id: u64,
+    /// The message that went out and was not answered yet: a quit now can't tell whether the machine has it.
+    out: Option<Message>,
+    /// The message that was out when Nexus closed ([`Waiting::restored`]): the start looks for it on the machine first.
+    unsure: Option<u64>,
+}
+
+/// A queue as a saved start keeps it ([`Waiting::saved`]).
+#[derive(Debug, Clone, Default)]
+pub struct Saved {
+    /// In order, the one that was out first.
+    pub messages: Vec<Message>,
+    /// The first one was out: the machine may have it.
+    pub out: bool,
 }
 
 /// What [`Waiting::push`] did with a message.
@@ -90,13 +105,69 @@ impl Waiting {
             if next.is_none() {
                 queue.state = State::Sent;
             }
+            queue.out = next.clone();
             next
+        })
+    }
+
+    /// The message that went out was answered, or its answer was lost: it does not wait here any more.
+    pub fn answered(&self) {
+        self.with(|queue| queue.out = None);
+    }
+
+    /// Closes the queue when nothing waits: true when a later message is sent as any message is.
+    pub fn close_empty(&self) -> bool {
+        self.with(|queue| {
+            if queue.state == State::Open && queue.messages.is_empty() {
+                queue.state = State::Sent;
+            }
+            queue.state == State::Sent
+        })
+    }
+
+    /// Send now on waiting message `id`: it goes first, and joins the running turn.
+    pub fn send_now(&self, id: u64) {
+        self.with(|queue| {
+            if let Some(at) = queue.messages.iter().position(|message| message.id == id)
+                && let Some(mut message) = queue.messages.remove(at)
+            {
+                message.queued = false;
+                queue.messages.push_front(message);
+            }
+        });
+    }
+
+    /// What waits, for a start kept across a restart.
+    pub fn saved(&self) -> Saved {
+        self.with(|queue| Saved {
+            messages: queue.out.iter().chain(&queue.messages).cloned().collect(),
+            out: queue.out.is_some(),
+        })
+    }
+
+    /// The queue a start had when Nexus closed.
+    pub fn restored(saved: Saved) -> Waiting {
+        let unsure = saved.messages.first().filter(|_| saved.out).map(|message| message.id);
+        Waiting(Arc::new(Mutex::new(Queue {
+            last_id: saved.messages.iter().map(|message| message.id).max().unwrap_or(0),
+            messages: saved.messages.into(),
+            unsure,
+            ..Queue::default()
+        })))
+    }
+
+    /// The message that was out when Nexus closed, while it still waits. Read once.
+    pub(super) fn take_unsure(&self) -> Option<Message> {
+        self.with(|queue| {
+            let id = queue.unsure.take()?;
+            queue.messages.iter().find(|message| message.id == id).cloned()
         })
     }
 
     /// A message whose send failed goes back first, for the next try.
     pub fn put_back(&self, message: Message) {
         self.with(|queue| {
+            queue.out = None;
             if queue.state != State::Ended {
                 queue.state = State::Open;
                 queue.messages.push_front(message);
@@ -131,6 +202,7 @@ impl Waiting {
     pub fn end(&self) {
         self.with(|queue| {
             queue.messages.clear();
+            queue.out = None;
             queue.state = State::Ended;
         });
     }
@@ -142,6 +214,11 @@ impl Waiting {
     /// Whether messages still wait for the session to be made.
     pub fn is_open(&self) -> bool {
         self.with(|queue| queue.state == State::Open)
+    }
+
+    /// The waiting messages, in order.
+    pub fn messages(&self) -> Vec<Message> {
+        self.with(|queue| queue.messages.iter().cloned().collect())
     }
 
     /// The waiting messages' ids and texts, in order.
@@ -174,7 +251,7 @@ mod tests {
         Message {
             id: 0,
             text: text.into(),
-            attachments: Draft::default(),
+            ..Message::default()
         }
     }
 
@@ -251,6 +328,42 @@ mod tests {
             Some("two")
         );
         assert_eq!(drain(&waiting), ["one", "three"]);
+    }
+
+    /// A quit while a message is on its way keeps it, marked: the machine may have it already.
+    #[test]
+    fn a_restored_queue_keeps_its_order_and_the_message_that_was_out() {
+        let waiting = Waiting::default();
+        for text in ["one", "two"] {
+            assert!(matches!(waiting.push(message(text)), Push::Queued));
+        }
+        let out = waiting.next().expect("one");
+        let restored = Waiting::restored(waiting.saved());
+        assert_eq!(restored.take_unsure().map(|message| message.id), Some(out.id));
+        assert!(matches!(restored.push(message("three")), Push::Queued));
+        assert_eq!(drain(&restored), ["one", "two", "three"]);
+
+        waiting.answered();
+        let restored = Waiting::restored(waiting.saved());
+        assert!(restored.take_unsure().is_none());
+        assert_eq!(drain(&restored), ["two"]);
+    }
+
+    #[test]
+    fn send_now_goes_first_and_joins_the_turn() {
+        let waiting = Waiting::default();
+        for text in ["one", "two"] {
+            let message = Message {
+                queued: true,
+                ..message(text)
+            };
+            assert!(matches!(waiting.push(message), Push::Queued));
+        }
+        waiting.send_now(waiting.texts()[1].0);
+        let sent: Vec<_> = std::iter::from_fn(|| waiting.next())
+            .map(|message| (message.text, message.queued))
+            .collect();
+        assert_eq!(sent, [("two".into(), false), ("one".into(), true)]);
     }
 
     /// The chip the person pressed is the one that comes back, even when the front went out to send meanwhile.

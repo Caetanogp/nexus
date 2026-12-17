@@ -1285,6 +1285,18 @@ _version: 2
 "Waiting for the machine":
   es: "Esperando la máquina"
   pt-BR: "Aguardando a máquina"
+"Start again":
+  es: "Iniciar de nuevo"
+  pt-BR: "Iniciar de novo"
+"Try again":
+  es: "Intentar de nuevo"
+  pt-BR: "Tentar de novo"
+"Starting again uses a new machine.":
+  es: "Iniciar de nuevo usa una máquina nueva."
+  pt-BR: "Iniciar de novo usa uma máquina nova."
+"Attached files":
+  es: "Archivos adjuntos"
+  pt-BR: "Arquivos anexados"
 "The machine is starting. The message goes to the session once it is up.":
   es: "La máquina se está iniciando. El mensaje llega a la sesión cuando esté lista."
   pt-BR: "A máquina está iniciando. A mensagem vai para a sessão quando ela estiver pronta."

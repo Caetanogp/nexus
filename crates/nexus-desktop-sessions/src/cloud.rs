@@ -256,9 +256,10 @@ pub fn run_of(repo: &str) -> project_start::ProjectRun {
 /// Only an error that proves the message did not arrive puts it back. A lost answer does not: the host may have the
 /// message, and sending it again would send it twice, so the error says to look in the session.
 async fn send_waiting(machines: &Machines, machine: &str, id: &str, waiting: &Waiting) -> Result<(), String> {
-    send_each(waiting, |message| async move {
-        send(machines, machine, id, &message.text, &message.attachments).await
-    })
+    send_each(
+        waiting,
+        |message| async move { send(machines, machine, id, &message).await },
+    )
     .await
 }
 
@@ -272,6 +273,7 @@ where
     while let Some(message) = waiting.next() {
         if let Err(error) = send(message.clone()).await {
             if error == LOST {
+                waiting.answered();
                 return Err(format!(
                     "{error} Your last message may have reached the session, so it is not sent again: check the session."
                 ));
@@ -279,22 +281,21 @@ where
             waiting.put_back(message);
             return Err(error);
         }
+        waiting.answered();
     }
     Ok(())
 }
 
 /// One message to session `id`, with its files (`wb_send`, or `wb_send_files` when it has some).
-async fn send(
-    machines: &Machines,
-    machine: &str,
-    id: &str,
-    text: &str,
-    attachments: &crate::attachments::Draft,
-) -> Result<(), String> {
-    let files = machines.upload(machine, id, attachments).await?;
-    let images = crate::attachments::session_images(attachments);
+async fn send(machines: &Machines, machine: &str, id: &str, message: &Message) -> Result<(), String> {
+    let files = machines.upload(machine, id, &message.attachments).await?;
+    let images = crate::attachments::session_images(&message.attachments);
     let call = if files.is_empty() { "wb_send" } else { "wb_send_files" };
-    let args = json!({ "threadId": id, "text": text, "images": images, "files": files });
+    let mut args = json!({ "threadId": id, "text": message.text, "images": images, "files": files });
+    // Only when set, as `Runs::send`: an older host ignores it, and the message joins the turn.
+    if message.queued {
+        args["queued"] = Value::Bool(true);
+    }
     answer(machines, machine, call, args).await.map(drop)
 }
 

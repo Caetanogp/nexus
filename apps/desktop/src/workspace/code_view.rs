@@ -101,15 +101,19 @@ pub(in crate::workspace) fn new_code_view(id: String, window: &mut Window, cx: &
     )
 }
 
+/// A new draft view's id: no other one of this launch has it.
+pub(in crate::workspace) fn draft_id() -> String {
+    static DRAFTS: AtomicU64 = AtomicU64::new(0);
+    format!("draft-{}", DRAFTS.fetch_add(1, Ordering::Relaxed))
+}
+
 /// The view of a session not made yet, under a draft id, with its first message showing.
 pub(in crate::workspace) fn pending_code_view(
     new: NewSession,
     window: &mut Window,
     cx: &mut Context<Workspace>,
 ) -> CodeView {
-    static DRAFTS: AtomicU64 = AtomicU64::new(0);
-    let draft = DRAFTS.fetch_add(1, Ordering::Relaxed);
-    let mut view = new_code_view(format!("draft-{draft}"), window, cx);
+    let mut view = new_code_view(draft_id(), window, cx);
     view.pending = Some(Pending {
         images: std::sync::Arc::new(crate::code_media::tool_images(crate::attachments::session_images(
             &new.attachments,
@@ -344,7 +348,7 @@ impl Workspace {
                 return;
             }
             self.cancel_dictation();
-            self.send_while_starting(prompt, cx);
+            self.send_while_starting(prompt, queued, cx);
             if let View::Code(view) = &self.view {
                 let id = view.id.clone();
                 self.replies_sent(&id);
@@ -552,6 +556,7 @@ impl Workspace {
         // A cloud start goes back to New session still meant for its plain project.
         if let Some(started) = self.cloud_ui.starts.take(&draft) {
             self.groups.pending = started.home;
+            super::cloud_saved::SavedStarts::sync(self);
         }
         // A start from a section's "+" goes back to New session still meant for that section.
         self.groups.section_pending = self.groups.section_starts.remove(&draft).map(|start| start.section);

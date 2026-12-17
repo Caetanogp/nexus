@@ -498,6 +498,7 @@ impl Workspace {
                 }
             }
         }
+        super::cloud_saved::SavedStarts::sync(self);
         self.refresh_code(cx);
         // A request for a secret opened or closed (`secret_card.rs`); a consent prompt shows at the next draw.
         self.follow_secret_request(window, cx);

@@ -50,6 +50,7 @@ mod cloud_ending;
 mod cloud_memory;
 mod cloud_questions;
 mod cloud_row_state;
+mod cloud_saved;
 #[cfg(test)]
 #[path = "cloud_stale_tests.rs"]
 mod cloud_stale_tests;
@@ -167,6 +168,7 @@ mod frame_cost_tests;
 mod model_picker_cost_tests;
 mod send_now;
 /// Write every window's composer drafts now (`drafts.rs`): the app is quitting.
+pub(crate) use cloud_saved::SavedStarts;
 pub(crate) use drafts::flush as flush_composer_drafts;
 mod agent_switch;
 mod base_pick;
@@ -1733,6 +1735,7 @@ impl Workspace {
                 if new_owner {
                     self.reload_owner_cloud(window, cx);
                 }
+                cloud_saved::SavedStarts::restore(self, window, cx);
                 // Not at a window's first account: its view reads what it needs as it opens.
                 if self.org_scope.had_account(cx)
                     && before.as_deref() != self.org_scope.account(cx).map(|account| account.org.as_str())
@@ -2344,6 +2347,8 @@ impl Workspace {
         // A machine on its way out was read: its row may go by another id now (`cloud_ending.rs`).
         cloud_ending::Ending::follow(self, cx);
         self.cloud_panel_follow(cx);
+        cloud_saved::SavedStarts::go_on(self);
+        cloud_saved::SavedStarts::sync(self);
         self.cloud_ui.codex_pages.open_once(&self.view, cx);
         self.refresh_code(cx);
         cx.notify();

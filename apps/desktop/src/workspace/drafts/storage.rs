@@ -13,7 +13,7 @@ use std::sync::{
 };
 
 #[derive(Clone)]
-pub(super) struct Change {
+pub(in crate::workspace) struct Change {
     pub key: String,
     pub revision: u64,
     pub draft: ParkedDraft,
@@ -23,7 +23,7 @@ struct Written {
     revisions: BTreeMap<String, u64>,
     blobs: HashSet<String>,
 }
-pub(super) struct DiskStore {
+pub(in crate::workspace) struct DiskStore {
     root: PathBuf,
     enabled: AtomicBool,
     written: Mutex<Written>,

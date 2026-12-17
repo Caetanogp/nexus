@@ -103,6 +103,10 @@ pub(super) struct CloudUi {
     pub ending: Ending,
     /// The new cloud sessions starting now (`cloud_starts.rs`): ending one drops its waiting messages.
     pub starts: CloudStarts,
+    /// Their copies on disk, for the next launch (`cloud_saved.rs`).
+    pub saved: super::cloud_saved::SavedStarts,
+    /// The stopped start, by its draft, whose Start again asks first: it uses a new machine.
+    start_again: Option<String>,
     /// A start that failed while another view was open: its messages wait here for New session, so they are not lost.
     kept: Option<KeptStart>,
     /// The last refusal shown after returning the draft to this computer.
@@ -202,7 +206,7 @@ impl CloudUi {
     }
 
     /// Forget the old owner's setup, repository choices and starts. Invalidate outstanding reads, even on re-entry.
-    fn reset_repos(&mut self) {
+    pub(super) fn reset_repos(&mut self) {
         self.account_revision = CloudRevision::next();
         self.repos_revision = CloudRevision::next();
         self.github_wait = None;
@@ -213,7 +217,9 @@ impl CloudUi {
         self.repos = None;
         self.refusal_note = None;
         self.kept = None;
+        self.start_again = None;
         self.approval = None;
+        self.saved.leave(&self.starts);
         self.starts.clear();
     }
 
@@ -253,6 +259,8 @@ impl CloudUi {
             questions: Questions::default(),
             ending: Ending::default(),
             starts: CloudStarts::default(),
+            saved: Default::default(),
+            start_again: None,
             kept: None,
             refusal_note: None,
             slept: None,
@@ -910,9 +918,9 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let (Some(cloud), events) = (crate::cloud::get(), self.relay.clone()) else {
+        if crate::cloud::get().is_none() {
             return;
-        };
+        }
         self.begin_upload(&mut start.new.attachments, &start.new.text, window, cx);
         if let View::Code(view) = &mut self.view
             && let Some(pending) = &mut view.pending
@@ -937,12 +945,23 @@ impl Workspace {
             since: std::time::Instant::now(),
             failed: None,
         });
+        self.cloud_ui.start_again = None;
+        super::cloud_saved::SavedStarts::sync(self);
+        self.go_cloud_start(draft, start);
+    }
+
+    /// Runs `start`, listed under `draft`, on the runtime: a new one, or one that goes on after a restart.
+    pub(super) fn go_cloud_start(&mut self, draft: String, start: CloudStart) {
+        let (Some(cloud), events) = (crate::cloud::get(), self.relay.clone()) else {
+            return;
+        };
+        let (request, folder) = (start.request_id.clone(), self.cloud_ui.saved.folder(&start.request_id));
         // The notes the session gets, read-only: read again at each start, so Try again sends what is true now.
         let memory = start.repo_url().map(|repo| {
             let read = super::cloud_memory::MemoryRead::start(&self.projects, repo, |id| self.runs(id));
             (read, repo.to_string())
         });
-        crate::code_run::runtime().spawn(async move {
+        let task = crate::code_run::runtime().spawn(async move {
             let mut start = start;
             start.memory = match memory {
                 Some((read, repo)) => super::cloud_memory::cloud_memory(read, repo).await,
@@ -951,6 +970,12 @@ impl Workspace {
             let machines = crate::machines::get();
             let made =
                 crate::cloud::project_start::start(&machines, &cloud, &crate::desktop_settings::load, &start).await;
+            // Every message went: a copy left on disk would send them again.
+            if made.is_ok()
+                && let Some(folder) = folder
+            {
+                folder.remove();
+            }
             let event = match made {
                 _ if start.waiting.ended() => CodeEvent::Changed,
                 Ok(id) => CodeEvent::Created { draft, id },
@@ -958,6 +983,7 @@ impl Workspace {
             };
             let _ = events.unbounded_send(event);
         });
+        self.cloud_ui.saved.runs(&request, task.abort_handle());
     }
 
     /// Gateway refused a cloud start and its session's view is not open: keep what the person typed for New session.
@@ -1206,7 +1232,7 @@ impl Workspace {
 
     /// A message sent in a cloud session that is still starting: it waits behind the first, and goes once the session
     /// is made. Made already (its first events not read yet), it goes now.
-    pub(super) fn send_while_starting(&mut self, prompt: String, cx: &mut App) {
+    pub(super) fn send_while_starting(&mut self, prompt: String, queued: bool, cx: &mut App) {
         let Some(start) = self.starting_cloud() else {
             return;
         };
@@ -1216,13 +1242,14 @@ impl Workspace {
             id: 0,
             text: attachments.take_artifacts(&prompt, self.gateway.url()),
             attachments,
+            queued,
         };
         match waiting.push(message) {
             Push::Late(message) => {
                 if let Some(thread) = thread
                     && let Some(runs) = self.runs(&thread)
                 {
-                    runs.send(thread, message.text, message.attachments, false);
+                    runs.send(thread, message.text, message.attachments, message.queued);
                 }
             }
             // `submit_code` stops a full queue before the composer is cleared; this is its backstop.
@@ -1231,24 +1258,44 @@ impl Workspace {
                 self.composer
                     .edit(cx, |composer, _| composer.note = Some(waiting_full_note().into()));
             }
-            Push::Queued => {}
+            Push::Queued => super::cloud_saved::SavedStarts::sync(self),
         }
     }
 
-    /// Takes waiting message `ix` back: it goes into the composer again, unless something is typed there.
-    pub(super) fn take_back_waiting(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
-        let taken = self.starting_cloud().and_then(|start| start.waiting.take_back(id));
-        if let Some(message) = taken
-            && self.composer.state(cx).empty
-        {
-            self.draft = message.attachments;
-            self.composer
-                .text
-                .update(cx, |state, cx| state.set_value(message.text.clone(), window, cx));
-            self.composer
-                .edit(cx, |composer, _| composer.empty = message.text.trim().is_empty());
+    /// The pencil on waiting message `id`: it leaves the queue for the composer, before what is typed there.
+    pub(super) fn edit_waiting(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(message) = self.starting_cloud().and_then(|start| start.waiting.take_back(id)) {
+            let edit = super::drafts::ParkedDraft {
+                text: message.text,
+                images: message.attachments.images,
+                files: message.attachments.files,
+                problem: None,
+            };
+            let typed = self.capture_draft(cx);
+            let draft = nexus_desktop_composer::parked_draft::carried(edit, typed);
+            self.replace_draft(draft, window, cx);
+            super::cloud_saved::SavedStarts::sync(self);
         }
         self.focus_composer(window, cx);
+        cx.notify();
+    }
+
+    /// ✕ on waiting message `id`: it is not sent.
+    pub(super) fn drop_waiting(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(start) = self.starting_cloud() {
+            start.waiting.take_back(id);
+        }
+        super::cloud_saved::SavedStarts::sync(self);
+        self.focus_composer(window, cx);
+        cx.notify();
+    }
+
+    /// Send now on waiting message `id`: it goes first once the machine is ready, and joins the running turn.
+    pub(super) fn send_waiting_now(&mut self, id: u64, cx: &mut Context<Self>) {
+        if let Some(start) = self.starting_cloud() {
+            start.waiting.send_now(id);
+        }
+        super::cloud_saved::SavedStarts::sync(self);
         cx.notify();
     }
 
@@ -1411,9 +1458,10 @@ impl Workspace {
         let machine = self.coming_machine(view);
         let pending = view.pending.as_ref();
         let line = match pending.and_then(|pending| pending.cloud.as_ref()) {
-            Some(_) => words::start_line(
+            Some(start) => words::start_line(
                 machine.as_ref(),
                 pending.and_then(|pending| pending.failed.as_deref()),
+                start.run.reconnecting(),
                 now_ms(),
             ),
             None => words::machine_line(machine.as_ref()?, now_ms())?,
@@ -1512,9 +1560,16 @@ impl Workspace {
                 } else {
                     error
                 };
-                let retry = text_button("start-retry", "Try again", true, palette)
+                let stopped = is_stopped(pending);
+                if stopped && self.cloud_ui.start_again.as_deref() == Some(view.id.as_str()) {
+                    return Some(start_again_question(palette, cx));
+                }
+                let label = if stopped { tr("Start again") } else { tr("Try again") };
+                let retry = text_button("start-retry", label, true, palette)
                     .debug_selector(|| "start-retry".into())
                     .on_click(cx.listener(move |this, _, window, cx| match &machine_id {
+                        // A new machine costs: ask first.
+                        _ if stopped => this.ask_start_again(cx),
                         Some(machine) => this.retry_machine(machine, window, cx),
                         None => this.retry_pending(window, cx),
                     }));
@@ -1555,6 +1610,14 @@ impl Workspace {
             }
         };
         Some(element)
+    }
+
+    /// Start again on a start that stopped when Nexus closed: the line asks before it uses a new machine.
+    fn ask_start_again(&mut self, cx: &mut Context<Self>) {
+        if let View::Code(view) = &self.view {
+            self.cloud_ui.start_again = Some(view.id.clone());
+        }
+        cx.notify();
     }
 
     /// Try again on a cloud machine whose create or wake failed: it resumes from the step that failed. A new session
@@ -1665,6 +1728,7 @@ impl Workspace {
         let ours = |start: &CloudStart| start.is_session(session);
         if let Some(ended) = self.cloud_ui.starts.take_session(session) {
             ended.start.waiting.end();
+            super::cloud_saved::SavedStarts::sync(self);
         }
         let open = self.starting_cloud().filter(|start| ours(start));
         if let Some(start) = open {
@@ -1721,6 +1785,53 @@ impl Workspace {
                 .into_any_element(),
         )
     }
+}
+
+/// Whether the open start stopped because Nexus closed: its machine is gone, so only a new one can start it.
+fn is_stopped(pending: Option<&super::code_view::Pending>) -> bool {
+    pending
+        .and_then(|pending| pending.failed.as_deref())
+        .is_some_and(|failed| failed == crate::cloud::project_start::STOPPED)
+}
+
+/// The question before Start again, in the line's place, as the one before unpushed commits go
+/// (`render_cloud_question`).
+fn start_again_question(palette: Palette, cx: &mut Context<Workspace>) -> AnyElement {
+    h_flex()
+        .debug_selector(|| "start-again-question".into())
+        .w_full()
+        .flex_wrap()
+        .gap(px(8.))
+        .px(px(4.))
+        .text_sm()
+        .text_color(palette.muted)
+        .child(
+            div()
+                .flex_grow(1.)
+                .flex_basis(px(200.))
+                .min_w(px(0.))
+                .child(tr("Starting again uses a new machine.")),
+        )
+        .child(
+            h_flex()
+                .flex_none()
+                .ml_auto()
+                .gap(px(8.))
+                .child(
+                    text_button("start-again", tr("Start again"), true, palette)
+                        .debug_selector(|| "start-again".into())
+                        .on_click(cx.listener(|this, _, window, cx| this.retry_pending(window, cx))),
+                )
+                .child(
+                    text_button("start-again-cancel", tr("Cancel"), false, palette)
+                        .debug_selector(|| "start-again-cancel".into())
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.cloud_ui.start_again = None;
+                            cx.notify();
+                        })),
+                ),
+        )
+        .into_any_element()
 }
 
 /// A card in the composer's place.

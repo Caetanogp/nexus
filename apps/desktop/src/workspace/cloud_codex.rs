@@ -218,6 +218,7 @@ mod tests {
             id: 1,
             text: "and tests".into(),
             attachments: Default::default(),
+            ..Default::default()
         });
         let fresh = team_api_start(&old);
         assert_eq!(fresh.new.via, Via::Nexus);

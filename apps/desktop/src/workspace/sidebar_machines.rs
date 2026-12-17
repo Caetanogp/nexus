@@ -404,13 +404,14 @@ impl Workspace {
 
     /// What the person sent to `session` and is still on its way.
     fn cloud_delivery(&self, session: &CodeSession, machine: Option<&CloudView>) -> Delivery {
-        if let Some((.., failed)) = self
+        if let Some((_, start, failed)) = self
             .cloud_starts()
             .into_iter()
             .find(|(draft, start, _)| session.id == *draft || start.is_session(&session.id))
         {
             return match failed {
                 Some(error) => Delivery::StartFailed(error.to_string()),
+                None if start.run.reconnecting() => Delivery::Reconnecting,
                 None => Delivery::Starting,
             };
         }
@@ -574,7 +575,7 @@ impl Workspace {
         let placed = unread.iter().map(|session| {
             let sent = matches!(
                 self.cloud_delivery(session, self.cloud_machine(session)),
-                Delivery::Sending | Delivery::Starting
+                Delivery::Sending | Delivery::Starting | Delivery::Reconnecting
             );
             let spot = match rank(session) {
                 _ if sent => Spot::Top,

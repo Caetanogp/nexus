@@ -89,11 +89,6 @@ pub fn queue_actions(height: f32) -> Div {
     h_flex().flex_none().h(px(height)).gap(px(8.))
 }
 
-/// A queued message's chip: its place in the queue and its first words. Its actions follow.
-pub fn queued_chip(id: impl Into<ElementId>, ix: usize, text: &str, palette: Palette) -> Stateful<Div> {
-    queued_chip_led(id, ix, text, None, false, palette)
-}
-
 /// A queued chip's line inside its hairline: its actions go in `queue_actions(QUEUED_CHIP_LINE)`.
 pub const QUEUED_CHIP_LINE: f32 = 30.;
 

@@ -783,7 +783,7 @@ fn typed(text: &str) -> Message {
     Message {
         id: 0,
         text: text.into(),
-        attachments: Default::default(),
+        ..Message::default()
     }
 }
 
@@ -1066,14 +1066,14 @@ fn a_machine_reads_in_the_nexus_desktop_words() {
     // The one line above the composer while a new session's machine comes up: its step, in short.
     let creating = view(info(CloudState::Creating), Some(progress.clone()));
     assert_eq!(
-        words::start_line(Some(&creating), None, now()),
+        words::start_line(Some(&creating), None, false, now()),
         busy("Starting a machine · Connecting")
     );
-    assert_eq!(words::start_line(None, None, now()), busy("Starting a machine"));
+    assert_eq!(words::start_line(None, None, false, now()), busy("Starting a machine"));
     // Queued: the queue's line, with its wait.
     let waiting = view(queued, None);
     assert_eq!(
-        words::start_line(Some(&waiting), None, now()),
+        words::start_line(Some(&waiting), None, false, now()),
         busy("Waiting for a machine (about 3 min)")
     );
     // Running: Gateway starts the session there.
@@ -1084,12 +1084,12 @@ fn a_machine_reads_in_the_nexus_desktop_words() {
     let running = view(info(CloudState::Ready), Some(ready));
     assert_eq!(words::machine_line(&running, now()), None);
     assert_eq!(
-        words::start_line(Some(&running), None, now()),
+        words::start_line(Some(&running), None, false, now()),
         busy("Starting the session")
     );
     // Once the host reports its running step, the line names it, even before this app saw the machine run.
     assert_eq!(
-        words::with_step(words::start_line(None, None, now()), Some("Running the setup")),
+        words::with_step(words::start_line(None, None, false, now()), Some("Running the setup")),
         busy("Starting the session · Running the setup")
     );
     // A failed step says why; so does a start that failed after it.
@@ -1100,16 +1100,27 @@ fn a_machine_reads_in_the_nexus_desktop_words() {
     };
     let broken = view(info(CloudState::Creating), Some(broken));
     assert_eq!(
-        words::start_line(Some(&broken), None, now()),
+        words::start_line(Some(&broken), None, false, now()),
         StartLine::Failed("Could not install nexus-host: the download failed.".into())
     );
     assert_eq!(
         words::start_line(
             Some(&running),
             Some(super::stuck_error(super::Step::Booting).as_str()),
+            false,
             now()
         ),
         StartLine::Failed("The machine did not start within 5 minutes.".into())
+    );
+    // After a restart, until its machine is reached: one that still comes up says its step.
+    assert_eq!(words::start_line(None, None, true, now()), busy(words::RECONNECTING));
+    assert_eq!(
+        words::start_line(Some(&running), None, true, now()),
+        busy(words::RECONNECTING)
+    );
+    assert_eq!(
+        words::start_line(Some(&creating), None, true, now()),
+        words::start_line(Some(&creating), None, false, now())
     );
     // Asleep with nothing waking it: no line at all, the session reads as it was.
     assert_eq!(

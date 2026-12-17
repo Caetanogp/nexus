@@ -17,6 +17,7 @@ use nexus_cloud::desktop::sessions::Target;
 use nexus_workbench::event::{StoredEvent, WbEvent};
 use serde_json::{Value, json};
 
+use super::waiting::Message;
 use super::{CloudStart, Machines};
 use crate::attachments::Draft;
 
@@ -63,6 +64,36 @@ pub(super) async fn start_thread(
         "cloudSession": session,
     });
     call(machines, machine, "wb_thread_create_once", args).await.map(drop)
+}
+
+/// Whether thread `thread` has `message`, which was on its way when Nexus closed. A read that fails counts as not: a
+/// message sent twice is better than a lost one.
+pub(super) async fn arrived(machines: &Machines, machine: &str, thread: &str, message: &Message) -> bool {
+    let events = call(
+        machines,
+        machine,
+        "wb_thread_events",
+        json!({ "threadId": thread, "afterSeq": 0 }),
+    )
+    .await;
+    events
+        .ok()
+        .and_then(|events| serde_json::from_value::<Vec<StoredEvent>>(events).ok())
+        .is_some_and(|events| arrived_in(&events, &message.text))
+}
+
+/// [`arrived`] from the thread's events, after its first message. The host adds the files' paths after the text.
+fn arrived_in(events: &[StoredEvent], text: &str) -> bool {
+    let text = text.trim();
+    !text.is_empty()
+        && events
+            .iter()
+            .filter_map(|stored| match &stored.event {
+                WbEvent::User { text, .. } => Some(text),
+                _ => None,
+            })
+            .skip(1)
+            .any(|sent| sent.trim_start().starts_with(text))
 }
 
 /// The project the session starts in on the machine: the empty workspace for a plain start, else the repository's,

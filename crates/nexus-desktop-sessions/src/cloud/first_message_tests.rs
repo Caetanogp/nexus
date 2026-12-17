@@ -1,7 +1,7 @@
 use nexus_workbench::event::{Image, StoredEvent, WbEvent};
 use serde_json::json;
 
-use super::{Setup, carried_in, setup_project};
+use super::{Setup, arrived_in, carried_in, setup_project};
 
 fn user(text: &str, images: usize) -> StoredEvent {
     StoredEvent {
@@ -48,4 +48,14 @@ fn the_workspace_is_ready_once_the_setup_names_its_project() {
         Setup::Failed(reason) if reason == "no access"
     ));
     assert!(matches!(setup_project(&json!({ "state": "ready" })), Setup::Failed(_)));
+}
+
+/// A message that was on its way when Nexus closed goes again only when the session does not have it.
+#[test]
+fn a_message_that_arrived_before_the_quit_is_found_after_the_first_one() {
+    let events = [user("Go on", 0), user("Check the tests\n\n@files/notes.txt", 0)];
+    assert!(arrived_in(&events, "Check the tests"));
+    assert!(!arrived_in(&events, "And the docs"));
+    assert!(!arrived_in(&events, "Go on"), "the first message is not this one");
+    assert!(!arrived_in(&events, " "), "files alone can't be told apart");
 }

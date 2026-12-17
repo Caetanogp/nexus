@@ -206,15 +206,24 @@ pub fn with_step(line: StartLine, running: Option<&str>) -> StartLine {
 
 /// The line of a new cloud session while it starts: why its start failed (`failed`), else its machine's line; before
 /// Gateway answered with a machine, that one is on its way, and once it runs, Gateway starts the session there.
-pub fn start_line(machine: Option<&CloudView>, failed: Option<&str>, now: i64) -> StartLine {
+///
+/// A start that goes on after a restart (`reconnecting`) says so until its machine is reached: what the machine does,
+/// when it still comes up or wakes, else that the app finds its way back to it.
+pub fn start_line(machine: Option<&CloudView>, failed: Option<&str>, reconnecting: bool, now: i64) -> StartLine {
     if let Some(failed) = failed {
         return StartLine::Failed(failed.to_string());
+    }
+    if reconnecting && machine.is_none_or(|machine| matches!(machine.info.state, CloudState::Ready)) {
+        return StartLine::Busy(RECONNECTING.into());
     }
     match machine {
         None => StartLine::Busy(starting()),
         Some(machine) => machine_line(machine, now).unwrap_or_else(|| StartLine::Busy(starting_session())),
     }
 }
+
+/// The line of a start that goes on after a restart, until its machine is reached.
+pub const RECONNECTING: &str = "Reconnecting to the machine · the message is running there";
 
 /// Under the first message of a session whose machine is not ready yet.
 pub const SENDS_WHEN_READY: &str = "Sends when the machine is ready";
@@ -316,7 +325,11 @@ use nexus_workbench::linked::cloud::words::start_refusal;
 
 /// Keep app messages, but never display raw machine, upload or agent errors. Gateway refusals use `refused`.
 pub fn start_failure(start: &super::CloudStart, error: &str) -> String {
-    use super::{Step, project_start::NOT_STARTED, stuck_error};
+    use super::{
+        Step,
+        project_start::{NOT_STARTED, STOPPED},
+        stuck_error,
+    };
     if start.thread().is_some() {
         return "The session started. Check its messages before you send anything again.".into();
     }
@@ -325,6 +338,7 @@ pub fn start_failure(start: &super::CloudStart, error: &str) -> String {
     }
     match error {
         NOT_STARTED
+        | STOPPED
         | "The machine for this session was deleted."
         | "Nexus started the session but named no machine for it." => error,
         _ if error.starts_with("The session ended before it started") => {

@@ -276,7 +276,11 @@ fn install_quit_handler(machines: Arc<crate::machines::Machines>, cx: &mut App) 
         crate::workspace::files_detach::quit(cx);
         crate::workspace::commands_detach::quit(cx);
         for (_, workspace) in windows(cx) {
-            workspace.update(cx, |workspace, cx| workspace.discard_private_terminals(cx));
+            workspace.update(cx, |workspace, cx| {
+                // The cloud sessions still starting go on at the next launch.
+                crate::workspace::SavedStarts::flush(workspace);
+                workspace.discard_private_terminals(cx)
+            });
         }
         // Typing saved less than a second ago is not lost (`workspace/drafts.rs`).
         let drafts = crate::workspace::flush_composer_drafts(cx);
