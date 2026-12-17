@@ -11,6 +11,7 @@
 //!   step left to take that message in, so it ends first and the message is answered as a turn of its own; with
 //!   `nostep hold`, the turn works on until it is stopped, and the message is answered after the stop, as Claude Code
 //!   answers a message it got during a tool call that the stop cut short.
+//!   With `ticking`, it also runs `echo step` with Bash every 200 ms while it works, as a child at work logs events.
 //! - `crash`: exits with code 3 at once.
 //! - `orphan`: starts a process that outlives it (`sleep 30`, its pid in `orphan.pid` in its folder), then exits with
 //!   code 3; with `holdout`, that process keeps the agent's output open, as a shell it started can; with `detach`
@@ -1250,7 +1251,22 @@ fn main() {
                         .and_then(|ms| ms.parse().ok())
                         .unwrap_or(30_000);
                     let deadline = Instant::now() + Duration::from_millis(slow_ms);
+                    let mut tick_step = 0;
+                    let mut next_step = Instant::now();
                     while Instant::now() < deadline {
+                        if text.contains("ticking") && Instant::now() >= next_step {
+                            tick_step += 1;
+                            let call = format!("toolu_tick_{tick_step}");
+                            out(
+                                json!({"type": "assistant", "parent_tool_use_id": null, "message": {"id": format!("tick-{tick_step}"),
+                                "content": [{"type": "tool_use", "id": call, "name": "Bash", "input": {"command": "echo step"}}]}}),
+                            );
+                            out(
+                                json!({"type": "user", "parent_tool_use_id": null, "message": {"role": "user",
+                                "content": [{"type": "tool_result", "tool_use_id": call, "content": "step"}]}}),
+                            );
+                            next_step = Instant::now() + Duration::from_millis(200);
+                        }
                         match rx.recv_timeout(Duration::from_millis(50)) {
                             Ok(answer)
                                 if answer.pointer("/request/subtype").and_then(Value::as_str) == Some("interrupt")

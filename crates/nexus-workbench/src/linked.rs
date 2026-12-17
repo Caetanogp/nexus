@@ -15,6 +15,7 @@ pub mod handoff;
 pub mod inbox;
 mod list_projects;
 pub mod local_child;
+mod loop_guard;
 pub mod merge;
 pub mod merged;
 pub mod messages;
@@ -144,7 +145,8 @@ pub struct Limits {
 }
 
 /// How many waits in a row may bring a parent no new result before its tree pauses ([`Limits::loop_guard`]). A wait
-/// that brings a result, or a message from the person, starts the count again.
+/// that brings a result, a wait in which a child it covers logs an event, or a message from the person starts the
+/// count again.
 pub const LOOP_GUARD_IDLE_WAITS: u32 = 30;
 
 impl Limits {
@@ -406,8 +408,11 @@ pub(crate) struct Tree {
     starts: u32,
     /// Result messages and `message_session` turns.
     auto_turns: u32,
-    /// Waits that brought no new result, by the parent that waited.
+    /// Waits in a row that brought no new result and no event from a child they covered, by the parent that
+    /// waited ([`loop_guard`]).
     idle_waits: HashMap<String, u32>,
+    /// The children's last event seqs that each parent's last wait saw ([`loop_guard`]).
+    marks: HashMap<String, loop_guard::Marks>,
     /// What the tree spent at list price ([`spend`]).
     spend: f64,
     /// The spend reached the cap: the tree is paused, and its automatic turns are interrupted.

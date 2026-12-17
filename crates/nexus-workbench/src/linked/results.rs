@@ -2209,6 +2209,7 @@ impl Workbench {
         };
         let run = Arc::downgrade(&run);
         let root = self.root_of(&parent)?;
+        let baseline = self.wait_baseline(&root, parent_id, &covered);
         let (id, notify) = {
             let mut links = self.links();
             links.next += 1;
@@ -2264,16 +2265,19 @@ impl Workbench {
         };
         guard.armed = false;
         let mut paused = false;
-        if !answer.superseded && answer.results.is_empty() {
+        if !answer.superseded {
+            let marks = self.wait_marks(&baseline);
             let mut trees = self.trees();
-            let before = self.paused_in(&trees, &root);
-            *trees
-                .entry(root.clone())
-                .or_default()
-                .idle_waits
-                .entry(parent_id.into())
-                .or_default() += 1;
-            paused = !before && self.paused_in(&trees, &root);
+            // A pause holds until the person writes: a later event does not lift it.
+            if !self.paused_in(&trees, &root) {
+                trees.entry(root.clone()).or_default().count_wait(
+                    parent_id,
+                    &baseline,
+                    marks,
+                    !answer.results.is_empty(),
+                );
+                paused = self.paused_in(&trees, &root);
+            }
             if paused {
                 self.clear_tree_result_resumes(&root);
             }
