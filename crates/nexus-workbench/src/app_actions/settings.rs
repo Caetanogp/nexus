@@ -113,6 +113,13 @@ pub const KEYS: &[Key] = &[
         custom: &[],
     },
     Key {
+        id: "show-team",
+        summary: "Show the Team section, who on the team is online, above the person's name in the sidebar.",
+        scope: Scope::Device,
+        kind: Kind::Bool,
+        custom: &[],
+    },
+    Key {
         id: "notifications",
         summary: "Notify on this computer when a session needs the person.",
         scope: Scope::Device,

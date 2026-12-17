@@ -335,6 +335,8 @@ impl Workspace {
         palette: Palette,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
+        // A personal account has no team, so it has no Team section to show.
+        let personal = self.org_scope.account(cx).is_some_and(|account| account.personal);
         v_flex()
             .child(ui::lead(tr("How Nexus looks, and what it sends when something breaks."), palette).mb(px(0.)))
             .child(ui::section_head(tr("Theme"), palette))
@@ -398,6 +400,14 @@ impl Workspace {
                     .fields
                     .field("pin-prompt", self.render_pin_prompt(palette, cx), None, cx),
             )
+            .when(!personal, |page| {
+                page.child(
+                    self.settings
+                        .shell
+                        .fields
+                        .field("show-team", self.render_show_team(palette, cx), None, cx),
+                )
+            })
             .child(
                 self.settings
                     .shell
@@ -726,6 +736,42 @@ impl Workspace {
             );
         v_flex().child(row).children(
             self.row_failure("pin-prompt")
+                .map(|why| error_line(why, palette).mt(px(6.))),
+        )
+    }
+
+    /// Show team in sidebar: the Team section above the person row (`team_presence.rs`). Off until turned on. Kept on
+    /// this computer.
+    fn render_show_team(&self, palette: Palette, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let on = crate::paths::sidebar_team();
+        let row = h_flex()
+            .pt(px(14.))
+            .gap(px(16.))
+            .child(
+                v_flex()
+                    .flex_1()
+                    .min_w(px(0.))
+                    .gap(px(2.))
+                    .child(div().text_size(px(13.)).child(tr("Show team in sidebar")))
+                    .child(note(
+                        tr("Show who on your team is online above your name in the sidebar."),
+                        palette,
+                    )),
+            )
+            .children(self.row_status_tag("show-team", palette))
+            .child(
+                ui::switch("settings-show-team", on, false, palette).on_click(cx.listener(move |this, _, _, cx| {
+                    let status = match crate::paths::save_sidebar_team(!on) {
+                        Ok(()) => RowStatus::Saved(std::time::Instant::now()),
+                        Err(error) => RowStatus::Failed(format!("{} {error}", tr("Not changed.")).into()),
+                    };
+                    this.set_row_status("show-team", status, cx);
+                    // The sidebar draws in a view of its own, in every window.
+                    cx.refresh_windows();
+                })),
+            );
+        v_flex().child(row).children(
+            self.row_failure("show-team")
                 .map(|why| error_line(why, palette).mt(px(6.))),
         )
     }

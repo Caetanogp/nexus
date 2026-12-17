@@ -36,7 +36,7 @@ pub(super) use nexus_desktop_sidebar::picked::{BulkMenu, Check, check_of, hidden
 /// The bar's height, and how far its buttons sit from its edge on every side (the 1px ring included).
 const BAR_HEIGHT: f32 = 40.;
 const BAR_INSET: f32 = 4.;
-/// Where the count starts: the budget card's inset, the card the bar takes the place of.
+/// Where the count starts, in from the bar's edge.
 const BAR_TEXT_INSET: f32 = 12.;
 
 /// A bar button's corner: the bar's less the inset, so the two curves are concentric (`ui/tokens.rs`).

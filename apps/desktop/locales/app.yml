@@ -1273,6 +1273,12 @@ _version: 2
 "One line to type in, with the project, model and usage under it. Off: the classic box with its toolbar.":
   es: "Una línea para escribir, con el proyecto, el modelo y el uso debajo. Desactivado: el cuadro clásico con su barra de herramientas."
   pt-BR: "Uma linha para digitar, com o projeto, o modelo e o uso abaixo. Desativado: a caixa clássica com sua barra de ferramentas."
+"Show team in sidebar":
+  es: "Mostrar el equipo en la barra lateral"
+  pt-BR: "Mostrar a equipe na barra lateral"
+"Show who on your team is online above your name in the sidebar.":
+  es: "Muestra quién de tu equipo está en línea encima de tu nombre en la barra lateral."
+  pt-BR: "Mostra quem da sua equipe está online acima do seu nome na barra lateral."
 "Pin the prompt while scrolling":
   es: "Fijar el mensaje al desplazarse"
   pt-BR: "Fixar a mensagem ao rolar"

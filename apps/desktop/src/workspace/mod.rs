@@ -227,6 +227,7 @@ mod models_view;
 mod move_worktree;
 mod navigation;
 mod new_code;
+mod nexus_budget;
 pub(crate) mod nexus_sign_in;
 mod no_key;
 #[cfg(test)]
@@ -383,7 +384,6 @@ mod sidebar;
 mod sidebar_awake;
 mod sidebar_bot_menu;
 mod sidebar_bots;
-mod sidebar_budget;
 mod sidebar_edge_cue;
 mod sidebar_filter;
 mod sidebar_folds;
@@ -392,7 +392,6 @@ mod sidebar_history;
 mod sidebar_hold;
 mod sidebar_host;
 mod sidebar_machines;
-mod sidebar_plans;
 // The sidebar's session marks (`crates/nexus-desktop-composer/src/status_marks.rs`), at their old path.
 use nexus_desktop_composer::status_marks as sidebar_marks;
 mod sidebar_resize;

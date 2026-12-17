@@ -190,7 +190,7 @@ pub enum Event {
     Models(Vec<ModelChoice>),
     /// `GET /v1/spend`, for the composer's pay notice (`pay_notice.rs`); `None` when it could not be read.
     Spend(Option<Value>),
-    /// `GET /v1/people/me/budget`: the person's own month, for the sidebar's budget card; `None` when it could not be read.
+    /// `GET /v1/people/me/budget`: the person's own month, for the composer's usage popover; `None` when it could not be read.
     OwnBudget(Option<Value>),
     /// The free start's price cap per million output tokens (`GET /v1/billing`'s `pricing.freeStartMaxOutputUsd`):
     /// the model menu marks the models it pays for. `None` for a member, or when it could not be read.

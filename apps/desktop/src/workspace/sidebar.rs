@@ -456,10 +456,6 @@ impl Workspace {
                         );
                         if self.account_gateway().is_some() {
                             groups.extend(self.render_following(palette, cx).map(IntoElement::into_any_element));
-                            groups.extend(
-                                self.render_team_presence(palette, cx)
-                                    .map(IntoElement::into_any_element),
-                            );
                         }
                         groups
                     })),
@@ -471,12 +467,11 @@ impl Workspace {
                     .then(|| self.render_cloud_strip(palette, cx))
                     .flatten(),
             )
-            // In select mode the bar takes the footer's place: the status cards step out, as the places step back, so
-            // no card of another radius and fill stacks under the bar (`sidebar_select.rs`). Errors (the cloud strip)
-            // stay.
+            // In select mode the bar takes the footer's place: the Team section and the status cards step out, as the
+            // places step back, so nothing stacks under the bar (`sidebar_select.rs`). Errors (the cloud strip) stay.
             .children(
                 (!selecting && self.account_gateway().is_some())
-                    .then(|| self.render_sidebar_budget(sb, palette, cx))
+                    .then(|| self.render_sidebar_team(palette, cx))
                     .flatten(),
             )
             .children(

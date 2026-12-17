@@ -1,7 +1,8 @@
 //! The usage popover over the composer's usage gauge (`render_usage_donut` in `new_code.rs`). A click on the gauge
 //! opens it in place, instead of opening Settings. It shows each limit of the session's plan (the 5-hour, the weekly
-//! and each model's week): how much is used, a bar and when it resets. A Nexus-paid session shows the person's own
-//! budget, as the sidebar's card does (`sidebar_budget.rs`). Then the session's cost and context, when one is open.
+//! and each model's week): how much is used, a bar and when it resets. Under the plan, a person signed in to Nexus
+//! sees their own Nexus budget (`nexus_budget.rs`). A Nexus-paid session shows only that budget ([`parts`]). Then the
+//! session's cost and context, when one is open.
 //!
 //! It opens and closes with the design system's menu motion (`motion::presence` and `Phase::menu`): it fades in as it
 //! rises from the gauge over `MENU_IN`, and fades back toward it over `MENU_OUT`.
@@ -18,7 +19,7 @@ use nexus_workbench::plans::{Limit, PlanUsage};
 use super::code_dock::menu_box;
 use super::code_title::code_meter::share;
 use super::{View, Workspace};
-use super::{cloud_accounts, session_accounts, sidebar_budget};
+use super::{cloud_accounts, nexus_budget, session_accounts};
 use crate::palette::Palette;
 use crate::ui::format::{compact_caps, usd_rounded_cents};
 
@@ -57,6 +58,33 @@ pub(super) fn composer_plan_source(
 ) -> Option<(Source, Option<PlanRead<'static>>)> {
     let source = allowance::source(agent, via, connection)?;
     Some((source, PlanRead::not_reported(source)))
+}
+
+/// The parts the popover shows, from the top.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Parts {
+    /// The provider plan's limits only: nobody is signed in to Nexus.
+    Plan,
+    /// The provider plan's limits, then the person's Nexus budget.
+    PlanThenNexus,
+    /// The person's Nexus budget only: Nexus pays for the session.
+    Nexus,
+}
+
+/// What the popover shows for a session `source` pays for. A Nexus-paid session shows its budget once, not twice.
+pub(super) fn parts(source: Source, signed_in: bool) -> Parts {
+    match source {
+        Source::Nexus => Parts::Nexus,
+        Source::Plan(_) if signed_in => Parts::PlanThenNexus,
+        Source::Plan(_) => Parts::Plan,
+    }
+}
+
+impl Parts {
+    /// "Provider plan allowances are separate." shows only when the plan is not in view to say so itself.
+    fn separate_note(self) -> bool {
+        self == Parts::Nexus
+    }
 }
 
 /// Says Nexus cannot read the agent's plan usage, and where to check it.
@@ -220,14 +248,26 @@ impl Workspace {
                     cx.notify();
                 }
             }));
-        card = match source {
-            Source::Nexus => card.child(self.nexus_budget(palette, cx)),
-            Source::Plan(_) => match &accounts {
+        let parts = parts(source, self.account_gateway().is_some());
+        card = match parts {
+            Parts::Nexus => card.child(self.nexus_budget(parts, palette, cx)),
+            Parts::Plan | Parts::PlanThenNexus => match &accounts {
                 Some(accounts) => card.child(session_accounts::render(accounts, now, palette, cx)),
                 None => card.child(plan_body(source, read, now, palette)),
             },
         };
         card = card.children(cloud.as_ref().map(|rows| cloud_accounts::render(rows, palette, cx)));
+        // Under the plan, the budget waits for its figures: the plan's part shows on its own until they come.
+        let budget_read = self.org_scope.entity.read(cx).spend().is_some();
+        if parts == Parts::PlanThenNexus && budget_read {
+            card = card.child(
+                div()
+                    .pt(px(12.))
+                    .border_t_1()
+                    .border_color(palette.border)
+                    .child(self.nexus_budget(parts, palette, cx)),
+            );
+        }
         card = card.children(self.session_facts(source, palette));
         let page = if source == Source::Nexus {
             (crate::pages::PageId::Usage, "Usage in Settings")
@@ -292,13 +332,13 @@ impl Workspace {
         )
     }
 
-    /// A Nexus-paid session: the person's own budget, never the organization's.
-    fn nexus_budget(&self, palette: Palette, cx: &App) -> AnyElement {
+    /// The person's own Nexus budget, never the organization's.
+    fn nexus_budget(&self, parts: Parts, palette: Palette, cx: &App) -> AnyElement {
         let head = header("Nexus Gateway", None, None, palette);
         let scope = self.org_scope.entity.read(cx);
         let card = scope
             .spend()
-            .and_then(|spend| sidebar_budget::card(spend, scope.own_budget()));
+            .and_then(|spend| nexus_budget::card(spend, scope.own_budget()));
         let Some(card) = card else {
             return v_flex()
                 .gap(px(8.))
@@ -306,7 +346,7 @@ impl Workspace {
                 .child(quiet("Reading your budget…", palette))
                 .into_any_element();
         };
-        let words = sidebar_budget::words(&card, chrono::Utc::now());
+        let words = nexus_budget::words(&card, chrono::Utc::now());
         v_flex()
             .gap(px(8.))
             .child(head)
@@ -325,7 +365,9 @@ impl Workspace {
             )
             .children(words.used_share.map(|used| bar(used, false, palette)))
             .child(quiet(words.caption, palette))
-            .child(quiet("Provider plan allowances are separate.", palette))
+            .when(parts.separate_note(), |body| {
+                body.child(quiet("Provider plan allowances are separate.", palette))
+            })
             .into_any_element()
     }
 
@@ -526,6 +568,29 @@ fn bar(used: f32, low: bool, palette: Palette) -> Div {
             .bg(if low { palette.warning } else { palette.muted })
             .w(relative(used.clamp(0.02, 1.))),
     )
+}
+
+#[cfg(test)]
+mod parts_tests {
+    use core::prelude::v1::test;
+    use nexus_workbench::allowance::Source;
+    use nexus_workbench::event::SessionAgent;
+
+    use super::{Parts, parts};
+
+    #[test]
+    fn a_plan_session_adds_the_nexus_budget_only_for_a_signed_in_person() {
+        let plan = Source::Plan(SessionAgent::Claude);
+        assert_eq!(parts(plan, true), Parts::PlanThenNexus);
+        assert_eq!(parts(plan, false), Parts::Plan);
+    }
+
+    #[test]
+    fn a_nexus_paid_session_shows_its_budget_once_with_the_separate_plans_note() {
+        assert_eq!(parts(Source::Nexus, true), Parts::Nexus);
+        assert!(Parts::Nexus.separate_note());
+        assert!(!Parts::PlanThenNexus.separate_note());
+    }
 }
 
 #[cfg(all(test, feature = "grok"))]

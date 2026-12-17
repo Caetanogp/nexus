@@ -161,6 +161,17 @@ const SETTINGS: &[Setting] = &[
         locked: never,
     },
     Setting {
+        id: "show-team",
+        get: |_, _| json!(crate::paths::sidebar_team()),
+        set: |_, value, _, cx| {
+            crate::paths::save_sidebar_team(flag(value)?)?;
+            // The sidebar draws in a view of its own, in every window.
+            cx.refresh_windows();
+            Ok(())
+        },
+        locked: never,
+    },
+    Setting {
         id: "notifications",
         get: |_, _| json!(nexus_desktop_core::notify_rules::sessions_on(&shared())),
         set: |workspace, value, _, cx| {

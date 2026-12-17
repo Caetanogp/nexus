@@ -749,6 +749,13 @@ impl Dest {
                     ),
                 ];
                 if !visibility.personal {
+                    fields.push(field(
+                        "Show team in sidebar",
+                        "Show who on your team is online above your name in the sidebar.",
+                        "show-team",
+                        &["team", "presence", "teammates", "online", "sidebar", "members"],
+                        S::Appearance,
+                    ));
                     fields.push(account_field(
                         "Show when I'm online",
                         "Let teammates see when you have Nexus open, and what you are doing.",
@@ -1707,6 +1714,7 @@ mod tests {
         "watch-notice-limit",
         "minimal-composer",
         "pin-prompt",
+        "show-team",
         "import-setup",
         "browse",
     ];
