@@ -1947,6 +1947,11 @@ impl Api {
         self.setup.view(|id| self.wb.project(id).ok())
     }
 
+    /// Whether the machine's own setup clones the repository or runs its setup script now.
+    pub fn cloud_setup_running(&self) -> bool {
+        self.setup.running()
+    }
+
     /// Setup failure for Gateway. The caller must redact the reason and any output before sending it.
     pub fn cloud_setup_failure_report(&self) -> Option<cloud_setup::FailureReport> {
         self.setup.failure_report()

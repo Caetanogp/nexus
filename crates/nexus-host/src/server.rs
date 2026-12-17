@@ -93,12 +93,14 @@ fn working(status: ThreadStatus) -> bool {
 }
 
 /// Whether work outside a turn holds the machine awake: a sub-agent or a command left running, a wake-up the agent set,
-/// or a session waiting on its subsessions. A turn's own hold is left out: [`working`] counts turns, and a turn that
-/// waits for the person's answer is idle.
-fn background_work(holds: &[nexus_workbench::awake::Hold]) -> bool {
-    holds
-        .iter()
-        .any(|hold| hold.activity != nexus_workbench::awake::Activity::Turn)
+/// a session waiting on its subsessions, or the machine's own setup (`setup_running`: the clone and the setup script,
+/// which run with no session open). A turn's own hold is left out: [`working`] counts turns, and a turn that waits for
+/// the person's answer is idle.
+fn background_work(holds: &[nexus_workbench::awake::Hold], setup_running: bool) -> bool {
+    setup_running
+        || holds
+            .iter()
+            .any(|hold| hold.activity != nexus_workbench::awake::Activity::Turn)
 }
 
 fn now_ms() -> i64 {
@@ -197,7 +199,8 @@ impl Activity {
 /// What a cloud machine's heartbeat says about its sessions ([`crate::cloud`]).
 #[derive(Debug, Clone, PartialEq)]
 pub struct Heartbeat {
-    /// An agent is working now, or its background work runs (a turn waiting for a permission answer is idle).
+    /// An agent is working now, its background work runs, or the machine sets itself up (a turn waiting for a
+    /// permission answer is idle).
     pub busy: bool,
     /// Unix ms: when the last agent stopped working. None while one works.
     pub agent_idle_since: Option<i64>,
@@ -769,7 +772,7 @@ impl Server {
         let threads = self.api.workbench().threads()?;
         let next_run_at = self.api.workbench().next_schedule_at();
         let working_now = threads.iter().filter(|t| working(t.status)).count();
-        let background = background_work(&self.api.workbench().holds());
+        let background = background_work(&self.api.workbench().holds(), self.api.cloud_setup_running());
         let mut activity = self
             .hub
             .activity
@@ -1717,10 +1720,24 @@ mod tests {
             activity,
             ..serde_json::from_value(serde_json::json!({"thread": "a", "activity": "turn"})).expect("a hold")
         };
-        assert!(!background_work(&[]));
-        assert!(!background_work(&[hold(Held::Turn)]));
-        assert!(background_work(&[hold(Held::Turn), hold(Held::Subagent)]));
-        assert!(background_work(&[hold(Held::Command)]));
+        assert!(!background_work(&[], false));
+        assert!(!background_work(&[hold(Held::Turn)], false));
+        assert!(background_work(&[hold(Held::Turn), hold(Held::Subagent)], false));
+        assert!(background_work(&[hold(Held::Command)], false));
+    }
+
+    /// A new machine clones and runs its setup script with no session open: that keeps it up, and its idle time starts
+    /// when the setup ends, so a long clone never meets Gateway's idle limit.
+    #[test]
+    fn the_machines_own_setup_keeps_it_busy_until_it_ends() {
+        assert!(background_work(&[], true));
+        let mut activity = Activity::new(100);
+        assert_eq!(activity.agent_idle_since(0, background_work(&[], true), 200), None);
+        assert_eq!(activity.agent_idle_since(0, background_work(&[], true), 900_000), None);
+        assert_eq!(
+            activity.agent_idle_since(0, background_work(&[], false), 1_000_000),
+            Some(1_000_000)
+        );
     }
 
     /// Only the person's calls move `interactedAt`; the app's own background reads do not.
