@@ -63,6 +63,7 @@ pub mod bot_work;
 pub mod bots;
 pub mod chat;
 pub mod client_notices;
+pub mod codes;
 pub mod commit_trailer;
 pub mod computers;
 pub mod config;

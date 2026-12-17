@@ -1083,6 +1083,8 @@ pub(super) enum Busy {
     Trial(String),
     /// The backup card becomes the primary, or goes.
     Backup,
+    /// A promo or partner code is on its way to Gateway.
+    Redeem,
 }
 
 #[derive(Debug, Clone)]
