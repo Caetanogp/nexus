@@ -188,6 +188,8 @@ pub struct Bots {
     stopping: HashMap<String, WriteState>,
     triggers: HashMap<String, Load<Vec<BotTrigger>>>,
     trigger_writes: HashMap<String, WriteState>,
+    /// The bots whose GitHub triggers in the old shape were rewritten already ([`crate::bot_github::upgrade`]).
+    upgraded: std::collections::HashSet<String>,
     calls: HashMap<Call, Task<()>>,
 }
 
