@@ -122,6 +122,19 @@ type Started = Rc<RefCell<Vec<(Option<String>, UnboundedSender<Event>)>>>;
 
 /// New session on Cloud with no project, [`TEXT`] typed, plan account `a_7` active and no approval for it.
 fn new_session(cx: &mut TestAppContext) -> (Entity<Workspace>, Started, &mut VisualTestContext) {
+    let (workspace, started, cx) = empty_session(cx);
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace
+            .composer
+            .text
+            .update(cx, |text, cx| text.set_value(TEXT, window, cx));
+        assert!(!workspace.start_cloud(TEXT.into(), window, cx), "held, not sent");
+    });
+    (workspace, started, cx)
+}
+
+/// [`new_session`] with nothing typed and nothing sent.
+fn empty_session(cx: &mut TestAppContext) -> (Entity<Workspace>, Started, &mut VisualTestContext) {
     cx.update(gpui_kit::init);
     let _agents = crate::code_run::fixture_agents(Vec::new());
     set_cloud_for_test(true);
@@ -150,7 +163,7 @@ fn new_session(cx: &mut TestAppContext) -> (Entity<Workspace>, Started, &mut Vis
         workspace
     });
     cx.run_until_parked();
-    workspace.update_in(cx, |workspace, window, cx| {
+    workspace.update(cx, |workspace, cx| {
         workspace.set_view(View::NewCode, cx);
         workspace.code_form.agent = SessionAgent::Claude;
         workspace.code_form.access = Some(crate::code_run::AgentAccess {
@@ -164,11 +177,6 @@ fn new_session(cx: &mut TestAppContext) -> (Entity<Workspace>, Started, &mut Vis
         workspace
             .plan_probe
             .set_reading(Some(Ok(vec![plan(None, false), plan(Some("a_7"), true)])));
-        workspace
-            .composer
-            .text
-            .update(cx, |text, cx| text.set_value(TEXT, window, cx));
-        assert!(!workspace.start_cloud(TEXT.into(), window, cx), "held, not sent");
     });
     (workspace, started, cx)
 }
@@ -209,6 +217,47 @@ fn sending_asks_for_the_active_accounts_approval_then_starts_on_it(cx: &mut Test
         assert_eq!(start.new.text, TEXT);
     });
     assert_eq!(started.borrow().len(), 1, "asked once");
+}
+
+/// One click on an account not allowed on Cloud yet asks for its approval at once. With nothing typed, the approval
+/// sends nothing, and the next start runs on that account.
+#[gpui_kit::test]
+fn picking_an_account_not_on_cloud_allows_it_and_sends_nothing(cx: &mut TestAppContext) {
+    use super::super::cloud_account_chip::{choices, pick, picked};
+    let (workspace, started, cx) = empty_session(cx);
+    workspace.update_in(cx, |workspace, window, cx| {
+        let plans = workspace.plan_probe.plans().expect("read").to_vec();
+        let all = choices(&plans, &setup(true, &[]));
+        let not_yet = all.iter().find(|choice| choice.id == "a_7").expect("offered");
+        assert!(!not_yet.ready);
+        pick(workspace, not_yet, window, cx);
+    });
+    cx.run_until_parked();
+    assert!(drawn(cx, "cloud-approve-card"));
+    let events = {
+        let started = started.borrow();
+        assert_eq!(started.len(), 1);
+        assert_eq!(started[0].0.as_deref(), Some("a_7"));
+        started[0].1.clone()
+    };
+
+    events.unbounded_send(Event::Approved("a token".into())).unwrap();
+    cx.run_until_parked();
+
+    workspace.read_with(cx, |workspace, _| {
+        assert!(workspace.cloud_ui.approval.is_none());
+        assert!(matches!(workspace.view, View::NewCode), "nothing was sent");
+        assert_eq!(
+            resolve(
+                workspace.cloud_ui.account.as_ref().unwrap().as_ref().unwrap(),
+                workspace.plan_probe.local_reading(),
+                false,
+                picked(workspace).as_deref(),
+            ),
+            ready(Some("c_1")),
+            "the next start runs on the account just allowed"
+        );
+    });
 }
 
 #[gpui_kit::test]

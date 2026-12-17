@@ -64,7 +64,7 @@ pub(in crate::workspace) fn three() -> Vec<PlanUsage> {
 }
 
 #[test]
-fn the_active_account_comes_first_then_only_those_that_work_on_cloud() {
+fn the_active_account_comes_first_then_every_other_with_or_without_an_approval() {
     let ids = |own: bool, extras: &[&str]| -> Vec<(String, bool)> {
         choices(&three(), &approved(own, extras))
             .into_iter()
@@ -72,10 +72,12 @@ fn the_active_account_comes_first_then_only_those_that_work_on_cloud() {
             .collect()
     };
     let row = |id: &str, ready: bool| (id.to_string(), ready);
-    assert_eq!(ids(true, &["a_1"]), [row("a_1", true), row("", true)]);
-    // The Active account stays first without an approval: the start asks for it.
-    assert_eq!(ids(false, &["a_2"]), [row("a_1", false), row("a_2", true)]);
-    assert_eq!(ids(false, &[]), [row("a_1", false)]);
+    assert_eq!(
+        ids(true, &["a_1"]),
+        [row("a_1", true), row("", true), row("a_2", false)]
+    );
+    // An account not allowed on Cloud yet is still offered: a pick asks for its approval.
+    assert_eq!(ids(false, &[]), [row("a_1", false), row("", false), row("a_2", false)]);
 }
 
 #[test]
@@ -85,8 +87,9 @@ fn a_pick_no_longer_offered_falls_back_to_the_active_account() {
         chosen(&all, Some("")).map(|choice| choice.name.as_str()),
         Some("own@acme.dev")
     );
+    // An account that left this computer since the pick.
     assert_eq!(
-        chosen(&all, Some("a_2")).map(|choice| choice.name.as_str()),
+        chosen(&all, Some("a_9")).map(|choice| choice.name.as_str()),
         Some("work@acme.dev")
     );
     assert_eq!(
@@ -155,12 +158,11 @@ fn the_chip_shows_only_for_a_cloud_start_on_the_plan_with_two_accounts(cx: &mut 
     };
     assert!(without(|workspace| workspace.cloud_ui.on = false));
     assert!(without(|workspace| workspace.code_form.via = Some(Via::Nexus)));
-    assert!(without(
-        |workspace| workspace.cloud_ui.account = Some(Ok(approved(false, &["a_1"])))
-    ));
-    assert!(without(
-        |workspace| workspace.cloud_ui.account = Some(Ok(approved(false, &[])))
-    ));
+    // One Claude account here: nothing to pick, approved or not.
+    assert!(without(|workspace| {
+        let one = three().into_iter().filter(|plan| plan.active).collect();
+        workspace.plan_probe.set_reading(Some(Ok(one)));
+    }));
 }
 
 #[gpui_kit::test]

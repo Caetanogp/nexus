@@ -1,7 +1,7 @@
 //! The Claude account a new cloud session starts on: the one new sessions here start on (Agents and plans' Active
-//! account), so nothing about Cloud is picked apart. An account with no cloud approval yet gets it at Send: the
-//! browser opens, a card stands in the composer's place, and the message goes out once the person approves (design:
-//! page `pag_XCayg1FnmUri`, boards S1 to S3).
+//! account), so nothing about Cloud is picked apart. An account with no cloud approval yet gets it at Send, or as soon
+//! as the account chip picks it: the browser opens, a card stands in the composer's place, and the message goes out
+//! once the person approves (design: page `pag_XCayg1FnmUri`, boards S1 to S3).
 
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::*;
@@ -96,7 +96,8 @@ pub(super) struct Held {
     _drawn: Subscription,
 }
 
-/// Asks for the approval of the account the start runs on. The composer keeps its text, and sends it once approved.
+/// Asks for the approval of the account the start runs on. The composer keeps its text, and sends it once approved; with
+/// no text (a pick in the account chip), nothing is sent.
 pub(super) fn hold(
     workspace: &mut Workspace,
     account: Option<String>,
@@ -108,8 +109,9 @@ pub(super) fn hold(
     let approved = cx.subscribe_in(&approval, window, |this, _, approved: &Approved, window, cx| {
         this.cloud_ui.approval = None;
         this.cloud_account_read(Ok(approved.0.clone()), window, cx);
-        // Only from the New session it was held in, still on Cloud.
-        if matches!(this.view, View::NewCode) && this.cloud_ui.on {
+        // Only from the New session it was held in, still on Cloud, with a message to send.
+        let message = !this.composer.text.read(cx).value().trim().is_empty();
+        if message && matches!(this.view, View::NewCode) && this.cloud_ui.on {
             this.submit(window, cx);
         }
         cx.notify();
@@ -123,34 +125,41 @@ pub(super) fn hold(
     cx.notify();
 }
 
-/// The card's second line while the browser waits for the person.
-fn waiting_line(email: Option<&str>) -> String {
+/// The card's second line while the browser waits for the person. `sends`: a message waits to go out.
+fn waiting_line(email: Option<&str>, sends: bool) -> String {
     let who = email.map(|email| format!(" as {email}")).unwrap_or_default();
-    format!(
-        "Approve{who} in the browser that opened. You do this once a year for each account. The session starts as soon \
-         as you approve."
-    )
+    let then = if sends {
+        " The session starts as soon as you approve."
+    } else {
+        ""
+    };
+    format!("Approve{who} in the browser that opened. You do this once a year for each account.{then}")
 }
 
 /// The card in the composer's place while a start waits for its account's approval.
 pub(super) fn render(workspace: &Workspace, palette: Palette, cx: &mut Context<Workspace>) -> Option<AnyElement> {
     let held = workspace.cloud_ui.approval.as_ref()?;
     let approving = &held.approval.read(cx).approving;
+    let message = workspace.composer.text.read(cx).value().trim().to_string();
+    let sends = !message.is_empty();
     let (title, detail) = match &approving.step {
         Step::Waiting => (
             "Approve Claude for cloud sessions",
-            waiting_line(approving.email.as_deref()),
+            waiting_line(approving.email.as_deref(), sends),
         ),
         Step::Saving => ("Approve Claude for cloud sessions", "Saving the approval…".into()),
-        Step::Failed(why) => (
+        Step::Failed(why) if sends => (
             "Nothing was sent",
+            format!("{why} Try again, or run this session on this computer."),
+        ),
+        Step::Failed(why) => (
+            "Claude isn't allowed on Cloud yet",
             format!("{why} Try again, or run this session on this computer."),
         ),
     };
     let saving = approving.step == Step::Saving;
     let failed = matches!(approving.step, Step::Failed(_));
     let link = approving.link.clone().filter(|_| approving.step == Step::Waiting);
-    let message = workspace.composer.text.read(cx).value().trim().to_string();
     let again = held.approval.clone();
     let buttons = h_flex()
         .gap(px(8.))

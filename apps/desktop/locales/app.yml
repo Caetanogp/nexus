@@ -1330,9 +1330,12 @@ _version: 2
 "Active · works on Cloud":
   es: "Activa · funciona en Cloud"
   pt-BR: "Ativa · funciona no Cloud"
-"Active · Claude asks you to approve Cloud when you send":
-  es: "Activa · Claude te pide aprobar Cloud al enviar"
-  pt-BR: "Ativa · o Claude pede que você aprove o Cloud ao enviar"
+"Active · click to allow on Cloud":
+  es: "Activa · haz clic para permitirla en Cloud"
+  pt-BR: "Ativa · clique para permitir no Cloud"
+"Click to allow on Cloud":
+  es: "Haz clic para permitirla en Cloud"
+  pt-BR: "Clique para permitir no Cloud"
 "Works on Cloud":
   es: "Funciona en Cloud"
   pt-BR: "Funciona no Cloud"

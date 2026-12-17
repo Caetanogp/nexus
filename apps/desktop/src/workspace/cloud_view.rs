@@ -691,10 +691,13 @@ impl Workspace {
     /// `CloudSetupCard`: what is missing, and the way there.
     fn render_setup_card(&self, missing: &[Check], palette: Palette, cx: &mut Context<Self>) -> impl IntoElement {
         let names: Vec<&str> = missing.iter().map(|check| check.name()).collect();
+        // No Claude account: one click signs one in, and Agents and plans goes on to allow it on Cloud by itself
+        // (`Plans::after_sign_in`).
+        let sign_in = matches!(missing, [Check::Claude]);
         let (open, page) = match missing {
             [Check::Github] if self.cloud_ui.github_wait.is_some() => ("Waiting for GitHub…", None),
             [Check::Github] => ("Connect GitHub", None),
-            [Check::Claude] => ("Add a Claude account", Some(PageId::Agents)),
+            [Check::Claude] => ("Sign in to Claude", Some(PageId::Agents)),
             _ => ("Open Cloud settings", Some(PageId::Cloud)),
         };
         card(palette)
@@ -728,9 +731,14 @@ impl Workspace {
                     .child(
                         ui::primary_button("cloud-open-settings", open, palette)
                             .debug_selector(|| "cloud-setup-action".into())
-                            .on_click(cx.listener(move |this, _, window, cx| match page {
-                                Some(page) => this.open_settings(SettingsSection::Page(page), window, cx),
-                                None => this.open_github_connection(window, cx),
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                if sign_in {
+                                    crate::pages::connect_on_open(SessionAgent::Claude);
+                                }
+                                match page {
+                                    Some(page) => this.open_settings(SettingsSection::Page(page), window, cx),
+                                    None => this.open_github_connection(window, cx),
+                                }
                             })),
                     ),
             )

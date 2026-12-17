@@ -1,7 +1,8 @@
 //! The account chip of a new cloud session, "Claude · ana@acme.dev", beside the Cloud chip, and its menu. A cloud
-//! session starts on the Active account. The menu lists the other accounts that work on Cloud, and a pick holds for
-//! the next start only: it changes no setting. The chip shows with two or more accounts to pick from, as this
-//! computer's plan chip does (`account_chip.rs`).
+//! session starts on the Active account. The menu lists every Claude account signed in on this computer, and a pick
+//! holds for the next start only: it changes no setting. A pick of an account not allowed on Cloud yet starts its
+//! approval at once (`cloud_start_account::hold`), so one click allows it. The chip shows with two or more accounts to
+//! pick from, as this computer's plan chip does (`account_chip.rs`).
 
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::{Icon, h_flex, v_flex};
@@ -31,9 +32,18 @@ pub(super) struct Choice {
     /// The plan account's id here (`a_…`); `""` is the agent's own login.
     pub id: String,
     pub name: String,
+    /// The login's email, to name whom to approve as.
+    pub email: Option<String>,
     pub active: bool,
-    /// It has a cloud approval. The Active account is listed without one: the start asks for it.
+    /// It has a cloud approval. Without one, a pick asks for it.
     pub ready: bool,
+}
+
+impl Choice {
+    /// The plan account, as the approval takes it: None is the agent's own login.
+    fn account(&self) -> Option<String> {
+        (!self.id.is_empty()).then(|| self.id.clone())
+    }
 }
 
 /// Whether plan account `local` (None: the agent's own login) works on Cloud.
@@ -47,7 +57,7 @@ fn works_on_cloud(account: &CloudAccount, local: Option<&str>) -> bool {
     }
 }
 
-/// The Active account, then the others that work on Cloud.
+/// The Active account, then every other signed-in account, with or without a cloud approval.
 pub(super) fn choices(plans: &[PlanUsage], account: &CloudAccount) -> Vec<Choice> {
     let logins = account_choices(plans, SessionAgent::Claude);
     let active = logins
@@ -60,10 +70,10 @@ pub(super) fn choices(plans: &[PlanUsage], account: &CloudAccount) -> Vec<Choice
         .map(|(ix, plan)| Choice {
             id: plan.account.clone().unwrap_or_default(),
             name: subscriptions::login_name(plan),
+            email: plan.email.clone(),
             active: Some(ix) == active,
             ready: works_on_cloud(account, plan.account.as_deref()),
         })
-        .filter(|choice| choice.active || choice.ready)
         .collect();
     choices.sort_by_key(|choice| !choice.active);
     choices
@@ -107,9 +117,14 @@ pub(super) fn login(pick: Option<&str>) -> Login<'_> {
     }
 }
 
-fn pick(workspace: &mut Workspace, choice: &Choice, cx: &mut Context<Workspace>) {
+/// The next cloud start runs on `choice`. One not allowed on Cloud yet gets its approval now: the browser opens, and the
+/// approval card stands in the composer's place until the person approves.
+pub(super) fn pick(workspace: &mut Workspace, choice: &Choice, window: &mut Window, cx: &mut Context<Workspace>) {
     workspace.cloud_ui.account_pick = (!choice.active).then(|| choice.id.clone());
     workspace.overlay.close_launch_menu();
+    if !choice.ready {
+        super::cloud_start_account::hold(workspace, choice.account(), choice.email.clone(), window, cx);
+    }
     cx.notify();
 }
 
@@ -159,8 +174,9 @@ pub(super) fn menu(workspace: &Workspace, palette: Palette, cx: &mut Context<Wor
             let selector = format!("launch-cloud-account-{ix}");
             let state = match (choice.active, choice.ready) {
                 (true, true) => tr("Active · works on Cloud"),
-                (true, false) => tr("Active · Claude asks you to approve Cloud when you send"),
-                (false, _) => tr("Works on Cloud"),
+                (true, false) => tr("Active · click to allow on Cloud"),
+                (false, true) => tr("Works on Cloud"),
+                (false, false) => tr("Click to allow on Cloud"),
             };
             h_flex()
                 .id(SharedString::from(selector.clone()))
@@ -183,7 +199,7 @@ pub(super) fn menu(workspace: &Workspace, palette: Palette, cx: &mut Context<Wor
                 .child(div().flex_none().size(px(14.)).when(checked, |slot| {
                     slot.child(Icon::new(Lucide::Check).size(px(14.)).text_color(palette.foreground))
                 }))
-                .on_click(cx.listener(move |this, _, _, cx| pick(this, &choice, cx)))
+                .on_click(cx.listener(move |this, _, window, cx| pick(this, &choice, window, cx)))
                 .into_any_element()
         })
         .collect();
