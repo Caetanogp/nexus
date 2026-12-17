@@ -13,9 +13,11 @@ use nexus_desktop_ui::menu::MenuTrigger;
 use nexus_desktop_ui::motion;
 use nexus_desktop_ui::palette::Palette;
 
-use crate::chips::{context_chip, where_chip};
+use crate::chips::{context_chip, hinted_chip};
+use crate::focus_hint::FocusHint;
 use crate::host::NewSessionHost;
 use crate::menus::{LaunchMenu, drop_for, menu_beside};
+use crate::place::RunPlace;
 use crate::section_chip::render_section_chip;
 
 /// What the where line shows, as the window works it out.
@@ -28,8 +30,11 @@ pub struct WhereLook {
     pub short_project: bool,
     /// The section chip, as its icon alone when `Some(true)`; none when the session has no section to pick.
     pub section: Option<bool>,
-    /// Where it runs: the machine chip's icon and name; none when the account has no machines.
-    pub machine: Option<(Lucide, SharedString)>,
+    /// Where it runs, for the machine chip; none when the account has no machines.
+    pub machine: Option<RunPlace>,
+    /// The machine chip's words while the session follows its project's default ("nexus's default"), over the
+    /// place's name.
+    pub default_label: Option<SharedString>,
     /// Machine chips show their icon alone.
     pub machine_icon_only: bool,
     /// Why this computer can't take the session now, shown as a quiet "this computer" label.
@@ -42,10 +47,13 @@ pub struct WhereLook {
     pub frosted: bool,
 }
 
-/// A chip and, while `menu` is open or leaving, its menu beside it.
+/// A chip and, while `menu` is open or leaving, its menu beside it. `focus` is the id and hint of a chip the keyboard
+/// reaches: Enter and Space open its menu.
+#[allow(clippy::too_many_arguments)]
 fn chip_with_menu<H: NewSessionHost>(
     host: &H,
     chip: Stateful<Div>,
+    focus: Option<(&'static str, SharedString)>,
     menu: LaunchMenu,
     key: &'static str,
     plain: bool,
@@ -54,16 +62,37 @@ fn chip_with_menu<H: NewSessionHost>(
 ) -> Div {
     let open = host.launch_menu() == Some(menu);
     let side = host.menu_side().side();
+    let chip = chip.menu_trigger(
+        open,
+        cx,
+        move |this: &H| this.launch_menu() == Some(menu),
+        move |this: &mut H, window, cx| this.toggle_launch_menu(menu, window, cx),
+    );
+    let chip = match focus {
+        None => chip.into_any_element(),
+        Some((id, hint)) => {
+            let chip = chip.on_key_down(cx.listener(move |this: &mut H, event: &KeyDownEvent, window, cx| {
+                let key = &event.keystroke;
+                if !key.modifiers.modified() && matches!(key.key.as_str(), "enter" | "space") {
+                    cx.stop_propagation();
+                    this.toggle_launch_menu(menu, window, cx);
+                }
+            }));
+            FocusHint {
+                id,
+                chip,
+                hint,
+                open,
+                palette,
+            }
+            .into_any_element()
+        }
+    };
     // The frame shrinks with its chip, so a long name truncates and never runs under the right half.
     div()
         .relative()
         .min_w_0()
-        .child(chip.menu_trigger(
-            open,
-            cx,
-            move |this: &H| this.launch_menu() == Some(menu),
-            move |this: &mut H, window, cx| this.toggle_launch_menu(menu, window, cx),
-        ))
+        .child(chip)
         .when(open, |frame| frame.child(host.menu_side().measure_chip()))
         .when_some(motion::presence(key, open, cx), |frame, phase| {
             let body = host.launch_menu_body(menu, plain, palette, cx);
@@ -92,6 +121,7 @@ pub fn render_where_line<H: NewSessionHost>(host: &H, look: WhereLook, palette: 
     let project_chip = chip_with_menu(
         host,
         project_chip,
+        None,
         LaunchMenu::Project,
         "launch-project-menu",
         plain,
@@ -112,11 +142,14 @@ pub fn render_where_line<H: NewSessionHost>(host: &H, look: WhereLook, palette: 
             palette,
         )
     });
-    let machine_chip = look.machine.map(|(icon, name)| {
-        let chip = where_chip(
+    let default_label = look.default_label;
+    let machine_chip = look.machine.map(|place| {
+        let hint = place.full_name();
+        let chip = hinted_chip(
             "launch-machine",
-            icon,
-            name,
+            place.icon(),
+            default_label.unwrap_or_else(|| place.name()),
+            hint.clone(),
             Some(open == Some(LaunchMenu::Machine)),
             frosted,
             look.machine_icon_only,
@@ -125,6 +158,7 @@ pub fn render_where_line<H: NewSessionHost>(host: &H, look: WhereLook, palette: 
         chip_with_menu(
             host,
             chip,
+            Some(("launch-machine", hint)),
             LaunchMenu::Machine,
             "launch-machine-menu",
             plain,
@@ -144,6 +178,7 @@ pub fn render_where_line<H: NewSessionHost>(host: &H, look: WhereLook, palette: 
         chip_with_menu(
             host,
             chip,
+            None,
             LaunchMenu::Workspace,
             "launch-workspace-menu",
             plain,

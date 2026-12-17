@@ -34,7 +34,7 @@ use super::place_links::{LinkNote, MissingRepo};
 pub(super) use super::project_menu::ProjectPick;
 use super::project_menu::{Badge, pick_row};
 use super::usage_meter::{PlanRead, composer_plan_source, unreported_plan_note};
-use super::{Auth, Place, View, Workspace};
+use super::{Auth, Place, View, Workspace, run_place};
 pub(super) use crate::agents::agent_maker;
 #[cfg(test)]
 use crate::code_run::AgentAccess;
@@ -50,7 +50,7 @@ pub(super) use nexus_desktop_new_session::form::{
     default_name, listed_pick_in, plan_only, project_pick, source_at,
 };
 use nexus_desktop_new_session::host::NewSessionHost;
-use nexus_desktop_new_session::machine_menu::{MachineMenu, MachinePick, ServerRow, render_machine_menu};
+use nexus_desktop_new_session::machine_menu::{MachineMenu, MachinePick, render_machine_menu};
 pub(super) use nexus_desktop_new_session::menus::{DROP, LaunchMenu, menu_by_chip, menu_under_box, model_panel_width};
 use nexus_desktop_new_session::model_detail::{DetailLook, DetailPick, ModeLook, ProviderLook, render_model_detail};
 use nexus_desktop_new_session::model_panel::{
@@ -120,9 +120,13 @@ impl Workspace {
         // `settle_new_session` picks again once they are, while the screen is still untouched.
         self.new_session_unsettled = !self.code_list.loaded;
         self.groups.pending = None;
+        let fresh = !matches!(self.view, View::NewCode);
         self.open_new_code(window, cx);
+        // It opens on this computer. A draft kept there keeps the Cloud it was written for.
+        if fresh && self.cloud_ui.on && self.composer.text.read(cx).value().trim().is_empty() {
+            self.leave_cloud(cx);
+        }
         self.code_form.plain = self.new_session_plain(cx);
-        self.plain_on_cloud(window, cx);
         cx.notify();
     }
 
@@ -140,7 +144,7 @@ impl Workspace {
         cx.notify();
     }
 
-    /// A new session with no project runs on Cloud by default, where this build reaches it.
+    /// New chat runs on Cloud by default, where this build reaches it.
     fn plain_on_cloud(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.code_form.plain && !self.cloud_ui.on && crate::cloud::get().is_some() {
             self.pick_cloud(window, cx);
@@ -151,7 +155,11 @@ impl Workspace {
     fn new_session_plain(&self, cx: &App) -> bool {
         let org = self.org_scope.account(cx).map(|account| account.org.clone());
         let plain = org.is_some_and(|org| crate::paths::new_session_defaults(&org)["plain"] == true);
-        plain || (self.projects.iter().all(|project| project.empty_workspace) && !self.cloud_ui.on)
+        let none = self
+            .projects
+            .iter()
+            .all(|project| project.empty_workspace || run_place::on_cloud_machine(self, project));
+        plain || (none && !self.cloud_ui.on)
     }
 
     /// Once the projects are read, a New session opened before them picks its context row again, so the launch and a
@@ -218,7 +226,7 @@ impl Workspace {
         {
             self.code_form.restore(&org);
         }
-        self.code_form.project = project_pick(self.code_form.project.as_deref(), &self.projects);
+        self.code_form.project = self.opening_project();
         self.code_form.use_project();
         self.code_form.starting = None;
         self.code_form.api_once = false;
@@ -239,16 +247,29 @@ impl Workspace {
     }
 
     /// The New session form's project must be one of `projects`. When the list changes under an open form (the
-    /// organization's store just read), a pick that is gone gives way to the first project, as opening the form does.
+    /// organization's store just read), a pick that is gone gives way to the project the form opens on. One that is still
+    /// there stays, on another session's machine too: the person put it there.
     pub(super) fn repick_new_code_project(&mut self) {
         if !matches!(self.view, View::NewCode) {
             return;
         }
-        let pick = project_pick(self.code_form.project.as_deref(), &self.projects);
-        if pick != self.code_form.project {
+        let kept = self.code_form.project.as_deref().is_some_and(|id| {
+            self.projects
+                .iter()
+                .any(|project| project.id == id && !project.empty_workspace)
+        });
+        let pick = self.opening_project();
+        if !kept && pick != self.code_form.project {
             self.code_form.project = pick;
             self.code_form.use_project();
         }
+    }
+
+    /// The project New session opens on (`project_pick`).
+    fn opening_project(&self) -> Option<String> {
+        project_pick(self.code_form.project.as_deref(), &self.projects, |machine| {
+            run_place::is_cloud_machine(self, machine)
+        })
     }
 
     /// A later launch: a plain one brings the window forward, a prompt link opens too once the account is known.
@@ -325,7 +346,9 @@ impl Workspace {
         let mut missing = None;
         if let Some(repo) = &link.repo {
             // Pinned first, then the one worked in last (`projectsFor`): `projects` is in that order already.
-            let found = self.projects.iter().find(|project| {
+            // A checkout on another session's cloud machine is not one of them.
+            let offered = |project: &&crate::code::CodeProject| !run_place::on_cloud_machine(self, project);
+            let found = self.projects.iter().filter(offered).find(|project| {
                 project
                     .remotes
                     .iter()
@@ -391,11 +414,7 @@ impl Workspace {
             .and_then(|session| session.machine.clone())
             .or_else(|| {
                 if matches!(self.view, View::NewCode) {
-                    self.code_form
-                        .project
-                        .as_ref()
-                        .and_then(|id| self.projects.iter().find(|p| &p.id == id))
-                        .and_then(|p| p.machine.clone())
+                    run_place::start_project(self).and_then(|project| project.machine.clone())
                 } else {
                     None
                 }
@@ -767,10 +786,16 @@ impl Workspace {
             .projects
             .iter()
             .any(|project| project.id == project_id && project.branch.is_some());
+        // On another session's machine it never works in that session's checkout.
+        let shared = self
+            .projects
+            .iter()
+            .any(|project| project.id == project_id && run_place::on_cloud_machine(self, project));
+        let worktree = form.worktree || shared;
         let base = form
             .base
             .for_project(&project_id)
-            .filter(|_| form.worktree && !form.review.on);
+            .filter(|_| worktree && !form.review.on);
         NewSession {
             base,
             project_id,
@@ -785,7 +810,7 @@ impl Workspace {
                 .filter(|_| self.opencode_model(form.agent, form.model.clone()) == form.model),
             via: form.effective_via(),
             provider: form.provider.clone(),
-            worktree: (form.worktree || form.review.on) && git,
+            worktree: (worktree || form.review.on) && git,
             review: form.review.number.filter(|_| form.review.on && git),
             text,
             attachments,
@@ -802,7 +827,13 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let Some(project) = ready {
+        // A copy on another session's cloud machine is that session's: a new one gets a machine of its own.
+        let (shared, ready): (Vec<String>, Vec<String>) = ready.into_iter().partition(|id| {
+            self.projects
+                .iter()
+                .any(|project| &project.id == id && run_place::on_cloud_machine(self, project))
+        });
+        if let Some(project) = ready.into_iter().next() {
             self.open_new_code_in(project, window, cx);
             return;
         }
@@ -816,8 +847,14 @@ impl Workspace {
             self.leave_plain();
             self.leave_cloud(cx);
             let (id, name) = (project.id.clone(), project.name.clone());
+            let repo = project.repo.clone().filter(|_| !shared.is_empty());
             self.enter_project(Some(project), window, cx);
-            if !self.cloud_ui.on {
+            if !self.cloud_ui.on && repo.is_some() {
+                self.cloud_ui.repo = repo;
+                // The project's own default, read again later, does not move it back to a computer with no copy.
+                self.cloud_ui.run_picked = true;
+                self.pick_cloud(window, cx);
+            } else if !self.cloud_ui.on {
                 let summary = self
                     .org_scope
                     .projects_mode
@@ -849,8 +886,32 @@ impl Workspace {
         cx.notify();
     }
 
-    /// A new session in `project_id`, from its "+" in the sidebar or the project menu.
+    /// A new session in `project_id`, from its "+" in the sidebar or the project menu. A project on another session's
+    /// cloud machine opens on a cloud machine of its own: only "Running machines" shares that one.
     pub(super) fn open_new_code_in(&mut self, project_id: String, window: &mut Window, cx: &mut Context<Self>) {
+        let shared = self
+            .projects
+            .iter()
+            .find(|project| project.id == project_id && run_place::on_cloud_machine(self, project))
+            .map(super::repo_groups::cloud_repo_of);
+        match shared {
+            None => self.open_new_code_at(project_id, window, cx),
+            Some(Some(repo)) => {
+                self.open_new_code(window, cx);
+                self.pick_github_repo(repo, window, cx);
+            }
+            Some(None) => {
+                self.open_new_code(window, cx);
+                self.leave_plain();
+                self.code_form.project = None;
+                self.cloud_ui.repo = None;
+                self.pick_cloud(window, cx);
+            }
+        }
+    }
+
+    /// A new session in `project_id`, on the machine that has it.
+    pub(super) fn open_new_code_at(&mut self, project_id: String, window: &mut Window, cx: &mut Context<Self>) {
         let open = matches!(self.view, View::NewCode);
         self.open_new_code(window, cx);
         self.code_form.project = Some(project_id.clone());
@@ -865,7 +926,10 @@ impl Workspace {
         self.cloud_ui.on = false;
         self.check_claude_trust(cx);
         self.cloud_ui.missing = None;
-        self.code_form.remember();
+        // Another session's machine is a pick for this session alone.
+        if !run_place::shares_machine(self) {
+            self.code_form.remember();
+        }
         self.overlay.close_launch_menu();
         // A folder here in a Gateway project runs where the project's default says (`cloud_default.rs`). A copy on a
         // server stays there.
@@ -983,10 +1047,14 @@ impl Workspace {
             self.probe_plans(cx);
         }
         if self.overlay.launch_menu() == Some(LaunchMenu::Workspace)
-            && self.code_form.worktree
-            && !self.code_form.review.on
+            && run_place::workspace_picks(self).0 == WorkspacePick::Worktree
         {
-            self.choose_worktree(window, cx);
+            // On another session's machine the worktree is not the person's pick, so nothing remembers it.
+            if self.code_form.worktree {
+                self.choose_worktree(window, cx);
+            } else {
+                self.read_bases(cx);
+            }
         }
         if self.overlay.launch_menu() == Some(LaunchMenu::Project) {
             self.drop_idle_menu_clone(cx);
@@ -1157,23 +1225,13 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let form = &self.code_form;
-        let project = (!plain)
-            .then(|| {
-                form.project
-                    .as_ref()
-                    .and_then(|id| self.projects.iter().find(|project| &project.id == id))
-            })
-            .flatten();
+        let project = run_place::start_project(self).filter(|_| !plain);
         let frosted = self.frosted(cx);
         let cloud_repo = (!plain && self.cloud_ui.on)
             .then(|| self.cloud_ui.repo.as_ref())
             .flatten();
         let missing = (!plain && !self.cloud_ui.on)
             .then(|| self.cloud_ui.missing_repo(cx).cloned())
-            .flatten();
-        let missing_on = missing
-            .is_some()
-            .then(|| self.cloud_ui.missing_on(cx).map(String::from))
             .flatten();
         let project_label = self.where_project_label(plain, cx);
         // A session with a repository picks its section; one with none goes where it always went (`section_pick.rs`).
@@ -1198,7 +1256,8 @@ impl Workspace {
             super::section_pick::chip_label(self.groups.groups.sections(), self.groups.section_pending.as_deref())
                 .into()
         });
-        let project = project.filter(|_| !self.cloud_ui.on && missing.is_none());
+        let project = project.filter(|_| missing.is_none());
+        let (workspace_pick, _) = run_place::workspace_picks(self);
         let git = project.is_some_and(|project| project.branch.is_some());
         let cloud = self.cloud_ui.on;
         let workspace = (git && !cloud).then(|| {
@@ -1206,31 +1265,22 @@ impl Workspace {
             let label: String = match (form.review.on, form.review.number) {
                 (true, Some(number)) => format!("Review {}", host.reference(number)),
                 (true, None) => "Review".into(),
-                _ if form.worktree => self.worktree_label(),
+                _ if workspace_pick == WorkspacePick::Worktree => self.worktree_label(),
                 _ => "Project folder".into(),
             };
             let icon = if form.review.on {
                 Lucide::GitPullRequest
-            } else if form.worktree {
+            } else if workspace_pick == WorkspacePick::Worktree {
                 Lucide::GitBranch
             } else {
                 Lucide::Folder
             };
             (icon, SharedString::from(label))
         });
-        // Where it runs: the cloud, the project's server, or this computer.
-        let server = project
-            .and_then(|project| project.machine.as_deref())
-            .or(missing_on.as_deref())
-            .and_then(|machine| self.servers.iter().find(|server| server.id == machine));
-        let default_chip = (!plain && cloud).then(|| self.default_chip(cx)).flatten();
-        let (machine_icon, machine): (Lucide, SharedString) = match server {
-            // The project's cloud default, as its own (`cloud_default.rs`).
-            _ if default_chip.is_some() => (Lucide::Cloud, default_chip.unwrap_or_default()),
-            _ if cloud => (Lucide::Cloud, crate::machines::CLOUD.into()),
-            Some(server) => (Lucide::Server, server.name.clone().into()),
-            None => (Lucide::Laptop, crate::code::THIS_COMPUTER.into()),
-        };
+        let place = run_place::place(self, cx);
+        // The project's cloud default, as its own (`cloud_default.rs`).
+        let default_label = (!plain && cloud).then(|| self.default_chip(cx)).flatten();
+        let machine = default_label.clone().unwrap_or_else(|| place.name());
         let shows_machine = self.account_gateway().is_some();
         let control_reason = self.account_control_reason();
         let measure = fitted.then(|| {
@@ -1246,7 +1296,8 @@ impl Workspace {
             project: project_label,
             short_project: tier.short_project,
             section: shows_section.then_some(section_icon),
-            machine: shows_machine.then_some((machine_icon, machine)),
+            machine: shows_machine.then_some(place),
+            default_label,
             machine_icon_only,
             control_reason,
             workspace,
@@ -1258,33 +1309,12 @@ impl Workspace {
 
     /// "Runs on" (`MachinePicker`, `nexus_desktop_new_session::machine_menu`): what it shows, read from the window.
     fn machine_menu(&self, cx: &mut Context<Self>) -> MachineMenu {
-        let plain = self.new_plain();
-        let picked_server = self
-            .code_form
-            .project
-            .as_ref()
-            .and_then(|id| self.projects.iter().find(|project| &project.id == id))
-            .and_then(|project| project.machine.clone())
-            .or_else(|| self.cloud_ui.missing_on(cx).map(String::from));
         MachineMenu {
-            plain,
-            cloud: self.cloud_ui.on,
+            place: run_place::place(self, cx),
             // The project's default row is checked instead of Cloud while the session follows it.
-            following: !plain && self.default_chip(cx).is_some(),
-            picked_server,
-            servers: self
-                .servers
-                .iter()
-                .map(|server| ServerRow {
-                    id: server.id.clone(),
-                    name: server.name.clone(),
-                    hint: format!(
-                        "{} · {}",
-                        crate::machine_view::status_view(&server.status).label,
-                        server.ssh
-                    ),
-                })
-                .collect(),
+            following: !self.new_plain() && self.default_chip(cx).is_some(),
+            servers: run_place::server_rows(self, cx),
+            running: run_place::running_rows(self, cx),
             cloud_closed: cloud_closed(self.cloud_ui.account.as_ref()),
         }
     }
@@ -1292,7 +1322,7 @@ impl Workspace {
     /// "Runs on" with the project's own choice (`projects_mode.rs`, `cloud_default.rs`) after Cloud.
     fn render_machine_menu(&self, palette: Palette, cx: &mut Context<Self>) -> AnyElement {
         let menu = self.machine_menu(cx);
-        let default_row = (!menu.plain)
+        let default_row = (!self.new_plain())
             .then(|| {
                 let row = self.default_row(cx);
                 super::projects_mode::cloud_default_row(self.project_cloud(cx), row, palette)
@@ -1303,6 +1333,11 @@ impl Workspace {
 
     /// Run the new session on this computer (None) or on server `server`: its latest project, as a server's + does.
     pub(super) fn run_on(&mut self, server: Option<&str>, window: &mut Window, cx: &mut Context<Self>) {
+        // The picked project's copy there goes first, and leaving another session's machine keeps its repository.
+        let picked = run_place::picked_repo(self, cx).map(|(key, _)| key);
+        let shared = run_place::start_project(self)
+            .filter(|project| run_place::on_cloud_machine(self, project))
+            .and_then(super::repo_groups::cloud_repo_of);
         self.leave_plain();
         self.overlay.close_launch_menu();
         // The repository picked stays picked: its copy there, else the offer to clone it there or run it in the cloud.
@@ -1311,7 +1346,8 @@ impl Workspace {
             .on
             .then(|| self.cloud_ui.repo.clone())
             .flatten()
-            .or_else(|| self.cloud_ui.take_missing_repo(cx));
+            .or_else(|| self.cloud_ui.take_missing_repo(cx))
+            .or(shared);
         self.cloud_ui.on = false;
         self.cloud_ui.missing = None;
         if let Some(repo) = wanted {
@@ -1333,10 +1369,14 @@ impl Workspace {
                 }
             }
         }
-        let project = self
-            .projects
-            .iter()
-            .find(|project| project.machine.as_deref() == server)
+        let there = || {
+            self.projects
+                .iter()
+                .filter(|project| project.machine.as_deref() == server && !project.empty_workspace)
+        };
+        let project = there()
+            .find(|project| picked.is_some() && super::repo_groups::repo_key(&project.remotes) == picked)
+            .or_else(|| there().next())
             .map(|project| project.id.clone());
         match (project, server) {
             (Some(project), _) => self.open_new_code_in(project, window, cx),
@@ -1350,6 +1390,16 @@ impl Workspace {
             (None, None) => self.code_form.project = None,
         }
         cx.notify();
+    }
+
+    /// Run the new session on another session's cloud machine, in a worktree of its own there.
+    fn run_on_running(&mut self, machine: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.overlay.close_launch_menu();
+        let Some(project) = run_place::checkout_on(self, machine, cx).map(|project| project.id.clone()) else {
+            return;
+        };
+        self.groups.pending = None;
+        self.open_new_code_at(project, window, cx);
     }
 
     /// A project or a server picked: the session has a project again, and the next New session opens so too
@@ -1383,12 +1433,7 @@ impl Workspace {
         let repo = members
             .iter()
             .find_map(|project| super::repo_groups::cloud_repo_of(project));
-        let in_cloud = |project: &&crate::code::CodeProject| {
-            project
-                .machine
-                .as_deref()
-                .is_some_and(|id| self.cloud_machines.iter().any(|machine| machine.id == id))
-        };
+        let in_cloud = |project: &&crate::code::CodeProject| run_place::on_cloud_machine(self, project);
         if self.cloud_ui.on
             && let Some(repo) = repo.clone()
         {
@@ -1498,13 +1543,14 @@ impl Workspace {
 
     /// The workspace chip's menu (`nexus_desktop_new_session::workspace_menu`), with the open pick's list.
     fn render_workspace_menu(&self, palette: Palette, cx: &mut Context<Self>) -> AnyElement {
-        let list = match WorkspacePick::of(&self.code_form) {
+        let picks = run_place::workspace_picks(self);
+        let list = match picks.0 {
             WorkspacePick::Review => Some(self.render_review_list(palette, cx).into_any_element()),
             WorkspacePick::Worktree => Some(self.render_base_list(palette, cx).into_any_element()),
             WorkspacePick::ProjectFolder => None,
         };
         let request = self.review_host().request();
-        render_workspace_menu(self, request, list, palette, cx)
+        render_workspace_menu(self, picks, request, list, palette, cx)
     }
 
     /// The model chip's words: the model the new session launches on, else the one Default runs ("Opus 5.5"),
@@ -2924,10 +2970,16 @@ impl NewSessionHost for Workspace {
                 self.run_picked(false, cx);
                 self.run_on(Some(&id), window, cx)
             }
+            MachinePick::Running(id) => self.run_on_running(&id, window, cx),
             MachinePick::AddServer => {
                 self.overlay.close_launch_menu();
                 self.open_settings(super::SettingsSection::Page(crate::pages::PageId::Servers), window, cx);
+                return;
             }
+        }
+        // The picked row is gone, and a keyboard pick had the focus on it: the person goes on typing.
+        if self.overlay.launch_menu().is_none() {
+            self.focus_composer(window, cx);
         }
     }
 
@@ -3535,15 +3587,15 @@ mod tests {
     #[test]
     fn a_pick_from_another_organization_gives_way_to_this_ones_first_project() {
         assert_eq!(
-            project_pick(Some("a"), &[project("a"), project("b")]).as_deref(),
+            project_pick(Some("a"), &[project("a"), project("b")], |_| false).as_deref(),
             Some("a")
         );
-        assert_eq!(project_pick(Some("old"), &[]), None);
+        assert_eq!(project_pick(Some("old"), &[], |_| false), None);
         assert_eq!(
-            project_pick(Some("old"), &[project("x"), project("y")]).as_deref(),
+            project_pick(Some("old"), &[project("x"), project("y")], |_| false).as_deref(),
             Some("x")
         );
-        assert_eq!(project_pick(None, &[project("x")]).as_deref(), Some("x"));
+        assert_eq!(project_pick(None, &[project("x")], |_| false).as_deref(), Some("x"));
     }
 
     /// A form with these remembered picks and no organization, so nothing is written.

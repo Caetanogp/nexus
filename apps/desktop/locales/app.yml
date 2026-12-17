@@ -494,6 +494,21 @@ _version: 2
 "a server":
   es: "un servidor"
   pt-BR: "um servidor"
+"has a copy of {project}":
+  es: "tiene una copia de {project}"
+  pt-BR: "tem uma cópia de {project}"
+"Another session's machine":
+  es: "La máquina de otra sesión"
+  pt-BR: "A máquina de outra sessão"
+"Shares the cloud machine of “{session}”":
+  es: "Comparte la máquina en la nube de “{session}”"
+  pt-BR: "Compartilha a máquina na nuvem de “{session}”"
+"Runs on: {place}":
+  es: "Se ejecuta en: {place}"
+  pt-BR: "Roda em: {place}"
+"Shares its machine, in a worktree of its own":
+  es: "Comparte su máquina, en un worktree propio"
+  pt-BR: "Compartilha a máquina dela, em um worktree próprio"
 "On {name}":
   es: "En {name}"
   pt-BR: "Em {name}"

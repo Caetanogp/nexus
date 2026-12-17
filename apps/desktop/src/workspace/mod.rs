@@ -301,6 +301,7 @@ mod browser_origin_tests;
 mod first_connection;
 mod handoff_card;
 mod pull_rollup;
+mod run_place;
 mod runs;
 mod search;
 mod secret_card;

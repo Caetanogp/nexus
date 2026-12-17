@@ -230,10 +230,23 @@ impl Workspace {
     }
 
     fn submit_code_checked(&mut self, prompt: String, queued: bool, window: &mut Window, cx: &mut Context<Self>) {
-        // No project on this computer: the session runs in the empty workspace, made first when missing.
+        self.submit_code_in(prompt, queued, None, window, cx);
+    }
+
+    /// `empty` is this computer's empty workspace, once it is made for a session with no project.
+    fn submit_code_in(
+        &mut self,
+        prompt: String,
+        queued: bool,
+        empty: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // No project on this computer: the session runs in the empty workspace, made first when missing, whatever
+        // project was picked before.
         if matches!(self.view, View::NewCode)
             && self.code_form.plain
-            && self.code_form.project.is_none()
+            && empty.is_none()
             && !self.cloud_ui.on
             && !self.is_local()
             && let Some(runner) = self.runner.as_ref()
@@ -244,17 +257,11 @@ impl Workspace {
                     .await
                     .unwrap_or_else(|_| Err("This computer's runner stopped.".into()));
                 this.update_in(cx, |this, window, cx| {
-                    if !matches!(this.view, View::NewCode) || !this.code_form.plain || this.code_form.project.is_some()
-                    {
+                    if !matches!(this.view, View::NewCode) || !this.code_form.plain || this.cloud_ui.on {
                         return;
                     }
                     match made {
-                        Ok(project) => {
-                            this.code_form.project = Some(project);
-                            this.submit_code_checked(prompt, queued, window, cx);
-                            // The context row still reads No project.
-                            this.code_form.project = None;
-                        }
+                        Ok(project) => this.submit_code_in(prompt, queued, Some(project), window, cx),
                         Err(error) => this.composer.pass_note(error, cx),
                     }
                     cx.notify();
@@ -355,7 +362,7 @@ impl Workspace {
         // A server's session or project runs there; this computer's need this build's runner.
         let target = match &self.view {
             View::Code(view) => Some(view.id.clone()),
-            View::NewCode => self.code_form.project.clone(),
+            View::NewCode => empty.or_else(|| super::run_place::start_project_id(self).map(String::from)),
             _ => None,
         };
         let runs = match &target {
@@ -406,7 +413,7 @@ impl Workspace {
                 None
             }
             View::NewCode => {
-                let Some(project_id) = self.code_form.project.clone() else {
+                let Some(project_id) = target else {
                     // The project menu opens as the way on, and the note links to it (`place_links.rs`).
                     self.open_project_menu(window, cx);
                     self.composer.edit(cx, |composer, _| {
@@ -585,7 +592,17 @@ impl Workspace {
                 self.cloud_ui.run_picked = true;
             }
         } else {
-            self.code_form.project = Some(pending.new.project_id);
+            let project = pending.new.project_id;
+            let empty = self
+                .projects
+                .iter()
+                .any(|listed| listed.id == project && listed.empty_workspace);
+            if empty {
+                self.code_form.plain = true;
+            } else {
+                self.code_form.plain = false;
+                self.code_form.project = Some(project);
+            }
         }
         // New session's one draft, which `open_new_code_form` showed: the text goes back into it.
         self.draft = pending.new.attachments;

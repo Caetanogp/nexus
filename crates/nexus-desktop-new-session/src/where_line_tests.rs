@@ -1,6 +1,7 @@
 // Not `super::*`: that brings GPUI's `test` macro in over the standard one.
 use super::{WhereLook, render_where_line};
 use crate::menus::LaunchMenu;
+use crate::place::RunPlace;
 use crate::test_host::FakeHost;
 use core::prelude::v1::test;
 use gpui_kit::assets::IconName as Lucide;
@@ -13,13 +14,28 @@ fn look(plain: bool) -> WhereLook {
         project: "nexus".into(),
         short_project: false,
         section: None,
-        machine: Some((Lucide::Laptop, "This Mac".into())),
+        machine: Some(RunPlace::ThisComputer),
+        default_label: None,
         machine_icon_only: false,
         control_reason: None,
         workspace: (!plain).then(|| (Lucide::Folder, "Project folder".into())),
         measure: None,
         frosted: false,
     }
+}
+
+/// The strip too narrow for the place's name.
+fn narrow_line(host: &FakeHost, cx: &mut Context<FakeHost>) -> AnyElement {
+    let mut look = look(false);
+    look.machine = Some(RunPlace::Server {
+        id: "s1".into(),
+        name: "build-box".into(),
+    });
+    look.machine_icon_only = true;
+    div()
+        .w(px(600.))
+        .child(render_where_line(host, look, FakeHost::palette(), cx))
+        .into_any_element()
 }
 
 fn project_line(host: &FakeHost, cx: &mut Context<FakeHost>) -> AnyElement {
@@ -71,4 +87,32 @@ fn no_project_reads_no_branch_and_names_why_this_computer_waits(cx: &mut TestApp
     assert!(cx.debug_bounds("launch-branch").is_some());
     assert!(cx.debug_bounds("launch-local-machine").is_some());
     assert!(cx.debug_bounds("launch-workspace").is_none());
+}
+
+/// The keyboard reaches the place chip, which then says the place in full, and Enter opens "Runs on". A press opens it
+/// too, and leaves the focus where it was.
+#[gpui_kit::test]
+fn the_keyboard_reads_and_opens_a_narrow_place_chip(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let (view, cx) = cx.add_window_view(|_, _| FakeHost::showing(narrow_line));
+    let draw = |cx: &mut VisualTestContext| {
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+    };
+    draw(cx);
+    let at = cx.debug_bounds("launch-machine").expect("the chip").center();
+    cx.simulate_click(at, Modifiers::none());
+    view.update(cx, |host, _| {
+        assert_eq!(host.open.take(), Some(LaunchMenu::Machine));
+    });
+    draw(cx);
+    assert!(
+        cx.debug_bounds("launch-machine-hint").is_none(),
+        "a press takes no focus"
+    );
+    cx.update(|window, cx| window.focus_next(cx));
+    draw(cx);
+    assert!(cx.debug_bounds("launch-machine-hint").is_some(), "the full name shows");
+    cx.simulate_keystrokes("enter");
+    view.read_with(cx, |host, _| assert_eq!(host.open, Some(LaunchMenu::Machine)));
 }

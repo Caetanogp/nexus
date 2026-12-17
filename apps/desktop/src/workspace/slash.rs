@@ -435,7 +435,8 @@ impl Workspace {
             session.effort,
             session.mode,
         );
-        self.open_new_code_in(project, window, cx);
+        // It stays where the session is, on its cloud machine too.
+        self.open_new_code_at(project, window, cx);
         self.code_form.take_agent(agent);
         self.code_form.model = model;
         self.code_form.effort = effort;

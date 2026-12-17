@@ -35,6 +35,22 @@ pub fn where_chip(
     icon_only: bool,
     palette: Palette,
 ) -> Stateful<Div> {
+    let hint = label.clone();
+    hinted_chip(id, icon, label, hint, open, frosted, icon_only, palette)
+}
+
+/// [`where_chip`] whose hover and accessible name are `hint`, when the label alone does not say it all (`place.rs`).
+#[allow(clippy::too_many_arguments)]
+pub fn hinted_chip(
+    id: &'static str,
+    icon: Lucide,
+    label: SharedString,
+    hint: SharedString,
+    open: Option<bool>,
+    frosted: bool,
+    icon_only: bool,
+    palette: Palette,
+) -> Stateful<Div> {
     h_flex()
         .id(id)
         .debug_selector(move || id.into())
@@ -66,11 +82,8 @@ pub fn where_chip(
         } else {
             Role::Label
         })
-        .aria_label(label.clone())
-        .tooltip({
-            let label = label.clone();
-            move |window, cx| Tooltip::new(label.clone()).build(window, cx)
-        })
+        .aria_label(hint.clone())
+        .tooltip(move |window, cx| Tooltip::new(hint.clone()).build(window, cx))
         .when(!icon_only, |chip| chip.child(div().min_w_0().truncate().child(label)))
         .when(open.is_some(), |chip| {
             chip.cursor_pointer().hover(|style| style.bg(palette.hover))
