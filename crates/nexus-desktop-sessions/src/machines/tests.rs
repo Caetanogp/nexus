@@ -973,18 +973,19 @@ async fn a_stream_reconnect_drops_a_draft_whose_withdrawal_was_missed() {
         thread,
         json!({"kind":"text","id":"queued-final","text":"Durable answer"}),
     );
-    let mut host = fake.host.lock().expect("host fixture");
-    let final_row = host.events.last().expect("durable final").clone();
-    host.replay = Some((
-        thread.into(),
-        vec![
-            json!({"event":"wb:delta","payload":{"threadId":thread,"id":"queued-final","text":"Stale full draft"}}),
-            json!({"event":"wb:event","payload":final_row}),
-            json!({"event":"wb:delta","payload":{"threadId":thread,"id":"survivor","text":"Remains","offset":null}}),
-            json!({"event":"wb:delta","payload":{"threadId":thread,"id":"survivor","text":" after reconnect","offset":7}}),
-        ],
-    ));
-    drop(host);
+    {
+        let mut host = fake.host.lock().expect("host fixture");
+        let final_row = host.events.last().expect("durable final").clone();
+        host.replay = Some((
+            thread.into(),
+            vec![
+                json!({"event":"wb:delta","payload":{"threadId":thread,"id":"queued-final","text":"Stale full draft"}}),
+                json!({"event":"wb:event","payload":final_row}),
+                json!({"event":"wb:delta","payload":{"threadId":thread,"id":"survivor","text":"Remains","offset":null}}),
+                json!({"event":"wb:delta","payload":{"threadId":thread,"id":"survivor","text":" after reconnect","offset":7}}),
+            ],
+        ));
+    }
     fake.up.store(true, Ordering::SeqCst);
     machines.reconnect("stream-missed-withdrawal").expect("reconnect");
     until("catch-up asks the host to replay the surviving draft", || {
@@ -1028,20 +1029,21 @@ async fn a_replayed_turn_end_retires_queued_lead_text_but_keeps_child_text() {
     fake.push_event(thread, json!({
         "kind":"task","taskId":"retired-task","toolUseId":"retired-call","status":"completed","description":"finished"
     }));
-    let mut host = fake.host.lock().expect("host");
-    let task_end = host.events.last().expect("durable task end").clone();
-    host.replay = Some((
-        thread.into(),
-        vec![
-            json!({"event":"wb:delta","payload":{"threadId":thread,"id":"lead","text":"Queued stale lead"}}),
-            json!({"event":"wb:delta","payload":{"threadId":thread,"id":"child","parent":"task","text":"Child"}}),
-            json!({"event":"wb:event","payload":end}),
-            json!({"event":"wb:delta","payload":{"threadId":thread,"id":"child","parent":"retired-call","text":"Queued old child"}}),
-            json!({"event":"wb:event","payload":task_end}),
-            json!({"event":"wb:delta","payload":{"threadId":thread,"id":"child","parent":"task","text":" continues","offset":5}}),
-        ],
-    ));
-    drop(host);
+    {
+        let mut host = fake.host.lock().expect("host");
+        let task_end = host.events.last().expect("durable task end").clone();
+        host.replay = Some((
+            thread.into(),
+            vec![
+                json!({"event":"wb:delta","payload":{"threadId":thread,"id":"lead","text":"Queued stale lead"}}),
+                json!({"event":"wb:delta","payload":{"threadId":thread,"id":"child","parent":"task","text":"Child"}}),
+                json!({"event":"wb:event","payload":end}),
+                json!({"event":"wb:delta","payload":{"threadId":thread,"id":"child","parent":"retired-call","text":"Queued old child"}}),
+                json!({"event":"wb:event","payload":task_end}),
+                json!({"event":"wb:delta","payload":{"threadId":thread,"id":"child","parent":"task","text":" continues","offset":5}}),
+            ],
+        ));
+    }
 
     fake.up.store(true, Ordering::SeqCst);
     machines.reconnect("stream-replay-boundaries").expect("reconnect");
