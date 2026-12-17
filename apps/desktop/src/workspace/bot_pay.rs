@@ -1,6 +1,8 @@
-//! What a bot page's who-pays strip reads from the window (`pages::bots::pay_strip`): whether the organization lets
-//! work run on a person's plan, the person's own budget as the sidebar's card says it, this computer's Claude plan
-//! usage as the session's gauge shows it, and a way to open Settings.
+//! What a bot page's gauge reads from the window (`pages::bots::pay_strip`): whether the organization lets work run on
+//! a person's plan, its name, the person's own budget as the sidebar's card says it, and this computer's Claude logins
+//! as New session's gauge lists them, each with its state on Cloud (`cloud_ready.rs`) and its usage. It also reads one
+//! login's limits as the usage popover shows them, reads plans and the cloud setup again, asks for a login's cloud
+//! approval (`cloud_start_account::hold`), and opens Settings.
 //! Its message box and strip read the window's dictation, model catalog and stash too ([`composer_links`]).
 //! The page reads these when it draws, so the workspace does not push them.
 
@@ -9,12 +11,17 @@ use std::rc::Rc;
 use gpui_kit::*;
 
 use nexus_workbench::event::SessionAgent;
+use nexus_workbench::plans::PlanUsage;
 
+use super::account_chip::account_choices;
+use super::cloud_start_account::{Asked, hold};
 use super::mic::Field;
 use super::overlay::OverlaySlot as _;
-use super::usage_meter::PlanRead;
-use super::{SettingsSection, Workspace, mic_actions, new_code, sidebar_budget, stash};
-use crate::pages::bots::{BotMic, BudgetWords, Catalog, ComposerLinks, PayFacts, PayLinks, PlanWords, StashLinks};
+use super::usage_meter::{PlanRead, plan_body};
+use super::{SettingsSection, Workspace, cloud_ready, mic_actions, new_code, sidebar_budget, stash};
+use crate::pages::bots::{
+    BotLogin, BotMic, BudgetWords, Catalog, ComposerLinks, OnCloud, PayFacts, PayLinks, PlanWords, StashLinks,
+};
 
 /// The dictation a bot page's message box in `workspace`'s window shows: the session editor's, writing into the box.
 /// The bot page takes the session's place, so the two never show at once.
@@ -53,6 +60,8 @@ pub(super) fn catalog(workspace: WeakEntity<Workspace>) -> Catalog {
 /// The links a bot page in `workspace`'s window reads.
 pub(super) fn links(workspace: WeakEntity<Workspace>) -> PayLinks {
     let read = workspace.clone();
+    let refresh = workspace.clone();
+    let set_up = workspace.clone();
     PayLinks {
         facts: Rc::new(move |cx: &App| {
             read.upgrade()
@@ -63,6 +72,27 @@ pub(super) fn links(workspace: WeakEntity<Workspace>) -> PayLinks {
             let _ = workspace.update(cx, |this, cx| {
                 this.open_settings(SettingsSection::Page(page), window, cx);
             });
+        }),
+        limits: Rc::new(|plan| {
+            let source = nexus_workbench::allowance::Source::Plan(SessionAgent::Claude);
+            plan_body(source, PlanRead::Read(plan), crate::code::now_ms())
+        }),
+        refresh: Rc::new(move |window, cx| {
+            let refreshed = refresh.update(cx, |this, cx| {
+                this.probe_plans(cx);
+                this.load_cloud_account(window, cx);
+            });
+            if let Err(error) = refreshed {
+                eprintln!("nexus-desktop-gpui: bot gauge: {error}");
+            }
+        }),
+        set_up: Rc::new(move |plan, window, cx| {
+            let held = set_up.update(cx, |this, cx| {
+                hold(this, plan.account, plan.email, Asked::Bot, window, cx);
+            });
+            if let Err(error) = held {
+                eprintln!("nexus-desktop-gpui: bot gauge: {error}");
+            }
         }),
     }
 }
@@ -83,27 +113,49 @@ fn facts(workspace: &Workspace, cx: &App) -> PayFacts {
         });
     PayFacts {
         plans_allowed: workspace.code_form.access.as_ref().map(|access| access.subscriptions),
+        org: workspace.org_label(cx),
         budget,
-        plan: plan(workspace),
+        logins: logins(workspace, cx),
     }
 }
 
-/// This computer's Claude plan usage, as the session's gauge reads it for a new session (`new_code::usage_parts`).
-/// None while unread, failed or signed out here: the bot's ring then stays empty.
-fn plan(workspace: &Workspace) -> Option<PlanWords> {
-    use nexus_workbench::allowance::{self, LOW_ALLOWANCE, Login, Source};
-    let agent = SessionAgent::Claude;
-    let plans = workspace.plan_probe.reading()?.as_ref().ok()?;
-    let plan = allowance::plan_for(plans, agent, Login::NewSession, None)?;
+/// This computer's Claude logins, as New session's gauge lists them, each with its state on Cloud and its usage.
+/// None until both the plans and the cloud setup are read.
+fn logins(workspace: &Workspace, cx: &App) -> Option<Vec<BotLogin>> {
+    // A bot runs on Cloud with this computer's logins, never a server's.
+    let plans = workspace.plan_probe.local_reading()?.as_ref().ok()?;
+    let setup = workspace.cloud_ui.account.as_ref()?.as_ref().ok()?;
+    let held = cloud_ready::held(workspace, cx);
+    let held = held.as_ref().map(|(account, failed)| (account.as_deref(), *failed));
+    let now = crate::code::now_ms();
+    let logins = account_choices(plans, SessionAgent::Claude)
+        .into_iter()
+        .map(|plan| BotLogin {
+            plan: plan.clone(),
+            cloud: match cloud_ready::cloud_id(setup, plan.account.as_deref()) {
+                Some(id) => OnCloud::Ready(id),
+                None if cloud_ready::on_cloud(setup, plan, held) == cloud_ready::OnCloud::SettingUp => {
+                    OnCloud::SettingUp
+                }
+                None => OnCloud::NotSetUp,
+            },
+            gauge: plan_words(plan, now),
+        })
+        .collect();
+    Some(logins)
+}
+
+/// A login's usage, as the session's gauge reads it (`new_code::usage_parts`). None when it failed to read: the bot's
+/// ring then stays empty.
+fn plan_words(plan: &PlanUsage, now: i64) -> Option<PlanWords> {
+    use nexus_workbench::allowance::{self, LOW_ALLOWANCE};
     if plan.error.is_some() {
         return None;
     }
-    let now = crate::code::now_ms();
     let shown = new_code::five_hour(Some(plan), None, now)?;
     let low = allowance::limiting_for(Some(plan), None, now).is_some_and(|tightest| tightest.left <= LOW_ALLOWANCE);
     Some(PlanWords {
         percent: shown.used(),
         low,
-        detail: new_code::usage_hint(Source::Plan(agent), PlanRead::Read(Some(plan)), now),
     })
 }

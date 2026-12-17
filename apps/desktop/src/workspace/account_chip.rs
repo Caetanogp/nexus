@@ -4,36 +4,18 @@
 //! agent with two or more signed-in accounts, so an agent that gains accounts gets them with no change here. A new
 //! cloud session paid by the Claude plan gets the same rows, with each account's cloud state (`cloud_ready.rs`).
 
-use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
-use nexus_desktop_ui::gauge_popover::{Meter, PlanRow, RowEnd, click};
+use nexus_desktop_ui::gauge_popover::{PlanRow, RowEnd, click};
 use nexus_workbench::event::{SessionAgent, Via};
-use nexus_workbench::plans::{Limit, PlanUsage};
+use nexus_workbench::plans::PlanUsage;
 
+use super::Workspace;
 use super::cloud_ready::{self, OnCloud};
 use super::overlay::OverlaySlot as _;
-use super::{Workspace, menu_item_hover};
-use crate::pages::subscriptions::{self, LOW_LEFT};
+pub(super) use crate::pages::plan_rows::{account_choices, meters, resets_line};
+use crate::pages::subscriptions;
 use crate::palette::Palette;
-
-/// The accounts the chip offers: the agent's signed-in logins, one per email. Of two folders signed in to one
-/// email, the one new sessions start on stays, so the menu always checks a row.
-pub(super) fn account_choices(plans: &[PlanUsage], agent: SessionAgent) -> Vec<&PlanUsage> {
-    let mut choices: Vec<&PlanUsage> = Vec::new();
-    for plan in plans.iter().filter(|plan| plan.agent == agent && plan.signed_in) {
-        let same = |seen: &&PlanUsage| match (&seen.email, &plan.email) {
-            (Some(seen), Some(email)) => seen.eq_ignore_ascii_case(email),
-            _ => false,
-        };
-        match choices.iter().position(same) {
-            Some(at) if plan.active => choices[at] = plan,
-            Some(_) => {}
-            None => choices.push(plan),
-        }
-    }
-    choices
-}
 
 /// The account after the one the chip shows, wrapping round: what Next account picks. The chip shows the active one,
 /// else the first. None with fewer than two.
@@ -43,13 +25,6 @@ pub(super) fn next_account(choices: &[&PlanUsage]) -> Option<Option<String>> {
     }
     let at = choices.iter().position(|plan| plan.active).unwrap_or(0) + 1;
     Some(choices[at % choices.len()].account.clone())
-}
-
-/// The two limits a row shows: the session's and the week's.
-fn row_limits(plan: &PlanUsage) -> impl Iterator<Item = &Limit> {
-    ["Session", "Weekly"]
-        .into_iter()
-        .filter_map(|label| plan.limits.iter().find(|limit| limit.label == label))
 }
 
 impl Workspace {
@@ -190,7 +165,7 @@ impl Workspace {
 
     /// Whether sessions of `agent` move to the account with the most left near a limit. The switch moves at once, and
     /// moves back when the save fails.
-    fn set_account_switching(&mut self, agent: SessionAgent, on: bool, cx: &mut Context<Self>) {
+    pub(super) fn set_account_switching(&mut self, agent: SessionAgent, on: bool, cx: &mut Context<Self>) {
         subscriptions::note_switching(agent, on);
         let saving = subscriptions::set_switching(agent, on);
         cx.spawn(async move |this, cx| {
@@ -224,65 +199,8 @@ pub(super) fn switching_row(
     cx: &mut Context<Workspace>,
 ) -> AnyElement {
     let switching = subscriptions::switching(agent);
-    h_flex()
-        .id(id)
-        .w_full()
-        .px(px(10.))
-        .py(px(6.))
-        .gap(px(12.))
-        .rounded(px(8.))
-        .cursor_pointer()
-        .hover(|style| menu_item_hover(style, palette))
-        .child(
-            v_flex()
-                .flex_1()
-                .min_w_0()
-                .child(div().text_size(px(13.5)).child("Switch accounts automatically"))
-                .child(
-                    div()
-                        .text_size(px(12.))
-                        .line_height(px(17.))
-                        .text_color(palette.muted)
-                        .child(caption),
-                ),
-        )
-        .child(crate::pages::ui::switch(
-            SharedString::from(format!("{id}-switch")),
-            switching,
-            false,
-            palette,
-        ))
-        .on_click(cx.listener(move |this, _, _, cx| this.set_account_switching(agent, !switching, cx)))
-        .into_any_element()
-}
-
-/// A row's meters: what its session and its week have used, amber when little is left.
-pub(super) fn meters(plan: &PlanUsage) -> Vec<Meter> {
-    row_limits(plan)
-        .map(|limit| {
-            let used = subscriptions::used_pct(limit);
-            Meter {
-                label: subscriptions::window_label(&limit.label).into(),
-                used,
-                low: 100 - used <= LOW_LEFT,
-            }
-        })
-        .collect()
-}
-
-/// When a row's limits reset: "Resets: 5-hour today at 8:40 PM · weekly tomorrow at 1:00 PM". None when none is known.
-pub(super) fn resets_line(plan: &PlanUsage, now: i64) -> Option<String> {
-    let parts: Vec<String> = row_limits(plan)
-        .filter_map(|limit| {
-            let at = limit.resets_at.filter(|at| *at > now)?;
-            let name = if limit.label == "Session" { "5-hour" } else { "weekly" };
-            Some(format!(
-                "{name} {}",
-                nexus_workbench::limit_stop::resets_on(at, now, &chrono::Local)
-            ))
-        })
-        .collect();
-    (!parts.is_empty()).then(|| format!("Resets: {}", parts.join(" · ")))
+    let flip = click(cx.listener(move |this, _, _, cx| this.set_account_switching(agent, !switching, cx)));
+    crate::pages::plan_rows::switching_row(id, switching, caption, flip, palette)
 }
 
 #[cfg(test)]

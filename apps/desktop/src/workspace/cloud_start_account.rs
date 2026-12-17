@@ -81,23 +81,33 @@ pub(super) fn of(workspace: &Workspace, saved: &CloudAccount) -> Option<StartOn>
     Some(resolve(saved, workspace.plan_probe.local_reading(), waiting))
 }
 
+/// Who asked for an approval.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Asked {
+    /// A start at Send: the card stands in the composer's place, and the message goes out once approved.
+    Start,
+    /// Set up in New session's gauge: the row waits instead of the card, and new sessions start on the account once
+    /// approved.
+    SetUp,
+    /// Set up in a bot's gauge: the bot's row waits. New sessions keep their account, and nothing is sent.
+    Bot,
+}
+
 /// The approval a held start waits for. Dropping it cancels the approval.
 pub(super) struct Held {
     pub(super) approval: Entity<StartApproval>,
-    /// Set up in the plan chip's menu asked for it: the row waits instead of the card, and new sessions start on the
-    /// account once approved.
-    set_up: bool,
+    asked: Asked,
     _approved: Subscription,
     _drawn: Subscription,
 }
 
-/// Asks for the approval of `account`. The composer keeps its text, and sends it once approved; with no text, nothing
-/// is sent. `set_up`: Set up in the plan chip's menu asked, so new sessions start on the account once approved.
+/// Asks for the approval of `account`. On a start the composer keeps its text, and sends it once approved; with no
+/// text, nothing is sent.
 pub(super) fn hold(
     workspace: &mut Workspace,
     account: Option<String>,
     email: Option<String>,
-    set_up: bool,
+    asked: Asked,
     window: &mut Window,
     cx: &mut Context<Workspace>,
 ) {
@@ -106,12 +116,12 @@ pub(super) fn hold(
     let approved = cx.subscribe_in(&approval, window, move |this, _, approved: &Approved, window, cx| {
         this.cloud_ui.approval = None;
         this.cloud_account_read(Ok(approved.0.clone()), window, cx);
-        if set_up && !this.is_active_account(picks.as_deref()) {
+        if asked == Asked::SetUp && !this.is_active_account(picks.as_deref()) {
             this.pick_account(picks.clone(), cx);
         }
         // Only from the New session it was held in, still on Cloud, with a message to send.
         let message = !this.composer.text.read(cx).value().trim().is_empty();
-        if message && matches!(this.view, View::NewCode) && this.cloud_ui.on {
+        if asked != Asked::Bot && message && matches!(this.view, View::NewCode) && this.cloud_ui.on {
             this.submit(window, cx);
         }
         cx.notify();
@@ -119,7 +129,7 @@ pub(super) fn hold(
     let drawn = cx.observe(&approval, |_, _, cx| cx.notify());
     workspace.cloud_ui.approval = Some(Held {
         approval,
-        set_up,
+        asked,
         _approved: approved,
         _drawn: drawn,
     });
@@ -144,9 +154,12 @@ pub(super) fn render(workspace: &Workspace, palette: Palette, cx: &mut Context<W
     let message = workspace.composer.text.read(cx).value().trim().to_string();
     let sends = !message.is_empty();
     let failed = matches!(approving.step, Step::Failed(_));
-    // Set up's row in the plan chip's menu waits in its place; the card shows only when it fails.
-    if held.set_up && !sends && !failed {
-        return None;
+    // Set up's row in New session's gauge waits in its place; the card shows only when it fails. A bot's row says
+    // all of it on the bot's page.
+    match held.asked {
+        Asked::Bot => return None,
+        Asked::SetUp if !sends && !failed => return None,
+        _ => {}
     }
     let (title, detail) = match &approving.step {
         Step::Waiting => (

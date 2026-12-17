@@ -1,23 +1,30 @@
-//! The usage gauge in a bot's strip, as the session's (board C4). Its popover says who pays at the top, with the
-//! choice where the bot has one, then what the payer has left. The rules are in `who_pays.rs`. The popover opens over
-//! `MENU_IN` and leaves over `MENU_OUT` (`motion::presence`); with less motion it shows at once.
+//! The gauge in a bot's strip, as the session's (design page "Bots pick a plan the desktop way", boards B3, B5 and
+//! B6). Its popover is the shared one (`nexus_desktop_ui::gauge_popover`): Who pays as the bots' two-option switch,
+//! then the plan's logins as New session lists them, one login's limits, or the budget; then the links. The rules are
+//! in `who_pays.rs`. The popover opens over `MENU_IN` and leaves over `MENU_OUT` (`motion::presence`); with less
+//! motion it shows at once.
 
 use std::rc::Rc;
 
 use gpui_kit::assets::IconName as Lucide;
-use gpui_kit::component::{Icon, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use nexus_client::bots::{Bot, BotPays};
 use nexus_cloud::desktop::BotAccounts;
-use nexus_desktop_new_session::model_detail::{section, segment, track};
-use nexus_desktop_ui::menu::{MenuTrigger as _, glass_menu_box, menu_divider, menu_label, menu_layer, menu_row};
-use nexus_desktop_ui::usage_donut::{usage_donut, usage_gauge};
+use nexus_desktop_ui::gauge_popover::{
+    BudgetCard, GaugeBody, GaugeLink, GaugeLook, PayChoice, PaySegment, Payer as GaugePayer, PlanRow, RowEnd, WhoPays,
+    body_for, click, gauge_mark, gauge_popover, mark_for,
+};
+use nexus_desktop_ui::menu::{MenuTrigger as _, glass_menu_box, menu_layer};
+use nexus_desktop_ui::usage_donut::usage_gauge;
+use nexus_workbench::plans::PlanUsage;
 
 use super::BotPage;
-use super::who_pays::{self, AccountRow, BudgetWords, Gauge, PayFacts, Payer, Strip};
+use super::who_pays::{self, BotLogin, Gauge, Lock, OnCloud, PayFacts, Payer, Strip};
 use crate::PageId;
 use crate::palette::Palette;
+use crate::plan_rows;
+use crate::subscriptions;
 
 /// Opens a Settings page from the strip's pop-ups.
 pub type OpenPage = Rc<dyn Fn(PageId, &mut Window, &mut App)>;
@@ -28,13 +35,20 @@ pub type OpenPage = Rc<dyn Fn(PageId, &mut Window, &mut App)>;
 pub struct PayLinks {
     pub facts: Rc<dyn Fn(&App) -> PayFacts>,
     pub open_page: OpenPage,
+    /// One login's limits, as the session's usage popover shows them. None: no Claude login on this computer.
+    pub limits: Rc<dyn Fn(Option<&PlanUsage>) -> GaugeBody>,
+    /// Reads the plans and the cloud setup again when they are old: the gauge opened.
+    pub refresh: Rc<dyn Fn(&mut Window, &mut App)>,
+    /// Set up: asks for a login's cloud approval in the browser, as New session's row does.
+    pub set_up: Rc<dyn Fn(PlanUsage, &mut Window, &mut App)>,
 }
 
-const GAUGE_WIDTH: f32 = 300.;
+/// Wide enough for a long work email beside its plan, and two meters under it: the session gauge's width.
+const GAUGE_WIDTH: f32 = 320.;
 
 impl BotPage {
-    /// Where the strip reads plans and the person's budget, and how its links open Settings. Reads the bot's accounts
-    /// too: the gauge shows this computer's plan only while the bot runs on the main account.
+    /// Where the strip reads plans and the person's budget, and how its links open Settings. Reads the bot's account
+    /// too: the gauge reads the login the bot runs on.
     pub fn set_pay_links(&mut self, links: PayLinks, cx: &mut Context<Self>) {
         self.pay.links = Some(links);
         self.read_accounts(cx);
@@ -42,8 +56,12 @@ impl BotPage {
 
     /// The strip for `bot` now.
     pub(super) fn pay_strip(&self, bot: &Bot, cx: &App) -> Option<Strip> {
-        let picked = self.pay.accounts.as_ref().map(|accounts| accounts.picked.as_str());
-        who_pays::strip(bot, &self.pay_facts(cx), picked)
+        who_pays::strip(bot, &self.pay_facts(cx), self.picked())
+    }
+
+    /// The cloud account the bot runs on, once read: `""` is the one every machine gets.
+    fn picked(&self) -> Option<&str> {
+        self.pay.accounts.as_ref().map(|accounts| accounts.picked.as_str())
     }
 
     /// What the window knows now about plans and the person's budget. Nothing known without links.
@@ -55,15 +73,18 @@ impl BotPage {
             .unwrap_or_default()
     }
 
-    fn toggle_gauge(&mut self, cx: &mut Context<Self>) {
+    fn toggle_gauge(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.pay.open = !self.pay.open;
         if self.pay.open {
             self.read_accounts(cx);
+            if let Some(refresh) = self.pay.links.as_ref().map(|links| links.refresh.clone()) {
+                refresh(window, cx);
+            }
         }
         cx.notify();
     }
 
-    /// Read the Claude accounts the bot can run on, off the window's thread (the keychain can be slow).
+    /// Read the cloud account the bot runs on, off the window's thread (the keychain can be slow).
     fn read_accounts(&mut self, cx: &mut Context<Self>) {
         let Some(cloud) = nexus_desktop_sessions::cloud::get() else {
             return;
@@ -92,6 +113,8 @@ impl BotPage {
         self.bots.update(cx, |bots, cx| bots.set_pays(&id, pays, cx));
     }
 
+    /// The bot runs on cloud account `account` from its next run. The check moves at once; a failed save reads the
+    /// account again, so the gauge never shows a pick that did not stick.
     fn pick_account(&mut self, account: String, cx: &mut Context<Self>) {
         let Some(cloud) = nexus_desktop_sessions::cloud::get() else {
             return;
@@ -109,7 +132,6 @@ impl BotPage {
                 Err(error) => error.to_string(),
             };
             let _ = this.update(cx, |this, cx| {
-                // Read again: the pick shown is the one saved.
                 eprintln!("nexus-desktop: bot account pick: {failed}");
                 this.read_accounts(cx);
             });
@@ -119,9 +141,9 @@ impl BotPage {
     }
 
     /// A run's "Switch account": the gauge's account list.
-    pub(super) fn open_accounts(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn open_accounts(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.pay.open {
-            self.toggle_gauge(cx);
+            self.toggle_gauge(window, cx);
         }
     }
 
@@ -138,20 +160,20 @@ impl BotPage {
         cx.notify();
     }
 
-    /// The session's usage gauge in the bot's strip (board C4). Its popover says who pays at the top, with the choice
-    /// where the bot has one, then what the payer has left. None where the bot runs on the person's own runner, whose
-    /// sign-in pays.
+    /// The session's gauge in the bot's strip: the payer's mark and what is left, and the shared popover. None where
+    /// the bot runs on the person's own runner, whose sign-in pays.
     pub(super) fn render_gauge(&mut self, bot: &Bot, palette: Palette, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let strip = self.pay_strip(bot, cx)?;
-        // A company bot has no gauge of the person's: its ring stays empty, and the popover says who pays.
+        let facts = self.pay_facts(cx);
+        let strip = who_pays::strip(bot, &facts, self.picked())?;
         let (used, low) = match strip.gauge.unwrap_or(Gauge::Empty) {
             Gauge::Empty => (None, false),
             Gauge::Used { percent, low } => (Some(percent), low),
         };
+        let payer = gauge_payer(&strip, &facts);
         let open = self.pay.open;
         let hint: SharedString = match strip.payer {
-            Payer::Plan => "Runs on your Claude plan",
-            Payer::Budget => "Runs on the Nexus budget",
+            Payer::Plan => format!("Runs on your {}", who_pays::plan_name(bot)),
+            Payer::Budget => format!("Runs on the {}", who_pays::budget_name(&facts.org)),
         }
         .into();
         let gauge = usage_gauge("bot-pay-gauge", hint, open, palette)
@@ -160,25 +182,15 @@ impl BotPage {
                 open,
                 cx,
                 |this: &Self| this.pay.open,
-                |this, _, cx| this.toggle_gauge(cx),
+                |this, window, cx| this.toggle_gauge(window, cx),
             )
-            .child(usage_donut(used, low, palette))
+            .child(gauge_mark(mark_for(payer), used, low, palette))
             .children(used.map(|used| format!("{used}%")));
-        let budget = self.pay_facts(cx).budget;
-        let saving = matches!(
-            self.bots.read(cx).saving(&self.id),
-            nexus_desktop_models::bots::WriteState::Sending
-        );
         let card = crate::motion::presence("bot-pay-gauge-card", open, cx).map(|phase| {
+            let look = self.gauge_look(bot, &strip, payer, &facts, palette, cx);
             let body = glass_menu_box("bot-pay-gauge-box", GAUGE_WIDTH, palette)
                 .on_mouse_down_out(cx.listener(|this, _, _, cx| this.close_gauge(cx)))
-                .child(render_who_pays(&strip, saving, palette, cx))
-                .child(menu_divider(palette));
-            let body = match (strip.payer, strip.gauge) {
-                (_, None) => body.child(link("bot-pay-usage", "Usage in Settings", PageId::Usage, palette, cx)),
-                (Payer::Plan, _) => self.render_accounts(body, palette, cx),
-                (Payer::Budget, _) => render_budget(body, budget.as_ref(), palette, cx),
-            };
+                .child(gauge_popover(look, palette));
             pop_layer(phase.menu("bot-pay-gauge-pop", 4., body))
         });
         Some(div().relative().child(gauge).children(card).into_any_element())
@@ -191,61 +203,113 @@ impl BotPage {
         }
     }
 
-    /// The plan's accounts: the one the bot runs on is checked; a click picks another for its next run.
-    fn render_accounts(&self, body: Stateful<Div>, palette: Palette, cx: &mut Context<Self>) -> Stateful<Div> {
-        let rows = self.pay.accounts.as_ref().map(who_pays::account_rows);
-        // The main account's usage, as the session gauge's hover says it. Another account has no sign-in here.
-        let picked_main = self
-            .pay
-            .accounts
-            .as_ref()
-            .is_none_or(|accounts| accounts.picked.is_empty());
-        let detail = self.pay_facts(cx).plan.filter(|_| picked_main).map(|plan| plan.detail);
-        let body = body
-            .children(detail.map(|detail| note(detail, palette).px(px(10.)).py(px(6.))))
-            .child(menu_label("This bot runs on", palette));
-        let body = match rows.as_deref() {
-            None => body.child(note("Reading your accounts…", palette).px(px(10.)).py(px(6.))),
-            Some([]) => body.child(
-                note("No Claude account is saved for cloud machines.", palette)
-                    .px(px(10.))
-                    .py(px(6.)),
+    /// What the popover shows: Who pays, then the payer's body, then the links (rule M8).
+    fn gauge_look(
+        &self,
+        bot: &Bot,
+        strip: &Strip,
+        payer: GaugePayer,
+        facts: &PayFacts,
+        palette: Palette,
+        cx: &mut Context<Self>,
+    ) -> GaugeLook {
+        let saving = matches!(
+            self.bots.read(cx).saving(&self.id),
+            nexus_desktop_models::bots::WriteState::Sending
+        );
+        let who_pays = who_pays_part(bot, strip, &facts.org, saving, palette, cx);
+        let links = self.pay.links.clone();
+        let (body, links) = match (strip.locked, body_for(payer)) {
+            // A company bot runs on the organization's budget, not the person's: no card of theirs.
+            (Some(Lock::Company), _) => (GaugeBody::None, vec![page_link("bot-pay-usage", PageId::Usage, cx)]),
+            (_, nexus_desktop_ui::gauge_popover::BodyKind::Budget) => (
+                GaugeBody::Budget(budget_card(facts)),
+                vec![page_link("bot-pay-usage", PageId::Usage, cx)],
             ),
-            // One account: its name, with nothing to pick.
-            Some([only]) => body.child(account_name(only, palette)),
-            Some(rows) => body
-                .children(rows.iter().map(|row| {
-                    let id = row.id.clone();
-                    menu_row(
-                        SharedString::from(format!("bot-account-{}", row.id)),
-                        row.name.clone().into(),
-                        None,
-                        row.picked,
-                        palette,
-                    )
-                    .on_click(cx.listener(move |this, _, _, cx| this.pick_account(id.clone(), cx)))
-                }))
-                .child(note(who_pays::PICK_ONLY, palette).px(px(10.)).py(px(6.))),
+            (_, nexus_desktop_ui::gauge_popover::BodyKind::Rows) => {
+                let rows = self.login_rows(facts, cx);
+                let body = GaugeBody::Rows {
+                    heading: "This bot runs on".into(),
+                    rows,
+                    after: Vec::new(),
+                };
+                (body, plan_links(cx))
+            }
+            _ => {
+                let login = who_pays::bot_login(facts, self.picked()).map(|login| &login.plan);
+                let only = facts
+                    .logins
+                    .as_deref()
+                    .and_then(|logins| logins.first())
+                    .map(|login| &login.plan);
+                let body = links.map_or(GaugeBody::None, |links| (links.limits)(login.or(only)));
+                (body, plan_links(cx))
+            }
         };
-        body.child(menu_divider(palette))
-            .child(link(
-                "bot-pay-accounts",
-                "Add or manage accounts…",
-                PageId::Cloud,
-                palette,
-                cx,
-            ))
-            .child(link(
-                "bot-pay-plans",
-                "Plans in Settings",
-                PageId::Subscriptions,
-                palette,
-                cx,
-            ))
+        GaugeLook {
+            who_pays,
+            body,
+            facts: Vec::new(),
+            links,
+        }
+    }
+
+    /// The logins New session lists, the bot's checked. One with no cloud approval yet is greyed out with Set up, or a
+    /// turning mark while its approval waits. A pick saves the bot's account.
+    fn login_rows(&self, facts: &PayFacts, cx: &mut Context<Self>) -> Vec<PlanRow> {
+        let picked = who_pays::bot_login(facts, self.picked()).map(|login| login.plan.account.clone());
+        let now = nexus_workbench::now_ms();
+        let set_up = self.pay.links.as_ref().map(|links| links.set_up.clone());
+        facts
+            .logins
+            .iter()
+            .flatten()
+            .enumerate()
+            .map(|(ix, login)| {
+                let BotLogin { plan, cloud, .. } = login;
+                let checked = picked.as_ref() == Some(&plan.account);
+                let end = match (cloud, &set_up) {
+                    (OnCloud::NotSetUp, Some(set_up)) => {
+                        let (set_up, plan) = (set_up.clone(), plan.clone());
+                        RowEnd::SetUp(click(move |_, window, cx| set_up(plan.clone(), window, cx)))
+                    }
+                    (OnCloud::SettingUp, _) => RowEnd::SettingUp,
+                    _ => RowEnd::Check(checked),
+                };
+                let state = match cloud {
+                    OnCloud::Ready(_) => None,
+                    OnCloud::NotSetUp => Some("Not set up on Cloud".into()),
+                    OnCloud::SettingUp => Some("Approve in your browser…".into()),
+                };
+                let ready = match cloud {
+                    OnCloud::Ready(id) => Some(id.clone()),
+                    _ => None,
+                };
+                PlanRow {
+                    id: format!("bot-account-{ix}").into(),
+                    name: subscriptions::login_name(plan).into(),
+                    plan: Some(subscriptions::plan_name(plan).into()),
+                    hint: None,
+                    end,
+                    state,
+                    off: ready.is_none(),
+                    dim: false,
+                    meters: plan_rows::meters(plan),
+                    resets: checked
+                        .then(|| plan_rows::resets_line(plan, now))
+                        .flatten()
+                        .map(Into::into),
+                    extra: None,
+                    click: ready.filter(|_| !checked).map(|id| {
+                        click(cx.listener(move |this: &mut Self, _, _, cx| this.pick_account(id.clone(), cx)))
+                    }),
+                }
+            })
+            .collect()
     }
 }
 
-/// What the gauge keeps: its links to the window, whether its popover is open and the accounts last read.
+/// What the gauge keeps: its links to the window, whether its popover is open and the bot's account last read.
 #[derive(Default)]
 pub(super) struct PayState {
     pub links: Option<PayLinks>,
@@ -253,122 +317,120 @@ pub(super) struct PayState {
     pub accounts: Option<BotAccounts>,
 }
 
-/// Who pays, at the top of the gauge's popover: the model panel's segmented track where the bot has a choice, else the
-/// payer and why it is fixed. A pick saves for every run from now on.
-fn render_who_pays(strip: &Strip, saving: bool, palette: Palette, cx: &mut Context<BotPage>) -> Div {
-    let block = v_flex()
-        .debug_selector(|| "bot-who-pays".into())
-        .px(px(10.))
-        .py(px(6.))
-        .gap(px(6.))
-        .child(section("Who pays", palette));
-    if let Some(reason) = strip.locked {
-        let payer = match strip.payer {
-            Payer::Plan => "Claude plan",
-            Payer::Budget => "Nexus budget",
-        };
-        return block
-            .child(div().text_size(px(13.)).text_color(palette.foreground).child(payer))
-            .child(note(reason, palette));
+/// Who pays, as the gauge tells payers apart: a plan with as many rows as it lists, or the budget.
+fn gauge_payer(strip: &Strip, facts: &PayFacts) -> GaugePayer {
+    match strip.payer {
+        Payer::Budget => GaugePayer::Budget,
+        Payer::Plan => {
+            let logins = facts.logins.as_deref().unwrap_or_default();
+            // One login that still needs its setup lists as a row too, so its Set up is one click away.
+            let set_up = logins.iter().any(|login| !matches!(login.cloud, OnCloud::Ready(_)));
+            GaugePayer::Plan {
+                logins: if set_up { logins.len().max(2) } else { logins.len() },
+            }
+        }
     }
-    let option = |id: &'static str, icon: Lucide, label: &'static str, payer: Payer, cx: &mut Context<BotPage>| {
-        segment(
-            id.into(),
-            h_flex()
-                .gap(px(6.))
-                .child(Icon::new(icon).size(px(13.)))
-                .child(label)
-                .into_any_element(),
-            strip.payer == payer,
-            palette,
-        )
-        .debug_selector(move || id.into())
-        .when(strip.payer != payer, |button| {
-            button.on_click(cx.listener(move |this, _, _, cx| this.pick_payer(payer, cx)))
-        })
-    };
-    block
-        .child(
-            track(palette)
-                .when(saving, |track| track.opacity(0.5))
-                .child(option(
-                    "bot-pays-plan",
-                    Lucide::Sparkles,
-                    "Claude plan",
-                    Payer::Plan,
-                    cx,
-                ))
-                .child(option(
-                    "bot-pays-budget",
-                    Lucide::Wallet,
-                    "Nexus budget",
-                    Payer::Budget,
-                    cx,
-                )),
-        )
-        .child(note(who_pays::EVERY_RUN, palette))
 }
 
-/// The person's own budget: what is used of it and when it resets.
-fn render_budget(
-    body: Stateful<Div>,
-    budget: Option<&BudgetWords>,
+/// Who pays at the top of the popover: the bots' two-option switch, with a locked choice greyed out and its reason in a
+/// line; a company bot's budget as a fact. A pick saves for every run from now on.
+fn who_pays_part(
+    bot: &Bot,
+    strip: &Strip,
+    org: &str,
+    saving: bool,
     palette: Palette,
     cx: &mut Context<BotPage>,
-) -> Stateful<Div> {
-    let body = body.child(menu_label("Nexus Gateway", palette));
-    let body = match budget {
-        None => body.child(note("Reading your budget…", palette).px(px(10.)).py(px(6.))),
-        Some(budget) => body.child(
-            v_flex()
-                .px(px(10.))
-                .py(px(6.))
-                .gap(px(6.))
-                .child(
-                    h_flex()
-                        .gap(px(4.))
-                        .text_size(px(12.))
-                        .text_color(palette.muted)
-                        .child(
-                            div()
-                                .text_size(px(13.))
-                                .text_color(palette.foreground)
-                                .child(budget.figure.clone()),
-                        )
-                        .child(budget.rest.clone()),
-                )
-                .children(budget.used_share.map(|share| bar(share, palette)))
-                .child(note(budget.caption.clone(), palette))
-                .child(note("Provider plan allowances are separate.", palette)),
+) -> WhoPays {
+    let line = |text: String| note(text, palette).into_any_element();
+    if let Some(Lock::Company) = strip.locked {
+        return WhoPays::Fact {
+            name: who_pays::budget_name(org).into(),
+            note: None,
+            reasons: vec![line(who_pays::lock_reason(Lock::Company, bot, org))],
+        };
+    }
+    let option = |id: &'static str, icon: Lucide, name: String, payer: Payer, locked: bool| PaySegment {
+        choice: PayChoice {
+            id: id.into(),
+            name: name.into(),
+            on: strip.payer == payer,
+            locked,
+            click: (!saving)
+                .then(|| click(cx.listener(move |this: &mut BotPage, _, _, cx| this.pick_payer(payer, cx)))),
+        },
+        icon,
+    };
+    let options = vec![
+        option(
+            "bot-pays-plan",
+            Lucide::Sparkles,
+            who_pays::plan_name(bot),
+            Payer::Plan,
+            strip.locked.is_some(),
         ),
-    };
-    body.child(menu_divider(palette))
-        .child(link("bot-pay-usage", "Usage in Settings", PageId::Usage, palette, cx))
+        option(
+            "bot-pays-budget",
+            Lucide::Wallet,
+            who_pays::budget_name(org),
+            Payer::Budget,
+            false,
+        ),
+    ];
+    let reasons = strip
+        .locked
+        .map(|lock| line(who_pays::lock_reason(lock, bot, org)))
+        .into_iter()
+        .chain([line(who_pays::EVERY_RUN.into())])
+        .collect();
+    WhoPays::Switch { options, reasons }
 }
 
-fn account_name(row: &AccountRow, palette: Palette) -> Div {
-    div()
-        .px(px(10.))
-        .py(px(6.))
-        .text_size(px(13.5))
-        .text_color(palette.foreground)
-        .child(row.name.clone())
+/// The person's own budget, as the sidebar's card says it.
+fn budget_card(facts: &PayFacts) -> BudgetCard {
+    match &facts.budget {
+        None => BudgetCard {
+            figure: None,
+            rest: "Reading your budget…".into(),
+            used: None,
+            lines: Vec::new(),
+        },
+        Some(budget) => BudgetCard {
+            figure: Some(budget.figure.clone().into()),
+            rest: budget.rest.clone().into(),
+            used: budget.used_share,
+            lines: vec![
+                budget.caption.clone().into(),
+                "Provider plan allowances are separate.".into(),
+            ],
+        },
+    }
 }
 
-/// A share used, as a thin bar over its track.
-fn bar(share: f32, palette: Palette) -> Div {
-    let share = share.clamp(0., 1.);
-    let fill = if share * 100. >= who_pays::LOW_AT as f32 {
-        palette.warning
+/// "Add or manage accounts…" (Settings › Agents, where New session's logins are) and "Plans in Settings".
+fn plan_links(cx: &mut Context<BotPage>) -> Vec<GaugeLink> {
+    vec![
+        GaugeLink {
+            id: "bot-pay-accounts".into(),
+            label: "Add or manage accounts…".into(),
+            click: click(cx.listener(|this: &mut BotPage, _, window, cx| this.open_page(PageId::Agents, window, cx))),
+        },
+        page_link("bot-pay-plans", PageId::Subscriptions, cx),
+    ]
+}
+
+/// The payer's Settings page: plans, or usage.
+fn page_link(id: &'static str, page: PageId, cx: &mut Context<BotPage>) -> GaugeLink {
+    let label = if page == PageId::Usage {
+        "Usage in Settings"
     } else {
-        palette.muted
+        "Plans in Settings"
     };
-    div()
-        .w_full()
-        .h(px(4.))
-        .rounded(px(2.))
-        .bg(palette.border)
-        .child(div().h_full().w(relative(share)).rounded(px(2.)).bg(fill))
+    GaugeLink {
+        id: id.into(),
+        label: label.into(),
+        click: click(cx.listener(move |this: &mut BotPage, _, window, cx| this.open_page(page, window, cx))),
+    }
 }
 
 fn note(text: impl Into<SharedString>, palette: Palette) -> Div {
@@ -377,25 +439,6 @@ fn note(text: impl Into<SharedString>, palette: Palette) -> Div {
         .line_height(px(17.))
         .text_color(palette.muted)
         .child(text.into())
-}
-
-fn link(
-    id: &'static str,
-    text: &'static str,
-    page: PageId,
-    palette: Palette,
-    cx: &mut Context<BotPage>,
-) -> impl IntoElement {
-    div()
-        .id(id)
-        .px(px(10.))
-        .py(px(4.))
-        .text_size(px(12.))
-        .text_color(palette.muted)
-        .cursor_pointer()
-        .hover(|style| style.text_color(palette.foreground))
-        .child(text)
-        .on_click(cx.listener(move |this, _, window, cx| this.open_page(page, window, cx)))
 }
 
 /// A pop-up over the strip: its bottom 8px over the chip's top, its right edge on the chip's.
