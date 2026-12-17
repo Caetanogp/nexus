@@ -80,11 +80,11 @@ impl MachineMenu {
 const RUNNING_HINT: &str = "Shares its machine, in a worktree of its own";
 
 /// This computer's hint: when a session there stops.
-pub fn here_hint() -> &'static str {
+pub fn here_hint() -> SharedString {
     if cfg!(target_os = "macos") {
-        "Stops when this Mac sleeps or Nexus quits"
+        tr("Stops when this Mac sleeps or Nexus quits")
     } else {
-        "Stops when this computer sleeps or Nexus quits"
+        tr("Stops when this computer sleeps or Nexus quits")
     }
 }
 
@@ -153,12 +153,12 @@ pub fn render_machine_menu<H: NewSessionHost>(
         })
         .collect();
     frame
-        .child(menu_label("Runs on", palette))
+        .child(menu_label(tr("Runs on"), palette))
         .child(
             row(
                 "launch-machine-here".into(),
                 RunPlace::ThisComputer,
-                here_hint().into(),
+                here_hint(),
                 menu.place == RunPlace::ThisComputer,
             )
             .on_click(pick(MachinePick::Here)),
@@ -169,8 +169,8 @@ pub fn render_machine_menu<H: NewSessionHost>(
                 .child(
                     menu_row_still(
                         "launch-machine-cloud-off",
-                        "Cloud".into(),
-                        Some(CLOUD_HINT.into()),
+                        tr("Cloud"),
+                        Some(tr(CLOUD_HINT)),
                         false,
                         palette,
                     )
@@ -184,7 +184,7 @@ pub fn render_machine_menu<H: NewSessionHost>(
             None => row(
                 "launch-machine-cloud".into(),
                 RunPlace::Cloud,
-                CLOUD_HINT.into(),
+                tr(CLOUD_HINT),
                 menu.cloud_picked(),
             )
             .on_click(pick(MachinePick::Cloud))
@@ -196,20 +196,14 @@ pub fn render_machine_menu<H: NewSessionHost>(
         .children(servers)
         .when(!running.is_empty(), |menu| {
             menu.child(div().h(px(8.)))
-                .child(menu_label("Running machines", palette))
+                .child(menu_label(tr("Running machines"), palette))
                 .children(running)
         })
         .child(div().h(px(8.)))
         .child(
-            reached(menu_row(
-                "launch-add-server",
-                "Add a server…".into(),
-                None,
-                false,
-                palette,
-            ))
-            .debug_selector(|| "launch-add-server".into())
-            .on_click(pick(MachinePick::AddServer)),
+            reached(menu_row("launch-add-server", tr("Add a server…"), None, false, palette))
+                .debug_selector(|| "launch-add-server".into())
+                .on_click(pick(MachinePick::AddServer)),
         )
         .into_any_element()
 }

@@ -515,6 +515,25 @@ _version: 2
 "Shares its machine, in a worktree of its own":
   es: "Comparte su máquina, en un worktree propio"
   pt-BR: "Compartilha a máquina dela, em um worktree próprio"
+# New session's "Runs on" menu.
+"Runs on":
+  es: "Se ejecuta en"
+  pt-BR: "Roda em"
+"A machine of its own. Keeps running when you close the laptop":
+  es: "Una máquina propia. Sigue en marcha cuando cierras la laptop"
+  pt-BR: "Uma máquina própria. Continua rodando quando você fecha o notebook"
+"Stops when this Mac sleeps or Nexus quits":
+  es: "Se detiene cuando esta Mac entra en reposo o Nexus se cierra"
+  pt-BR: "Para quando este Mac é suspenso ou o Nexus fecha"
+"Stops when this computer sleeps or Nexus quits":
+  es: "Se detiene cuando esta computadora entra en reposo o Nexus se cierra"
+  pt-BR: "Para quando este computador é suspenso ou o Nexus fecha"
+"Add a server…":
+  es: "Agregar un servidor…"
+  pt-BR: "Adicionar um servidor…"
+"Running machines":
+  es: "Máquinas en marcha"
+  pt-BR: "Máquinas em execução"
 "On {name}":
   es: "En {name}"
   pt-BR: "Em {name}"
