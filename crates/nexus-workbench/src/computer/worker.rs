@@ -583,6 +583,7 @@ impl Api {
                     worktree,
                     orchestration: None,
                     name: None,
+                    fast: None,
                 };
                 let local = match crate::creation_thread_id(&request.target.id) {
                     Ok(id) => id,

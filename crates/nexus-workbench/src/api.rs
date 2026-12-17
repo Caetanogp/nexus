@@ -123,6 +123,9 @@ pub struct CreateArgs {
     pub model: Option<String>,
     pub permission_mode: String,
     pub effort: Option<String>,
+    /// Start in fast mode (`driver::fast_allowed`); absent: without it. Gateway sends it for a bot's run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fast: Option<bool>,
     pub via: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub provider: Option<nexus_providers::InstanceId>,
@@ -2387,6 +2390,7 @@ impl Api {
             parent: None,
             orchestration,
             name: args.name.filter(|name| !name.is_empty()),
+            fast: args.fast.unwrap_or(false),
         };
         self.wb.check_creation_guard(guard.as_ref())?;
         match args.request_id {

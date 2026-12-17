@@ -64,6 +64,7 @@ fn the_form_says_its_limits_projects_and_owner_plainly() {
     let projects = ["Web", "API", "Docs"].map(|name| ProjectChoice {
         id: name.to_lowercase(),
         name: name.into(),
+        repos: Vec::new(),
     });
     let picked = |ids: &[&str]| -> Vec<String> { ids.iter().map(|id| id.to_string()).collect() };
     assert_eq!(works_in_label(&[], &projects), "Pick projects");

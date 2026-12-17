@@ -74,7 +74,7 @@ pub(in crate::workspace) use nexus_desktop_code_view::prompt_stops::{
     focused_minimap_preview, focused_minimap_rows, minimap_preview, minimap_rows,
 };
 use nexus_desktop_code_view::transcript_parts::{
-    render_agent_end, render_receipt, render_restore_confirm, render_rewind_confirm,
+    render_agent_end, render_receipt, render_restore_confirm, render_rewind_confirm, render_waiting_receipt,
 };
 #[cfg(test)]
 use nexus_desktop_code_view::view::retain_texts;
@@ -401,9 +401,11 @@ impl Workspace {
                     // Referenced artifacts go as a block in the text: the agent reads them with the `nexus` CLI.
                     let prompt = draft.take_artifacts(&prompt, self.gateway.url());
                     self.begin_upload(&mut draft, &prompt, window, cx);
-                    // On a server or cloud machine, the message shows in the queue until the machine takes it.
+                    // On a server or cloud machine, the message shows until the machine takes it: in the transcript
+                    // when it starts the next turn, else on the queue (`cloud_outgoing.rs`).
                     if matches!(runs, super::runs::Runs::There(_)) {
-                        self.cloud_ui.outgoing.sent(&id, prompt.clone(), after);
+                        let place = self.cloud_ui.outgoing.place_for(&id, self.code_running());
+                        self.cloud_ui.outgoing.sent(&id, prompt.clone(), after, place);
                     }
                     runs.send(id.clone(), prompt, draft, queued);
                     self.code_state.diff_comments.remove(&id);
@@ -2396,20 +2398,25 @@ impl Workspace {
                     Some(self.artifact_actions(cx)),
                     Some(self.sent_file_opener(cx)),
                 ))
+                // One check: Nexus has it, the agent doesn't yet. Waiting for the machine also says how long a start
+                // usually takes.
                 .when(waits, |message| {
+                    let words = if sends_when == crate::cloud::words::SENDS_WHEN_READY {
+                        super::cloud_view::sends_when_ready(pending.cloud.as_ref())
+                    } else {
+                        sends_when.to_string()
+                    };
                     message.child(
                         h_flex()
                             .w_full()
                             .justify_end()
-                            .text_size(px(12.))
-                            .text_color(palette.faint)
                             .debug_selector(|| "pending-sends-when-ready".into())
-                            // Waiting for the machine also says how long a start usually takes.
-                            .child(if sends_when == crate::cloud::words::SENDS_WHEN_READY {
-                                super::cloud_view::sends_when_ready(pending.cloud.as_ref())
-                            } else {
-                                sends_when.to_string()
-                            }),
+                            .child(render_waiting_receipt(
+                                "pending-receipt",
+                                words.into(),
+                                crate::i18n::tr(super::cloud_outgoing::NOT_READ_YET),
+                                palette,
+                            )),
                     )
                 });
             tail.push(if self.launch_owns_arrival(cx) {
@@ -2417,6 +2424,17 @@ impl Workspace {
             } else {
                 motion::arrive(message, ElementId::Name(format!("arrive-{}", view.id).into()), 12.).into_any_element()
             });
+        }
+        // A message on its way to a machine that is asleep, starting or reconnecting, which starts the next turn: at the
+        // transcript's end with one check, until the log's own message takes its place (`cloud_outgoing.rs`).
+        if self.cloud_delivering(&view.id) {
+            let outgoing =
+                self.cloud_ui
+                    .outgoing
+                    .unseen_at(&view.id, &view.blocks, super::cloud_outgoing::Place::Transcript);
+            for (ix, text) in outgoing.into_iter().enumerate() {
+                tail.push(self.render_outgoing_message(&view.id, ix, text, palette, cx));
+            }
         }
         // Cloud startup has its own status line.
         if !cloud {
@@ -2480,6 +2498,44 @@ impl Workspace {
             );
         }
         (!tail.is_empty()).then(|| v_flex().gap(px(14.)).children(tail).into_any_element())
+    }
+
+    /// A message on its way to session `session`'s machine that starts its next turn: the person's bubble, with one
+    /// check and what it waits for (`cloud_outgoing.rs`). It arrives as a sent message does.
+    fn render_outgoing_message(
+        &self,
+        session: &str,
+        ix: usize,
+        text: &str,
+        palette: Palette,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let message = v_flex()
+            .w_full()
+            .items_end()
+            .gap(px(4.))
+            .pt(px(10.))
+            .debug_selector(move || format!("outgoing-message-{ix}"))
+            .child(user_prompt(
+                text.to_string(),
+                Vec::new(),
+                None,
+                palette,
+                Some(self.artifact_actions(cx)),
+                Some(self.sent_file_opener(cx)),
+            ))
+            .child(render_waiting_receipt(
+                ("outgoing-receipt", ix),
+                crate::i18n::tr(super::cloud_outgoing::WAITING_WORDS),
+                crate::i18n::tr(super::cloud_outgoing::NOT_READ_YET),
+                palette,
+            ));
+        motion::arrive(
+            message,
+            ElementId::Name(format!("arrive-outgoing-{session}-{ix}").into()),
+            12.,
+        )
+        .into_any_element()
     }
 
     /// The now line at the end of the transcript: the one spinner for the session's

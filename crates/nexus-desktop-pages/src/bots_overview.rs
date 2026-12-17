@@ -10,6 +10,7 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 use nexus_client::bot_triggers::{BotTrigger, BotTriggerRequest, TriggerKind};
 use nexus_client::bots::Bot;
+use nexus_desktop_models::bot_github::{Upgrade, groups, repos_line, repos_of, upgrade};
 use nexus_desktop_models::bot_schedule::ScheduleDraft;
 use nexus_desktop_models::bot_trigger_rows::{MISSED_RUNS, title, when};
 use nexus_desktop_models::bots::{Bots, BotsEvent, Load, WriteState};
@@ -192,29 +193,37 @@ impl BotSchedules {
             .into_any_element()
     }
 
+    /// One row: `group` is one trigger, or the GitHub triggers that differ only in repository
+    /// ([`nexus_desktop_models::bot_github::groups`]). Its switch and Delete act on all of them.
     fn render_row(
         &self,
         at: usize,
-        trigger: &BotTrigger,
+        group: Vec<BotTrigger>,
         cap: usize,
         palette: Palette,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let trigger = group[0].clone();
         let id = trigger.id.clone();
-        let next = when(trigger, &chrono::Local::now(), &self.local);
-        let detail = [next.as_str(), trigger.prompt.as_str()]
+        let next = when(&trigger, &chrono::Local::now(), &self.local);
+        let repos = repos_line(&repos_of(&group));
+        let detail = [next.as_str(), repos.as_str(), trigger.prompt.as_str()]
             .into_iter()
             .filter(|part| !part.is_empty())
             .collect::<Vec<_>>()
             .join(" · ");
-        let enabled = trigger.enabled;
+        let never = match upgrade(&trigger) {
+            Some(Upgrade::Never(line)) => Some(line),
+            _ => None,
+        };
+        let enabled = group.iter().all(|trigger| trigger.enabled);
         let switch = ui::switch(("bot-trigger-switch", at), enabled, false, palette).on_click(cx.listener({
-            let trigger = trigger.clone();
+            let group = group.clone();
             move |this, _, _, cx| {
                 cx.stop_propagation();
                 let id = this.id.clone();
                 this.bots
-                    .update(cx, |bots, cx| bots.set_trigger_enabled(&id, &trigger, !enabled, cx));
+                    .update(cx, |bots, cx| bots.set_triggers_enabled(&id, &group, !enabled, cx));
             }
         }));
         let asked = self.deleting.as_deref() == Some(id.as_str());
@@ -225,12 +234,13 @@ impl BotSchedules {
         }
         .on_click(cx.listener({
             let id = id.clone();
+            let ids: Vec<String> = group.iter().map(|trigger| trigger.id.clone()).collect();
             move |this, _, _, cx| {
                 cx.stop_propagation();
                 if this.deleting.as_deref() == Some(id.as_str()) {
                     this.deleting = None;
                     let bot = this.id.clone();
-                    this.bots.update(cx, |bots, cx| bots.delete_trigger(&bot, &id, cx));
+                    this.bots.update(cx, |bots, cx| bots.delete_triggers(&bot, &ids, cx));
                 } else {
                     this.deleting = Some(id.clone());
                 }
@@ -243,21 +253,29 @@ impl BotSchedules {
             .px(px(10.))
             .gap(px(10.))
             .child(ui::icon(kind_icon(trigger.kind), palette.icon))
-            .child(ui::two_lines(title(trigger), detail, palette).flex_1().min_w(px(0.)))
+            .child(ui::two_lines(title(&trigger), detail, palette).flex_1().min_w(px(0.)))
             .when(asked, |row| {
                 row.child(ui::footnote("Press again to delete it.", palette))
             })
             .child(delete)
             .child(switch);
         // Only a schedule opens here; the other kinds change in New bot for now.
-        if trigger.kind == TriggerKind::Time {
-            let trigger = trigger.clone();
+        let row = if trigger.kind == TriggerKind::Time {
             row.cursor_pointer()
                 .hover(|style| style.bg(palette.hover))
                 .on_click(cx.listener(move |this, _, window, cx| this.open(Some(&trigger), cap, window, cx)))
                 .into_any_element()
         } else {
             row.into_any_element()
+        };
+        match never {
+            // A trigger saved for an event Gateway never records: say so under it, where Delete is.
+            Some(line) => v_flex()
+                .gap(px(4.))
+                .child(row)
+                .child(div().pl(px(10.)).child(ui::error_line(line, palette)))
+                .into_any_element(),
+            None => row,
         }
     }
 }
@@ -297,11 +315,12 @@ impl Render for BotSchedules {
             }
             Load::Ready(triggers) => {
                 let mut rows = Vec::new();
-                for (at, trigger) in triggers.iter().enumerate() {
-                    if self.form == Some(Form::Edit(trigger.id.clone())) {
+                for (at, group) in groups(triggers).into_iter().enumerate() {
+                    let group: Vec<BotTrigger> = group.into_iter().map(|at| triggers[at].clone()).collect();
+                    if self.form == Some(Form::Edit(group[0].id.clone())) {
                         rows.push(self.render_form(cap, palette, cx));
                     } else {
-                        rows.push(self.render_row(at, trigger, cap, palette, cx));
+                        rows.push(self.render_row(at, group, cap, palette, cx));
                     }
                 }
                 if self.form == Some(Form::New) {

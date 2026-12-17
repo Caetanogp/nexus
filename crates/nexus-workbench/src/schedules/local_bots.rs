@@ -150,6 +150,7 @@ pub fn new_thread(claim: &Value, orchestration: bool) -> std::result::Result<New
             .then(NewWorktree::default),
         parent: None,
         orchestration,
+        fast: false,
     })
 }
 

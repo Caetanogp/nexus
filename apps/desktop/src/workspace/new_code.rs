@@ -1300,13 +1300,15 @@ impl Workspace {
         self.cloud_ui.missing = None;
         if let Some(repo) = wanted {
             let key = super::repo_groups::cloud_repo_key(&repo);
-            let copy = self
-                .projects
-                .iter()
-                .find(|project| {
-                    project.machine.as_deref() == server && super::repo_groups::repo_key(&project.remotes) == key
-                })
-                .map(|project| project.id.clone());
+            // The Gateway project's own copy there first: a folder with all its repositories has no remote to match.
+            let copy = self.own_copy_on(server, key.as_deref(), cx).or_else(|| {
+                self.projects
+                    .iter()
+                    .find(|project| {
+                        project.machine.as_deref() == server && super::repo_groups::repo_key(&project.remotes) == key
+                    })
+                    .map(|project| project.id.clone())
+            });
             match (copy, server) {
                 (Some(copy), _) => return self.open_new_code_in(copy, window, cx),
                 (None, _) => {
@@ -1322,10 +1324,12 @@ impl Workspace {
                 .iter()
                 .filter(|project| project.machine.as_deref() == server && !project.empty_workspace)
         };
-        let project = there()
-            .find(|project| picked.is_some() && super::repo_groups::repo_key(&project.remotes) == picked)
-            .or_else(|| there().next())
-            .map(|project| project.id.clone());
+        let project = self.own_copy_on(server, None, cx).or_else(|| {
+            there()
+                .find(|project| picked.is_some() && super::repo_groups::repo_key(&project.remotes) == picked)
+                .or_else(|| there().next())
+                .map(|project| project.id.clone())
+        });
         match (project, server) {
             (Some(project), _) => self.open_new_code_in(project, window, cx),
             // A server with no project yet: the project menu offers a folder there, or a clone (`ProjectPicker`).
@@ -1338,6 +1342,23 @@ impl Workspace {
             (None, None) => self.code_form.project = None,
         }
         cx.notify();
+    }
+
+    /// The copy on `server` (None: this computer) of the Gateway project the new session is in, for repository `key`
+    /// (None: any of its repositories): the folder the person put in the project or the machine started for it
+    /// (`GatewayGroups::own_copy`). A folder that holds every repository of the project is no git checkout and has no
+    /// remote, so matching remotes never finds it.
+    pub(super) fn own_copy_on(&self, server: Option<&str>, key: Option<&str>, cx: &App) -> Option<String> {
+        let project = self.cloud_ui.project.as_ref()?;
+        if key.is_some_and(|key| !project.keys.iter().any(|own| own == key)) {
+            return None;
+        }
+        let view = self.gateway_view(cx)?;
+        self.projects
+            .iter()
+            .filter(|copy| copy.machine.as_deref() == server && !copy.empty_workspace)
+            .find(|copy| view.own_copy(copy, &project.id))
+            .map(|copy| copy.id.clone())
     }
 
     /// Run the new session on another session's cloud machine, in a worktree of its own there.

@@ -500,6 +500,55 @@ fn a_refused_start_comes_back_here_with_the_message(cx: &mut TestAppContext) {
     });
 }
 
+/// The project's own folder holds all its repositories and is no git checkout, so it has no remote: "This computer"
+/// and a refused start still open it, and never offer to clone the project's first repository again.
+#[gpui_kit::test]
+fn this_computer_opens_the_project_folder_with_no_remote(cx: &mut TestAppContext) {
+    // A fixed agent catalog: New session reads none from the code thread.
+    let _agents = crate::code_run::fixture_agents(Vec::new());
+    let (workspace, backend, cx) = window(cx);
+    gateway_ready(&workspace, &backend, "ok", "ok", cx);
+    workspace.update(cx, |workspace, _| {
+        workspace.projects[0] = folder("f-web", None);
+    });
+    let here = |workspace: &Entity<Workspace>, cx: &mut VisualTestContext| {
+        workspace.read_with(cx, |workspace, _| {
+            assert!(!workspace.cloud_ui.on, "this computer");
+            assert!(workspace.cloud_ui.missing.is_none(), "no offer to clone it again");
+            assert_eq!(
+                workspace.code_form.project.as_deref(),
+                Some("f-web"),
+                "the project's folder"
+            );
+        });
+    };
+    open_in(&workspace, "f-web", cx);
+    assert!(
+        on_cloud(&workspace, cx),
+        "the cloud default, on the project's first repository"
+    );
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.run_picked(false, cx);
+        workspace.run_on(None, window, cx);
+    });
+    cx.run_until_parked();
+    here(&workspace, cx);
+    // A refused start comes back to the same folder.
+    workspace.update_in(cx, |workspace, window, cx| workspace.pick_project_default(window, cx));
+    cx.run_until_parked();
+    assert!(on_cloud(&workspace, cx));
+    workspace.update_in(cx, |workspace, window, cx| {
+        let line = crate::cloud::project_start::refusal(&nexus_cloud::Error::Api {
+            status: 409,
+            code: "github_connection_required".into(),
+            message: "raw".into(),
+        });
+        workspace.project_start_refused("draft-1", None, line, window, cx);
+    });
+    cx.run_until_parked();
+    here(&workspace, cx);
+}
+
 /// The where line's project chip, as New session draws it.
 fn project_chip(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> String {
     workspace.read_with(cx, |workspace, cx| workspace.where_project_label(false, cx).to_string())

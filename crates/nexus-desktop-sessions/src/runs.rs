@@ -785,6 +785,7 @@ impl Runs {
                     orchestration: None,
                     name: None,
                     files,
+                    fast: None,
                 };
                 let call = if args.files.is_empty() {
                     "wb_thread_create"

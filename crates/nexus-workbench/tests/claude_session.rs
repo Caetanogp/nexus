@@ -265,6 +265,7 @@ fn new_thread(project: &str, text: &str) -> NewThread {
         worktree: None,
         parent: None,
         orchestration: false,
+        fast: false,
     }
 }
 
