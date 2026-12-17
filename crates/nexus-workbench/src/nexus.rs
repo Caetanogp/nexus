@@ -454,7 +454,7 @@ impl Protocol for Driver {
         vec![Driver::approvals(self.mode)]
     }
 
-    fn say(&mut self, say: Say) -> Vec<Out> {
+    fn say_with_seq(&mut self, say: Say, _seq: Option<i64>) -> Vec<Out> {
         let refuse = |request: String, what: &str| {
             vec![Out::Answered {
                 request_id: request,

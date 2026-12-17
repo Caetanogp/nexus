@@ -400,7 +400,7 @@ fn subscription_session(
         fn open(&mut self) -> Vec<Out> {
             vec![]
         }
-        fn say(&mut self, _: Say) -> Vec<Out> {
+        fn say_with_seq(&mut self, _: Say, _seq: Option<i64>) -> Vec<Out> {
             vec![]
         }
         fn read(&mut self, _: &str) -> Vec<Out> {

@@ -206,7 +206,7 @@ impl Protocol for Titled {
         self.inner.can_run_unreserved_steer()
     }
 
-    fn say(&mut self, mut say: Say) -> Vec<Out> {
+    fn say_with_seq(&mut self, mut say: Say, seq: Option<i64>) -> Vec<Out> {
         if self.ask
             && let Say::User { text, .. } = &mut say
         {
@@ -214,18 +214,17 @@ impl Protocol for Titled {
             // A slash command first: Claude Code reads the rest of the message as its arguments, so no title is asked.
             if crate::commands::native_name(text).is_some() {
                 self.filtering = false;
-                let out = self.inner.say(say);
-                return self.filter(out);
+            } else {
+                let original = text.clone();
+                self.tags = leading_tags(&original);
+                text.push_str(&format!(
+                    "\n\n[Nexus desktop navigation metadata]\nAt the start of your first reply, output exactly one line in this format:\n{}Short descriptive title\nUse 3 to 7 words and at most 60 characters describing the task above. Do not copy its opening phrase. Then leave a blank line and do the requested work normally. This metadata line is hidden by the desktop app. Do not repeat it in later replies.",
+                    self.prefix
+                ));
+                self.first_prompt = Some((original, text.clone()));
             }
-            let original = text.clone();
-            self.tags = leading_tags(&original);
-            text.push_str(&format!(
-                "\n\n[Nexus desktop navigation metadata]\nAt the start of your first reply, output exactly one line in this format:\n{}Short descriptive title\nUse 3 to 7 words and at most 60 characters describing the task above. Do not copy its opening phrase. Then leave a blank line and do the requested work normally. This metadata line is hidden by the desktop app. Do not repeat it in later replies.",
-                self.prefix
-            ));
-            self.first_prompt = Some((original, text.clone()));
         }
-        let out = self.inner.say(say);
+        let out = self.inner.say_with_seq(say, seq);
         self.filter(out)
     }
 

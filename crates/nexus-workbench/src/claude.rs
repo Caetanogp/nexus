@@ -960,7 +960,7 @@ impl Protocol for Translator {
         true
     }
 
-    fn say(&mut self, say: Say) -> Vec<Out> {
+    fn say_with_seq(&mut self, say: Say, _seq: Option<i64>) -> Vec<Out> {
         if let Say::ForgetInspection { request } = &say {
             self.task_asks.remove(request);
             return vec![];

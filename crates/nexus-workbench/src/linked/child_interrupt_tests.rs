@@ -33,7 +33,7 @@ impl Protocol for RecordingProtocol {
         vec![]
     }
 
-    fn say(&mut self, say: Say) -> Vec<Out> {
+    fn say_with_seq(&mut self, say: Say, _seq: Option<i64>) -> Vec<Out> {
         vec![Out::Reply(match say {
             Say::User { text, .. } | Say::Steer { text, .. } => text,
             Say::Compact { .. } => "compact".into(),
@@ -97,6 +97,46 @@ fn line_up_prompt(live: &Live) {
             images: vec![],
         },
     );
+}
+
+#[test]
+fn lined_up_input_keeps_its_sequence_through_title_decoration() {
+    struct RecordInput(mpsc::UnboundedSender<(Say, Option<i64>)>);
+
+    impl Protocol for RecordInput {
+        fn open(&mut self) -> Vec<Out> {
+            vec![]
+        }
+
+        fn say_with_seq(&mut self, say: Say, seq: Option<i64>) -> Vec<Out> {
+            self.0.send((say, seq)).expect("record adapter input");
+            vec![]
+        }
+
+        fn read(&mut self, _: &str) -> Vec<Out> {
+            vec![]
+        }
+    }
+
+    for (prompt, asks_for_title) in [("prompt", true), ("/help", false)] {
+        let (wb, live, _input) = fixture(TurnPhase::Waiting);
+        let (tx, mut received) = mpsc::unbounded_channel();
+        *live.protocol() = crate::title::wrap(Box::new(RecordInput(tx)), "test");
+        live.state().line_up(
+            Some(2),
+            Say::User {
+                text: prompt.into(),
+                images: vec![],
+            },
+        );
+        wb.send_lined_up("child", &live).expect("send lined-up prompt");
+        let (Say::User { text, .. }, seq) = received.try_recv().expect("adapter received the prompt") else {
+            panic!("expected the user prompt");
+        };
+        assert_eq!(seq, Some(2), "{prompt}");
+        assert_eq!(text.contains("[nexus-title:test]"), asks_for_title);
+        assert_eq!(text.lines().next(), Some(prompt));
+    }
 }
 
 #[test]

@@ -214,7 +214,7 @@ impl Protocol for Unavailable {
         }]
     }
 
-    fn say(&mut self, _say: Say) -> Vec<Out> {
+    fn say_with_seq(&mut self, _say: Say, _seq: Option<i64>) -> Vec<Out> {
         Vec::new()
     }
 

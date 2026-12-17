@@ -475,7 +475,13 @@ pub trait Protocol: Send {
         false
     }
 
-    fn say(&mut self, say: Say) -> Vec<Out>;
+    /// Send input that has no stored event sequence.
+    fn say(&mut self, say: Say) -> Vec<Out> {
+        self.say_with_seq(say, None)
+    }
+
+    /// Send input with its stored event sequence, when the input has one.
+    fn say_with_seq(&mut self, say: Say, seq: Option<i64>) -> Vec<Out>;
     /// One line of the agent's stdout.
     fn read(&mut self, line: &str) -> Vec<Out>;
     /// Absolute deadline for the next billing request or reply timeout.

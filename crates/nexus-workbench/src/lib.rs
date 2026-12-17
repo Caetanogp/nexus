@@ -1391,6 +1391,7 @@ impl Live {
     fn tell_if(&self, say: Say, ready: impl FnOnce(&mut LiveState, u64) -> bool) -> Option<(u64, Vec<Out>)> {
         self.tell_before_output(
             say,
+            None,
             |state, n, _, _| ready(state, n),
             |queued| Some(Out::TurnQueued(queued)),
         )
@@ -1399,6 +1400,7 @@ impl Live {
     fn tell_before_output(
         &self,
         mut say: Say,
+        seq: Option<i64>,
         ready: impl FnOnce(&mut LiveState, u64, &mut Say, bool) -> bool,
         mut reserve: impl FnMut(QueuedTurn) -> Option<Out>,
     ) -> Option<(u64, Vec<Out>)> {
@@ -1412,7 +1414,7 @@ impl Live {
             state.said = n;
             n
         };
-        let outs = protocol.say(say);
+        let outs = protocol.say_with_seq(say, seq);
         self.mark_result(&outs);
         let outs = outs
             .into_iter()
@@ -5348,6 +5350,7 @@ impl Workbench {
         let mut deferred = None;
         let sent = live.tell_before_output(
             say,
+            seq,
             |state, _, say, can_run_unreserved_steer| {
                 if let Some(seq) = linked_seq {
                     if !state.linked_steer_current(seq) || self.message_refusal(thread_id).is_some() {
