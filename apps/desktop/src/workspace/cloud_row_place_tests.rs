@@ -162,11 +162,7 @@ fn an_open_session_takes_its_own_id_once_known(cx: &mut TestAppContext) {
         });
         cx.run_until_parked();
     };
-    // A message on its way goes by the first id until its machine takes it.
-    workspace.update(cx, |workspace, _| workspace.sending_to_cloud("cs_1"));
-    learn(&workspace, cx);
-    assert_eq!(open_id(&workspace, cx).as_deref(), Some("cs_1"));
-    workspace.update(cx, |workspace, _| workspace.cloud_ui.sent("cs_1"));
+    // No message goes by Gateway's id (`code_view.rs` holds it), so the view takes the session's own id at once.
     learn(&workspace, cx);
     assert_eq!(open_id(&workspace, cx).as_deref(), Some("t_1"));
     workspace.read_with(cx, |workspace, cx| {

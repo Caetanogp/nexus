@@ -234,6 +234,32 @@ fn the_row_works_in_one_place_from_the_send_until_its_own_state_follows(cx: &mut
     assert_eq!(the_row(cx).origin, start.origin);
 }
 
+/// A session started on another device opened by Gateway's id. Its history was asked for by that id ("Its messages
+/// show here once you send one"), its machine's page too once it woke ("Nothing in this session yet"), and the send
+/// went by it ("session not found: cs_…"), though the machine listed the session by its own id.
+#[gpui_kit::test]
+fn a_session_opened_by_gateways_id_reads_and_sends_only_by_its_own(cx: &mut TestAppContext) {
+    let (workspace, cx) = fixture(cx);
+    let reading = |workspace: &Entity<Workspace>, cx: &mut VisualTestContext| {
+        workspace.update(cx, |workspace, cx| {
+            workspace.read_code_transcript(cx);
+            matches!(&workspace.view, View::Code(view) if view.reading.is_some())
+        })
+    };
+    assert!(workspace.read_with(cx, |workspace, _| workspace.by_gateway_id("cs_1")));
+    assert!(!reading(&workspace, cx), "nothing is read by Gateway's id");
+
+    // The machine lists the session: the open view goes on under its own id, which reads and sends.
+    list(&workspace, cx, vec![idle()]);
+    workspace.update(cx, |workspace, cx| workspace.settle_open_id(cx));
+    let open = workspace.read_with(cx, |workspace, _| match &workspace.view {
+        View::Code(view) => view.id.clone(),
+        _ => String::new(),
+    });
+    assert_eq!(open, "t_1");
+    assert!(workspace.read_with(cx, |workspace, _| !workspace.by_gateway_id("t_1")));
+}
+
 #[gpui_kit::test]
 fn a_send_that_fails_puts_the_row_back_to_what_is_true(cx: &mut TestAppContext) {
     let (workspace, cx) = fixture(cx);

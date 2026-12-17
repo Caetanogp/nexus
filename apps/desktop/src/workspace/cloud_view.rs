@@ -1312,10 +1312,7 @@ impl Workspace {
             Some(start) => start.machine_session()?,
             None => view.id.clone(),
         };
-        self.cloud_machines
-            .iter()
-            .find(|machine| machine.holds_session(&session))
-            .cloned()
+        self.cloud_machine_of_session(&session).cloned()
     }
 
     /// Whether the open session's cloud machine is on its way: its line shows above the composer.
@@ -1325,13 +1322,12 @@ impl Workspace {
     }
 
     /// The cloud machine session `session` runs on: Gateway's session id (`cs_…`) or the session on the machine
-    /// (`t_…`), so a sleeping machine's session is found before its threads are read.
+    /// (`t_…`, [`Self::machine_thread`]), so a sleeping machine's session is found before its threads are read.
     pub(super) fn cloud_machine_of_session(&self, session: &str) -> Option<&CloudView> {
         self.cloud_machines
             .iter()
-            .find(|machine| machine.holds_session(session))
+            .find(|machine| machine.holds_session(session) || self.machine_thread(machine) == Some(session))
     }
-
     /// Whether the open session's cloud machine sleeps (or is going to sleep).
     pub(super) fn open_session_asleep(&self) -> bool {
         match &self.view {
@@ -1346,11 +1342,11 @@ impl Workspace {
     /// (`Cloud::call`). The session shows as working from now on, with no question asked.
     pub(super) fn sending_to_cloud(&mut self, session: &str) {
         let listed = self.session_by_id(session).and_then(|session| session.machine.clone());
-        let Some(machine) = self
-            .cloud_machines
-            .iter()
-            .find(|machine| machine.holds_session(session) || listed.as_deref() == Some(machine.id.as_str()))
-        else {
+        let Some(machine) = self.cloud_machine_of_session(session).or_else(|| {
+            self.cloud_machines
+                .iter()
+                .find(|machine| listed.as_deref() == Some(machine.id.as_str()))
+        }) else {
             return;
         };
         let sent = Sent {
@@ -1436,6 +1432,20 @@ impl Workspace {
             self.machine_source.read_history_again(&machine.id, &view.id);
         }
         cx.notify();
+    }
+
+    /// Whether `id` names a cloud session that its machine cannot be asked about by this id yet: Gateway's id (`cs_…`),
+    /// or its own (`t_…`) before the machines route it ([`Self::change_target`]). By it, the machine finds no such
+    /// session and the routing falls back to this computer, so nothing is read or sent by it.
+    pub(super) fn by_gateway_id(&self, id: &str) -> bool {
+        if self.session_by_id(id).is_some() {
+            return false;
+        }
+        self.cloud_machine_of_session(id).is_some_and(|machine| {
+            let own = self.machine_thread(machine) == Some(id);
+            let routed = self.machine_source.machine_of(id).as_deref() == Some(machine.id.as_str());
+            !(own && routed)
+        })
     }
 
     /// Whether the open session's message is on its way to its machine.
@@ -1747,10 +1757,7 @@ impl Workspace {
 
     /// The cloud machine holding session `session` (`machineForSession`), when one does.
     pub(super) fn cloud_machine_for(&self, session: &str) -> Option<String> {
-        self.cloud_machines
-            .iter()
-            .find(|machine| machine.holds_session(session))
-            .map(|machine| machine.id.clone())
+        self.cloud_machine_of_session(session).map(|machine| machine.id.clone())
     }
 
     /// The first question about commits on no remote, with its "anyway" action. When more wait, it says how many.

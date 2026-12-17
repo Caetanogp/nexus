@@ -95,6 +95,8 @@ impl Workspace {
         let mut projects = std::mem::take(&mut self.projects);
         self.code_state.gateway_tree.nest(&mut projects);
         self.projects = projects;
+        // Gateway's rows may name the open cloud session's own id (`cloud_ids.rs`).
+        self.settle_open_id(cx);
         self.roll_up_pulls();
         self.probe_controlled_from(cx);
         cx.notify();
@@ -301,6 +303,11 @@ impl Workspace {
 
     /// Read and reduce the event log away from the UI thread. Changes during a read coalesce into one follow-up.
     pub(super) fn read_code_transcript(&mut self, cx: &mut Context<Self>) {
+        // By Gateway's id, Gateway's history and the machine find no such session: the read waits for the session's own
+        // id (`settle_open_id`), and the view says it is opening meanwhile.
+        if matches!(&self.view, View::Code(view) if self.by_gateway_id(&view.id)) {
+            return;
+        }
         let View::Code(view) = &mut self.view else { return };
         if view.is_draft() {
             return;
