@@ -17,6 +17,11 @@ pub struct Lines<R> {
     skipping: bool,
 }
 
+pub(crate) enum LineEnding {
+    Newline,
+    Eof,
+}
+
 impl<R: AsyncBufRead + Unpin> Lines<R> {
     pub fn new(reader: R, max: usize, label: impl Into<String>) -> Lines<R> {
         Lines {
@@ -31,6 +36,12 @@ impl<R: AsyncBufRead + Unpin> Lines<R> {
     /// Cancel-safe, like `read_until`: it only waits in `fill_buf`, and a line cut off stays in `buffer` (or, when
     /// being dropped, in `skipping`), so the next call goes on with it.
     pub async fn next(&mut self, buffer: &mut Vec<u8>) -> std::io::Result<usize> {
+        self.next_ending(buffer).await?;
+        Ok(buffer.len())
+    }
+
+    /// At EOF the buffer may contain an unterminated final frame.
+    pub(crate) async fn next_ending(&mut self, buffer: &mut Vec<u8>) -> std::io::Result<LineEnding> {
         loop {
             let available = self.reader.fill_buf().await?;
             if available.is_empty() {
@@ -38,7 +49,7 @@ impl<R: AsyncBufRead + Unpin> Lines<R> {
                 if std::mem::take(&mut self.skipping) {
                     buffer.clear();
                 }
-                return Ok(buffer.len());
+                return Ok(LineEnding::Eof);
             }
             let (used, ends) = match available.iter().position(|&byte| byte == b'\n') {
                 Some(newline) => (newline + 1, true),
@@ -62,7 +73,7 @@ impl<R: AsyncBufRead + Unpin> Lines<R> {
                 if std::mem::take(&mut self.skipping) {
                     continue;
                 }
-                return Ok(buffer.len());
+                return Ok(LineEnding::Newline);
             }
         }
     }
