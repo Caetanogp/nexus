@@ -51,5 +51,6 @@ export function serverCarrier(connection: SessionServerClient, allowed: () => bo
       const control = connection.control(computerId, threadId);
       return control ? { threadId, enabled: control.enabled, ...(control.reason ? { reason: control.reason } : {}) } : undefined;
     },
+    holds: (computerId, threadId) => serves(computerId) && !!connection.thread(computerId, threadId),
   };
 }

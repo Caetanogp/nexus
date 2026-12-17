@@ -30,6 +30,7 @@ import {
   type ServerSessionPage,
   type ServerThread,
   REMOTE_CONTROL_NOT_ENABLED,
+  SESSION_NOT_FOUND,
   SESSION_SERVER_UNAVAILABLE,
   WATCH_LAGGED,
 } from "./session-server-protocol";
@@ -104,6 +105,8 @@ export const SERVER_PROBE_MS = 3000;
 const DEFAULT_RETRY_AFTER_MS = 30_000;
 /** At most this many pages of sessions are read in one listing. */
 export const SERVER_LIST_PAGES = 20;
+/** After a request's `rejected` state, how long its `reply` may still come before the request fails without it. */
+const REPLY_GRACE_MS = 1000;
 
 /** The wait before attempt `failures` (0-based): 1 s × 2ⁿ up to 30 s, times a jitter in [0.5, 1.0]. */
 export function serverBackoffMs(failures: number, random: () => number = Math.random): number {
@@ -606,7 +609,17 @@ export class SessionServerClient {
         const thread = readServerThread(message);
         if (!thread) return;
         const key = watchKey(thread.computerId, thread.sessionId);
+        // A live change, a deletion included, wins over a listing that started before it.
         this.listing?.changed.add(key);
+        if (message.deleted === true) {
+          // Gateway deleted the session and its events: it leaves the list, and its watch ends as Gateway ends one.
+          this.summaries.delete(key);
+          const watch = this.watches.get(key);
+          this.watches.delete(key);
+          for (const listener of [...(watch?.listeners ?? [])]) listener.error?.(SESSION_NOT_FOUND, "This session was deleted.");
+          this.changed();
+          return;
+        }
         this.summaries.set(key, thread);
         for (const listener of [...(this.watches.get(key)?.listeners ?? [])]) listener.thread?.(thread);
         this.changed();
@@ -631,8 +644,17 @@ export class SessionServerClient {
       case "command.state": {
         const waiter = id ? this.waiters.get(id) : undefined;
         const state = readServerCommandState(message.state);
-        if (!id || !waiter?.command || !state) return;
+        if (!id || !waiter || !state) return;
         const reason = typeof message.reason === "string" ? message.reason : undefined;
+        if (!waiter.command) {
+          // A request that ends without its `reply`: expired never got one. A rejected one may have a `reply` next.
+          if (state !== "rejected" && state !== "expired") return;
+          const ended = () => this.finish(id, { error: new LinkReplyError(state, reason ?? (state === "expired" ? "The computer did not answer in time." : "The computer did not take the request.")) });
+          if (state === "expired") return ended();
+          clearTimeout(waiter.timer);
+          waiter.timer = setTimeout(ended, REPLY_GRACE_MS);
+          return;
+        }
         waiter.onState?.(state, reason);
         if (FINAL_COMMAND_STATES.has(state)) this.finish(id, { value: { state, ...(reason ? { reason } : {}) } });
         return;

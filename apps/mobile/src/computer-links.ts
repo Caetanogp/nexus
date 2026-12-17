@@ -111,6 +111,8 @@ export interface LinkCarrier {
   command(computerId: string, input: { id?: string; threadId: string; action: object }, onState?: (state: CommandState, reason?: string) => void): { id: string; sent: boolean; done: Promise<{ state: "completed" | "rejected"; reason?: string }> };
   watch(computerId: string, threadId: string, after: number, listener: WatchListener): () => void;
   control(computerId: string, threadId: string): ReturnType<LinkSession["control"]>;
+  /** Gateway holds the session: the computer uploaded its row, so the phone can open it. */
+  holds(computerId: string, threadId: string): boolean;
 }
 
 export interface ComputerLinksDeps {
@@ -306,6 +308,11 @@ export class ComputerLinks {
   /** Whether requests and commands to the computer go through Gateway's session server now, not a direct link. */
   carried(computerId: string): boolean {
     return !!this.carrierFor(computerId);
+  }
+
+  /** Whether Gateway's session server holds the session: a session started over it opens once this is true. */
+  holds(computerId: string, threadId: string): boolean {
+    return !!this.deps.carrier?.holds(computerId, threadId);
   }
 
   /** Whether a link is live now, or Gateway's session server carries the computer. */

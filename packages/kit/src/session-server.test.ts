@@ -185,6 +185,44 @@ describe("the session server client", () => {
     await expect(refused).rejects.toBeInstanceOf(LinkReplyError);
   });
 
+  it("fails a request that ends with no reply at once, not at its timeout", async () => {
+    const { client, last } = setup();
+    client.start();
+    await flush();
+    last().accept();
+    const expired = client.request("mac", { kind: "describeProjects" }, { id: "r1" });
+    expired.catch(() => undefined);
+    last().receive({ type: "command.state", id: "r1", state: "queued" });
+    last().receive({ type: "command.state", id: "r1", state: "expired" });
+    await expect(expired).rejects.toBeInstanceOf(LinkReplyError);
+    await expect(expired).rejects.toMatchObject({ code: "expired" });
+
+    // A rejected one may still carry the computer's reply, right after its state.
+    const answered = client.request("mac", { kind: "describeProjects" }, { id: "r2" });
+    last().receive({ type: "command.state", id: "r2", state: "rejected" });
+    last().receive({ type: "reply", id: "r2", reply: { ok: false } });
+    await expect(answered).resolves.toEqual({ ok: false });
+    const rejected = client.request("mac", { kind: "describeProjects" }, { id: "r3" });
+    rejected.catch(() => undefined);
+    last().receive({ type: "command.state", id: "r3", state: "rejected", reason: "offline" });
+    await vi.advanceTimersByTimeAsync(1000);
+    await expect(rejected).rejects.toMatchObject({ code: "rejected", message: "offline" });
+  });
+
+  it("takes a deleted session off the list and ends its watch", async () => {
+    const { client, last } = setup();
+    client.start();
+    await flush();
+    last().accept();
+    last().receive({ type: "thread", computerId: "mac", sessionId: "s1", lastSeq: 3, updatedAt: 5 });
+    const errors: string[] = [];
+    client.watch("mac", "s1", 3, { error: (code) => errors.push(code) });
+    last().receive({ type: "thread", computerId: "mac", sessionId: "s1", lastSeq: -1, deleted: true });
+    expect(client.threads()).toEqual([]);
+    expect(client.computerOf("s1")).toBeUndefined();
+    expect(errors).toEqual(["session_not_found"]);
+  });
+
   it("falls back for an end-to-end organization: no retry, and what waits is refused with the reason", async () => {
     const { client, sockets, last } = setup();
     const errors: string[] = [];

@@ -5,6 +5,8 @@
  * A drop resumes the watch from the last event held (the kit's client), so the reader sees no gap.
  */
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { CoreError } from "@nexus/kit";
+import { SESSION_NOT_FOUND } from "@nexus/kit/session-server-protocol";
 import type { OpenedEvent } from "@nexus/kit/synced-sessions";
 import type { ThreadView } from "./code-reader";
 import { mergeEvents } from "./code-sessions";
@@ -69,7 +71,11 @@ export function useServerThread(served: { server: SessionServer; computerId: str
         first.current = opened[0]?.seq ?? before;
         setEvents((current) => mergeEvents(opened, current));
       })
-      .catch((error: unknown) => setFailure({ code: "error", message: error instanceof Error ? error.message : String(error) }))
+      .catch((error: unknown) => {
+        const message = error instanceof Error ? error.message : String(error);
+        // The events read answers 404 `session_not_found` once Gateway deleted the session.
+        setFailure({ code: error instanceof CoreError && error.code === SESSION_NOT_FOUND ? SESSION_NOT_FOUND : "error", message });
+      })
       .finally(() => setLoadingOlder(false));
   }, [served, computerId, threadId, loadingOlder]);
 
@@ -77,13 +83,15 @@ export function useServerThread(served: { server: SessionServer; computerId: str
   const thread = useMemo(() => (summary ? serverSyncedThread(summary, "") : undefined), [summary]);
   if (!connection || !computerId) return undefined;
   const ended = failure && failure.code !== "error";
+  // Gateway deletes a session with its events: a watch or a read then ends with `session_not_found`.
+  const gone = failure?.code === SESSION_NOT_FOUND;
   return {
     ...(thread ? { thread } : {}),
     events,
     more: (first.current ?? 0) > 0,
     live: live ? "live" : "reconnecting",
-    deleted: failure?.code === "deleted",
-    missing: !!ended && failure.code !== "deleted",
+    deleted: gone,
+    missing: !!ended && !gone,
     ...(failure && !ended ? { error: failure.message } : {}),
     loadingOlder,
     loadOlder,

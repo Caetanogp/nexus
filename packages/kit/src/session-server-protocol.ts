@@ -96,6 +96,8 @@ export const WATCH_LAGGED = "watch_lagged";
 export const END_TO_END_ORG = "end_to_end_org";
 /** Gateway has no record of this device's consent: record it (`PUT /v1/computers/consent`), then try once more. */
 export const REMOTE_CONTROL_NOT_ENABLED = "remote_control_not_enabled";
+/** No such session: Gateway deleted it with its events, or never had it. A watch and an events read end with it. */
+export const SESSION_NOT_FOUND = "session_not_found";
 /** Gateway has no session store (no database): the 503 code. */
 export const SESSION_SERVER_UNAVAILABLE = "session_server_unavailable";
 

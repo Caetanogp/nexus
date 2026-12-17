@@ -343,15 +343,10 @@ export class ComputerSession {
       if (controller.signal.aborted || !this.active) return;
       if (this.state.created && !this.state.created.ready) {
         const created = this.state.created;
-        try {
-          const thread = await this.options.core.syncedThread(created.threadId);
-          if (controller.signal.aborted || !this.active) return;
-          if (Number.isSafeInteger(thread.lastSeq) && Number.isSafeInteger(thread.keyVersion) && thread.keyVersion !== null && thread.keyVersion > 0) this.update({ created: { ...created, ready: true }, notice: "Opening session…", error: undefined });
-          else this.waitForHistory(created);
-        } catch (e) {
-          if (!(e instanceof CoreError && e.status === 404)) throw e;
-          if (!controller.signal.aborted) this.waitForHistory(created);
-        }
+        const ready = await this.createdReady(created.threadId, controller.signal);
+        if (controller.signal.aborted || !this.active) return;
+        if (ready) this.update({ created: { ...created, ready: true }, notice: "Opening session…", error: undefined });
+        else this.waitForHistory(created);
       }
       const pending = this.state.pending;
       if (pending && pending.state !== "uncertain") {
@@ -377,6 +372,21 @@ export class ComputerSession {
       if (generation === this.generation) this.update({ error: undefined });
     } catch (e) { if (!controller.signal.aborted && generation === this.generation) { this.needsDescription = true; this.update({ error: message(e) }); } }
     finally { this.checking = false; this.schedule(); }
+  }
+  /**
+   * Whether the session this phone started can open. Gateway's session server never seals a session: it is ready once
+   * Gateway holds its row, and each change there checks again (`setActive`). On the sealed path, once its history and
+   * key are synced.
+   */
+  private async createdReady(threadId: string, signal: AbortSignal): Promise<boolean> {
+    if (this.served()) return this.options.links!.holds(this.options.computerId, threadId);
+    try {
+      const thread = await this.options.core.syncedThread(threadId);
+      return Number.isSafeInteger(thread.lastSeq) && Number.isSafeInteger(thread.keyVersion) && thread.keyVersion !== null && thread.keyVersion > 0;
+    } catch (e) {
+      if (e instanceof CoreError && e.status === 404 && !signal.aborted) return false;
+      throw e;
+    }
   }
   /** Keeps waiting for the started session's history; past {@link CREATED_WAIT_MS} the composer explains and offers a way on. */
   private waitForHistory(created: NonNullable<ComputerState["created"]>) {
