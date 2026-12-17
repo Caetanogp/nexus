@@ -85,6 +85,7 @@ impl Service {
              RestartSec=2\n\
              KillMode=mixed\n\
              TimeoutStopSec=60\n\
+             OOMPolicy=continue\n\
              \n\
              [Install]\n\
              WantedBy=default.target\n",
