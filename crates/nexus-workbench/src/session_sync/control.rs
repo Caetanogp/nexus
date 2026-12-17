@@ -376,8 +376,13 @@ impl Workbench {
             pairing,
             controllers,
             link: self.link_dir().map(|_| self.link_state()),
-            server: (consent == Some(true)).then(|| self.session_server_state()).flatten(),
-            end_to_end: self.end_to_end_org(),
+            server: current
+                .as_ref()
+                .filter(|_| consent == Some(true))
+                .and_then(|backend| self.session_server_state(backend.identity())),
+            end_to_end: current
+                .as_ref()
+                .and_then(|backend| self.end_to_end_org(backend.identity())),
             consent,
         })
     }

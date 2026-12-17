@@ -30,8 +30,9 @@ async fn a_held_session_stays_off_sealed_sync_and_comes_back_whole_when_gateway_
     assert_eq!(f.backend.attempts().len(), attempts, "no sealed upload");
 
     // An end-to-end org: Gateway refuses the socket, and the session seals again, whole, under a new id.
+    let refused = crate::device_link::serve::tagged(&identity, "refused:end_to_end_org");
     f.wb.store()
-        .set_link_setting(crate::device_link::serve::STATE_KEY, "refused:end_to_end_org")
+        .set_link_setting(crate::device_link::serve::STATE_KEY, &refused)
         .expect("refused");
     f.ready();
     assert_eq!(f.wb.sync_sessions_once().await.confirmed_events, 2);

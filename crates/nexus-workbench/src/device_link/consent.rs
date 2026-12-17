@@ -53,7 +53,7 @@ impl Workbench {
     /// Remote control is on, and the organization does not keep end-to-end encrypted sessions as far as Gateway said.
     pub fn serves_sessions(&self, backend: &dyn Backend) -> bool {
         self.remote_control_consent(backend) == Some(true)
-            && self.end_to_end_org() != Some(true)
+            && self.end_to_end_org(backend.identity()) != Some(true)
             && self
                 .store()
                 .control_enabled_in(backend.identity(), backend.device_trust())

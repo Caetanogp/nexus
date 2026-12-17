@@ -58,13 +58,37 @@ async fn an_end_to_end_organization_is_not_asked_and_does_not_serve() {
     let backend = f.backend.clone() as Arc<dyn Backend>;
     let asks = |f: &Fixture| crate::device_link::consent::asks(&f.wb.code_control().expect("settings"));
     assert!(!asks(&f), "not before Gateway said");
-    let key = crate::device_link::serve::END_TO_END_KEY;
-    f.wb.store().set_link_setting(key, "0").expect("said");
+    let identity = f.backend.identity.clone();
+    f.wb.set_end_to_end_org(&identity, false);
     assert!(asks(&f));
     f.wb.answer_remote_control(true, Some(crate::now_ms())).expect("yes");
     assert!(f.wb.serves_sessions(backend.as_ref()));
-    f.wb.store().set_link_setting(key, "1").expect("said");
+    f.wb.set_end_to_end_org(&identity, true);
     assert!(!f.wb.serves_sessions(backend.as_ref()), "sealed even after a yes");
     f.wb.set_code_control(false).expect("off");
     assert!(!asks(&f), "never asked in an end-to-end organization");
+}
+
+#[tokio::test]
+async fn another_accounts_end_to_end_answer_does_not_hold_this_one_back() {
+    let f = Fixture::new();
+    f.backend.controls.store(true, Ordering::SeqCst);
+    f.backend.gateway_trust.store(true, Ordering::SeqCst);
+    let backend = f.backend.clone() as Arc<dyn Backend>;
+    let identity = f.backend.identity.clone();
+    f.wb.set_end_to_end_org(&identity, false);
+    f.wb.answer_remote_control(true, Some(crate::now_ms())).expect("yes");
+
+    // The account signed in before a switch: its end-to-end organization and refused socket are its own.
+    let before = Identity {
+        user: format!("{}-before", identity.user),
+        ..identity.clone()
+    };
+    f.wb.set_end_to_end_org(&before, true);
+    let refused = crate::device_link::serve::tagged(&before, "refused:end_to_end_org");
+    f.wb.store()
+        .set_link_setting(crate::device_link::serve::STATE_KEY, &refused)
+        .expect("refused");
+    assert_eq!(f.wb.end_to_end_org(&identity), None, "Gateway is asked again");
+    assert!(f.wb.serves_sessions(backend.as_ref()));
 }

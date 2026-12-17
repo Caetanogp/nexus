@@ -315,7 +315,7 @@ impl Host {
             nexus_link::gateway::Waits::default(),
         );
         // The session server's socket (`serve.rs`): it dials only after the person's yes here. Beside it, Gateway's
-        // record of this device's answer, read once a run for the question (`serve::ask_gateway`), and the deletion of
+        // record of this device's answer, read for each account for the question (`serve::ask_gateway`), and the deletion of
         // old session copies there (`serve::delete_old_copies`).
         let serve = async {
             let socket = nexus_link::serve::run(
