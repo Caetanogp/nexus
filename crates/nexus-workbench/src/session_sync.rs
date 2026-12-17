@@ -62,6 +62,7 @@ mod gateway;
 mod keystore;
 pub mod org_key;
 pub mod slot;
+pub(crate) mod too_large;
 mod trust;
 pub use explain::explain;
 pub use gateway::GatewayBackend;
@@ -653,6 +654,7 @@ impl Workbench {
             }
             None => {
                 let (header, agent, rows) = self.store().sync_raw(&target)?;
+                let rows: Vec<RawEvent> = rows.into_iter().map(|row| sealable(&header, row)).collect();
                 if rows.is_empty() {
                     if target.epoch.is_some() && policy != ContentPolicy::NeverLeaves {
                         // Pairing can happen after the final event. Reuse the verified key path without an append.
@@ -790,6 +792,17 @@ fn seal_batch(
         batch.events.push(event);
     }
     Ok(batch)
+}
+
+/// `row`, or its placeholder when its plaintext is too large to seal ([`too_large`]): the thread goes on past it.
+pub(crate) fn sealable(header: &PrivateThread, row: RawEvent) -> RawEvent {
+    match plaintext(header, &row) {
+        Err(FailureKind::TooLarge) => {
+            let body = too_large::placeholder_of(&row.body);
+            RawEvent { body, ..row }
+        }
+        _ => row,
+    }
 }
 
 fn plaintext(header: &PrivateThread, row: &RawEvent) -> SyncResult<Vec<u8>> {

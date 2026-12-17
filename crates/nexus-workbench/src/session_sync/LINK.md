@@ -342,6 +342,9 @@ A `request` runs through the mailbox's request code (`computer/link_request.rs`)
 
 Each event in `events` is the plaintext the upload seals (`version`, `at`, `thread`, `event_json`), with `seq`, the
 zero-based number the history uses. A `watch` whose `after` is past the last event sends no backlog, only live events.
+An event too large to seal goes on the link and to Gateway as a small placeholder at its own number
+(`session_sync/too_large.rs`). The placeholder keeps the event's `kind`, `id` and `parent` where the timeline can draw
+it that way, and becomes a `notice` otherwise. `omittedBytes` gives the original size.
 `thread` carries `title`, `status`, `lastSeq`, `model`, `agent` and `updatedAt`.
 `control` reasons are `control_off`, `not_allowed`, `policy`, `not_ready`, `ended` and `unavailable`.
 `command.state` reasons are `invalid_action`, `unknown_thread`, `duplicate`, `uncertain`, `unavailable` and `refused`.
@@ -386,7 +389,8 @@ host loads it when the direct listener starts and fills `hello.directTls` from t
 The host says `bye` before each close it chooses: `signed_out` when the account changes or signs out, `revoked` when the
 directory no longer trusts this computer or a linked phone, `remote_control_off` and `policy` when the switch or the
 content policy turns Remote control off, `computer_sleeping` on the OS will-sleep notice, and `shutting_down` when it
-stops. It writes its state to `host.state` in its link folder when it changes (`device_link/state.rs`); readers in
+stops. When Gateway does not answer the check of this computer's device, or fails it, the host's state is `network`,
+not `signed_out`. Its phones get `shutting_down`, so they show the computer offline and dial again. It writes its state to `host.state` in its link folder when it changes (`device_link/state.rs`); readers in
 other processes read `off` while no host holds the folder's lock. `control::Settings::link` carries it to the desktop's
 Remote control panel, `nexus devices serve` prints each change, and a `nexus claude` or `nexus codex` run prints it in
 its footer (and as `link` in its JSON summary).

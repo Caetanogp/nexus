@@ -326,10 +326,7 @@ impl Store {
             return Err(FailureKind::TooLarge);
         }
         let agent = crate::event::SessionAgent::parse(&agent).ok_or(FailureKind::InvalidMetadata)?;
-        let mut statement = db(self.db.prepare(
-            "select seq, at, case when length(cast(body as blob)) <= ?3 then body else null end
-             from events where thread_id = ?1 and seq > ?2 order by seq limit ?4",
-        ))?;
+        let mut statement = db(self.db.prepare(crate::session_sync::too_large::EVENTS_SQL))?;
         let mut rows = db(statement.query(params![
             target.local,
             target.confirmed,
@@ -343,13 +340,8 @@ impl Store {
             if seq != target.confirmed + events.len() as i64 + 1 {
                 return Err(FailureKind::LocalStore);
             }
-            let body = db(row.get::<_, Option<String>>(2))?;
-            let Some(body) = body else {
-                if events.is_empty() {
-                    return Err(FailureKind::TooLarge);
-                }
-                break;
-            };
+            // An event too large to send goes as a small placeholder at its number: the thread never stops at it.
+            let body = db(crate::session_sync::too_large::row_body(row))?;
             if size + body.len() > MAX_PLAINTEXT {
                 break;
             }

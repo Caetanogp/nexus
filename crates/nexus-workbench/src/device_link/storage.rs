@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use rusqlite::{OptionalExtension, params};
 
 use super::{Result, Store, sql};
-use crate::session_sync::{FailureKind, Identity, PrivateThread, RawEvent, Target};
+use crate::session_sync::{FailureKind, Identity, PrivateThread, RawEvent, Target, too_large};
 
 pub(super) const SCHEMA: &str = "
 create table if not exists link_phones (
@@ -74,7 +74,7 @@ impl Store {
     }
 
     /// The events of `target` after local event `after`, at most `limit`, with the thread's private metadata, as the
-    /// upload seals them. An event too large to seal is skipped, as it is never uploaded either.
+    /// upload seals them. An event too large to seal goes as the upload sends it: a small placeholder at its number.
     pub(crate) fn link_events(
         &self,
         target: &Target,
@@ -87,10 +87,7 @@ impl Store {
             params![target.local, target.identity.scope],
             |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
         ))?;
-        let mut statement = db(self.db.prepare(
-            "select seq, at, case when length(cast(body as blob)) <= ?3 then body else null end
-             from events where thread_id = ?1 and seq > ?2 order by seq limit ?4",
-        ))?;
+        let mut statement = db(self.db.prepare(too_large::EVENTS_SQL))?;
         let rows = db(statement.query_map(
             params![
                 target.local,
@@ -99,30 +96,26 @@ impl Store {
                 limit as i64
             ],
             |row| {
-                Ok((
-                    row.get::<_, i64>(0)?,
-                    row.get::<_, i64>(1)?,
-                    row.get::<_, Option<String>>(2)?,
-                ))
+                Ok(RawEvent {
+                    seq: row.get(0)?,
+                    at: row.get(1)?,
+                    body: too_large::row_body(row)?,
+                })
             },
         ))?;
-        let mut events = Vec::new();
-        for row in rows {
-            let (seq, at, body) = db(row)?;
-            if let Some(body) = body {
-                events.push(RawEvent { seq, at, body });
-            }
-        }
-        Ok((
-            PrivateThread {
-                origin: self.computer_origin(&target.identity.scope, &target.identity.user).ok(),
-                local_id: target.local.clone(),
-                title,
-                project_name: name,
-                project_path: path,
-            },
-            events,
-        ))
+        let events = db(rows.collect::<rusqlite::Result<Vec<_>>>())?;
+        let header = PrivateThread {
+            origin: self.computer_origin(&target.identity.scope, &target.identity.user).ok(),
+            local_id: target.local.clone(),
+            title,
+            project_name: name,
+            project_path: path,
+        };
+        let events = events
+            .into_iter()
+            .map(|event| crate::session_sync::sealable(&header, event))
+            .collect();
+        Ok((header, events))
     }
 
     /// The highest local event number of `thread`, 0 for none.

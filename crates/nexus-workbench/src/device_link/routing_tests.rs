@@ -420,3 +420,38 @@ async fn the_hello_names_the_direct_path_over_tls_beside_the_plain_one() {
     let hello = serde_json::to_value(Message::Hello(host.hello(&state))).expect("json");
     assert!(hello.get("directTls").is_none(), "no TLS, no directTls");
 }
+
+/// Gateway that does not answer the device check, or fails it, is a network problem: the computer says so, and its
+/// phones dial again instead of hearing that it signed out.
+#[tokio::test]
+async fn a_gateway_that_does_not_answer_is_not_a_sign_out() {
+    use super::host::{Absent, device_or_unreachable, ended};
+    use super::state::LinkState;
+    use nexus_link::message::Bye;
+
+    let wait = Duration::from_millis(20);
+    let hangs = std::future::pending::<std::result::Result<String, String>>();
+    assert_eq!(device_or_unreachable(hangs, wait).await, Err(Absent::Unreachable));
+    let fails = async { Err::<String, _>("connection refused".to_string()) };
+    assert_eq!(device_or_unreachable(fails, wait).await, Err(Absent::Unreachable));
+    let answers = async { Ok::<_, String>("dev_computer".to_string()) };
+    assert_eq!(device_or_unreachable(answers, wait).await, Ok("dev_computer".into()));
+
+    let host = Host::new(Arc::new(ThreadRun {
+        wb: workbench(),
+        performer: Arc::new(Agent::default()),
+        local: "local-a".into(),
+        sync_id: "thread-a".into(),
+        computer: PathBuf::from("/nonexistent/computer.sqlite3"),
+    }));
+    host.set_state(Err(Absent::Unreachable));
+    assert_eq!(host.link_state(), LinkState::error("network"));
+    assert_eq!(host.link_state().describe(), "error: Nexus Gateway can't be reached");
+    host.set_state(Err(Absent::SignedOut));
+    assert_eq!(host.link_state(), LinkState::error("signed_out"));
+
+    let linked = state();
+    assert_eq!(ended(Some(&linked), Err(Absent::Unreachable)), Some(Bye::ShuttingDown));
+    assert_eq!(ended(Some(&linked), Err(Absent::SignedOut)), Some(Bye::SignedOut));
+    assert_eq!(ended(None, Err(Absent::Unreachable)), None, "no phone was linked");
+}

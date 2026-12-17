@@ -71,13 +71,64 @@ pub(super) struct State {
     pub untrusted: bool,
 }
 
+/// Why the host does not know who the computer is now.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Absent {
+    /// No account, sync off here, or no link access: the person must sign in.
+    SignedOut,
+    /// Gateway did not answer the check of this computer's device in time, or failed it: a network problem, not a
+    /// sign-out. The host tries again on its next refresh.
+    Unreachable,
+}
+
+impl Absent {
+    /// The link state's reason (`state.rs`).
+    fn reason(self) -> &'static str {
+        match self {
+            Absent::SignedOut => "signed_out",
+            Absent::Unreachable => "network",
+        }
+    }
+}
+
+/// How long the host waits for Gateway's check of this computer's device.
+const DEVICE_WAIT: Duration = Duration::from_secs(10);
+
+/// This computer's device id from `check`, or [`Absent::Unreachable`] when it fails or takes longer than `wait`.
+pub(super) async fn device_or_unreachable<E>(
+    check: impl std::future::Future<Output = Result<String, E>>,
+    wait: Duration,
+) -> Result<String, Absent> {
+    match tokio::time::timeout(wait, check).await {
+        Ok(Ok(device)) => Ok(device),
+        Ok(Err(_)) | Err(_) => Err(Absent::Unreachable),
+    }
+}
+
+/// The `bye` linked phones get when who the computer is changes from `before` to `after`. None: they stay linked.
+pub(super) fn ended(before: Option<&State>, after: Result<&State, Absent>) -> Option<Bye> {
+    match (before, after) {
+        (Some(before), Ok(after)) if before.backend.identity() != after.backend.identity() => Some(Bye::SignedOut),
+        (Some(before), Ok(after)) if !before.untrusted && after.untrusted => Some(Bye::Revoked),
+        (Some(before), Ok(after)) if before.enabled && !after.enabled => Some(if after.switch {
+            Bye::Policy
+        } else {
+            Bye::RemoteControlOff
+        }),
+        (Some(_), Err(Absent::SignedOut)) => Some(Bye::SignedOut),
+        // Not a sign-out: the phones show the computer offline and dial again, and link once Gateway answers.
+        (Some(_), Err(Absent::Unreachable)) => Some(Bye::ShuttingDown),
+        _ => None,
+    }
+}
+
 pub(crate) struct Host {
     pub(super) computer: Arc<dyn Computer>,
     pub(super) hub: Arc<Hub>,
     pub(super) peers: Mutex<HashMap<u64, Outbox>>,
     pub(super) sessions: Arc<Sessions>,
     next: AtomicU64,
-    state: Mutex<Option<State>>,
+    state: Mutex<Result<State, Absent>>,
     pub(super) urls: watch::Receiver<Vec<String>>,
     urls_sender: watch::Sender<Vec<String>>,
     /// The pin of the direct listener's certificate, once it serves TLS (LINK.md 10.9).
@@ -110,7 +161,7 @@ impl Host {
             peers: Mutex::new(HashMap::new()),
             sessions: Arc::new(Sessions::default()),
             next: AtomicU64::new(0),
-            state: Mutex::new(None),
+            state: Mutex::new(Err(Absent::SignedOut)),
             urls,
             urls_sender,
             tls_pin: Mutex::new(None),
@@ -123,7 +174,13 @@ impl Host {
     }
 
     pub(super) fn state(&self) -> Option<State> {
-        self.state.lock().unwrap_or_else(|p| p.into_inner()).clone()
+        self.state.lock().unwrap_or_else(|p| p.into_inner()).clone().ok()
+    }
+
+    /// Sets who the computer is, for a test of the link state.
+    #[cfg(test)]
+    pub(super) fn set_state(&self, state: Result<State, Absent>) {
+        *self.state.lock().unwrap_or_else(|p| p.into_inner()) = state;
     }
 
     pub(super) fn next_peer(&self) -> u64 {
@@ -131,23 +188,20 @@ impl Host {
     }
 
     /// Who the computer is now, from local reads and the cached directory.
-    async fn read_state(&self) -> Option<State> {
+    async fn read_state(&self) -> Result<State, Absent> {
         let wb = self.computer.workbench();
-        let backend = wb.inner.host.session_sync()?;
+        let backend = wb.inner.host.session_sync().ok_or(Absent::SignedOut)?;
         if !wb.persistent() || !backend.supports_control() || !wb.sync_current(backend.as_ref()) {
-            return None;
+            return Err(Absent::SignedOut);
         }
-        let access = backend.link_access()?;
-        let device = tokio::time::timeout(Duration::from_secs(10), backend.link_device())
-            .await
-            .ok()?
-            .ok()?;
-        let info = self.computer.info().await?;
+        let access = backend.link_access().ok_or(Absent::SignedOut)?;
+        let device = device_or_unreachable(backend.link_device(), DEVICE_WAIT).await?;
+        let info = self.computer.info().await.ok_or(Absent::SignedOut)?;
         let (identity, trust) = (backend.identity(), backend.device_trust());
         let switch = wb.store().control_enabled_in(identity, trust).unwrap_or(false);
         let enabled = switch && wb.control_policy_allows(backend.as_ref()).await;
         let untrusted = backend.control_hindrance().is_some();
-        Some(State {
+        Ok(State {
             backend,
             access,
             device,
@@ -190,10 +244,12 @@ impl Host {
     }
 
     /// The link host's state now, from who the computer is, the relay and the direct listener.
-    fn link_state(&self) -> super::state::LinkState {
+    pub(super) fn link_state(&self) -> super::state::LinkState {
         use super::state::LinkState;
-        let Some(state) = self.state() else {
-            return LinkState::error("signed_out");
+        let state = self.state.lock().unwrap_or_else(|p| p.into_inner()).clone();
+        let state = match state {
+            Ok(state) => state,
+            Err(absent) => return LinkState::error(absent.reason()),
         };
         if state.untrusted {
             return LinkState::error("revoked");
@@ -308,20 +364,8 @@ impl Host {
     async fn state_once(&self) {
         let next = self.read_state().await;
         let mut state = self.state.lock().unwrap_or_else(|p| p.into_inner());
-        let ended = match (state.as_ref(), next.as_ref()) {
-            (Some(before), Some(after)) if before.backend.identity() != after.backend.identity() => {
-                Some(Bye::SignedOut)
-            }
-            (Some(before), Some(after)) if !before.untrusted && after.untrusted => Some(Bye::Revoked),
-            (Some(before), Some(after)) if before.enabled && !after.enabled => Some(if after.switch {
-                Bye::Policy
-            } else {
-                Bye::RemoteControlOff
-            }),
-            (Some(_), None) => Some(Bye::SignedOut),
-            _ => None,
-        };
-        let enabled = next.as_ref().is_some_and(|state| state.enabled);
+        let ended = ended(state.as_ref().ok(), next.as_ref().map_err(|absent| *absent));
+        let enabled = next.as_ref().is_ok_and(|state| state.enabled);
         *state = next;
         drop(state);
         self.enabled

@@ -1153,17 +1153,41 @@ async fn unknown_event_fields_survive_byte_for_byte() {
     assert_eq!(open(&batch.thread, &batch.events[0]).expect("open").event_json, raw);
 }
 #[tokio::test]
-async fn oversized_event_blocks_only_its_thread_without_skipping_it() {
+async fn oversized_event_uploads_as_a_placeholder_at_its_number() {
     let f = Fixture::new();
     f.thread("a");
-    f.thread("b");
-    f.event("a", &"x".repeat(MAX_PLAINTEXT + 1));
-    f.event("b", "small");
+    let output = "x".repeat(MAX_PLAINTEXT + 1);
+    let large = serde_json::json!({ "kind": "toolResult", "id": "t1", "output": output, "isError": true }).to_string();
+    let after = r#"{"kind":"notice","text":"after"}"#;
+    let db = rusqlite::Connection::open(f.root.join("test.sqlite3")).expect("fixture connection");
+    for (seq, body) in [(1, large.as_str()), (2, after)] {
+        db.execute(
+            "insert into events (thread_id,seq,at,body) values ('a',?1,42,?2)",
+            rusqlite::params![seq, body],
+        )
+        .expect("raw fixture");
+    }
     let report = f.wb.sync_sessions_once().await;
-    assert_eq!(report.confirmed_events, 1);
-    assert_eq!(report.failures, vec![("a".into(), FailureKind::TooLarge)]);
-    assert_eq!(f.target("a").confirmed, 0);
-    assert_eq!(f.target("b").confirmed, 1);
+    assert!(report.failures.is_empty(), "{:?}", report.failures);
+    assert_eq!(report.confirmed_events, 2, "the thread goes on past it");
+    assert_eq!(f.target("a").confirmed, 2);
+    let batch = &f.backend.attempts()[0];
+    assert_eq!(batch.events[0].seq, 0);
+    let placeholder: serde_json::Value =
+        serde_json::from_str(&open(&batch.thread, &batch.events[0]).expect("open").event_json).expect("json");
+    assert_eq!(placeholder["kind"], "toolResult", "it still closes its tool call");
+    assert_eq!(placeholder["id"], "t1");
+    assert_eq!(placeholder["isError"], true);
+    assert_eq!(placeholder["omittedBytes"], large.len());
+    assert_eq!(open(&batch.thread, &batch.events[1]).expect("open").event_json, after);
+    // The device link sends the same events: nothing is skipped.
+    let target = f.target("a");
+    let (_, linked) = f.wb.store().link_events(&target, 0, 10).expect("link events");
+    assert_eq!(linked.iter().map(|event| event.seq).collect::<Vec<_>>(), [1, 2]);
+    assert_eq!(
+        linked[0].body,
+        open(&batch.thread, &batch.events[0]).expect("open").event_json
+    );
 }
 #[tokio::test]
 async fn batches_are_bounded_by_count_and_bytes() {
@@ -1543,7 +1567,7 @@ async fn malformed_usage_stays_local_without_publishing_keys_or_skipping_events(
 }
 
 #[tokio::test]
-async fn escaped_payload_limit_is_checked_before_publishing_keys_on_every_retry() {
+async fn an_event_too_large_once_escaped_uploads_as_a_placeholder() {
     let f = Fixture::new();
     f.thread("a");
     f.event("a", &"\"".repeat(MAX_PLAINTEXT / 3));
@@ -1556,15 +1580,14 @@ async fn escaped_payload_limit_is_checked_before_publishing_keys_on_every_retry(
         )
         .expect("raw size");
     assert!(raw_bytes < MAX_PLAINTEXT as i64);
-    for _ in 0..2 {
-        f.ready();
-        let report = f.wb.sync_sessions_once().await;
-        assert_eq!(report.failures, vec![("a".into(), FailureKind::TooLarge)]);
-        assert_eq!(f.target("a").confirmed, 0);
-        assert!(f.wb.store().sync_pending("a").expect("outbox").is_none());
-    }
-    assert_eq!(f.backend.key_calls.load(Ordering::SeqCst), 0);
-    assert!(f.backend.attempts().is_empty());
+    let report = f.wb.sync_sessions_once().await;
+    assert!(report.failures.is_empty(), "{:?}", report.failures);
+    assert_eq!(f.target("a").confirmed, 1);
+    let batch = &f.backend.attempts()[0];
+    let placeholder: serde_json::Value =
+        serde_json::from_str(&open(&batch.thread, &batch.events[0]).expect("open").event_json).expect("json");
+    assert_eq!(placeholder["kind"], "user");
+    assert_eq!(placeholder["omittedBytes"], raw_bytes);
 }
 
 #[tokio::test]

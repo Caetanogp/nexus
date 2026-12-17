@@ -218,12 +218,6 @@ impl DevicesPage {
     /// Remote control stays locked until encrypted session sync is available.
     fn render_control(&self, state: PhoneConnection, cx: &mut Context<Self>) -> Div {
         let p = palette(cx);
-        let detail = if self.trust == DeviceTrust::Gateway {
-            "Devices signed in to your account connect automatically. Turn off to stop them from starting and \
-             continuing sessions on this computer."
-        } else {
-            "Turn on to let all your trusted devices start and continue sessions on this computer. Commands stay encrypted."
-        };
         let row = |detail: SharedString, control: AnyElement| {
             ui::card_row()
                 .child(ui::icon_tile(Lucide::ShieldCheck, p))
@@ -263,7 +257,7 @@ impl DevicesPage {
                 };
                 v_flex()
                     .child(row(
-                        detail.into(),
+                        super::gateway_trust::control_detail(self.trust, enabled).into(),
                         ui::switch("phone-control", enabled, busy, p)
                             .when(!busy, |switch| {
                                 switch.on_click(cx.listener(move |this, _, _, cx| this.set_control(!enabled, cx)))
