@@ -145,3 +145,40 @@ fn an_archived_row_leaves_before_its_call_and_offers_undo(cx: &mut TestAppContex
     workspace.update_in(cx, |workspace, _, cx| workspace.restore_sessions(vec![ID.into()], cx));
     assert_eq!(row(&workspace, cx), None);
 }
+
+/// The moving marks the sidebar's overlay draws, once the row has left `since` ago.
+fn spinners_after_leave(
+    workspace: &Entity<Workspace>,
+    since: Instant,
+    cx: &mut VisualTestContext,
+) -> Vec<(gpui_kit::SharedString, crate::code::Status)> {
+    workspace.update(cx, |workspace, cx| {
+        workspace.sidebar.edit(cx, |sidebar, cx| {
+            sidebar.row_exits.start(ID, row_exit::Leave::Delete, since);
+            cx.notify();
+        });
+    });
+    cx.run_until_parked();
+    workspace.read_with(cx, |workspace, cx| workspace.sidebar.state(cx).marks.shown())
+}
+
+/// A running row that leaves takes its spinner with it. The spinner was drawn over the list, so it stayed in full
+/// light while the row faded, and after the row folded, until a slow cloud delete answered.
+#[gpui_kit::test]
+fn a_leaving_rows_spinner_leaves_with_it(cx: &mut TestAppContext) {
+    let rpc = Rpc::default();
+    let (workspace, cx) = fixture(cx, &rpc);
+    workspace.update(cx, |workspace, cx| {
+        workspace.projects[0].sessions[0].activity.status = nexus_workbench::event::ThreadStatus::Running;
+        cx.notify();
+    });
+    cx.run_until_parked();
+    let spins = |shown: &[(gpui_kit::SharedString, crate::code::Status)]| shown.iter().any(|(id, _)| id == ID);
+    let shown = workspace.read_with(cx, |workspace, cx| workspace.sidebar.state(cx).marks.shown());
+    assert!(spins(&shown), "a running row spins over the list: {shown:?}");
+    let fading = spinners_after_leave(&workspace, Instant::now(), cx);
+    assert!(!spins(&fading), "a fading row's spinner fades with it: {fading:?}");
+    let folded = Instant::now() - row_exit::leave_length(false) - Duration::from_secs(1);
+    let folded = spinners_after_leave(&workspace, folded, cx);
+    assert!(!spins(&folded), "a folded row shows no spinner: {folded:?}");
+}

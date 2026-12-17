@@ -383,8 +383,16 @@ impl Workspace {
         // The row ends in one mark, in the state slot: its own, else its machine's (a moon or a dot, which only a cloud
         // machine has), else a cloud at rest. A moon beside the slot, with the empty slot folded, sat at the row's very
         // end, right of every working mark. With a mark of its own the row keeps the machine's mark beside the slot.
+        // A leaving or returning row draws its moving mark in place, so the mark fades and folds with the row. Drawn
+        // over the list, it stayed in full light after the row folded, until a slow delete answered. A folded row
+        // draws no mark, so nothing asks for frames while the call waits (`row_exit.rs`).
         let state_mark = super::sidebar::row_mark(shown_mark)
-            .map(|mark| super::sidebar::status_mark(&session.id, mark, palette))
+            .filter(|_| !exit.is_some_and(|frame| frame.height == 0.))
+            .map(|mark| {
+                super::sidebar_marks::in_place_while(exit.is_some(), || {
+                    super::sidebar::status_mark(&session.id, mark, palette)
+                })
+            })
             .or_else(|| machine_state.take())
             .or_else(|| {
                 // A cloud child in its local parent's tree shows no cloud either: it is one of the tree's sessions.
