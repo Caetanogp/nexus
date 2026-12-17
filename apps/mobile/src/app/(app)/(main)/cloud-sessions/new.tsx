@@ -13,7 +13,7 @@ import { CloudPayerRow, useCloudPayer } from "@/cloud-payer-row";
 import { CloudProjectPickerRow, useCloudProjectPicker } from "@/cloud-project-picker-row";
 import { rememberCloudRepo } from "@/cloud-repo-picker";
 import { CloudRepoPickerRow } from "@/cloud-repo-picker-row";
-import { cloudSessionBody, cloudStartAttempt, cloudStartTarget, NO_REPO_UNAVAILABLE, noRepoRefusal, type CloudStartAttempt } from "@/cloud-session-start";
+import { cloudSessionBody, cloudStartAttempt, cloudStartTarget, NO_REPO_UNAVAILABLE, noRepoRefusal, unavailablePayer, type CloudStartAttempt } from "@/cloud-session-start";
 import { cloudError, sessionMissing } from "@/cloud-sessions";
 import { CloudStartSourceRows, CloudTitleField, useCloudStartSource } from "@/cloud-start-fields";
 import { keepCloudStartFiles } from "@/cloud-start-files";
@@ -204,12 +204,12 @@ function CloudForm() {
         <Row label={model?.name ?? "Choose a model"} leading={model ? <ProviderMark model={model.id} /> : undefined}
           detail={groups.find((group) => group.agent === agent)?.agentLabel}
           disabled={!groups.length || submitting} onPress={() => { haptic("tap"); Keyboard.dismiss(); setPicker(true); }} chevron />
-        {pay.choices.length > 1 ? <CloudPayerRow pay={pay} disabled={submitting} /> : null}
+        <CloudPayerRow pay={pay} disabled={submitting} />
       </Section>
       {catalogError ? <Section footer={catalogError} footerTone="danger">
         <Row label="Retry loading models" onPress={() => { setCatalogError(""); setCatalogAttempt((n) => n + 1); }} />
       </Section> : catalog && !groups.length ? <Footnote>No models are available for Cloud sessions in this organization.</Footnote> : null}
-      {agent && !pay.loading && !pay.payer ? <Footnote>No payer is available for this model.</Footnote> : null}
+      {agent && !pay.loading && !pay.payer ? <Footnote>{pay.unavailable ? unavailablePayer(pay.unavailable, pay.choices.length > 0) : "No payer is available for this model."}</Footnote> : null}
       <CloudTitleField title={title} onChange={setTitle} disabled={submitting} />
       <Section title="Prompt" footer={fileProblem} footerTone="danger">
         <Field value={prompt} onChangeText={setPrompt} accessibilityLabel="Cloud session prompt" placeholder="What should the agent do?"

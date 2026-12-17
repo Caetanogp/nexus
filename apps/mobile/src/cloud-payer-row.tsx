@@ -48,16 +48,19 @@ export function useCloudPayer(enabled: boolean, agent: CloudSessionAgent | null)
     loading,
     choices: pay?.choices ?? [],
     payer: pay?.payer,
+    /** The person's payer that is no longer offered. Nothing is chosen in its place until they pick again. */
+    unavailable: pay?.unavailable,
     select: (payer: SessionPayer) => { if (agent) setPicked((held) => ({ ...held, [agent]: payer })); },
   };
 }
 
 export function CloudPayerRow({ pay, disabled }: { pay: ReturnType<typeof useCloudPayer>; disabled: boolean }) {
   const [open, setOpen] = useState(false);
-  const { choices, payer, select } = pay;
-  if (choices.length < 2 || !payer) return null;
+  const { choices, payer, unavailable, select } = pay;
+  // A lost payer keeps the row, even with one choice left, so the person picks who pays instead of Nexus picking.
+  if (!choices.length || (choices.length < 2 && !unavailable) || (!payer && !unavailable)) return null;
   return <>
-    <Row label="Paid by" value={LABELS[payer]} disabled={disabled} chevron
+    <Row label="Paid by" value={payer ? LABELS[payer] : `${LABELS[unavailable!]} (unavailable)`} disabled={disabled} chevron
       accessibilityState={{ expanded: open }} onPress={() => { haptic("tap"); Keyboard.dismiss(); setOpen(true); }} />
     <Sheet visible={open} onClose={() => setOpen(false)} solid>
       <SheetTitle>Paid by</SheetTitle>
