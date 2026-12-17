@@ -446,3 +446,70 @@ fn concurrent_final_append_and_snapshot_never_describe_finalized_text_as_live() 
         }
     }
 }
+
+fn stream_word_reply(wb: &Workbench, live: &Live, text: &str) {
+    wb.handle(
+        "side",
+        live,
+        Out::Delta {
+            id: "reply".into(),
+            parent: None,
+            text: text.into(),
+        },
+    )
+    .expect("streamed reply");
+}
+
+#[test]
+fn a_throttled_word_keeps_its_reconnect_resend() {
+    let (wb, owner, live) = fixture();
+    wb.set_reply_streaming(crate::reply_stream::ReplyStreaming::Word);
+    stream_word_reply(&wb, &live, "One");
+    wb.events("side", 0).expect("reload the transcript");
+    owner.emitted.lock().expect("fixture emissions").clear();
+
+    let deadline = Instant::now() + std::time::Duration::from_secs(60);
+    live.state().last_delta.insert(None, deadline);
+    stream_word_reply(&wb, &live, "One more");
+    assert!(
+        !owner
+            .emitted
+            .lock()
+            .expect("fixture emissions")
+            .iter()
+            .any(|emit| matches!(emit, Emit::Delta(_)))
+    );
+    wb.flush_due_replies("side", &live, deadline);
+    assert!(
+        owner
+            .emitted
+            .lock()
+            .expect("fixture emissions")
+            .iter()
+            .any(|emit| matches!(
+                emit, Emit::Delta(delta) if delta.id == "reply" && delta.text == "One more" && delta.offset.is_none()
+            ))
+    );
+}
+
+#[test]
+fn a_published_word_satisfies_its_reconnect_resend() {
+    let (wb, owner, live) = fixture();
+    wb.set_reply_streaming(crate::reply_stream::ReplyStreaming::Word);
+    stream_word_reply(&wb, &live, "One");
+    wb.events("side", 0).expect("reload the transcript");
+    owner.emitted.lock().expect("fixture emissions").clear();
+
+    live.state().last_delta.remove(&None);
+    stream_word_reply(&wb, &live, "One more");
+    assert_eq!(live.state().replies.next_due(), None);
+    let emitted = owner.emitted.lock().expect("fixture emissions");
+    let deltas: Vec<_> = emitted
+        .iter()
+        .filter_map(|emit| match emit {
+            Emit::Delta(delta) => Some((delta.id.as_str(), delta.text.as_str(), delta.offset)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(deltas, [("reply", "One more", None)]);
+}

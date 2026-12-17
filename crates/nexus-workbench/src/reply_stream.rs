@@ -132,8 +132,9 @@ impl ReplyFilter {
             ReplyStreaming::Word => {
                 track.shown = track.text.clone();
                 track.at = Some(now);
-                track.due = None;
-                track.resend = false;
+                if !track.resend {
+                    track.due = None;
+                }
                 Some(track.shown.clone())
             }
             ReplyStreaming::Whole => {
@@ -233,6 +234,16 @@ impl ReplyFilter {
                 track.resend = true;
                 track.due = Some(track.due.map_or(now + RESEND_AFTER, |due| due.min(now + RESEND_AFTER)));
             }
+        }
+    }
+
+    /// A published word delta supplies the draft that a reloaded screen needs.
+    pub(crate) fn published(&mut self, key: &Key) {
+        if let Some(track) = self.tracks.get_mut(key)
+            && track.resend
+        {
+            track.resend = false;
+            track.due = None;
         }
     }
 }

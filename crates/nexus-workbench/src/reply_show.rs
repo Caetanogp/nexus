@@ -19,6 +19,9 @@ impl Workbench {
                 && (mode != ReplyStreaming::Word || delta_due(&mut state.last_delta, &key.1, now))
                 && visible
             {
+                if mode == ReplyStreaming::Word {
+                    state.replies.published(&key);
+                }
                 self.show_reply(thread_id, &mut state.streamed, key, text);
             }
             let arm = state.replies.next_due().is_some() && !state.reply_timer;
