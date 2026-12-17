@@ -3,6 +3,7 @@ mod composer;
 mod conversations;
 mod download;
 mod feed;
+mod groups;
 mod link;
 mod mentions;
 mod nexus;
@@ -248,6 +249,7 @@ struct Channels {
     nexus: nexus::Assistant,
     split: view::Split,
     sessions: sessions::Sessions,
+    groups: groups::Groups,
     folded: std::collections::HashSet<&'static str>,
     roots: Vec<ThreadSummary>,
     thread: Vec<Message>,
@@ -273,6 +275,7 @@ impl Channels {
         let mut this = Self {
             link: link::Settings::default(),
             conversations: conversations::Panel::new(window, cx),
+            groups: groups::Groups::load(session.as_ref()),
             session,
             directory: Default::default(),
             destination: Default::default(),

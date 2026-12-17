@@ -1,6 +1,7 @@
 //! The native Channels workspace. Its navigation, timeline and composer share
 //! the same account-scoped entity, including when a thread replaces a narrow pane.
 mod display;
+mod group_view;
 mod header;
 mod input;
 mod message;

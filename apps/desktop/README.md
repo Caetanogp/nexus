@@ -14,6 +14,10 @@ The shared crates are in `crates/`, members of this Cargo workspace: `nexus-work
   here signs out both.
 - Lists your recent chat sessions, grouped by day (Today, Yesterday, Previous 7 days and so on), and opens one.
   Search filters them by title.
+- Opens [Board](docs/development.md#test-nexus-board) for a configured workspace. Use the folder button beside
+  **Channels** to group channels on this computer. Drag a channel onto a group or right-click it to move it.
+  Drag the divider to resize a thread. In workspaces with thread sessions enabled, send a request with
+  `@nexus` to start a session or continue one you started. The **Nexus** pane lets you draft a message privately.
 - Searches projects from the magnifier in the Projects row. The input replaces the label beside its button.
   It matches project names, branches, and session titles. Chats stay unchanged; Escape clears, then closes search.
 - Sends a message and streams the answer as Markdown, with code highlighting.

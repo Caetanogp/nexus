@@ -101,6 +101,10 @@ impl ChannelsOpen {
 
 impl Channels {
     pub(super) fn escape(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.groups.editor.is_some() {
+            self.close_group_editor(window, cx);
+            return;
+        }
         if self.reacting.take().is_some()
             || self.channel_box.editor.picker.take().is_some()
             || self.reply_box.editor.picker.take().is_some()

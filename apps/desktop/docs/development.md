@@ -62,6 +62,15 @@ Drag the left edge of the thread, shrink the window until the thread fills the p
 widen it again. The split should return to your chosen width. Double-click the divider to reset it.
 Switch organizations and check that the first board closes.
 
+With a reply draft open, use **New channel group** beside **Channels** to select a few
+channels. Collapse the group and verify that the open conversation stays in place.
+Drag another channel onto the group, then right-click it and choose **Remove from group**.
+Dropping a channel on **Channels** also returns it to the ungrouped list.
+Hover over a group and choose the pencil to rename it, move it up or down, or edit its
+membership. Check that Escape discards changes and that **Ungroup** keeps every channel.
+Restart the desktop and verify the group order and folds. Groups are personal to this
+computer, Board address and user. Direct messages never appear in the checklist.
+
 Choose **New DM** on a server with private conversations.
 Pick one or two teammates and check the delivery note before sending.
 Choose **Search**, or press Command+F on macOS or Ctrl+F elsewhere.
