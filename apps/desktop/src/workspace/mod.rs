@@ -75,6 +75,10 @@ mod controlled_from;
 mod diff_fold;
 mod gateway_chat;
 mod gateway_groups;
+mod gateway_pick;
+#[cfg(test)]
+#[path = "gateway_pick_tests.rs"]
+mod gateway_pick_tests;
 mod gateway_project_delete;
 use nexus_desktop_sidebar::gateway_rows;
 mod ide;

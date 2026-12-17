@@ -98,7 +98,7 @@ fn window(projects: Vec<CodeProject>, cx: &mut TestAppContext) -> (Entity<Worksp
 }
 
 fn place(workspace: &Entity<Workspace>, cx: &VisualTestContext) -> RunPlace {
-    workspace.read_with(cx, |workspace, cx| super::place(workspace, cx))
+    workspace.read_with(cx, super::place)
 }
 
 fn server() -> RunPlace {

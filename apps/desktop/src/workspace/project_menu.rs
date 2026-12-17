@@ -24,7 +24,7 @@ const GITHUB_SHOWN: usize = 8;
 /// The scrolling list's height; New project, Open a folder and the hints stay in view under it.
 const LIST_HEIGHT: f32 = 352.;
 
-const MENU_WIDTH: f32 = 420.;
+const MENU_WIDTH: f32 = 480.;
 
 /// Which rows a query looks at. The chips show while something is typed; Tab cycles them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -57,6 +57,8 @@ impl Scope {
 #[derive(Debug, Clone, PartialEq)]
 pub(super) enum ProjectPick {
     NoProject,
+    /// A Gateway project of the sidebar, by id, with a copy here or not (`gateway_pick.rs`).
+    Gateway(String),
     /// The person's own project, by id.
     Own(String),
     /// A repository's project: its copies' ids, the lead's first.
@@ -176,7 +178,17 @@ impl From<SharedString> for Label {
 pub(super) enum Badge {
     None,
     Places(Vec<(Lucide, String)>),
-    GitHub { private: bool, age: Option<String> },
+    GitHub {
+        private: bool,
+        age: Option<String>,
+    },
+    /// Where a project with no copy here opens: the whole line when it fits, else the place's icon and name with the
+    /// line on hover.
+    Opens {
+        place: nexus_desktop_new_session::place::RunPlace,
+        line: String,
+        whole: bool,
+    },
 }
 
 /// The better of a match on a row's name and one on its detail; a tie keeps the name's.
@@ -226,7 +238,51 @@ impl Workspace {
             _ => None,
         };
 
+        let groups = group_projects(&self.projects);
+        let stands: Vec<Option<String>> = groups
+            .iter()
+            .map(|group| super::gateway_pick::stands_for(self, group, cx))
+            .collect();
+        let group_picked = |ids: &[String], key: &Option<String>| match (&picked_key, key) {
+            (Some(picked), Some(key)) => picked == key,
+            (None, _) if !cloud && !plain => self.code_form.project.as_ref().is_some_and(|id| ids.contains(id)),
+            _ => false,
+        };
+
         let mut projects: Vec<(i32, Row)> = Vec::new();
+        let gateway = if self.is_local() {
+            Vec::new()
+        } else {
+            super::gateway_pick::rows(self, cx)
+        };
+        let started = cloud.then(|| self.project_start(cx)).flatten();
+        for project in &gateway {
+            let by_name = found(&project.name).map(|hit| (hit.score, hit.marks, Vec::new()));
+            let by_repo = project
+                .repos
+                .iter()
+                .filter_map(|repo| found(repo))
+                .map(|hit| (hit.score, Vec::new(), Vec::new()))
+                .max_by_key(|(score, ..)| *score);
+            let Some((score, name_marks, detail_marks)) = better(by_name, by_repo) else {
+                continue;
+            };
+            let picked = match &started {
+                Some(started) => started.id == project.id,
+                None => groups.iter().zip(&stands).any(|(group, stands)| {
+                    stands.as_ref() == Some(&project.id) && group_picked(&group.ids(), &repo_key(&group.lead.remotes))
+                }),
+            };
+            projects.push((
+                score,
+                Row {
+                    pick: ProjectPick::Gateway(project.id.clone()),
+                    name_marks,
+                    detail_marks,
+                    picked,
+                },
+            ));
+        }
         for project in self.groups.groups.projects.iter().filter(|_| !self.is_local()) {
             if let Some(hit) = found(&project.name) {
                 projects.push((
@@ -240,7 +296,12 @@ impl Workspace {
                 ));
             }
         }
-        let groups = group_projects(&self.projects);
+        // A group a Gateway project's row stands for has none of its own.
+        let groups: Vec<_> = groups
+            .iter()
+            .zip(&stands)
+            .filter_map(|(group, stands)| stands.is_none().then_some(group))
+            .collect();
         let keys: Vec<Option<String>> = groups.iter().map(|group| repo_key(&group.lead.remotes)).collect();
         for (group, key) in groups.iter().zip(&keys) {
             let by_name = found(&group.lead.name).map(|hit| (hit.score, hit.marks, Vec::new()));
@@ -252,11 +313,7 @@ impl Workspace {
                 continue;
             };
             let ids = group.ids();
-            let picked = match (&picked_key, key) {
-                (Some(picked), Some(key)) => picked == key,
-                (None, _) if !cloud && !plain => self.code_form.project.as_ref().is_some_and(|id| ids.contains(id)),
-                _ => false,
-            };
+            let picked = started.is_none() && group_picked(&ids, key);
             projects.push((
                 score,
                 Row {
@@ -387,12 +444,19 @@ impl Workspace {
             }
             sections.push((Section::GitHub, rows));
         }
+        let taken = self.new_project_name().is_some_and(|name| {
+            let gateway = gateway.iter().map(|project| project.name.as_str());
+            let own = self.groups.groups.projects.iter().map(|project| project.name.as_str());
+            let folders = groups.iter().map(|group| group.lead.name.as_str());
+            super::gateway_pick::name_taken(&name, gateway.chain(own).chain(folders))
+        });
         MenuRows {
             sections,
             counts,
             github_total,
             // While its name field is open, New project is that field, not a row.
-            new_project: !self.is_local() && !(self.groups.adding.is_some() && self.groups.adding_in_menu),
+            // Nor is it one while a project has the typed name: that project is in the list.
+            new_project: !self.is_local() && !taken && !(self.groups.adding.is_some() && self.groups.adding_in_menu),
             searching,
         }
     }
@@ -426,6 +490,7 @@ impl Workspace {
                 }
                 cx.notify();
             }
+            ProjectPick::Gateway(id) => self.pick_gateway_project(&id, window, cx),
             ProjectPick::Own(id) => self.pick_own_project(id, window, cx),
             ProjectPick::Repo(ids) => self.pick_repo_project(ids, window, cx),
             ProjectPick::GitHub(repo) => self.pick_github_repo(repo, window, cx),
@@ -443,6 +508,28 @@ impl Workspace {
         self.check_claude_trust(cx);
         // Another project may sit on another machine, whose plans the composer shows (`plan_probe.rs`).
         self.probe_plans_in_view(cx);
+    }
+
+    /// A Gateway project opens where its row said (`gateway_pick.rs`).
+    fn pick_gateway_project(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        use super::gateway_pick::{self, Opens};
+        self.overlay.close_launch_menu();
+        let Some(row) = gateway_pick::rows(self, cx).into_iter().find(|row| row.id == id) else {
+            return;
+        };
+        let cloud = row.opens == Opens::Cloud;
+        match row.opens {
+            Opens::Copy { project, .. } => {
+                self.leave_plain();
+                self.open_new_code_in(project, window, cx);
+            }
+            Opens::Cloud | Opens::SetUp => {
+                let project = self.gateway_view(cx).and_then(|view| view.in_project(None, Some(id)));
+                if let Some(project) = project {
+                    self.open_in_gateway_project(project, cloud, window, cx);
+                }
+            }
+        }
     }
 
     /// Up, Down and Enter in the project menu's search; Tab (Shift+Tab: `back`) cycles the scope while something is
@@ -556,7 +643,7 @@ impl Workspace {
                     .children(list),
             )
             .child(div().flex_none().h(px(1.)).mx(px(4.)).my(px(6.)).bg(palette.border))
-            .when(!self.is_local(), |menu| {
+            .when(!self.is_local() && (rows.new_project || name_field.is_some()), |menu| {
                 menu.child(match name_field {
                     Some(field) => field,
                     None => {
@@ -741,6 +828,45 @@ impl Workspace {
                 row.picked,
                 palette,
             ),
+            ProjectPick::Gateway(id) => {
+                let Some(project) = super::gateway_pick::rows(self, cx)
+                    .into_iter()
+                    .find(|row| &row.id == id)
+                else {
+                    return div().id("launch-project-gone");
+                };
+                let detail = project.repositories();
+                let badge = match project.note() {
+                    Some((place, line)) => Badge::Opens {
+                        whole: super::gateway_pick::note_fits(
+                            MENU_WIDTH,
+                            &project.name,
+                            detail.as_deref().unwrap_or_default(),
+                            &line,
+                        ),
+                        place,
+                        line,
+                    },
+                    None if project.copy_here => Badge::Places(vec![(
+                        Lucide::Laptop,
+                        crate::i18n::tr(crate::code::THIS_COMPUTER).to_string(),
+                    )]),
+                    None => Badge::None,
+                };
+                pick_row(
+                    SharedString::from(format!("launch-opens-{id}")),
+                    Lucide::Folder,
+                    name(project.name),
+                    detail.map(|detail| format!("· {detail}").into()),
+                    badge,
+                    row.picked,
+                    palette,
+                )
+                .debug_selector({
+                    let id = id.clone();
+                    move || format!("launch-opens-{id}")
+                })
+            }
             ProjectPick::Own(id) => {
                 let project_name = self
                     .groups
@@ -848,7 +974,7 @@ fn section_label(title: SharedString, count: Option<SharedString>, palette: Pale
 fn render_hints(lit: Option<&ProjectPick>, searching: bool, palette: Palette) -> impl IntoElement {
     let enter = match lit {
         Some(ProjectPick::NoProject) => Some("chat"),
-        Some(ProjectPick::Own(_) | ProjectPick::Repo(_)) => Some("open"),
+        Some(ProjectPick::Gateway(_) | ProjectPick::Own(_) | ProjectPick::Repo(_)) => Some("open"),
         Some(ProjectPick::GitHub(_)) => Some("open in Cloud"),
         Some(ProjectPick::MoreGitHub) => Some("show all"),
         Some(ProjectPick::NewProject) => Some("create"),
@@ -908,8 +1034,30 @@ pub(super) fn pick_row(
 ) -> Stateful<Div> {
     let id: ElementId = id.into();
     let badge_id = ElementId::NamedChild(std::sync::Arc::new(id.clone()), "badge".into());
+    let slot = !matches!(badge, Badge::Opens { .. });
     let badge = match badge {
         Badge::None => div(),
+        Badge::Opens { place, line, whole } => {
+            div()
+                .gap(px(4.))
+                .text_size(px(12.))
+                .text_color(palette.faint)
+                .map(|badge| {
+                    if whole {
+                        return badge.child(line);
+                    }
+                    badge
+                        .child(glyph(place.icon(), palette.faint).size(px(12.)))
+                        .child(div().max_w(px(140.)).truncate().child(place.name()))
+                        .child(
+                            div()
+                                .id(badge_id)
+                                .absolute()
+                                .inset_0()
+                                .tooltip(move |window, cx| Tooltip::new(line.clone()).build(window, cx)),
+                        )
+                })
+        }
         Badge::Places(places) => {
             let names = places
                 .iter()
@@ -972,7 +1120,7 @@ pub(super) fn pick_row(
                 .relative()
                 .flex()
                 .flex_none()
-                .w(px(64.))
+                .when(slot, |badge| badge.w(px(64.)))
                 .gap(px(6.))
                 .items_center()
                 .justify_end(),

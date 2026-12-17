@@ -841,33 +841,7 @@ impl Workspace {
         let in_project = super::gateway_groups::gateway_id(&lead.id)
             .and_then(|id| self.gateway_view(cx)?.in_project(None, Some(id)));
         if let Some(project) = in_project {
-            self.open_new_code(window, cx);
-            self.code_form.project = None;
-            // The session is the project's: not the last New session's No project, nor the repository it had on Cloud.
-            // The project's own default applies afresh, as "Cloud by default for this project" does.
-            self.leave_plain();
-            self.leave_cloud(cx);
-            let (id, name) = (project.id.clone(), project.name.clone());
-            let repo = project.repo.clone().filter(|_| !shared.is_empty());
-            self.enter_project(Some(project), window, cx);
-            if !self.cloud_ui.on && repo.is_some() {
-                self.cloud_ui.repo = repo;
-                // The project's own default, read again later, does not move it back to a computer with no copy.
-                self.cloud_ui.run_picked = true;
-                self.pick_cloud(window, cx);
-            } else if !self.cloud_ui.on {
-                let summary = self
-                    .org_scope
-                    .projects_mode
-                    .read(cx)
-                    .gateway_projects()
-                    .and_then(|listed| listed.projects.iter().find(|project| project.id == id).cloned());
-                if let Some(summary) = summary {
-                    super::project_clone_here::CloneHere::open(self, &summary, name, window, cx);
-                }
-            }
-            self.focus_composer(window, cx);
-            cx.notify();
+            self.open_in_gateway_project(project, !shared.is_empty(), window, cx);
             return;
         }
         let Some(repo) = lead.remotes.first().and_then(|remote| crate::links::repo_ref(remote)) else {
@@ -883,6 +857,45 @@ impl Workspace {
             private: false,
             pushed_at: None,
         });
+        self.focus_composer(window, cx);
+        cx.notify();
+    }
+
+    /// A new session in Gateway project `project`, with no copy of it to open: in the cloud when the project is Cloud
+    /// ready or `cloud` asks for it, else its set-up dialog opens.
+    pub(super) fn open_in_gateway_project(
+        &mut self,
+        project: super::cloud_default::InProject,
+        cloud: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_new_code(window, cx);
+        self.code_form.project = None;
+        // The session is the project's: not the last New session's No project, nor the repository it had on Cloud.
+        // The project's own default applies afresh, as "Cloud by default for this project" does.
+        self.leave_plain();
+        self.leave_cloud(cx);
+        self.cloud_ui.missing = None;
+        let (id, name) = (project.id.clone(), project.name.clone());
+        let repo = project.repo.clone().filter(|_| cloud);
+        self.enter_project(Some(project), window, cx);
+        if !self.cloud_ui.on && repo.is_some() {
+            self.cloud_ui.repo = repo;
+            // The project's own default, read again later, does not move it back to a computer with no copy.
+            self.cloud_ui.run_picked = true;
+            self.pick_cloud(window, cx);
+        } else if !self.cloud_ui.on {
+            let summary = self
+                .org_scope
+                .projects_mode
+                .read(cx)
+                .gateway_projects()
+                .and_then(|listed| listed.projects.iter().find(|project| project.id == id).cloned());
+            if let Some(summary) = summary {
+                super::project_clone_here::CloneHere::open(self, &summary, name, window, cx);
+            }
+        }
         self.focus_composer(window, cx);
         cx.notify();
     }
