@@ -47,6 +47,19 @@ pub struct WhereLook {
     pub frosted: bool,
 }
 
+/// [`chip_with_menu`] for a chip outside this line, such as the cloud's account chip.
+pub fn menu_chip<H: NewSessionHost>(
+    host: &H,
+    chip: Stateful<Div>,
+    menu: LaunchMenu,
+    key: &'static str,
+    plain: bool,
+    palette: Palette,
+    cx: &mut Context<H>,
+) -> Div {
+    chip_with_menu(host, chip, None, menu, key, plain, palette, cx)
+}
+
 /// A chip and, while `menu` is open or leaving, its menu beside it. `focus` is the id and hint of a chip the keyboard
 /// reaches: Enter and Space open its menu.
 #[allow(clippy::too_many_arguments)]

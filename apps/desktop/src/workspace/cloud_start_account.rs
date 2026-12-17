@@ -6,7 +6,7 @@
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
-use nexus_workbench::allowance::{Login, plan_for};
+use nexus_workbench::allowance::plan_for;
 use nexus_workbench::event::{SessionAgent, Via};
 
 use super::cloud_view::{card, note_line, title_line};
@@ -36,12 +36,14 @@ pub(super) enum StartOn {
     Missing,
 }
 
-/// The account a new cloud session starts on, from the saved approvals and this computer's plans. With no Claude
-/// account signed in here, an approval saved before still starts it.
-pub(super) fn resolve(saved: &CloudAccount, plans: Option<&Reading>, waiting: bool) -> StartOn {
+/// The account a new cloud session starts on, from the saved approvals and this computer's plans: `pick`, the plan
+/// account picked in the account chip (`""`: the agent's own login), else the Active one. With no Claude account
+/// signed in here, an approval saved before still starts it.
+pub(super) fn resolve(saved: &CloudAccount, plans: Option<&Reading>, waiting: bool, pick: Option<&str>) -> StartOn {
+    let login = super::cloud_account_chip::login(pick);
     let active = match plans {
         None => return StartOn::Reading,
-        Some(Ok(plans)) => plan_for(plans, SessionAgent::Claude, Login::NewSession, None),
+        Some(Ok(plans)) => plan_for(plans, SessionAgent::Claude, login, None),
         Some(Err(_)) => None,
     };
     let Some(active) = active else {
@@ -78,7 +80,13 @@ pub(super) fn of(workspace: &Workspace, saved: &CloudAccount) -> Option<StartOn>
         return None;
     }
     let waiting = workspace.plan_probe.waiting().contains(&SessionAgent::Claude);
-    Some(resolve(saved, workspace.plan_probe.local_reading(), waiting))
+    let pick = super::cloud_account_chip::picked(workspace);
+    Some(resolve(
+        saved,
+        workspace.plan_probe.local_reading(),
+        waiting,
+        pick.as_deref(),
+    ))
 }
 
 /// The approval a held start waits for. Dropping it cancels the approval.

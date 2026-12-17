@@ -92,6 +92,11 @@ pub(super) struct CloudUi {
     pub account: Option<Result<CloudAccount, SharedString>>,
     /// The cloud approval a held start waits for (`cloud_start_account.rs`).
     pub approval: Option<cloud_start_account::Held>,
+    /// An open cloud session asked for `account` already (`account_names.rs`).
+    pub account_asked: bool,
+    /// The plan account picked for the next cloud start; `""`: the agent's own login. None: the Active account
+    /// (`cloud_account_chip.rs`).
+    pub account_pick: Option<String>,
     /// The questions before machines go with commits that are on no remote, one per machine (`cloud_questions.rs`).
     pub questions: Questions,
     /// The machines on their way out, whose rows have left (`cloud_ending.rs`).
@@ -231,6 +236,8 @@ impl CloudUi {
             github_wait: None,
             account: None,
             approval: None,
+            account_asked: false,
+            account_pick: None,
             questions: Questions::default(),
             ending: Ending::default(),
             starts: CloudStarts::default(),
@@ -824,6 +831,8 @@ impl Workspace {
             }
             Some(StartOn::Reading | StartOn::Missing) | None => None,
         };
+        // The account chip's pick is for this start only (`cloud_account_chip.rs`).
+        self.cloud_ui.account_pick = None;
         // Referenced artifacts go as a block in the text: the agent reads them with the `nexus` CLI.
         let mut attachments = std::mem::take(&mut self.draft);
         let prompt = attachments.take_artifacts(&prompt, self.gateway.url());

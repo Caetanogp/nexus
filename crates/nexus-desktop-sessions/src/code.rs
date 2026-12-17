@@ -18,6 +18,7 @@ use nexus_workbench::store::Store;
 use nexus_workbench::subagent::{self, Nest, Slot};
 use serde_json::Value;
 
+mod account_moves;
 pub mod cloud_children;
 mod inbox_fold;
 #[cfg(test)]
@@ -856,6 +857,7 @@ fn read_blocks(events: impl IntoIterator<Item = (i64, i64, WbEvent)>) -> (Vec<Bl
     let mut taken_back: Vec<(i64, i64)> = Vec::new();
     let mut queue = Queue::default();
     let mut plan = PlanFold::default();
+    let mut account = account_moves::AccountMoves::default();
     let mut turn = 0;
     // The blocks placed when the running turn began: a turn that placed none drew nothing. And whether the person
     // wrote since the last turn ended: the workbench logs their message before the turn it starts.
@@ -874,7 +876,10 @@ fn read_blocks(events: impl IntoIterator<Item = (i64, i64, WbEvent)>) -> (Vec<Bl
         match &event {
             WbEvent::TurnStart { .. } => running = true,
             WbEvent::TurnEnd { .. } => running = false,
-            WbEvent::AgentSwitched { to, .. } => agent = Some(*to),
+            WbEvent::AgentSwitched { to, .. } => {
+                agent = Some(*to);
+                account.agent_switched();
+            }
             _ => {}
         }
         if !matches!(
@@ -1213,7 +1218,8 @@ fn read_blocks(events: impl IntoIterator<Item = (i64, i64, WbEvent)>) -> (Vec<Bl
                     .is_some_and(|(code, _)| !bypasses.insert(code.to_string())) => {}
             WbEvent::Notice { text } if !text.trim().is_empty() => {
                 turn_notices.insert(text.trim().to_owned());
-                blocks.place((seq, Block::Notice(text)), None);
+                let slot = blocks.place((seq, Block::Notice(text.clone())), None);
+                account.notice(&text, slot);
             }
             WbEvent::AgentSwitched { text, .. } if !text.trim().is_empty() => {
                 blocks.place((seq, Block::Notice(text)), None);
@@ -1226,6 +1232,7 @@ fn read_blocks(events: impl IntoIterator<Item = (i64, i64, WbEvent)>) -> (Vec<Bl
             WbEvent::Receipt(receipt) => {
                 blocks.place((seq, Block::Notice(receipt.line())), None);
             }
+            WbEvent::Connection { connection } => account.connected(&connection, seq, &mut blocks),
             WbEvent::ModeChanged { agent, mode, .. } => {
                 blocks.place((seq, Block::Notice(mode_marker(agent, mode))), None);
             }

@@ -20,7 +20,7 @@ use nexus_desktop_ui::receipt_row::receipt_row;
 use nexus_workbench::event::Decision;
 
 use crate::tool_rows::{answered_label, ask_line, tool_mark, tool_row};
-use crate::transcript_lines::{error_row, notice_row};
+use crate::transcript_lines::{error_row, notice_row, now_on};
 use crate::user_message::user_bubble;
 
 /// `run`: what Run on a shell block does; None while the answer streams, as the Nexus app offers it on a finished one.
@@ -180,6 +180,7 @@ pub fn render_block<P: MarkdownPlugin>(
             .into_any_element(),
         // A notice reads as a divider: a hairline on each side of its text.
         Block::Notice(notice) => notice_row(ix, notice.clone(), palette),
+        Block::AccountMove { name, .. } => notice_row(ix, now_on(name.as_deref()), palette),
         // The window draws a voice call's card (`Workspace::render_code_item`): it keeps its open transcript.
         Block::Voice(_) => div().into_any_element(),
     }

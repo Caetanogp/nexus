@@ -3307,7 +3307,7 @@ impl Workbench {
                 .into(),
             Some(_) => format!("another {plan} account"),
         });
-        format!("Moved to {name}'s {plan} plan.")
+        rotate::picked(&name, plan)
     }
 
     /// The agent is free to stop for a new process: started, with no turn, ask or background work, and not stopping.

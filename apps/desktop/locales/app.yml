@@ -1108,6 +1108,24 @@ _version: 2
 "Keep off":
   es: "Mantener desactivadas"
   pt-BR: "Manter desativadas"
+"Now on {account} · from this turn":
+  es: "Ahora en {account} · desde este turno"
+  pt-BR: "Agora em {account} · a partir deste turno"
+"Now on another account · from this turn":
+  es: "Ahora en otra cuenta · desde este turno"
+  pt-BR: "Agora em outra conta · a partir deste turno"
+"Claude account":
+  es: "Cuenta de Claude"
+  pt-BR: "Conta do Claude"
+"Active · works on Cloud":
+  es: "Activa · funciona en Cloud"
+  pt-BR: "Ativa · funciona no Cloud"
+"Active · Claude asks you to approve Cloud when you send":
+  es: "Activa · Claude te pide aprobar Cloud al enviar"
+  pt-BR: "Ativa · o Claude pede que você aprove o Cloud ao enviar"
+"Works on Cloud":
+  es: "Funciona en Cloud"
+  pt-BR: "Funciona no Cloud"
 "Wake":
   es: "Despertar"
   pt-BR: "Acordar"

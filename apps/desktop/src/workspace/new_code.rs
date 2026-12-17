@@ -400,6 +400,7 @@ impl Workspace {
     /// drawing: the view changing, a model or project picked, the Code list landing and the working tick call it.
     pub(super) fn probe_plans_in_view(&mut self, cx: &mut Context<Self>) {
         if matches!(self.view, View::Code(_) | View::NewCode) {
+            super::account_names::read(self, cx);
             self.probe_plans(cx);
         }
     }
@@ -1304,7 +1305,8 @@ impl Workspace {
             measure,
             frosted,
         };
-        render_where_line(self, look, palette, cx)
+        let account = super::cloud_account_chip::render(self, plain, frosted, palette, cx);
+        render_where_line(self, look, palette, cx).children(account)
     }
 
     /// "Runs on" (`MachinePicker`, `nexus_desktop_new_session::machine_menu`): what it shows, read from the window.
@@ -3031,6 +3033,7 @@ impl NewSessionHost for Workspace {
             LaunchMenu::Project => self.render_project_menu(plain, palette, cx),
             LaunchMenu::Machine => self.render_machine_menu(palette, cx),
             LaunchMenu::Workspace => self.render_workspace_menu(palette, cx),
+            LaunchMenu::Account => super::cloud_account_chip::menu(self, palette, cx),
             _ => div().into_any_element(),
         }
     }

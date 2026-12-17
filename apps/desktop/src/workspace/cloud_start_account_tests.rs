@@ -70,7 +70,7 @@ fn ready(id: Option<&str>) -> StartOn {
 
 #[test]
 fn a_cloud_start_runs_on_the_active_account_or_asks_for_it() {
-    let on = |saved: &CloudAccount, plans: Vec<PlanUsage>| resolve(saved, Some(&Ok(plans)), false);
+    let on = |saved: &CloudAccount, plans: Vec<PlanUsage>| resolve(saved, Some(&Ok(plans)), false, None);
     let both = || vec![plan(None, false), plan(Some("a_7"), true)];
     assert_eq!(on(&setup(true, &[Some("a_7")]), both()), ready(Some("c_1")));
     // The main approval is another account's: it never stands in for the active one.
@@ -83,16 +83,39 @@ fn a_cloud_start_runs_on_the_active_account_or_asks_for_it() {
     assert_eq!(on(&setup(false, &[Some("a_7")]), vec![plan(None, true)]), ask(None));
 }
 
+/// The account chip's pick runs the start on that account rather than the Active one.
+#[test]
+fn a_picked_account_runs_the_start() {
+    let both = || {
+        Ok(vec![
+            plan(None, false),
+            plan(Some("a_7"), true),
+            plan(Some("a_8"), false),
+        ])
+    };
+    let saved = setup(true, &[Some("a_7"), Some("a_8")]);
+    let on = |pick| resolve(&saved, Some(&both()), false, pick);
+    assert_eq!(on(None), ready(Some("c_1")));
+    assert_eq!(on(Some("a_8")), ready(Some("c_2")));
+    assert_eq!(on(Some("")), ready(None));
+}
+
 #[test]
 fn with_no_claude_account_here_an_approval_saved_before_still_starts_it() {
     let none = Ok(Vec::new());
-    assert_eq!(resolve(&setup(true, &[None]), Some(&none), false), ready(None));
-    assert_eq!(resolve(&setup(false, &[None]), Some(&none), false), ready(Some("c_1")));
-    assert_eq!(resolve(&setup(false, &[]), Some(&none), false), StartOn::Missing);
-    assert_eq!(resolve(&setup(true, &[]), Some(&Err("no".into())), false), ready(None));
+    assert_eq!(resolve(&setup(true, &[None]), Some(&none), false, None), ready(None));
+    assert_eq!(
+        resolve(&setup(false, &[None]), Some(&none), false, None),
+        ready(Some("c_1"))
+    );
+    assert_eq!(resolve(&setup(false, &[]), Some(&none), false, None), StartOn::Missing);
+    assert_eq!(
+        resolve(&setup(true, &[]), Some(&Err("no".into())), false, None),
+        ready(None)
+    );
     // Not read yet: which account is active is not known, so none is picked for the person.
-    assert_eq!(resolve(&setup(true, &[]), None, false), StartOn::Reading);
-    assert_eq!(resolve(&setup(true, &[]), Some(&none), true), StartOn::Reading);
+    assert_eq!(resolve(&setup(true, &[]), None, false, None), StartOn::Reading);
+    assert_eq!(resolve(&setup(true, &[]), Some(&none), true, None), StartOn::Reading);
 }
 
 type Started = Rc<RefCell<Vec<(Option<String>, UnboundedSender<Event>)>>>;

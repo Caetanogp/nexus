@@ -20,9 +20,8 @@ pub(super) use nexus_desktop_composer::message_actions::{MessageAction, action_n
 #[cfg(test)]
 pub(super) use nexus_desktop_composer::tool_rows::ask_line;
 pub(super) use nexus_desktop_composer::tool_rows::{ask_verb, fix_request, step_row, tool_mark, tool_row};
-#[cfg(test)]
-pub(super) use nexus_desktop_composer::transcript_lines::notice_row;
 pub(super) use nexus_desktop_composer::transcript_lines::{error_row, with_copy, working_line};
+pub(super) use nexus_desktop_composer::transcript_lines::{notice_row, now_on};
 #[cfg(test)]
 pub(super) use nexus_desktop_composer::user_message::user_bubble;
 pub(super) use nexus_desktop_composer::user_message::{shown_text, user_prompt};
@@ -1269,6 +1268,13 @@ impl Workspace {
             // A project nobody trusted yet: the notice with its answer, Trust project or Keep off (`trust_notice_row.rs`).
             Some(Block::Notice(text)) if let Some(notice) = nexus_workbench::claude_trust::trust_notice(text) => {
                 column.pt(top).child(self.render_trust_notice(ix, &notice, palette, cx))
+            }
+            // The session moved to another plan account, named as the accounts here name it (`account_names.rs`).
+            Some(Block::AccountMove { account, name }) => {
+                let name = name
+                    .clone()
+                    .or_else(|| super::account_names::name(self, &view.id, account.as_deref()));
+                column.pt(top).child(notice_row(ix, now_on(name.as_deref()), palette))
             }
             // A voice call's end-of-call card, as the Assistant's thread draws it (`session_voice.rs`).
             Some(Block::Voice(summary)) => column

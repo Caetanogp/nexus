@@ -19,6 +19,24 @@ pub const ROTATE_AT: f64 = 90.0;
 /// How long the probes' answer stands before an agent start checks again.
 pub const FRESH_FOR: Duration = Duration::from_secs(120);
 
+/// The session log's line when the person picked the account its next turn starts on.
+pub fn picked(name: &str, plan: &str) -> String {
+    format!("Moved to {name}'s {plan} plan.")
+}
+
+/// The account in a [`picked`] line: its email, or None inside when the line could only say "another account".
+pub fn picked_name(line: &str) -> Option<Option<&str>> {
+    let rest = line.strip_prefix("Moved to ")?.strip_suffix(" plan.")?;
+    let (name, _) = rest.rsplit_once("'s ")?;
+    Some(Some(name).filter(|name| name.contains('@')))
+}
+
+/// Whether `line` is [`Accounts::moved`]'s: the session moved by itself, and the line says why.
+pub fn says_moved(line: &str) -> bool {
+    line.strip_prefix("Running on ")
+        .is_some_and(|rest| rest.contains(" plan: "))
+}
+
 /// Whether extra subscription accounts rotate automatically before a person chooses a setting.
 pub fn auto_rotate_by_default(agent: SessionAgent) -> bool {
     harness(agent)
